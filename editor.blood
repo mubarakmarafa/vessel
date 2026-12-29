@@ -1,38 +1,11 @@
 namespace vessel
 
-priv const WIDTH: f32 = 712.0
-priv const HEIGHT: f32 = 520.0
 priv const CARD: f32 = 176.0
 priv const TALL: f32 = 142.0
 
 @derive(Copy)
 priv struct Point { x: f32, y: f32 }
 priv fn point(x: f32, y: f32) -> Point { Point { x, y } }
-priv fn layout() -> Vec<Point> {
-    [point(26.0, 54.0), point(26.0, 302.0), point(267.0, 102.0),
-     point(508.0, 44.0), point(267.0, 340.0), point(508.0, 312.0)]
-}
-
-@derive(Copy)
-priv enum Action { Idle, Move, Scrub, FromOutput, FromInput }
-
-priv struct State {
-    patch: Patch = Patch {}
-    places: Vec<Point> = layout()
-    selected: u64 = POSITION
-    action: Action = .Idle
-    origin: Point = Point { x: 0.0, y: 0.0 }
-    pointer: Point = Point { x: 0.0, y: 0.0 }
-    pin: u64 = NONE
-    dirty: bool = true
-    paused: bool = false
-    rate: str = "Warming up"
-    note: str = ""
-}
-
-@derive(Copy)
-priv enum Msg { Drag(ui.DragEvent), Slider(ui.DragEvent), Reset, Toggle, Quit }
-
 priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
     if x < lo { lo } else if x > hi { hi } else { x }
 }
@@ -76,160 +49,330 @@ priv fn display(id: u64, value: u64) -> str {
     "${value}%"
 }
 
-priv fn inlet(s: State, pin: u64) -> Point {
-    let p = s.places[target(pin)]
-    point(p.x, p.y + if pin == 1 { 86.0 } else { 58.0 })
+priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { 380.0 } else { CARD } }
+priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { 338.0 } else { TALL } }
+
+@derive(Copy, Eq)
+priv enum Action { Idle, Move, Scrub, FromOutput, FromInput, Pan, Box }
+priv struct State {
+    patch: Patch = starter()
+    undo: Vec<Patch> = []
+    redo: Vec<Patch> = []
+    before: Option<Patch> = .None
+    action: Action = .Idle
+    origin: Point = Point { x: 0.0, y: 0.0 }
+    pointer: Point = Point { x: 610.0, y: 280.0 }
+    insert_at: Point = Point { x: 610.0, y: 280.0 }
+    pan: Point = Point { x: 0.0, y: 0.0 }
+    scale: f32 = 1.0
+    pin: u64 = NONE
+    field: bool = false
+    dirty: bool = true
+    paused: bool = false
+    rate: str = "Warming up"
+    note: str = ""
+    palette: bool = false
+    query: str = ""
+    cursor: u64 = 0
+    full: bool = false
 }
 
-priv fn outlet(s: State, id: u64) -> Point {
-    let p = s.places[id]
-    point(p.x + CARD, p.y + 58.0)
+priv enum Msg {
+    Pointer(ui.InputEvent), Reset, Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64), Next, Prev, Choose
 }
 
+priv fn screen(s: State, x: f32, y: f32) -> Point {
+    point(x*s.scale + s.pan.x, y*s.scale + s.pan.y)
+}
+priv fn world(s: State, p: Point) -> Point {
+    point((p.x - s.pan.x)/s.scale, (p.y - s.pan.y)/s.scale)
+}
+priv fn zoom(mut s: State, factor: f32, anchor: Point) {
+    let at = world(s, anchor)
+    s.scale = clamp(s.scale * factor, 0.22, 2.0)
+    s.pan = point(anchor.x - at.x*s.scale, anchor.y - at.y*s.scale)
+}
+priv fn fit(mut s: State, w: f32, h: f32) {
+    let l: f32 = 1.0e20
+    let t: f32 = 1.0e20
+    let r: f32 = -1.0e20
+    let b: f32 = -1.0e20
+    for n in s.patch.nodes {
+        if n.kind == NONE { continue }
+        if n.x < l { l = n.x }
+        if n.y < t { t = n.y }
+        if n.x + wide(n) > r { r = n.x + wide(n) }
+        if n.y + tall(n) > b { b = n.y + tall(n) }
+    }
+    if r < l { s.scale = 1.0; s.pan = point(0.0, 0.0); return }
+    let sx = (w - 100.0)/(r-l)
+    let sy = (h - 100.0)/(b-t)
+    s.scale = clamp(if sx < sy { sx } else { sy }, 0.01, 1.5)
+    s.pan = point((w - (r+l)*s.scale)*0.5, (h - (b+t)*s.scale)*0.5)
+}
+
+priv fn select_all(mut p: Patch, selected: bool) {
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        p.nodes[i] = Node { selected: selected && n.kind != NONE, ..n }
+    }
+}
+priv fn save(mut s: State, move prior: Patch) {
+    if s.undo.len() >= 80 { let _ = s.undo.remove(0) ?? Patch {} }
+    s.undo.push(move prior)
+    s.redo.clear()
+}
+priv fn checkpoint(mut s: State) {
+    let prior = s.patch.clone()
+    save(mut s, move prior)
+    s.dirty = true
+}
+priv fn put(mut p: Patch, n: Node) -> u64 {
+    for i in 0..p.nodes.len() {
+        if p.nodes[i].kind == NONE { p.nodes[i] = n; return i }
+    }
+    p.nodes.push(n)
+    p.nodes.len() - 1
+}
+priv fn add(mut s: State, kind: u64) {
+    if kind > OUTPUT { return }
+    let pos = world(s, s.insert_at)
+    checkpoint(mut s)
+    select_all(mut s.patch, false)
+    let n = node(kind, pos.x - 80.0, pos.y - 30.0)
+    let i = put(mut s.patch, Node { selected: true, ..n })
+    if kind == OUTPUT { s.patch.active = i }
+    s.palette = false
+}
+priv fn edit_selection(mut s: State, duplicate: bool) {
+    let any = false
+    for n in s.patch.nodes { if n.selected { any = true } }
+    if !any { return }
+    checkpoint(mut s)
+    let old = s.patch.nodes.clone()
+    select_all(mut s.patch, false)
+    if duplicate {
+        let ids: Vec<u64> = []
+        for i in 0..old.len() {
+            let n = old[i]
+            if n.selected {
+                let id = put(mut s.patch, Node { x: n.x + 32.0, y: n.y + 48.0, ..n })
+                ids.push(id)
+                if n.kind == OUTPUT { s.patch.active = id }
+            } else { ids.push(i) }
+        }
+        for i in 0..old.len() {
+            let n = old[i]
+            if !n.selected { continue }
+            let copy = s.patch.nodes[ids[i]]
+            s.patch.nodes[ids[i]] = Node {
+                src: if n.src == NONE { NONE } else { ids[n.src] }
+                field: if n.field == NONE { NONE } else { ids[n.field] }
+                ..copy
+            }
+        }
+    } else {
+        if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
+        for i in 0..old.len() {
+            let n = old[i]
+            if n.selected { s.patch.nodes[i] = node(NONE, 0.0, 0.0); continue }
+            if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
+            s.patch.nodes[i] = Node {
+                src: if n.src != NONE && old[n.src].selected { NONE } else { n.src }
+                field: if n.field != NONE && old[n.field].selected { NONE } else { n.field }
+                ..n
+            }
+        }
+    }
+}
+
+priv fn jack_at(s: State, id: u64, input: bool, field: bool) -> Point {
+    let n = s.patch.nodes[id]
+    screen(s, n.x + if input { 0.0 } else { CARD }, n.y + if field { 86.0 } else { 58.0 })
+}
 priv fn near(a: Point, b: Point) -> bool {
     let x = a.x - b.x
     let y = a.y - b.y
-    x*x + y*y <= 169.0
+    x*x + y*y <= 121.0
 }
-
-priv fn socket(s: State, p: Point, input: bool) -> u64 {
-    for i in 0..5 {
-        if near(p, if input { inlet(s, i) } else { outlet(s, i) }) { return i }
+priv fn socket(s: State, p: Point, input: bool) -> (u64, bool) {
+    for j in 0..s.patch.nodes.len() {
+        let i = s.patch.nodes.len() - 1 - j
+        let k = s.patch.nodes[i].kind
+        if k == NONE || (input && k < POSITION) || (!input && k == OUTPUT) { continue }
+        if input && k == POSITION && near(jack_at(s, i, true, true), p) { return (i, true) }
+        if near(jack_at(s, i, input, false), p) { return (i, false) }
+    }
+    (NONE, false)
+}
+priv fn hit(s: State, p: Point) -> u64 {
+    let a = world(s, p)
+    for j in 0..s.patch.nodes.len() {
+        let i = s.patch.nodes.len() - 1 - j
+        let n = s.patch.nodes[i]
+        if n.kind != NONE && a.x >= n.x && a.x <= n.x+wide(n) && a.y >= n.y && a.y <= n.y+tall(n) { return i }
     }
     NONE
 }
-
-priv fn empty_space(s: State, p: Point) -> bool {
-    if p.x < 0.0 || p.y < 0.0 || p.x > WIDTH || p.y > HEIGHT { return false }
-    for at in s.places {
-        if p.x >= at.x && p.x <= at.x + CARD && p.y >= at.y && p.y <= at.y + TALL { return false }
-    }
-    true
-}
-
-priv fn start_drag(mut s: State, p: Point) {
+priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
+    s.origin = p
     s.note = ""
     s.action = .Idle
-    let pin = socket(s, p, true)
-    if pin != NONE {
-        s.action = .FromInput
-        s.pin = pin
-        s.selected = target(pin)
-        return
+    for k in 0..2 {
+        let (id, field) = socket(s, p, k == 0)
+        if id != NONE {
+            s.action = if k == 0 { .FromInput } else { .FromOutput }
+            s.pin = id
+            s.field = field
+            return false
+        }
     }
-    let src = socket(s, p, false)
-    if src != NONE {
-        s.action = .FromOutput
-        s.pin = src
-        s.selected = src
-        return
+    let id = hit(s, p)
+    if id == NONE {
+        if !shift { select_all(mut s.patch, false) }
+        s.action = if shift { .Box } else { .Pan }
+    } else {
+        let n = s.patch.nodes[id]
+        if !shift && !n.selected { select_all(mut s.patch, false) }
+        s.patch.nodes[id] = Node { selected: !shift || !n.selected, ..n }
+        if shift { return false }
+        let pos = world(s, p)
+        if n.kind == OUTPUT {
+            if s.patch.active != id { s.patch.active = id; s.dirty = true }
+            if clicks >= 2 || (pos.x > n.x + 280.0 && pos.y < n.y + 38.0) { return true }
+        }
+        s.pin = id
+        s.action = if pos.y - n.y > tall(n) - 42.0 { .Scrub } else { .Move }
+        s.before = .Some(s.patch.clone())
     }
-    for i in 0..7 {
-        let id = if i == 0 { s.selected } else { 6 - i }
-        let at = s.places[id]
-        let x = p.x - at.x
-        let y = p.y - at.y
-        if x >= 0.0 && x <= CARD && y >= 0.0 && y <= TALL {
-            s.selected = id
-            if y >= 99.0 {
-                s.action = .Scrub
-                s.origin = point(s.patch.values[id].to_f32(), 0.0)
-            } else {
-                s.action = .Move
-                s.origin = at
-            }
+    false
+}
+priv fn connect(mut s: State) {
+    let reverse = s.action == .FromInput
+    let (other, field) = socket(s, s.pointer, !reverse)
+    let src = if reverse { other } else { s.pin }
+    let dst = if reverse { s.pin } else { other }
+    let second = if reverse { s.field } else { field }
+    if !accepts(s.patch, src, dst, second) {
+        let (same, _) = socket(s, s.pointer, reverse)
+        if !reverse || src != NONE || same != NONE || hit(s, s.pointer) != NONE {
+            s.note = "Connect matching sockets without creating a cycle."
             return
         }
     }
+    let n = s.patch.nodes[dst]
+    checkpoint(mut s)
+    s.patch.nodes[dst] = if second { Node { field: src, ..n } } else { Node { src, ..n } }
 }
-
-priv fn adjust(mut s: State, value: f32) {
-    let (lo, hi) = bounds(s.selected)
-    let n = (clamp(value, lo, hi) + 0.5).to_u64()
-    if n != s.patch.values[s.selected] {
-        s.patch.values[s.selected] = n
-        s.dirty = true
-    }
-}
-
-priv fn drag(mut s: State, ev: ui.DragEvent) {
-    let p = point(ev.x - ev.rect.x, ev.y - ev.rect.y)
-    s.pointer = p
-    if ev.kind is .Cancel { s.action = .Idle; return }
-    if ev.kind is .Start { start_drag(mut s, p); return }
-    let action = s.action
-    match action {
-        .Idle => ()
-        .Move => {
-            s.places[s.selected] = point(clamp(s.origin.x + ev.dx, 12.0, WIDTH - CARD - 12.0),
-                                        clamp(s.origin.y + ev.dy, 8.0, HEIGHT - TALL - 8.0))
+priv fn motion(mut s: State, pos: Point, end: bool) {
+    let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
+    s.pointer = pos
+    let dx = (pos.x - s.origin.x)/s.scale
+    let dy = (pos.y - s.origin.y)/s.scale
+    if s.action == .Pan {
+        s.pan = point(s.pan.x + delta.x, s.pan.y + delta.y)
+    } else if s.action == .Box && end {
+        let a = world(s, s.origin)
+        let b = world(s, pos)
+        for i in 0..s.patch.nodes.len() {
+            let n = s.patch.nodes[i]
+            if n.kind == NONE { continue }
+            if (a.x < n.x && b.x < n.x) || (a.x > n.x+wide(n) && b.x > n.x+wide(n)) { continue }
+            if (a.y < n.y && b.y < n.y) || (a.y > n.y+tall(n) && b.y > n.y+tall(n)) { continue }
+            s.patch.nodes[i] = Node { selected: true, ..n }
         }
-        .Scrub => {
-            let (lo, hi) = bounds(s.selected)
-            let value = s.origin.x + ev.dx * (hi - lo) / 200.0
-            adjust(mut s, value)
-        }
-        _ => {
-            if ev.kind is .End {
-                let reverse = action is .FromInput
-                let src = if reverse { socket(s, p, false) } else { s.pin }
-                let pin = if reverse { s.pin } else { socket(s, p, true) }
-                if accepts(s.patch, src, pin) {
-                    s.patch.links[pin] = src
-                    s.dirty = true
-                } else if reverse && src == NONE && socket(s, p, true) == NONE && empty_space(s, p) {
-                    s.patch.links[pin] = NONE
-                    s.dirty = true
-                } else {
-                    s.note = "Use matching sockets without creating a cycle."
-                }
+    } else if s.before is .Some(old) {
+        if s.action == .Move {
+            for i in 0..old.nodes.len() {
+                let n = old.nodes[i]
+                if n.selected { s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n } }
             }
-        }
-    }
-    if ev.kind is .End { s.action = .Idle }
-}
-
-priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match move msg {
-        .Drag(ev) => drag(mut s, ev)
-        .Slider(ev) => {
-            if !(ev.kind is .Cancel) {
-                let (lo, hi) = bounds(s.selected)
-                adjust(mut s, lo + clamp((ev.x - ev.rect.x - 7.0) / (ev.rect.w - 14.0), 0.0, 1.0) * (hi - lo))
-            }
-        }
-        .Reset => {
-            s.patch = Patch {}
-            s.places = layout()
-            s.action = .Idle
-            s.selected = POSITION
-            s.note = ""
+        } else if s.action == .Scrub {
+            let n = old.nodes[s.pin]
+            let (lo, hi) = bounds(n.kind)
+            let val = clamp(n.value.to_f32() + dx*(hi-lo)/200.0, lo, hi)
+            s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u64(), ..n }
             s.dirty = true
         }
+    } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
+    if end {
+        if s.before is .Some(old) && (dx != 0.0 || dy != 0.0) {
+            let prior = old.clone()
+            save(mut s, move prior)
+        }
+        s.before = .None
+        s.action = .Idle
+    }
+}
+
+priv fn matches(s: State) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let q = std.text.ascii_lower_str(s.query.trim())
+    for i in 0..6 {
+        if std.text.ascii_lower_str(title(i)).contains(q) { found.push(i) }
+    }
+    move found
+}
+priv fn cancel(mut s: State) {
+    if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true }
+    s.before = .None
+    s.action = .Idle
+}
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !(msg is .Pointer) && s.action != .Idle { cancel(mut s) }
+    if !(msg is .Pointer) { s.note = "" }
+    match move msg {
+        .Pointer(ev) => {
+            let p = point(ev.x, ev.y)
+            match ev.kind {
+                .Down { clicks, .. } => {
+                    s.pointer = p
+                    if s.palette { s.palette = false }
+                    else if start(mut s, p, ev.mods.shift, clicks) { s.full = true; cmds.fullscreen() }
+                }
+                .Move => { if !s.palette { motion(mut s, p, false) } }
+                .Up => motion(mut s, p, true)
+                .Cancel => cancel(mut s)
+                .Wheel { dx, dy, precise } => {
+                    if s.action == .Idle && !s.palette {
+                        if ev.mods.cmd || ev.mods.ctrl || !precise { zoom(mut s, 1.0 - dy*0.006, p) }
+                        else { s.pan = point(s.pan.x-dx, s.pan.y-dy) }
+                    }
+                }
+                _ => ()
+            }
+        }
+        .Escape => {
+            if s.full { s.full = false; cmds.fullscreen() }
+            else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
+        }
+        .Screen => { s.full = !s.full; cmds.fullscreen() }
+        .Fit(w,h) => fit(mut s, w, h)
+        .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
-        .Quit => cmds.quit()
+        .Reset => { checkpoint(mut s); s.patch = starter(); s.pan = point(0.0, 0.0); s.scale = 1.0; s.note = "" }
+        .Undo => {
+            if s.undo.try_pop() is .Some(p) { s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
+        }
+        .Redo => {
+            if s.redo.try_pop() is .Some(p) { s.undo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
+        }
+        .All => select_all(mut s.patch, true)
+        .Duplicate => edit_selection(mut s, true)
+        .Delete => edit_selection(mut s, false)
+        .Add => {
+            s.insert_at = s.pointer
+            s.palette = true
+            s.query = ""
+            s.cursor = 0
+            cmds.focus(ui.key("root").child("dialog").child("palette").child("query"))
+        }
+        .Search(q) => { s.query = move q; s.cursor = 0 }
+        .Next => { if s.cursor + 1 < matches(s).len() { s.cursor += 1 } }
+        .Prev => { if s.cursor > 0 { s.cursor -= 1 } }
+        .Insert(k) => add(mut s, k)
+        .Choose => { if matches(s).get_cloned(s.cursor) is .Some(k) { add(mut s, k) } }
     }
     move cmds
-}
-
-test "dragging an input to empty space disconnects it and wiring it back restores the preview" {
-    let s = State {}
-    let input = inlet(s, 4)
-    let output = outlet(s, RENDER)
-    let ev = ui.DragEvent { kind: .End, x: 100.0, y: 260.0, start_x: input.x, start_y: input.y, dx: 0.0, dy: 0.0, rect: ui.Rect.new(0.0, 0.0, WIDTH, HEIGHT) }
-    start_drag(mut s, input)
-    drag(mut s, ev)
-    assert evaluate(s.patch, 0.0).count == 0
-    start_drag(mut s, output)
-    drag(mut s, ui.DragEvent { x: input.x, y: input.y, ..ev })
-    assert evaluate(s.patch, 0.0).count == 50000
-}
-
-test "scrub values clamp at both ends" {
-    let s = State {}
-    s.selected = SPIRAL
-    adjust(mut s, -30.0)
-    assert evaluate(s.patch, 0.0).count == 1000
-    adjust(mut s, 500.0)
-    assert evaluate(s.patch, 0.0).count == 100000
 }

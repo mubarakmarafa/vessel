@@ -3,11 +3,20 @@ namespace vessel
 priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.MacUnsafeHost, Metal, std.sys.Host } {
+    provide { ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, std.sys.Host } {
         let sh = ui.Window.open(1220.0, 674.0, "Vessel", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
-        let _ = sh.set_min_size(1200.0, 654.0)
+        let pinch = Gestures.init(Gestures.alloc(Gestures.recognizer()), 0, 0)
+        defer Metal.release(pinch)
+        let attached: Option<Obj> = .None
+        defer {
+            if attached is .Some(view) {
+                Gestures.detach(view, pinch)
+                Metal.release(view)
+            }
+        }
+        let _ = sh.set_min_size(960.0, 540.0)
         let scene = ui.Scene.open<Msg>(64, 1220.0, 674.0)
         let app = State {}
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
@@ -21,6 +30,20 @@ pub fn main() -> u8 {
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
             if !sh.poll_inputs_with(if app.paused { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
+                let view = Gestures.view(win)
+                Gestures.attach(view, pinch)
+                attached = .Some(Metal.retain(view))
+            }
+            let delta = Gestures.delta(pinch)
+            if delta != 0.0 {
+                Gestures.clear(pinch, 0.0)
+                if !app.full && !app.palette && app.action == .Idle {
+                    let anchor = app.pointer
+                    zoom(mut app, 1.0 + delta.to_f32(), anchor)
+                    scene.invalidate()
+                }
+            }
             let now = std.perf.now_ns()
             if !app.paused { elapsed += now - last }
             last = now

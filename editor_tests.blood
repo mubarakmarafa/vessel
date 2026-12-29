@@ -1,0 +1,81 @@
+namespace vessel
+
+test "pull only the active output and reject cycles and incompatible sockets" {
+    let p = starter()
+    assert evaluate(p,0.0).count == 50000
+    assert !accepts(p,3,2,false)
+    assert !accepts(p,0,2,true)
+    assert !accepts(p,1,4,false)
+    assert accepts(p,1,2,true)
+    assert accepts(p,4,5,false)
+    p.nodes[4] = Node { src: 0, ..p.nodes[4] }
+    assert evaluate(p,0.0).uniforms.instanced == 0.0
+    assert evaluate(p,0.0).uniforms.amount == 0.0
+    p.nodes[5] = Node { src: NONE, ..p.nodes[5] }
+    assert evaluate(p,0.0).count == 0
+}
+
+test "group duplicate remaps internal wires and deletion preserves the original graph" {
+    let s = State {}
+    select_all(mut s.patch,true)
+    edit_selection(mut s,true)
+    assert s.patch.active == 11
+    assert s.patch.nodes[8].src == 6 && s.patch.nodes[8].field == 7
+    assert s.patch.nodes[11].src == 10
+    assert evaluate(s.patch,0.0).count == 50000
+    edit_selection(mut s,false)
+    assert s.patch.active == 5 && evaluate(s.patch,0.0).count == 50000
+    add(mut s,NOISE)
+    assert s.patch.nodes[6].kind == NOISE
+    assert s.patch.nodes[2].field == 1
+}
+
+test "deleting a source clears references before its slot is reused" {
+    let s = State {}
+    s.patch.nodes[0] = Node { selected: true, ..s.patch.nodes[0] }
+    edit_selection(mut s,false)
+    add(mut s,NOISE)
+    assert s.patch.nodes[2].src == NONE
+    assert evaluate(s.patch,0.0).count == 0
+}
+
+test "zoom keeps the pointer fixed and fit includes negative world coordinates" {
+    let s = State {}
+    let anchor = point(312.0,212.0)
+    zoom(mut s,1.5,anchor)
+    let at = world(s,anchor)
+    assert at.x == anchor.x && at.y == anchor.y
+    s.patch.nodes[0] = node(SPIRAL,-1500.0,-1300.0)
+    fit(mut s,900.0,600.0)
+    for n in s.patch.nodes {
+        let a = screen(s,n.x,n.y)
+        let b = screen(s,n.x+wide(n),n.y+tall(n))
+        assert a.x >= 0.0 && a.y >= 0.0 && b.x <= 900.0 && b.y <= 600.0
+    }
+}
+
+test "one history entry for an entire multi-node drag" {
+    let s = State {}
+    let _ = start(mut s,point(60.0,100.0),true,1)
+    let _ = start(mut s,point(60.0,330.0),true,1)
+    let _ = start(mut s,point(60.0,100.0),false,1)
+    motion(mut s,point(72.0,120.0),false)
+    motion(mut s,point(160.0,160.0),true)
+    assert s.patch.nodes[0].x == 145.0 && s.patch.nodes[1].x == 145.0
+    assert s.undo.len() == 1 && s.undo[0].nodes[0].x == 45.0
+}
+
+test "scrub clamps and field input can be pulled off and reconnected" {
+    let s = State {}
+    let _ = start(mut s,point(110.0,203.0),false,1)
+    motion(mut s,point(500.0,203.0),true)
+    assert evaluate(s.patch,0.0).count == 100000
+    let a = jack_at(s,2,true,true)
+    let b = jack_at(s,1,false,false)
+    let _ = start(mut s,a,false,1)
+    motion(mut s,point(5.0,5.0),true)
+    assert evaluate(s.patch,0.0).uniforms.amount == 0.0
+    let _ = start(mut s,b,false,1)
+    motion(mut s,a,true)
+    assert evaluate(s.patch,0.0).uniforms.amount == 1.0
+}

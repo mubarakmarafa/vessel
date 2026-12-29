@@ -2,19 +2,31 @@
 
 A native Mac instrument for abstract motion graphics. Patch geometry, fields and instancing together and watch the result change on the GPU.
 
-**M1a · The first playable patch.** Tidal spiral starts with 50,000 points and six connected nodes. Change the field, bypass a stage or move the nodes around while it runs.
+**Freeform canvas preview.** Tidal spiral starts with 50,000 points and six connected nodes. Move the live Output anywhere on the canvas or present it fullscreen.
 
-![Vessel’s six-node patch, live Metal preview and parameter inspector](docs/m1a.png)
+![Vessel’s canvas with the live spiral inside Output](docs/canvas.png)
 
 ## Try the patch
 
-- Select a node to inspect it. Drag its header to move it. Drag the value horizontally or use the inspector slider.
-- Pull the purple **Field** input on **Set Position** into empty space. The spiral loses its displacement. Drag **Noise → Field** back into that input to restore displacement.
-- Connect **Spiral Points** directly to **Render** to see the raw points. Reconnect **Instance on Points** to bring back sized, coloured dots.
-- Green sockets carry geometry, purple carries a field and teal carries a texture. Each input accepts one source. Invalid types and cycles leave the existing connection intact.
-- **⌘P** pauses playback. You can edit a paused frame. **Reset patch** restores the six nodes, wires and settings. **Esc** quits.
+Pull the purple Field input on Set Position into empty space. The spiral loses its displacement. Drag the Noise output back to that socket. Try wiring Spiral Points straight into Render to bypass the dots and displacement. Green carries geometry, purple carries a field and teal carries a texture. Compatible sockets light up as you drag.
 
-This build has a fixed canvas and six nodes. Edits last for the session. Adding nodes, saving patches, undo and MCP are on the [roadmap](docs/spec.md).
+| Action | Control |
+| --- | --- |
+| Pan | Drag empty space or scroll with two fingers |
+| Zoom | Pinch, mouse wheel, ⌘ scroll or the − / + buttons |
+| Fit graph | ⌘0 |
+| Add | Tab, type a name, choose with ↑ / ↓ and Return |
+| Move or adjust | Drag a node header or scrub its value horizontally |
+| Select several | Shift-click nodes, Shift-drag a box or ⌘A |
+| Duplicate selection with internal wires | ⌘D |
+| Delete selection | Backspace or Delete |
+| Undo / redo | ⌘Z / ⇧⌘Z |
+| Pause / resume | ⌘P |
+| Present | Double-click Output, press ⌃⌘F or click Present. Esc returns to the canvas |
+
+Click an Output to make it live. Only one renders at a time. To start empty, use ⌘A then Delete. Reset restores the example. Undo keeps up to 80 edits in memory.
+
+Edits last for the session. This build supports six node types and folds repeated position and instance operations into shared shader parameters. Saving patches, live data sources and MCP are future work. See the [original spec](docs/spec.md).
 
 ## Run on Apple Silicon
 
@@ -29,7 +41,7 @@ blood build -o vessel
 ./vessel
 ```
 
-On an M4 Mac mini, the default patch with the editor visible submitted 1,800 frames in 30.0005 seconds after a 300-frame warm-up (60.00 fps, 16.67 ms/frame). This measures submission throughput at rest, without active dragging. The terminal logs wall time every 300 submitted frames. Run `blood test` for graph and interaction tests.
+The terminal logs wall time every 300 submitted frames. Run `blood test` for graph and interaction tests.
 
 All Vessel application code is written in Blood. The [renderer](metal.blood) calls Apple’s Metal API directly through Blood’s Objective-C interop. The GPU runs [Metal Shading Language embedded in Blood](shader.blood). Blood’s own `pkg/ui` supplies the native window. See the [M0 measurements and limitations](docs/m0-findings.md).
 
