@@ -1,0 +1,50 @@
+namespace vessel
+
+test "system input distinguishes no buffers, real silence and sound after a late start" {
+    provide { Sound, std.Unsafe } {
+        let t = Tap { cell: meter_cell(48000.0), last: 1 }
+        assert t.cell != 0
+        defer stop_audio(mut t)
+        let s = State { patch: spectrum(), live: Signals { cpu: 0.25 } }
+        choose_audio(mut s,.System)
+        s.audio.phase = .Waiting
+        assert audio_badge(s.audio) == "Waiting…"
+        read_audio(mut t,mut s,5000000001,0.016)
+        assert s.audio.phase == .Stalled && !s.live.listening && s.audio.source == .System
+        assert audio_badge(s.audio) == "No input"
+        publish_level(t.cell,0.0)
+        read_audio(mut t,mut s,5100000001,0.1)
+        assert s.audio.phase == .Silent && s.live.listening
+        let quiet = driven(s.patch,s.patch.nodes[4],s.live)
+        publish_level(t.cell+4,0.10)
+        publish_level(t.cell,0.125)
+        read_audio(mut t,mut s,5200000001,0.1)
+        assert s.audio.phase == .Live && s.live.audio > 0.5 && s.live.bass > 0.4
+        assert driven(s.patch,s.patch.nodes[4],s.live) > quiet
+        assert audio_badge(s.audio).starts_with("Live ") && source_readout(s,BASS).starts_with("Live ")
+        s.paused = true
+        publish_level(t.cell,0.0)
+        read_audio(mut t,mut s,6300000001,0.1)
+        assert s.audio.phase == .Silent && s.audio.levels.audio == 0.0
+        assert s.live.bass > 0.4 && source_readout(s,BASS).starts_with("Held ")
+        s.paused = false
+        read_audio(mut t,mut s,6310000001,0.01)
+        assert s.live.audio == 0.0 && s.live.bass == 0.0 && s.live.cpu == 0.25
+    }
+}
+
+test "test, retry and off never carry live samples or stale errors into a new input" {
+    let s = State {}
+    choose_audio(mut s,.Test)
+    test_bands(mut s.live,0.125)
+    assert audio_badge(s.audio) == "Test bands" && source_readout(s,BASS).starts_with("Test ")
+    choose_audio(mut s,.System)
+    assert !s.live.listening && s.live.bass == 0.0 && s.audio.phase == .Start
+    s.audio.phase = .Failed
+    s.audio.error = "example error"
+    assert audio_badge(s.audio) == "Audio error" && source_readout(s,BASS) == "Error"
+    choose_audio(mut s,.System)
+    assert s.audio.phase == .Start && s.audio.error.is_empty()
+    choose_audio(mut s,.Off)
+    assert audio_badge(s.audio) == "Audio off" && source_readout(s,BASS) == "Off"
+}

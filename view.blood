@@ -189,7 +189,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 } else {
                     v.row("ports", ui.Box { h: .Fixed(38.0*z), align: .Center, justify: .SpaceBetween }) { v =>
                         let left = if source_kind(k) {
-                            if !signal_available(k,s.live) { "Off" } else { "${(reading(k,s.live)*100.0+0.5).to_u64()}%" }
+                            source_readout(s,k)
                         } else if has_input(k) { port_name(k,0) } else { "" }
                         let right = match k {
                             id if point_kind(id) => "Points"
@@ -237,11 +237,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     v.row("field", ui.Box { h: .Fixed(24.0*z) }) { v =>
                         if part == .Meter || part == .Feed {
                             v.canvas("meter",ui.Size { w: 150.0*z,h: 15.0*z }) { mut c,_ =>
-                                let level = reading(k,s.live)
-                                for j in 0..25 {
-                                    let x = (3.0 + 6.0*j.to_f32())*z
-                                    c.line(ui.canvas.Pt.new(x,1.0*z),ui.canvas.Pt.new(x,12.0*z),ui.canvas.StrokeStyle { width: 4.0*z,ink: if j.to_f32()<level*25.0 { color } else { rgb(63,64,70) } })
-                                }
+                                meter_ticks(mut c,reading(k,s.live),color,z)
                             }
                         }
                         if part == .Instances || part == .Secondary || part == .Join || part == .Surface { label(mut v,"input",port_name(k,1),muted(),12.0*z) }
@@ -402,8 +398,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     v.row("transport",group) { v =>
                         let access = match s.mcp_mode { 1 => "MCP read", 2 => "MCP edit", _ => "MCP off" }
                         button(mut v,"access","$access  ▾",92.0,.Menu(2),s.menu == 2 || s.mcp_mode > 0)
-                        let sound = match s.audio_mode { 1 => "Test bands", 2 => "Audio on", _ => "Audio off" }
-                        button(mut v,"audio","$sound  ▾",96.0,.Menu(3),s.audio_mode != 0 || s.menu == 3)
+                        let sound = audio_badge(s.audio)
+                        button(mut v,"audio","$sound  ▾",96.0,.Menu(3),s.audio.source != .Off || s.menu == 3)
                         button(mut v,"play",if s.paused { "Resume" } else { "Pause" },70.0,.Toggle,false)
                         button(mut v,"screen","Present  ↗",92.0,.Screen,true)
                     }

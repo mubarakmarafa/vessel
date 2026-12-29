@@ -71,14 +71,16 @@ pub fn main() -> u8 {
             let now = std.perf.now_ns()
             app.zoom_time += (now-last).to_f32()*0.000000001
             feed_tick(mut feeds,mut app,now,(now-last).to_f32()*0.000000001)
+            let phase = app.audio.phase
             audio_tick(mut tap,mut app,now,(now-last).to_f32()*0.000000001)
+            if app.paused && !app.full && (phase != app.audio.phase || app.audio.phase == .Live) { scene.invalidate() }
             if !app.paused {
                 let sample_time = metrics.last
                 sample(mut metrics,mut app.live,now,(now-last).to_f32()*0.000000001)
                 if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu); record_ram(mut ram_history,metrics.target.ram) }
                 advance(mut app,now-last)
             }
-            if app.audio_mode == 1 { test_bands(mut app.live,app.elapsed.to_f32()*0.000000001) }
+            if app.audio.source == .Test { test_bands(mut app.live,app.elapsed.to_f32()*0.000000001) }
             if app.pulse_age < app.pulse_end {
                 app.pulse_age += (now-last).to_f32()*0.000000001
                 scene.invalidate()

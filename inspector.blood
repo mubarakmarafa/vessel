@@ -107,6 +107,110 @@ priv fn feed_row(mut v: ui.View<Msg>, s: State, k: u64, z: f32) {
     v.rect("gap",ui.Box { h: .Fixed(6.0*z) })
 }
 
+priv fn level_text(value: f32) -> str {
+    if value >= 0.0001 && value < 0.005 { return "<1%" }
+    "${(value*100.0+0.5).to_u64()}%"
+}
+
+priv fn audio_badge(a: AudioMonitor) -> str {
+    if a.source == .Off { return "Audio off" }
+    if a.source == .Test { return "Test bands" }
+    match a.phase {
+        .Start | .Waiting => "Waiting…"
+        .Live => if a.levels.audio < 0.005 { "Live <1%" } else { "Live ${level_text(a.levels.audio)}" }
+        .Silent => "Silent"
+        .Stalled => "No input"
+        .Failed => "Audio error"
+    }
+}
+
+priv fn source_readout(s: State, k: u64) -> str {
+    let value = level_text(reading(k,s.live))
+    if !audio_source(k) { return if signal_available(k,s.live) { value.clone() } else { "Off" } }
+    if s.audio.source == .Off { return "Off" }
+    if s.audio.source == .Test { return "Test $value" }
+    if s.audio.phase == .Failed { return "Error" }
+    if s.paused { return if s.live.listening { "Held $value" } else { "Paused" } }
+    match s.audio.phase {
+        .Live => "Live $value"
+        .Silent => "Silent"
+        .Stalled => "No input"
+        _ => "Waiting…"
+    }
+}
+
+priv fn meter_ticks(mut c: ui.canvas.Ctx, level: f32, color: ui.Color, z: f32) {
+    for j in 0..25 {
+        let x = (3.0 + 6.0*j.to_f32())*z
+        let on = level >= 0.0001 && j.to_f32()<level*25.0
+        c.line(ui.canvas.Pt.new(x,z),ui.canvas.Pt.new(x,12.0*z),ui.canvas.StrokeStyle { width: 4.0*z,ink: if on { color } else { rgb(63,64,70) } })
+    }
+}
+
+priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
+    let source = s.audio.source
+    let phase = s.audio.phase
+    let levels = if source == .Test { s.live } else { s.audio.levels }
+    v.col("monitor",ui.Box { w: .Fixed(320.0),pad: ui.Insets.all(6.0),gap: 8.0 }) { v =>
+        v.row("header",ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+            heading(mut v,"title","Audio input",15.0)
+            let status = if source == .Test { "Simulated" } else if source == .Off { "Off" } else {
+                match phase {
+                    .Start | .Waiting => "Waiting for input"
+                    .Live => "Receiving audio"
+                    .Silent => "Receiving silence"
+                    .Stalled => "No audio buffers"
+                    .Failed => "Could not start"
+                }
+            }
+            label(mut v,"status",status,if phase == .Live { ink() } else { muted() },12.0)
+        }
+        v.row("source",ui.Box { gap: 4.0 }) { v =>
+            button(mut v,"off","Off",56.0,.AudioMode(.Off),source == .Off)
+            button(mut v,"test","Test bands",108.0,.AudioMode(.Test),source == .Test)
+            button(mut v,"tap","System audio",136.0,.AudioMode(.System),source == .System)
+        }
+        v.col("levels",ui.Box { gap: 2.0 }) { v =>
+            for k in [AUDIO,BASS,MID,TREBLE] {
+                let amount = reading(k,levels)
+                v.row("band$k",ui.Box { h: .Fixed(21.0),align: .Center,justify: .SpaceBetween }) { v =>
+                    v.col("name",ui.Box { w: .Fixed(78.0),justify: .Center }) { v =>
+                        label(mut v,"channel",if k == AUDIO { "Mix" } else { title(k) },if levels.listening { ink() } else { muted() },12.5)
+                    }
+                    v.canvas("meter",ui.Size { w: 150.0,h: 14.0 }) { mut c,_ =>
+                        meter_ticks(mut c,amount,if k == AUDIO { ink() } else { muted() },1.0)
+                    }
+                    v.row("reading",ui.Box { w: .Fixed(50.0),align: .Center,justify: .End }) { v =>
+                        label(mut v,"amount",if levels.listening { level_text(amount) } else { "—" },ink(),12.5)
+                    }
+                }
+            }
+        }
+        v.rect("line",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style { bg: .Some(rgb(72,72,74)) }) })
+        if source == .Off {
+            label(mut v,"about","System audio follows playback on this Mac.",ink(),12.5)
+            label(mut v,"hint","Use Test bands for a silent demo.",muted(),12.5)
+        } else if source == .Test {
+            label(mut v,"about","Silent demo   ·   8-second loop",ink(),12.5)
+            label(mut v,"hint",if s.paused { "Resume Vessel to run the demo." } else { "Choose System audio to follow Mac playback." },muted(),12.5)
+        } else {
+            let message = match phase {
+                .Failed => s.audio.error.clone()
+                .Stalled => "Start playback on this Mac or restart input."
+                .Silent => "Play sound in another app to check the mix."
+                .Live => "Pause the music to see the meters fall."
+                _ => "Waiting for samples from macOS…"
+            }
+            label(mut v,"message",message,ink(),12.5)
+            let help = if s.paused && phase != .Failed { "Nodes paused. Resume Vessel to update them." }
+                else if phase == .Live || phase == .Start || phase == .Waiting { "Off stops listening for all audio nodes." }
+                else { "Check audio access in Privacy & Security." }
+            label(mut v,"hint",help,muted(),12.5)
+            button(mut v,"retry","Restart input",308.0,.AudioMode(.System),false)
+        }
+    }
+}
+
 priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let examples = s.menu == 1
     let x = if examples { 186.0 } else { w-376.0 }
@@ -121,11 +225,7 @@ priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 button(mut v,"pulse","Pulse",136.0,.Pulse(w,h),false)
                 button(mut v,"starter","Starter",136.0,.Reset(w,h),false)
             } else if s.menu == 3 {
-                heading(mut v,"title","Audio input",14.0)
-                label(mut v,"help","One source for all audio nodes",muted(),12.5)
-                button(mut v,"off","Off",253.0,.AudioMode(0),s.audio_mode == 0)
-                button(mut v,"test","Test bands   ·   Silent preview",253.0,.AudioMode(1),s.audio_mode == 1)
-                button(mut v,"tap","System audio   ·   Listen on this Mac",253.0,.AudioMode(2),s.audio_mode == 2)
+                audio_panel(s,mut v)
             } else {
                 v.col("agent",ui.Box { w: .Fixed(320.0),pad:ui.Insets.all(6.0),gap: 6.0 }) { v =>
                     heading(mut v,"title","Agent access",15.0)

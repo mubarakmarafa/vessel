@@ -143,12 +143,28 @@ priv fn process_meter(input: u64, context: u64) -> i32 needs { Sound, std.Unsafe
     0
 }
 
+// Choosing an input and receiving samples are separate events. Keep the
+// monitor local to the window, even while graph playback is paused.
+@derive(Copy, Eq)
+priv enum AudioSource { Off, Test, System }
+
+@derive(Copy, Eq)
+priv enum Capture { Start, Waiting, Silent, Live, Stalled, Failed }
+
+priv struct AudioMonitor {
+    source: AudioSource = .Off
+    phase: Capture = .Start
+    levels: Signals = Signals {}
+    error: str = ""
+}
+
 priv struct Tap {
     tap: u32 = 0
     device: u32 = 0
     proc: u64 = 0
     cell: u64 = 0
     last: u64 = 0
+    last_sound: u64 = 0
     target: f32 = 0.0
     bass: f32 = 0.0
     mid: f32 = 0.0
@@ -182,7 +198,7 @@ priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures, std.Unsaf
     defer Metal.release(desc)
     Sound.hidden(desc,true)
     let status = Sound.tap(desc,mut t.tap)
-    if status != 0 { return "Audio tap failed ($status). Check macOS audio capture access." }
+    if status != 0 { return "Audio tap failed ($status)." }
     let uid = Sound.idString(Sound.uuid(desc))
     let item = Sound.dict(Sound.dictClass())
     Sound.set(item,uid,Metal.string(strings,c"uid"))
@@ -198,9 +214,9 @@ priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures, std.Unsaf
     t.cell = meter_cell(device_rate(t.device))
     if t.cell == 0 { return "Could not allocate meter." }
     let installed = Sound.install(t.device,Sound.callback(),t.cell,mut t.proc)
-    if installed != 0 { return "Could not install audio meter ($installed)." }
+    if installed != 0 { return "Meter setup failed ($installed)." }
     let started = Sound.start(t.device,t.proc)
-    if started != 0 { return "Could not start audio meter ($started)." }
+    if started != 0 { return "Meter start failed ($started)." }
     ""
 }
 
@@ -216,45 +232,69 @@ priv fn clear_audio(mut live: Signals) {
     live.treble = 0.0
 }
 
-priv fn audio_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound, Metal, Gestures, std.Unsafe } {
-    if s.audio_mode != 2 {
-        if t.cell != 0 { stop_audio(mut t) }
-        clear_audio(mut s.live)
-        return
-    }
-    if t.cell == 0 {
-        let error = start_audio(mut t)
-        if !error.is_empty() {
-            s.note = move error
-            stop_audio(mut t)
-            s.audio_mode = 0
-            return
-        }
-        t.last = now
-    }
-    let level = Sound.load(0,t.cell)
-    if level > 0 {
+priv fn choose_audio(mut s: State, source: AudioSource) {
+    clear_audio(mut s.live)
+    s.audio = AudioMonitor { source }
+    s.dirty = true
+}
+
+priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } {
+    if Sound.load(0,t.cell) > 0 {
         t.last = now
         t.target = drain_level(t.cell)
+        if t.target > 0.0 { t.last_sound = now }
         t.bass = drain_level(t.cell+4)
         t.mid = drain_level(t.cell+8)
         t.treble = drain_level(t.cell+12)
-        s.live.listening = true
+        s.audio.levels.listening = true
     }
-    if now-t.last > 200000000 { t.target = 0.0; t.bass = 0.0; t.mid = 0.0; t.treble = 0.0 }
-    if now-t.last > 4000000000 {
-        s.note = "No audio buffers. Check System Audio Recording access."
-        s.audio_mode = 0
-        clear_audio(mut s.live)
-        stop_audio(mut t)
-        return
+    let gap = now-t.last
+    if gap > 200000000 { t.target = 0.0; t.bass = 0.0; t.mid = 0.0; t.treble = 0.0 }
+    // tapautostart can defer callbacks until a player starts. A missing
+    // buffer is different from a silent buffer. Neither should disarm the tap.
+    if gap >= 1500000000 {
+        s.audio.phase = .Stalled
+        clear_audio(mut s.audio.levels)
+    } else if s.audio.levels.listening {
+        // Hold across short gaps between beats, never across missing buffers.
+        s.audio.phase = if gap > 200000000 { .Waiting }
+            else if t.last_sound != 0 && now-t.last_sound < 1000000000 { .Live }
+            else { .Silent }
+        if s.audio.phase == .Silent {
+            s.audio.levels = Signals { listening: true }
+        } else {
+            s.audio.levels.audio = envelope(s.audio.levels.audio,t.target,dt)
+            s.audio.levels.bass = envelope(s.audio.levels.bass,t.bass,dt)
+            s.audio.levels.mid = envelope(s.audio.levels.mid,t.mid,dt)
+            s.audio.levels.treble = envelope(s.audio.levels.treble,t.treble,dt)
+        }
     }
     if !s.paused {
-        s.live.audio = envelope(s.live.audio,t.target,dt)
-        s.live.bass = envelope(s.live.bass,t.bass,dt)
-        s.live.mid = envelope(s.live.mid,t.mid,dt)
-        s.live.treble = envelope(s.live.treble,t.treble,dt)
+        s.live.listening = s.audio.levels.listening
+        s.live.audio = s.audio.levels.audio
+        s.live.bass = s.audio.levels.bass
+        s.live.mid = s.audio.levels.mid
+        s.live.treble = s.audio.levels.treble
     }
+}
+
+priv fn audio_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound, Metal, Gestures, std.Unsafe } {
+    if s.audio.source != .System || s.audio.phase == .Start {
+        if t.cell != 0 { stop_audio(mut t) }
+        if s.audio.source != .System { return }
+        let error = start_audio(mut t)
+        if !error.is_empty() {
+            stop_audio(mut t)
+            s.audio.error = move error
+            s.audio.phase = .Failed
+            return
+        }
+        // The system permission dialogue can outlast the stall interval.
+        t.last = std.perf.now_ns()
+        s.audio.phase = .Waiting
+        return
+    }
+    if s.audio.phase != .Failed { read_audio(mut t,mut s,now,dt) }
 }
 
 test "Core Audio meter converts a synthetic mono buffer to a level and ignores empty lists" {
