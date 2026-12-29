@@ -63,6 +63,50 @@ test "MCP preset and subsequent edits share one undo and preserve the active out
     assert evaluate(s.patch,0.0).count > 0
 }
 
+test "MCP preview is independent, validates revisions and matches a single undoable commit" {
+    let app = State { revision: 13, patch: starter(), elapsed: 2500000000, note: "untouched", redo: [pulse()] }
+    let before = encode_patch(app.patch)
+    let batch = r#"{"base_revision":13,"arrange":true,"ops":[{"op":"clear"},{"op":"add_node","kind":"Cube","id":0},{"op":"add_node","kind":"Render","id":1},{"op":"add_node","kind":"Output","id":2},{"op":"connect","source":0,"id":1},{"op":"connect","source":1,"id":2}]}"#
+    let call = McpRequest { name: "vessel_preview_patch", arguments: batch.clone() }
+    assert mcp_dispatch(mut app,call).failed
+    app.mcp_mode = 1
+    let reply = mcp_dispatch(mut app,call)
+    let frame = std.json.decode<McpFrame>(reply.text)?
+    let .Some(candidate) = decode_patch(frame.graph) else { assert false; return }
+    assert frame.time == 2.5 && candidate.active == 2 && candidate.nodes[0].x < candidate.nodes[2].x
+    assert mcp_apply(mut app,batch).failed
+    assert mcp_preview(app,r#"{"base_revision":13,"ops":[{"op":"clear"}]}"#).text == "No active Output."
+    assert mcp_preview(app,r#"{"base_revision":13,"time":-1,"ops":[{"op":"clear"}]}"#).failed
+    assert mcp_preview(app,r#"{"base_revision":13,"dry_run":false,"ops":[{"op":"clear"}]}"#).failed
+    assert mcp_preview(app,r#"{"base_revision":13,"ops":[{"op":"set_param","id":0,"value":9},{"op":"connect","source":1,"id":5}]}"#).failed
+    app.mcp_mode = 2
+    assert mcp_dispatch(mut app,call).text == reply.text
+    assert app.revision == 13 && app.note == "untouched" && encode_patch(app.patch) == before
+    assert app.undo.len() == 0 && app.redo.len() == 1 && app.elapsed == 2500000000
+    assert !mcp_apply(mut app,batch).failed && app.undo.len() == 1 && app.redo.len() == 0
+    assert encode_patch(app.patch) == encode_patch(candidate)
+    let stale = mcp_dispatch(mut app,call)
+    assert stale.failed && stale.text == "Revision conflict. Current revision 14, 3 nodes. Read vessel_get_graph and rebase your edit."
+    let _ = on(mut app,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(app.patch) == before && app.revision == 15
+}
+
+test "Observe previews mask newly connected sources and preserve Test bands at the requested time" {
+    let app = State { mcp_mode: 1, live: Signals { data: 0.7, data_ready: true, listening: true, bass: 0.4 } }
+    let proposed = r#"{"base_revision":0,"ops":[{"op":"add_node","kind":"JSON Data","id":11},{"op":"connect","source":11,"id":0,"lane":2}]}"#
+    let safe = std.json.decode<McpFrame>(mcp_preview(app,proposed).text)?
+    assert !safe.live.data_ready && safe.live.data == 0.0
+    app.mcp_mode = 2
+    let connected = std.json.decode<McpFrame>(mcp_preview(app,proposed).text)?
+    assert connected.live.data_ready && connected.live.data == 0.7
+    app.mcp_mode = 1
+    app.audio.source = .Test
+    let bands = std.json.decode<McpFrame>(mcp_preview(app,r#"{"base_revision":0,"time":0.125,"ops":[{"op":"preset","kind":"Spectrum"}]}"#).text)?
+    let expected = Signals {}
+    test_bands(mut expected,0.125)
+    assert bands.live.listening && bands.live.bass == expected.bass && app.live.bass == 0.4
+}
+
 test "MCP edits obey permission, gesture, revision and one undo boundaries" {
     let s = State { mcp_mode: 1 }
     s.patch.nodes[3] = Node { selected: true, ..s.patch.nodes[3] }
@@ -154,8 +198,13 @@ test "MCP file mode preserves a concurrent edit and honours read-only sessions" 
         let edit = McpRequest { name: "vessel_apply_patch", arguments: r#"{"base_revision":1,"ops":[{"op":"set_param","id":0,"value":9}]}"# }
         assert !mcp_file_call(mut first,get).failed
         assert !mcp_file_call(mut other,get).failed
+        let preview = McpRequest { name: "vessel_preview_patch", arguments: edit.arguments.clone() }
+        let original = std.sys.Fs.lstat(path)?
+        assert mcp_file_call(mut read,preview).frame && mcp_file_call(mut other,preview).frame
+        assert std.sys.Fs.lstat(path)? == original && read.revision == 1 && other.revision == 1
         assert mcp_file_call(mut read,edit).failed
         assert !mcp_file_call(mut other,edit).failed
+        assert mcp_file_call(mut read,preview).failed
         assert mcp_file_call(mut first,edit).failed
         let .Some(text) = mcp_read_file(path) else { assert false; return }
         let .Some(p) = decode_patch(text) else { assert false; return }
@@ -193,6 +242,16 @@ test "MCP local socket is private, nonblocking, exclusive and revocable" {
         while std.sys.Net.recv_upto(client,mut rx,4096)? != 0 {}
         let reply = std.json.decode_bytes<McpAnswer>(rx.view_of())?
         assert !reply.failed && app.revision == 1 && app.patch.nodes[0].value == 24
+        app.mcp_mode = 1
+        let observer = std.sys.Unix.connect(path)?
+        defer std.sys.Net.close_quiet(move observer)
+        let preview = McpRequest { name: "vessel_preview_patch", arguments: r#"{"base_revision":1,"ops":[{"op":"set_param","id":0,"value":32}]}"# }
+        std.sys.Net.send(observer,"${std.json.encode(preview)}\n")?
+        assert !mcp_tick(mut bridge,mut app)
+        let payload = std.bytes.Bytes.new()
+        while std.sys.Net.recv_upto(observer,mut payload,4096)? != 0 {}
+        let rendered = std.json.decode_bytes<McpAnswer>(payload.view_of())?
+        assert rendered.frame && !rendered.failed && app.revision == 1 && app.patch.nodes[0].value == 24
         app.mcp_mode = 0
         assert mcp_tick(mut bridge,mut app)
         assert (try std.sys.Fs.lstat(path)) is .Err
@@ -250,5 +309,12 @@ test "MCP renders distinct, nonempty Halo PNGs without changing the editor when 
             else { assert !std.bytes.eq(first,img.pixels) }
         }
         assert app.elapsed == 500000000 && app.revision == 42 && encode_patch(app.patch) == original
+        let batch = r#"{"base_revision":42,"ops":[{"op":"preset","kind":"Spheres"}]}"#
+        let preview = mcp_result(mcp_preview(app,batch))
+        assert !preview.is_error() && app.undo.len() == 0 && encode_patch(app.patch) == original
+        app.mcp_mode = 2
+        assert !mcp_apply(mut app,batch).failed && app.undo.len() == 1
+        let actual = mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame", arguments: "{}" })
+        assert preview == mcp_result(move actual)
     }
 }

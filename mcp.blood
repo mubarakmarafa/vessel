@@ -1,14 +1,18 @@
 namespace vessel
 
-priv const MCP_INSTRUCTIONS: str = "Use vessel_get_graph to read the revision and integer node IDs. Inspect kinds and input lanes with vessel_list_nodes and vessel_describe_node. Call vessel_apply_patch with base_revision and dry_run=true first, then commit the same ops once. On a conflict, read the graph again. Preview with vessel_render_frame. Agent access does not enable signal capture, data loading, code execution or export."
-priv const MCP_PATCH_SCHEMA: str = """
+priv const MCP_INSTRUCTIONS: str = "Read vessel_get_graph for revision and integer IDs. Inspect kinds and input lanes with vessel_list_nodes and vessel_describe_node. Preview a complete proposal with vessel_preview_patch, then inspect its PNG. Each preview starts from the current graph. Iterate with the full batch. When authorised, commit the same base_revision, ops and arrange once with vessel_apply_patch, omitting time. On a conflict read the graph again and preview the rebased proposal. Check the result with vessel_render_frame. Agent access does not enable capture, data loading, code execution or export."
+priv fn mcp_patch_schema(preview: bool) -> str {
+    let option = if preview {
+        r#""time": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Preview time in seconds. Defaults to the live playhead or zero for files."}"#
+    } else { r#""dry_run": {"type": "boolean", "default": false}"# }
+    """
 {
   "type": "object",
   "additionalProperties": false,
   "required": ["base_revision", "ops"],
   "properties": {
     "base_revision": {"type": "integer", "minimum": 0},
-    "dry_run": {"type": "boolean", "default": false},
+    $option,
     "arrange": {"type": "boolean", "description": "Arrange all nodes after the batch. Defaults to true for additions with no coordinates."},
     "ops": {
       "type": "array", "minItems": 1, "maxItems": 64,
@@ -32,6 +36,7 @@ priv const MCP_PATCH_SCHEMA: str = """
   }
 }
 """
+}
 
 priv fn mcp_tool(move name: str, move description: str, schema: str, edit: bool = false) -> mcp.Tool fails { mcp.Error } {
     let input = mcp.Schema.parse(schema)?
@@ -52,7 +57,8 @@ priv fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
             mcp_tool("vessel_get_diagnostics","Check disconnected inputs and renderer limits for the active output.",empty)?,
             mcp_tool("vessel_get_controls","Read pinned controls and their current values.",empty)?,
             mcp_tool("vessel_list_presets","List built-in patches. A preset operation replaces the graph.",empty)?,
-            mcp_tool("vessel_apply_patch","Validate or commit one atomic edit. Only clear and preset replace the graph. Read vessel://docs/authoring for examples.",MCP_PATCH_SCHEMA,true)?,
+            mcp_tool("vessel_preview_patch","Validate edits on a copy and render its active Output as an 864 × 540 PNG. Available in Observe. Does not change the graph, undo history or file. Each preview starts from the current revision.",mcp_patch_schema(true))?,
+            mcp_tool("vessel_apply_patch","Validate or commit one atomic edit. Omit preview time. Use dry_run for validation without a PNG. Only clear and preset replace the graph. Read vessel://docs/authoring for examples.",mcp_patch_schema(false),true)?,
             mcp_tool("vessel_render_frame","Render a fresh PNG with Metal. Feedback and CPU/RAM history start empty. Does not advance the live preview.",frame)?
         ],
         resources: .Static([
@@ -122,7 +128,12 @@ priv fn mcp_result(move answer: McpAnswer) -> mcp.Tool.Result needs { Metal } {
         // Render outside the app process. No GPU wait or PNG encoding can block a drag.
         let snapshot = std.json.decode<McpFrame>(answer.text) ?? return mcp.Tool.Result.error("Invalid render snapshot.")
         let .Some(patch) = decode_patch(snapshot.graph) else { return mcp.Tool.Result.error("Invalid graph in render snapshot.") }
-        let .Some(png) = mcp_image(patch,snapshot.time,snapshot.live) else { return mcp.Tool.Result.error("No image. Check the active Output and Metal availability.") }
+        let .Some(png) = mcp_image(patch,snapshot.time,snapshot.live) else {
+            let plan = live_plan(patch,snapshot.time,snapshot.live)
+            if plan.warning != "" { return mcp.Tool.Result.error(plan.warning.clone()) }
+            if plan.count == 0 { return mcp.Tool.Result.error("No renderable geometry. Connect geometry to Render and its texture to the active Output.") }
+            return mcp.Tool.Result.error("Could not render a PNG. Check Metal availability.")
+        }
         return mcp.Tool.Result { content: [.Image { data_base64: move png, mime_type: "image/png" }] }
     }
     let json = mcp.JsonObject.parse(answer.text) ?? return mcp.Tool.Result.error("Could not encode response.")
@@ -132,13 +143,17 @@ priv fn mcp_result(move answer: McpAnswer) -> mcp.Tool.Result needs { Metal } {
 priv fn mcp_resource(mut file: McpFile, uri: str) -> Option<mcp.Resource.Contents> needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if uri == "vessel://docs/authoring" {
         let guide = """
-Read the current revision, then send a dry run with the same operations you intend to commit.
-IDs are numbers. Connections reference the destination id and input lane. To replace
-a graph with one sphere, substitute the current revision for 0 in this example.
-{"base_revision":0,"dry_run":true,"ops":[{"op":"clear"},{"op":"add_node","id":0,"kind":"Ico Sphere"},{"op":"add_node","id":1,"kind":"Render"},{"op":"add_node","id":2,"kind":"Output"},{"op":"connect","source":0,"id":1},{"op":"connect","source":1,"id":2}]}
+Start with vessel_get_graph. IDs are numbers. Connections reference the destination id and input lane.
+Preview one sphere on a blank graph with vessel_preview_patch. Substitute the current revision for 0.
+{"base_revision":0,"time":0,"ops":[{"op":"add_node","id":0,"kind":"Ico Sphere"},{"op":"add_node","id":1,"kind":"Render"},{"op":"add_node","id":2,"kind":"Output"},{"op":"connect","source":0,"id":1},{"op":"connect","source":1,"id":2}]}
+On a populated graph choose unused IDs and preserve existing branches. Inspect the PNG. Revise and
+resend the full proposal for each preview. Use arrange=true for automatic layout. Keep each batch
+within 64 operations. Incomplete graphs can be validated with vessel_apply_patch and dry_run=true.
 Use vessel_describe_node to inspect compatible sources and control bounds. For set_param use
 value for numeric controls, hex for colours and enabled for pinned. For set_layout use x and y.
-The editor grants Patch access explicitly. The file server requires --allow-patch.
+With permission, send the same base_revision, ops and arrange to vessel_apply_patch once. Drop time.
+Check isError and read the exact error text. On a conflict, re-read the graph, rebase and preview again.
+Only a commit requires Patch access or --allow-patch for files. Inspect it with vessel_render_frame.
 """
         return .Some(.Text { uri: uri.clone(), mime_type: .Some("text/plain"), text: guide })
     }
@@ -184,9 +199,9 @@ priv fn mcp_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sy
                 }
                 .GetPrompt(req) => {
                     let text = if req.name == "build_from_reference" { REFERENCE_PROMPT } else if req.name == "make_abstract_loop" {
-                        "Design an eight-second geometry loop using Scene Time. Start with vessel_get_graph and inspect the available node kinds. Dry-run the changes before committing. Render and compare frames at 0, 2, 4 and 6 seconds."
+                        "Design an eight-second geometry loop using Scene Time. Read vessel_get_graph and inspect the available node kinds. Use vessel_preview_patch at 0, 2, 4 and 6 seconds. Inspect each PNG and refine the full batch before committing the approved ops with vessel_apply_patch, omitting time."
                     } else {
-                        "Read the current Vessel graph and render a frame. Describe one focused visual change, then dry-run a small edit using the current revision. If permitted, commit and inspect the result."
+                        "Read vessel_get_graph and look at vessel_render_frame. Describe one focused change and compare the vessel_preview_patch PNG at the same time. If authorised, commit the approved ops once with vessel_apply_patch without time and inspect the result."
                     }
                     let _ = session.reply_prompt(req.id,mcp.Prompt.Result { messages: [mcp.Prompt.Message { role: .User, content: .Text(text) }] })
                 }

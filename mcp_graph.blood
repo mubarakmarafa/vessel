@@ -217,19 +217,25 @@ priv fn mcp_controls(app: State) -> McpAnswer {
     McpAnswer { text: std.json.encode(McpControls { revision: app.revision, controls: move controls }) }
 }
 
+priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool) -> McpAnswer {
+    let time = if requested is .Some(t) { t } else { app.elapsed.to_f32()*0.000000001 }
+    if !(time >= 0.0 && time <= 86400.0) { return mcp_error("Time must be between 0 and 86400 seconds.") }
+    if p.active == NONE { return mcp_error("No active Output.") }
+    // A speculative wire in Observe must not reveal unrelated live inputs.
+    let signals = if preview && app.mcp_mode == 1 { mcp_signals(app.patch,app.live) } else { app.live }
+    if app.audio.source == .Test { test_bands_response(mut signals,time,app.audio.attack_ms,app.audio.release_ms) }
+    let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: mcp_signals(p,signals) }
+    McpAnswer { text: std.json.encode(frame), frame: true }
+}
+
 priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
     if app.mcp_mode == 0 { return mcp_error("MCP access is off.") }
     if call.arguments.len > 65536 { return mcp_error("Arguments exceed 64 KiB.") }
     if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments) }
+    if call.name == "vessel_preview_patch" { return mcp_preview(app,call.arguments) }
     if call.name == "vessel_render_frame" {
         let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Expected an optional time in seconds.")
-        let time = if args.time is .Some(t) { t } else { app.elapsed.to_f32()*0.000000001 }
-        if !(time >= 0.0 && time <= 86400.0) { return mcp_error("Time must be between 0 and 86400 seconds.") }
-        if app.patch.active == NONE { return mcp_error("No active Output.") }
-        let signals = app.live
-        if app.audio.source == .Test { test_bands(mut signals,time) }
-        let frame = McpFrame { graph: std.json.encode(patch_document(app.patch)), time, live: mcp_signals(app.patch,signals) }
-        return McpAnswer { text: std.json.encode(frame), frame: true }
+        return mcp_snapshot(app,app.patch,args.time,false)
     }
     if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
     if call.name == "vessel_get_graph" {

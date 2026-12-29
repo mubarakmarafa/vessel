@@ -7,7 +7,8 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 1. Open Vessel. **New → Build with an agent** starts from a blank canvas. To keep working on the current patch, use **MCP off → Build from reference** instead.
 2. Choose **Observe** and **Copy for Codex** or **Copy for Claude Code**. Paste the prompt in that host with an image, clip or accessible link. Use **Connect** for a read-only tour of the current patch.
 3. The prompt contains a setup command for the running executable. Review it in your host. You may need to refresh the host session after registering the server. Copying the prompt leaves your host settings alone.
-4. Review the proposed changes. Switch to **Patch** when you want the agent to make edits. Ask it to render a few different times and refine the result. Use **⌘Z** to undo one transaction and **⌘S** to keep the scene. Turn MCP **Off** when done.
+4. Stay in **Observe** while the agent builds an editable proposal and shows you PNG previews in the host. Ask for changes or compare several times in the loop. Your canvas stays untouched.
+5. Switch to **Patch** when you want to keep the proposed edits. Ask the agent to commit the same batch once. Use **⌘Z** to undo one transaction and **⌘S** to keep the scene. Turn MCP **Off** when done.
 
 ![The native agent menu with access controls and prompt choices](reference.png)
 
@@ -34,7 +35,7 @@ For a host with separate configuration fields, set the command to the executable
 
 Try **Examples → Halo** with **Observe** enabled.
 
-> Inspect the active Vessel graph. Render it at 0 and 2 seconds, describe what drives the size and colour of the spheres, then dry-run a patch that changes the Colour Ramp to midnight blue and copper.
+> Inspect the active Vessel graph. Show me the existing frame at 2 seconds and preview a midnight blue and copper Colour Ramp at the same time. Compare the two PNGs. Leave the graph unchanged.
 
 To apply the change, choose **MCP read → Patch** and tell the agent to commit the previewed operations. A changed batch appears in the editor as one undo step. Press **⌘Z** to undo it. Save with **⌘S** to keep the result. Choose **MCP edit → Off** to stop accepting connections.
 
@@ -43,7 +44,7 @@ To apply the change, choose **MCP read → Patch** and tell the agent to commit 
 | Mode | Access |
 | --- | --- |
 | Off (default) | No graph connection. Clients can still discover the built-in catalogue, authoring guide and prompts. |
-| Observe | Read the open graph, pinned controls and diagnostics, render frames, validate proposed edits with `dry_run`. |
+| Observe | Read the open graph, pinned controls and diagnostics, render frames, preview proposed edits as PNGs and validate them with `dry_run`. |
 | Patch | Observe plus graph edits, including replacing the entire graph. |
 
 Access applies to processes running as **your macOS user** while enabled. It covers all local clients for the opted-in editor, including when you open another graph. Use a trusted client. The app and server verify the peer's user ID over a mode-0600 Unix domain socket at `~/Library/Caches/vessel-mcp.sock`. Only one running editor can own it at once. The app starts with access off each time.
@@ -56,7 +57,7 @@ The server has no tool for running code, exporting files, selecting data feeds, 
 ./vessel mcp --file examples/Spheres.vessel
 ```
 
-This is read-only by default. To let the agent save changes, make a working copy and opt in when launching the server.
+Read-only file sessions can preview edits. To let the agent save changes, make a working copy and opt in when launching the server.
 
 ```sh
 cp examples/Spheres.vessel /tmp/MyScene.vessel
@@ -77,6 +78,7 @@ The server rereads the file on each graph request and rechecks the contents unde
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, and compositing pass count. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
 | `vessel_list_presets` | List the available built-in scenes. |
+| `vessel_preview_patch` | Validate a proposed batch, lay it out on a copy and return an 864 × 540 PNG of its active Output. Accepts `base_revision`, `ops`, optional `arrange` and optional `time` in seconds. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Return an 864 × 540 PNG of the active Output as MCP image content. Optionally pass `{"time":2.5}` in seconds. |
 
@@ -84,12 +86,13 @@ Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. 
 
 ## Make a change
 
-Start with `vessel_get_graph`. Replace `12` with the returned revision. This example **replaces the graph** with a rotating copper torus. First validate the arguments with `dry_run` set to `true`.
+Start with `vessel_get_graph`. Replace `12` with the returned revision. Send these arguments to **`vessel_preview_patch`** to see a rotating copper torus. The `clear` operation runs on the preview copy. Committing this example would **replace the entire graph**.
 
 ```json
 {
   "base_revision": 12,
-  "dry_run": true,
+  "time": 1,
+  "arrange": true,
   "ops": [
     { "op": "clear" },
     { "op": "add_node", "id": 0, "kind": "Torus" },
@@ -109,7 +112,11 @@ Start with `vessel_get_graph`. Replace `12` with the returned revision. This exa
 }
 ```
 
-If authorised, repeat the same transaction with `dry_run` set to `false` to commit. Check the returned revision before the next edit. A failed operation rejects the entire batch. On a revision conflict, timeout or disconnection, read the graph again before deciding which edits still apply. A dry run changes no state, so rendering still shows the current graph.
+Inspect the PNG, adjust the proposed settings and preview again. Try `time` values of 0, 2, 4 and 6. **Send the complete batch each time.** Every preview starts from the current graph and leaves the revision, playhead, undo history and file unchanged. `vessel_render_frame` always shows the committed graph.
+
+To commit an authorised preview, send the identical `base_revision`, `ops` and `arrange` to **`vessel_apply_patch`** once. Remove `time`. For validation alone, pass `dry_run: true` to `vessel_apply_patch`. This returns a summary and works even when the graph has no renderable Output.
+
+Check the MCP result’s `isError` field and read its text before continuing. A failed operation rejects the whole batch. After a revision conflict, timeout or disconnection, read the graph again, reconcile the changes and preview the revised batch. A timed-out commit may already have landed.
 
 | Operation | Arguments |
 | --- | --- |
@@ -134,4 +141,5 @@ For **Instance on Points**, lane 0 takes points, 1 takes a prototype, 2 takes sc
 
 - One stdio message fits in 64 KiB. Each patch accepts 1–64 operations, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
 - Incomplete graphs are valid while editing. Use diagnostics to find missing inputs. A frame requires a renderable active Output and Metal on the Mac.
-- A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. It leaves the live preview untouched. Feedback and CPU/RAM history start empty. Live snapshots include connected signal levels at request time. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals.
+- A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals.
+- Live readings can change between preview and commit. In **Observe**, a preview can use only readings already connected to the original active Output. Newly connected feeds use default values. In **Patch**, previews can sample the proposal’s connected sources. Previewing a wire never starts a feed.

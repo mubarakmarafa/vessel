@@ -1,0 +1,176 @@
+namespace vessel
+
+// All fixtures are generated in memory. Exercise the real callback path with
+// no audio device, permission, playback or recording.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn probe_meter(list: u64, cell: u64) needs { Sound, std.Unsafe } {
+    let _ = process_meter(list,cell)
+}
+
+// A continuous sine when period is zero, otherwise a 50 ms burst per period.
+// Returns the number of individual onsets delivered to the UI.
+priv fn probe_pcm(mut tap: Tap, mut s: State, rate: u64, block: u64, hz: f32, period: u64, frames: u64) -> u64 needs { Sound, std.Unsafe } {
+    let list = Sound.alloc(1,24+4*block)
+    assert list != 0
+    defer Sound.free(list)
+    let head = std.ffi.MutPtr.from_raw<u32>(list)
+    head.write_at(0,1)
+    head.write_at(2,1)
+    std.ffi.MutPtr.from_raw<u64>(list).write_at(2,list+24)
+    let samples = std.ffi.MutPtr.from_raw<f32>(list+24)
+    let position: u64 = 0
+    let count: u64 = 0
+    while position < frames {
+        let n = if frames-position < block { frames-position } else { block }
+        head.write_at(3,(n*4).to_u32())
+        for i in 0..n {
+            let at = if period == 0 { position+i } else { (position+i)%period }
+            let sample = if period == 0 || at < rate/20 { 0.125*std.f32.sin(6.2831853*hz*at.to_f32()/rate.to_f32()) } else { 0.0 }
+            samples.write_at(i,sample)
+        }
+        probe_meter(list,tap.cell)
+        if Sound.load(0,tap.cell+HIT_AT) > 0 { count += 1 }
+        let now = tap.last+n*1000000000/rate
+        read_audio(mut tap,mut s,now,n.to_f32()/rate.to_f32())
+        position += n
+    }
+    count
+}
+
+test "audio analysis resolves all twelve bands across different device rates" {
+    provide { Sound, std.Unsafe } {
+        for rate in [44100u64,48000,96000] {
+            for i in 0..SPECTRUM_BINS {
+                let tap = Tap { cell: meter_cell(rate.to_f32()) }
+                assert tap.cell != 0
+                defer stop_audio(mut tap)
+                let s = State {}
+                let hz = std.f32.sqrt(band_edge(i)*band_edge(i+1))
+                let count = probe_pcm(mut tap,mut s,rate,128,hz,0,rate/4)
+                assert s.audio.phase == .Live && s.live.listening
+                assert count <= 1 && s.live.bpm == 0.0
+                let centre = spectrum_bin(s.live,i)
+                assert centre > 0.28 && centre < 0.6
+                assert frequency_level(s.live,hz-1.0,hz+1.0) > 0.28
+                for j in 0..SPECTRUM_BINS {
+                    if j != i { assert spectrum_bin(s.live,j) < centre }
+                    if j+2 < i || i+2 < j { assert spectrum_bin(s.live,j) < 0.05 }
+                }
+            }
+        }
+    }
+}
+
+test "audio analysis detects pulse trains and follows tempo independently of callback size" {
+    provide { Sound, std.Unsafe } {
+        for rate in [44100u64,48000,96000] {
+            let tap = Tap { cell: meter_cell(rate.to_f32()) }
+            assert tap.cell != 0
+            defer stop_audio(mut tap)
+            let s = State {}
+            for bpm in [120u64,60,120,90,150,60] {
+                let period = rate*60/bpm
+                let count = probe_pcm(mut tap,mut s,rate,if bpm == 120 { 441 } else { 256 },80.0,period,period*6)
+                assert count == 6
+                assert std.f32.abs(s.live.bpm-bpm.to_f32()) < 1.5
+                assert s.live.beat < 0.15
+            }
+            assert probe_pcm(mut tap,mut s,rate,128,80.0,0,rate/32) == 1
+            assert s.live.beat > 0.7 && s.live.beat <= 1.0
+            assert probe_pcm(mut tap,mut s,rate,512,0.0,0,2*rate) == 0
+            assert s.audio.phase == .Silent && s.live.listening
+            assert s.live.beat == 0.0 && s.live.bpm == 0.0 && s.live.spectrum == Spectrum {}
+            assert probe_pcm(mut tap,mut s,rate,256,1000.0,0,rate/8) == 1
+            assert s.live.bpm == 0.0 && spectrum_bin(s.live,6) > 0.3
+        }
+    }
+}
+
+test "audio analysis keeps held frames intact and resets DSP state after a stall" {
+    provide { Sound, std.Unsafe } {
+        let tap = Tap { cell: meter_cell(48000.0) }
+        assert tap.cell != 0
+        defer stop_audio(mut tap)
+        let s = State { live: Signals { cpu: 0.75 } }
+        choose_audio(mut s,.System)
+        let _ = probe_pcm(mut tap,mut s,48000,240,100.0,24000,74400)
+        let held = s.live
+        assert held.bpm == 120.0 && held.beat > 0.6 && spectrum_bin(held,2) > 0.15
+        s.paused = true
+        let stalled = tap.last+1600000000
+        read_audio(mut tap,mut s,stalled,0.1)
+        assert s.audio.phase == .Stalled && !s.audio.levels.listening
+        assert s.live.bpm == held.bpm && s.live.beat == held.beat && s.live.spectrum == held.spectrum
+        tap.last = stalled
+        s.paused = false
+        let _ = probe_pcm(mut tap,mut s,48000,240,10000.0,0,2400)
+        assert s.audio.phase == .Live && s.live.bpm == 0.0 && s.live.beat > 0.4
+        assert spectrum_bin(s.live,2) == 0.0 && spectrum_bin(s.live,10) > 0.3
+        s.audio.attack_ms = 105.0
+        s.audio.release_ms = 475.0
+        choose_audio(mut s,.Off)
+        assert s.live.spectrum == Spectrum {} && s.live.beat == 0.0 && s.live.bpm == 0.0
+        assert s.live.cpu == 0.75 && s.audio.attack_ms == 105.0 && s.audio.release_ms == 475.0
+    }
+}
+
+test "audio analysis audition mirrors frequency, beat, attack and release controls" {
+    let fast = Signals { ram: 0.25 }
+    let slow = Signals {}
+    test_bands_response(mut fast,0.05,5.0,20.0)
+    test_bands_response(mut slow,0.05,100.0,800.0)
+    assert fast.bass > 0.5 && slow.bass < 0.05 && fast.beat < slow.beat
+    assert fast.bpm == 60.0 && fast.ram == 0.25
+    assert frequency_level(fast,40.0,100.0) > 0.5 && frequency_level(fast,500.0,20000.0) == 0.0
+    test_bands_response(mut fast,2.4,25.0,20.0)
+    test_bands_response(mut slow,2.4,25.0,800.0)
+    assert slow.mid > fast.mid && slow.bpm == 90.0
+    assert frequency_level(slow,800.0,1200.0) > 0.25
+    test_bands(mut slow,4.125)
+    assert slow.bpm == 120.0 && frequency_level(slow,8000.0,16000.0) > 0.25
+    assert frequency_level(slow,20000.0,20001.0) == 0.0 && frequency_level(slow,1000.0,0.0) == 0.0
+    assert spectrum_bin(slow,SPECTRUM_BINS) == 0.0
+}
+
+test "audio analysis decodes previous signal snapshots and round-trips meter data" {
+    let old = std.json.decode<Signals>(r#"{"cpu":0.2,"listening":true,"bass":0.5}"#)?
+    assert old.cpu == 0.2 && old.bass == 0.5 && old.listening
+    assert old.spectrum == Spectrum {} && old.beat == 0.0 && old.bpm == 0.0
+    let sample = Signals {}
+    test_bands(mut sample,6.125)
+    let decoded = std.json.decode<Signals>(std.json.encode(sample))?
+    assert decoded.spectrum == sample.spectrum && decoded.bpm == sample.bpm && decoded.beat == sample.beat
+}
+
+test "audio analysis applies live response edits to both the mix and spectrum" {
+    provide { Sound, std.Unsafe } {
+        let tap = Tap { cell: meter_cell(48000.0) }
+        assert tap.cell != 0
+        defer stop_audio(mut tap)
+        let s = State {}
+        s.audio.attack_ms = 200.0
+        let _ = probe_pcm(mut tap,mut s,48000,240,1000.0,0,2400)
+        assert s.live.audio > 0.07 && s.live.audio < 0.12 && spectrum_bin(s.live,6) < 0.12
+        s.audio.attack_ms = 1.0
+        let _ = probe_pcm(mut tap,mut s,48000,240,1000.0,0,2400)
+        assert s.live.audio > 0.42 && spectrum_bin(s.live,6) > 0.42
+        s.audio.release_ms = 2000.0
+        let _ = probe_pcm(mut tap,mut s,48000,240,0.0,0,4800)
+        assert s.live.audio > 0.4 && spectrum_bin(s.live,6) > 0.4
+        s.audio.release_ms = 20.0
+        let _ = probe_pcm(mut tap,mut s,48000,240,0.0,0,4800)
+        assert s.live.audio < 0.01 && spectrum_bin(s.live,6) < 0.01
+    }
+}
+
+test "audio analysis excludes frequencies above Nyquist on low-rate inputs" {
+    provide { Sound, std.Unsafe } {
+        let tap = Tap { cell: meter_cell(8000.0) }
+        assert tap.cell != 0
+        defer stop_audio(mut tap)
+        let s = State {}
+        let _ = probe_pcm(mut tap,mut s,8000,64,1000.0,0,2400)
+        assert spectrum_bin(s.live,6) > 0.35
+        assert frequency_level(s.live,4200.0,20000.0) == 0.0
+    }
+}

@@ -1,7 +1,7 @@
 namespace vessel
 
-// A private mono process tap. Only four RMS levels cross from the audio
-// thread to the UI. The callback neither retains audio buffers nor writes to disk.
+// A private mono process tap. Only scalar measurements cross to the UI.
+// The callback neither retains audio buffers nor writes to disk.
 priv extern service Sound {
     @objc_class("CATapDescription") fn tapClass() -> Obj
     @objc_class("NSArray") fn arrayClass() -> Obj
@@ -74,15 +74,16 @@ priv fn device_rate(device: u32) -> f32 needs { Sound } {
     if code == 0 && size == 8 && hz >= 8000.0 && hz <= 768000.0 { hz.to_f32() } else { 48000.0 }
 }
 
-// Four independent atomic mailboxes precede the audio-thread-only filter state.
+// Atomic mailboxes precede the audio-thread-only filter state.
 priv fn meter_cell(rate: f32) -> u64 needs { Sound, std.Unsafe } {
-    let cell = Sound.alloc(1,16+std.mem.size_of<FilterBank>())
+    let cell = Sound.alloc(1,meter_size())
     if cell != 0 {
         let bank = FilterBank {
             dc: crossover(25.0,rate), low: crossover(250.0,rate),
             high: crossover(clamp(4000.0,0.0,rate*0.45),rate)
         }
-        std.ffi.MutPtr.from_raw<FilterBank>(cell+16).write(bank)
+        std.ffi.MutPtr.from_raw<FilterBank>(cell+CROSSOVER_AT).write(bank)
+        prepare_analysis(cell,rate)
     }
     cell
 }
@@ -121,8 +122,18 @@ priv fn process_meter(input: u64, context: u64) -> i32 needs { Sound, std.Unsafe
     Sound.rms(data,1,mut level,n)
     if !std.f32.is_finite(level) { return 0 }
     let samples = std.ffi.Ptr.from_raw<f32>(data)
-    let filters = std.ffi.MutPtr.from_raw<FilterBank>(context+16)
+    let filters = std.ffi.MutPtr.from_raw<FilterBank>(context+CROSSOVER_AT)
     let bank = filters.read()
+    let tracker = std.ffi.MutPtr.from_raw<Rhythm>(context+rhythm_at())
+    let rhythm = tracker.read()
+    let reset = Sound.swap(1,0,context+RESET_AT)
+    if reset {
+        rhythm = Rhythm { hop: rhythm.hop, minute: rhythm.minute }
+        bank.dc.x = 0.0; bank.dc.y = 0.0
+        bank.low.x = 0.0; bank.low.y = 0.0
+        bank.high.x = 0.0; bank.high.y = 0.0
+    }
+    let hit: f32 = 0.0
     let bass: f32 = 0.0
     let mids: f32 = 0.0
     let treble: f32 = 0.0
@@ -130,11 +141,15 @@ priv fn process_meter(input: u64, context: u64) -> i32 needs { Sound, std.Unsafe
         let (_,ac) = split_band(mut bank.dc,samples.read_at(i))
         let (lo,rest) = split_band(mut bank.low,ac)
         let (mid,hi) = split_band(mut bank.high,rest)
+        let onset = sample_rhythm(mut rhythm,lo,mid,hi)
+        if onset > hit { hit = onset }
         bass += lo*lo
         mids += mid*mid
         treble += hi*hi
     }
     filters.write(bank)
+    tracker.write(rhythm)
+    publish_analysis(context,samples,n,reset,rhythm,hit)
     let scale = 1.0/n.to_f32()
     publish_level(context+4,std.f32.sqrt(bass*scale))
     publish_level(context+8,std.f32.sqrt(mids*scale))
@@ -155,6 +170,8 @@ priv struct AudioMonitor {
     source: AudioSource = .Off
     phase: Capture = .Start
     levels: Signals = Signals {}
+    attack_ms: f32 = 25.0
+    release_ms: f32 = 180.0
     error: str = ""
 }
 
@@ -169,6 +186,8 @@ priv struct Tap {
     bass: f32 = 0.0
     mid: f32 = 0.0
     treble: f32 = 0.0
+    bands: [f32; 12] = [0.0; 12]
+    displayed: [f32; 12] = [0.0; 12]
 }
 
 priv fn stop_audio(mut t: Tap) needs { Sound } {
@@ -220,8 +239,8 @@ priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures, std.Unsaf
     ""
 }
 
-priv fn envelope(level: f32, target: f32, dt: f32) -> f32 {
-    smooth(level,target,dt,if target > level { 0.025 } else { 0.18 })
+priv fn follow_meter(level: f32, target: f32, attack: f32, release: f32) -> f32 {
+    level+(target-level)*(if target > level { attack } else { release })
 }
 
 priv fn clear_audio(mut live: Signals) {
@@ -230,15 +249,20 @@ priv fn clear_audio(mut live: Signals) {
     live.bass = 0.0
     live.mid = 0.0
     live.treble = 0.0
+    live.beat = 0.0
+    live.bpm = 0.0
+    live.spectrum = Spectrum {}
 }
 
 priv fn choose_audio(mut s: State, source: AudioSource) {
     clear_audio(mut s.live)
-    s.audio = AudioMonitor { source }
+    s.audio = AudioMonitor { source, attack_ms: s.audio.attack_ms, release_ms: s.audio.release_ms }
     s.dirty = true
 }
 
 priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } {
+    let previous = s.audio.phase
+    let onset: f32 = 0.0
     if Sound.load(0,t.cell) > 0 {
         t.last = now
         t.target = drain_level(t.cell)
@@ -246,10 +270,17 @@ priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } 
         t.bass = drain_level(t.cell+4)
         t.mid = drain_level(t.cell+8)
         t.treble = drain_level(t.cell+12)
+        for i in 0..SPECTRUM_BINS { t.bands[i] = drain_level(t.cell+BINS_AT+4*i) }
+        onset = drain_level(t.cell+HIT_AT)
+        s.audio.levels.bpm = Sound.load(0,t.cell+BPM_AT).to_f32()*0.1
         s.audio.levels.listening = true
     }
     let gap = now-t.last
-    if gap > 200000000 { t.target = 0.0; t.bass = 0.0; t.mid = 0.0; t.treble = 0.0 }
+    if gap > 200000000 {
+        t.target = 0.0; t.bass = 0.0; t.mid = 0.0; t.treble = 0.0
+        t.bands = [0.0; 12]
+        s.audio.levels.bpm = 0.0
+    }
     // tapautostart can defer callbacks until a player starts. A missing
     // buffer is different from a silent buffer. Neither should disarm the tap.
     if gap >= 1500000000 {
@@ -263,10 +294,27 @@ priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } 
         if s.audio.phase == .Silent {
             s.audio.levels = Signals { listening: true }
         } else {
-            s.audio.levels.audio = envelope(s.audio.levels.audio,t.target,dt)
-            s.audio.levels.bass = envelope(s.audio.levels.bass,t.bass,dt)
-            s.audio.levels.mid = envelope(s.audio.levels.mid,t.mid,dt)
-            s.audio.levels.treble = envelope(s.audio.levels.treble,t.treble,dt)
+            // Meter attack/release are time constants, independent of frame rate.
+            let attack = 1.0-std.f32.exp(-dt*1000.0/clamp(s.audio.attack_ms,1.0,200.0))
+            let release = 1.0-std.f32.exp(-dt*1000.0/clamp(s.audio.release_ms,20.0,2000.0))
+            s.audio.levels.audio = follow_meter(s.audio.levels.audio,t.target,attack,release)
+            s.audio.levels.bass = follow_meter(s.audio.levels.bass,t.bass,attack,release)
+            s.audio.levels.mid = follow_meter(s.audio.levels.mid,t.mid,attack,release)
+            s.audio.levels.treble = follow_meter(s.audio.levels.treble,t.treble,attack,release)
+            for i in 0..SPECTRUM_BINS { t.displayed[i] = follow_meter(t.displayed[i],t.bands[i],attack,release) }
+            s.audio.levels.spectrum = spectrum_snapshot(t.displayed)
+            // Onsets peak immediately, even if a quieter block arrived before this draw.
+            s.audio.levels.beat *= 1.0-release
+            if onset > s.audio.levels.beat { s.audio.levels.beat = onset }
+        }
+    }
+    if previous != s.audio.phase && (s.audio.phase == .Silent || s.audio.phase == .Stalled || s.audio.phase == .Waiting) {
+        // Never modify filter state from the UI. Ask the next callback to clear it.
+        let _ = Sound.swap(0,1,t.cell+RESET_AT)
+        if s.audio.phase != .Waiting {
+            t.last_sound = 0
+            t.bands = [0.0; 12]
+            t.displayed = [0.0; 12]
         }
     }
     if !s.paused {
@@ -275,6 +323,9 @@ priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } 
         s.live.bass = s.audio.levels.bass
         s.live.mid = s.audio.levels.mid
         s.live.treble = s.audio.levels.treble
+        s.live.beat = s.audio.levels.beat
+        s.live.bpm = s.audio.levels.bpm
+        s.live.spectrum = s.audio.levels.spectrum
     }
 }
 
@@ -322,19 +373,36 @@ test "Core Audio meter converts a synthetic mono buffer to a level and ignores e
 
 // This mode generates silent control values. It never creates a tap or
 // plays a sound. Each band takes two seconds, then all three move together.
-priv fn test_pulse(seconds: f32, rate: f32) -> f32 {
+priv fn test_pulse(seconds: f32, rate: f32, attack: f32, release: f32) -> f32 {
     if seconds < 0.0 || seconds >= 2.0 { return 0.0 }
     let phase = seconds*rate
     let x = phase-std.f32.floor(phase)
-    ease(x*6.0)*(1.0-ease((x-0.16667)*1.2))
+    let up = attack/(attack+125.0)
+    let down = clamp((x-up)/(1.0-up),0.0,1.0)
+    ease(x/up)*(1.0-ease(down/(down+(1.0-down)*release/180.0)))
+}
+
+priv fn test_bands_response(mut live: Signals, seconds: f32, attack_ms: f32, release_ms: f32) {
+    let t = seconds-8.0*std.f32.floor(seconds/8.0)
+    let all = t-6.0
+    let a = clamp(attack_ms,1.0,200.0)
+    let r = clamp(release_ms,20.0,2000.0)
+    live.listening = true
+    let bass = 0.58*(test_pulse(t,1.0,a,r)+test_pulse(all,1.0,a,r))
+    let mid = 0.40*(test_pulse(t-2.0,1.5,a,r)+test_pulse(all,1.5,a,r))
+    let high = 0.38*(test_pulse(t-4.0,2.0,a,r)+test_pulse(all,2.0,a,r))
+    live.bass = bass
+    live.mid = mid
+    live.treble = high
+    live.audio = clamp(bass+mid+high,0.0,1.0)
+    live.spectrum = spectrum_snapshot([bass*0.65,bass,bass*0.9,bass*0.5,
+        mid*0.5,mid*0.9,mid,mid*0.75,mid*0.45,high*0.75,high,high*0.58])
+    let rate: f32 = if t < 2.0 { 1.0 } else if t < 4.0 { 1.5 } else { 2.0 }
+    let phase = t*rate
+    live.bpm = rate*60.0
+    live.beat = std.f32.exp(-(phase-std.f32.floor(phase))*1000.0/(rate*r))
 }
 
 priv fn test_bands(mut live: Signals, seconds: f32) {
-    let t = seconds-8.0*std.f32.floor(seconds/8.0)
-    let all = t-6.0
-    live.listening = true
-    live.bass = 0.58*(test_pulse(t,1.0)+test_pulse(all,1.0))
-    live.mid = 0.40*(test_pulse(t-2.0,1.5)+test_pulse(all,1.5))
-    live.treble = 0.38*(test_pulse(t-4.0,2.0)+test_pulse(all,2.0))
-    live.audio = clamp(live.bass+live.mid+live.treble,0.0,1.0)
+    test_bands_response(mut live,seconds,25.0,180.0)
 }

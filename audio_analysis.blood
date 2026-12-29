@@ -1,0 +1,230 @@
+namespace vessel
+
+// The snapshot is copied into the graph and (when requested) the local MCP
+// frame request. Store only display-resolution magnitudes, never sample data.
+@derive(Copy, std.Json, Eq)
+priv struct Spectrum {
+    hz30: u8 = 0
+    hz56: u8 = 0
+    hz100: u8 = 0
+    hz180: u8 = 0
+    hz315: u8 = 0
+    hz560: u8 = 0
+    hz1000: u8 = 0
+    hz1800: u8 = 0
+    hz3150: u8 = 0
+    hz5600: u8 = 0
+    hz10000: u8 = 0
+    hz16400: u8 = 0
+}
+
+priv const SPECTRUM_BINS: u64 = 12
+priv const BAND_EDGES: [f32; 13] = [20.0,42.0,75.0,135.0,240.0,420.0,750.0,1350.0,2400.0,4200.0,7500.0,13500.0,20000.0]
+
+priv fn band_edge(i: u64) -> f32 {
+    if i > SPECTRUM_BINS { return 20000.0 }
+    BAND_EDGES[i]
+}
+
+priv fn quantise(level: f32) -> u8 { (clamp(level,0.0,1.0)*255.0+0.5).to_u8() }
+
+priv fn spectrum_snapshot(levels: [f32; 12]) -> Spectrum {
+    Spectrum {
+        hz30: quantise(levels[0]), hz56: quantise(levels[1]), hz100: quantise(levels[2]),
+        hz180: quantise(levels[3]), hz315: quantise(levels[4]), hz560: quantise(levels[5]),
+        hz1000: quantise(levels[6]), hz1800: quantise(levels[7]), hz3150: quantise(levels[8]),
+        hz5600: quantise(levels[9]), hz10000: quantise(levels[10]), hz16400: quantise(levels[11])
+    }
+}
+
+priv fn spectrum_bin(live: Signals, i: u64) -> f32 {
+    let s = live.spectrum
+    let value = match i {
+        0 => s.hz30, 1 => s.hz56, 2 => s.hz100, 3 => s.hz180,
+        4 => s.hz315, 5 => s.hz560, 6 => s.hz1000, 7 => s.hz1800,
+        8 => s.hz3150, 9 => s.hz5600, 10 => s.hz10000, 11 => s.hz16400,
+        _ => return 0.0
+    }
+    value.to_f32()/255.0
+}
+
+// Sum power with fractional coverage at both edges, so moving a frequency
+// control across a bin boundary doesn't jump. A narrow range within a single
+// bin reads that bin's magnitude. Broad ranges saturate at unity.
+priv fn frequency_level(live: Signals, low_hz: f32, high_hz: f32) -> f32 {
+    if !(low_hz < high_hz) { return 0.0 }
+    let power: f32 = 0.0
+    let weight: f32 = 0.0
+    for i in 0..SPECTRUM_BINS {
+        let lo = band_edge(i)
+        let hi = band_edge(i+1)
+        if hi <= low_hz || lo >= high_hz { continue }
+        let coverage = (clamp(high_hz,lo,hi)-clamp(low_hz,lo,hi))/(hi-lo)
+        let value = spectrum_bin(live,i)
+        power += coverage*value*value
+        weight += coverage
+    }
+    if weight <= 0.0 { return 0.0 }
+    std.f32.sqrt(clamp(power/(if weight < 1.0 { weight } else { 1.0 }),0.0,1.0))
+}
+
+// Atomics are 32-bit and the first four slots remain mix, bass, mids, highs.
+// Only the audio callback touches the filter states after installation.
+priv const BINS_AT: u64 = 16
+priv const HIT_AT: u64 = 64
+priv const BPM_AT: u64 = 68
+priv const RESET_AT: u64 = 72
+priv const CROSSOVER_AT: u64 = 80
+
+// Two cascaded, unity-centre-gain state-variable band passes per bin.
+// Prewarp each edge for the device sample rate before starting Core Audio.
+@derive(Copy)
+@repr(C)
+priv struct Resonator {
+    a1: f32 = 0.0, a2: f32 = 0.0, a3: f32 = 0.0, damping: f32 = 0.0
+    u: f32 = 0.0, v: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0
+    power: f32 = 0.0, blend: f32 = 0.0
+}
+
+priv fn resonator(i: u64, rate: f32) -> Resonator {
+    let lo = band_edge(i)
+    let hi = clamp(band_edge(i+1),0.0,rate*0.475)
+    if lo >= hi { return Resonator {} }
+    let left = std.f32.tan(3.14159265*lo/rate)
+    let right = std.f32.tan(3.14159265*hi/rate)
+    let g = std.f32.sqrt(left*right)
+    let damping = 1.38*(right-left)/g
+    let a1 = 1.0/(1.0+g*(g+damping))
+    Resonator { a1, a2: g*a1, a3: g*g*a1, damping, blend: 1.0-std.f32.exp(-1.0/(0.012*rate)) }
+}
+
+priv fn band_rms(mut q: Resonator, samples: std.ffi.Ptr<f32>, n: u64) -> f32 needs { std.Unsafe } {
+    if q.damping == 0.0 { return 0.0 }
+    for i in 0..n {
+        let a = samples.read_at(i)-q.v
+        let first = q.a1*q.u+q.a2*a
+        q.v += 2.0*(q.a2*q.u+q.a3*a)
+        q.u = 2.0*first-q.u
+        let b = first*q.damping-q.y
+        let second = q.a1*q.x+q.a2*b
+        q.y += 2.0*(q.a2*q.x+q.a3*b)
+        q.x = 2.0*second-q.x
+        let out = second*q.damping
+        q.power += q.blend*(out*out-q.power)
+    }
+    std.f32.sqrt(q.power)
+}
+
+// Detect rises against a decaying local peak in each of the three broad
+// frequency bands. A fixed 10 ms analysis clock decouples tempo from the
+// callback size, screen refresh rate, or temporary UI pauses.
+@derive(Copy)
+@repr(C)
+priv struct Rhythm {
+    hop: u32
+    count: u32 = 0
+    elapsed: u32 = 0
+    seen: u32 = 0
+    low: f32 = 0.0, mid: f32 = 0.0, high: f32 = 0.0
+    last_low: f32 = 0.0, last_mid: f32 = 0.0, last_high: f32 = 0.0
+    period: f32 = 0.0
+    candidate: f32 = 0.0
+    matches: u32 = 0
+    misses: u32 = 0
+    minute: f32
+}
+
+priv fn observe_period(mut r: Rhythm) {
+    let delta = r.elapsed.to_f32()
+    if r.seen == 0 { return }
+    // One skipped beat or subdivision should not change the display. Accept
+    // a new tempo, even at half/double time, after three similar intervals.
+    let interval = if delta < r.minute/200.0 { 2.0*delta } else { delta }
+    if r.period > 0.0 && std.f32.abs(interval-r.period) <= 0.08*r.period {
+        r.period += (interval-r.period)*0.24
+        r.matches = 0
+        r.misses = 0
+        return
+    }
+    if r.period > 0.0 {
+        r.misses += 1
+        if r.misses >= 4 { r.period = 0.0; r.misses = 0 }
+    }
+    if interval > r.minute/50.0 { r.matches = 0; return }
+    if r.matches == 0 || std.f32.abs(interval-r.candidate) > r.candidate*0.085 {
+        r.candidate = interval
+        r.matches = 1
+    } else {
+        r.candidate = (r.candidate*r.matches.to_f32()+interval)/(r.matches+1).to_f32()
+        r.matches += 1
+        if r.matches >= (if r.period == 0.0 { 2 } else { 3 }) {
+            r.period = r.candidate
+            r.matches = 0
+            r.misses = 0
+        }
+    }
+}
+
+@inline
+priv fn rise(peak: f32, mut floor: f32) -> f32 {
+    let change = peak-1.35*floor
+    floor *= 0.955
+    if peak > floor { floor = peak }
+    change
+}
+
+priv fn tick_rhythm(mut r: Rhythm) -> f32 {
+    r.count = 0
+    if r.elapsed < 300 { r.elapsed += 1 }
+    if r.elapsed >= 220 { r.period = 0.0; r.seen = 0; r.matches = 0; r.misses = 0 }
+    let change = rise(r.low,mut r.last_low)
+    let mid = rise(r.mid,mut r.last_mid)*0.78
+    let high = rise(r.high,mut r.last_high)*0.52
+    if mid > change { change = mid }
+    if high > change { change = high }
+    let threshold = 0.003+0.09*(r.low+r.mid+r.high)
+    r.low = 0.0
+    r.mid = 0.0
+    r.high = 0.0
+    if change <= threshold || (r.seen != 0 && r.elapsed < 18) { return 0.0 }
+    observe_period(mut r)
+    r.elapsed = 0
+    r.seen = 1
+    clamp((change-threshold)*12.0,0.0,1.0)
+}
+
+@inline
+priv fn sample_rhythm(mut r: Rhythm, bass: f32, mid: f32, high: f32) -> f32 {
+    if std.f32.abs(bass) > r.low { r.low = std.f32.abs(bass) }
+    if std.f32.abs(mid) > r.mid { r.mid = std.f32.abs(mid) }
+    if std.f32.abs(high) > r.high { r.high = std.f32.abs(high) }
+    r.count += 1
+    if r.count == r.hop { return tick_rhythm(mut r) }
+    0.0
+}
+
+priv fn rhythm_at() -> u64 { CROSSOVER_AT+std.mem.size_of<FilterBank>() }
+priv fn filters_at() -> u64 { rhythm_at()+std.mem.size_of<Rhythm>() }
+priv fn meter_size() -> u64 { filters_at()+SPECTRUM_BINS*std.mem.size_of<Resonator>() }
+
+priv fn prepare_analysis(cell: u64, rate: f32) needs { std.Unsafe } {
+    let hop = (rate*0.01+0.5).to_u32()
+    std.ffi.MutPtr.from_raw<Rhythm>(cell+rhythm_at()).write(Rhythm { hop, minute: rate*60.0/hop.to_f32() })
+    let bands = std.ffi.MutPtr.from_raw<Resonator>(cell+filters_at())
+    for i in 0..SPECTRUM_BINS { bands.write_at(i,resonator(i,rate)) }
+}
+
+priv fn publish_analysis(cell: u64, samples: std.ffi.Ptr<f32>, n: u64, reset: bool, rhythm: Rhythm, hit: f32) needs { Sound, std.Unsafe } {
+    let bands = std.ffi.MutPtr.from_raw<Resonator>(cell+filters_at())
+    for i in 0..SPECTRUM_BINS {
+        let q = bands.read_at(i)
+        if reset { q.u = 0.0; q.v = 0.0; q.x = 0.0; q.y = 0.0; q.power = 0.0 }
+        let magnitude = band_rms(mut q,samples,n)
+        bands.write_at(i,q)
+        publish_level(cell+BINS_AT+4*i,magnitude)
+    }
+    if hit > 0.0 { publish_level(cell+HIT_AT,hit*0.2) }
+    let bpm = if rhythm.period == 0.0 { 0 } else { (10.0*rhythm.minute/rhythm.period+0.5).to_i32() }
+    let prior = Sound.load(0,cell+BPM_AT)
+    if bpm != prior { let _ = Sound.swap(prior,bpm,cell+BPM_AT) }
+}
