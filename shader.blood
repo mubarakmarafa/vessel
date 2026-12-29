@@ -1,0 +1,49 @@
+namespace vessel
+
+priv fn shader() -> str {
+    """
+#include <metal_stdlib>
+using namespace metal;
+struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; };
+
+vertex Dot spiral(uint id [[instance_id]], constant float &seconds [[buffer(0)]]) {
+    float t = seconds * 0.78539816;
+    float u = float(id % 500) / 499.0;
+    float v = float(id / 500) / 99.0;
+    float a = u * 15.7 + 1.7 * v + t + .32 * sin(9*u - 2*t + 4*v);
+    float r = .09 + .84 * u + .12 * sin(3*a + t + 2*v) + .15 * v;
+    float z = sin(2*a - 3*t + 5*v);
+    float2 p = r * float2(cos(a), sin(a)) + .12 * float2(z, cos(3*a + 3*v + t));
+    p.y += .09 * sin(6*p.x + t);
+    p *= float2(.81, .83);
+    float k = .5 + .5 * z;
+    float3 ink = mix(float3(.016,.075,.23), float3(.09,.86,.65), k);
+    ink = mix(ink, float3(1,.67,.33), pow(v, 18.0));
+    return {float4(p,0,1), 1.8 + 2.9*k, ink * (.32 + .68*k)};
+}
+
+fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
+    return float4(d.ink * max(0.0, 1.0 - 2.0*length(xy-.5)), 1);
+}
+
+// One combined preview pass: radial distortion, short glare taps, feedback and grain.
+kernel void finish(texture2d<float> src, texture2d<float> history,
+                   texture2d<float, access::write> dst, constant float &t [[buffer(0)]],
+                   uint2 pixel [[thread_position_in_grid]]) {
+    constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
+    float2 p = float2(pixel) + .5;
+    float2 q = p - float2(src.get_width(), src.get_height())*.5;
+    float2 lens = p + q * dot(q,q) * 0.00000012;
+    float3 light = src.sample(s,lens).rgb;
+    for (int i=0; i<12; i++) {
+        float a = i * 2.4;
+        float2 tap = lens + float2(cos(a),sin(a)) * (2+i);
+        light += .052 * src.sample(s,tap).rgb;
+    }
+    float grain = fract(52.982 * fract(dot(p+t, float2(.06711,.00584))));
+    float3 base = float3(.003,.005,.009) + .002 * grain;
+    float3 trail = history.sample(s,p-q*.001).rgb;
+    dst.write(float4(mix(base + 1.0 - exp(-light), trail, .68), 1),pixel);
+}
+"""
+}
