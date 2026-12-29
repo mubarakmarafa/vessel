@@ -21,7 +21,7 @@ blood build -o vessel
 
 Press **⌘P** to pause or resume, **Tab** to focus the name field and **Esc** to quit. Names last for the session. The terminal logs wall time every 300 submitted frames.
 
-The app and UI loop are Blood. A [65-line Objective-C adapter](metal.m) runs the [Metal shaders](shader.blood) and shares a texture with Blood’s native UI. See the [M0 measurements and limitations](docs/m0-findings.md).
+All Vessel application code is written in Blood. The [renderer](metal.blood) calls Apple’s Metal API directly through Blood’s Objective-C interop. The GPU runs [Metal Shading Language embedded in Blood](shader.blood). Blood’s own `pkg/ui` supplies the native window. See the [M0 measurements and limitations](docs/m0-findings.md).
 
 Blood is pre-alpha. We pin **0.0.26** in `package.blood` and commit `package.lock`. Upgrade deliberately with a new benchmark and a review of compiler migrations.
 

@@ -1,0 +1,179 @@
+namespace vessel
+
+// Objective-C object pointers are borrowed unless returned by a new/create method.
+@derive(Copy)
+@repr(transparent)
+priv struct Obj { priv raw: u64 }
+
+// MTLSize is passed by value on arm64.
+@derive(Copy)
+@repr(C)
+priv struct Size3 { width: u64, height: u64, depth: u64 = 1 }
+
+priv extern service Metal {
+    fn report(error: u64) = "CFShow"
+    @objc("error") fn error(cb: Obj) -> Option<Obj>
+    fn device() -> Obj = "MTLCreateSystemDefaultDevice"
+    fn push() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(pool: u64) = "objc_autoreleasePoolPop"
+    @objc("release") fn release(obj: Obj)
+    @objc("retain") fn retain(obj: Obj) -> Obj
+    @objc_class("NSString") fn stringClass() -> Obj
+    @objc("stringWithUTF8String:") fn string(cls: Obj, text: std.ffi.CStr) -> Obj
+    @objc("newCommandQueue") fn queue(device: Obj) -> Obj
+    @objc("newLibraryWithSource:options:error:") fn library(device: Obj, code: Obj, options: u64, mut error: u64) -> Option<Obj>
+    @objc("newFunctionWithName:") fn function(lib: Obj, name: Obj) -> Option<Obj>
+    @objc_class("MTLRenderPipelineDescriptor") fn pipelineClass() -> Obj
+    @objc("new") fn newObject(cls: Obj) -> Obj
+    @objc("setVertexFunction:") fn vertex(desc: Obj, f: Obj)
+    @objc("setFragmentFunction:") fn fragment(desc: Obj, f: Obj)
+    @objc("colorAttachments") fn colors(desc: Obj) -> Obj
+    @objc("objectAtIndexedSubscript:") fn item(array: Obj, index: u64) -> Obj
+    @objc("setPixelFormat:") fn format(color: Obj, format: u64)
+    @objc("setBlendingEnabled:") fn blend(color: Obj, enabled: bool)
+    @objc("setDestinationRGBBlendFactor:") fn destination(color: Obj, factor: u64)
+    @objc("newRenderPipelineStateWithDescriptor:error:") fn renderPipeline(device: Obj, desc: Obj, mut error: u64) -> Option<Obj>
+    @objc("newComputePipelineStateWithFunction:error:") fn computePipeline(device: Obj, f: Obj, mut error: u64) -> Option<Obj>
+    @objc_class("MTLTextureDescriptor") fn textureClass() -> Obj
+    @objc("texture2DDescriptorWithPixelFormat:width:height:mipmapped:") fn descriptor(cls: Obj, format: u64, w: u64, h: u64, mips: bool) -> Obj
+    @objc("setUsage:") fn usage(desc: Obj, usage: u64)
+    @objc("setStorageMode:") fn storage(desc: Obj, mode: u64)
+    @objc("newTextureWithDescriptor:") fn texture(device: Obj, desc: Obj) -> Option<Obj>
+    @objc("commandBuffer") fn buffer(queue: Obj) -> Obj
+    @objc_class("MTLRenderPassDescriptor") fn passClass() -> Obj
+    @objc("renderPassDescriptor") fn pass(cls: Obj) -> Obj
+    @objc("setTexture:") fn target(color: Obj, tex: Obj)
+    @objc("setLoadAction:") fn load(color: Obj, action: u64)
+    @objc("setStoreAction:") fn store(color: Obj, action: u64)
+    @objc("renderCommandEncoderWithDescriptor:") fn render(cb: Obj, pass: Obj) -> Obj
+    @objc("setRenderPipelineState:") fn setRender(enc: Obj, pipeline: Obj)
+    @objc("setVertexBytes:length:atIndex:") fn vertexTime(enc: Obj, mut seconds: f32, length: u64, index: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:") fn draw(enc: Obj, primitive: u64, start: u64, vertices: u64, instances: u64)
+    @objc("endEncoding") fn end(enc: Obj)
+    @objc("computeCommandEncoder") fn compute(cb: Obj) -> Obj
+    @objc("setComputePipelineState:") fn setCompute(enc: Obj, pipeline: Obj)
+    @objc("setTexture:atIndex:") fn bind(enc: Obj, texture: Obj, index: u64)
+    @objc("setBytes:length:atIndex:") fn computeTime(enc: Obj, mut seconds: f32, length: u64, index: u64)
+    @objc("dispatchThreads:threadsPerThreadgroup:") fn dispatch(enc: Obj, move grid: Size3, move group: Size3)
+    @objc("commit") fn commit(cb: Obj)
+    @objc("waitUntilCompleted") fn wait(cb: Obj)
+    @objc("status") fn status(cb: Obj) -> u64
+}
+
+priv const GRID: Size3 = Size3 { width: 1728, height: 1080 }
+priv const RGBA16_FLOAT: u64 = 115
+priv const SHADER_READ: u64 = 1
+priv const SHADER_WRITE: u64 = 2
+priv const RENDER_TARGET: u64 = 4
+
+priv linear struct Renderer {
+    device: Obj
+    queue: Obj
+    points: Obj
+    post: Obj
+    field: Obj
+    previous: Option<Obj> = .None
+}
+
+priv fn texture(device: Obj, usage: u64) -> Option<Obj> needs { Metal } {
+    let desc = Metal.descriptor(Metal.textureClass(), RGBA16_FLOAT, GRID.width, GRID.height, false)
+    Metal.usage(desc, usage)
+    Metal.storage(desc, 2) // MTLStorageModePrivate
+    Metal.texture(device, desc)
+}
+
+priv fn open_gpu() -> Option<Renderer> needs { Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let device = Metal.device()
+    defer Metal.release(device)
+    let error: u64 = 0
+    let code = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(shader()) ?? c""
+        Metal.string(Metal.stringClass(), text)
+    }
+    let .Some(lib) = Metal.library(device, code, 0, mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(lib)
+    let strings = Metal.stringClass()
+    let .Some(v) = Metal.function(lib, Metal.string(strings, c"spiral")) else { return .None }
+    defer Metal.release(v)
+    let .Some(f) = Metal.function(lib, Metal.string(strings, c"dotInk")) else { return .None }
+    defer Metal.release(f)
+    let .Some(kernel) = Metal.function(lib, Metal.string(strings, c"finish")) else { return .None }
+    defer Metal.release(kernel)
+
+    let desc = Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc, v)
+    Metal.fragment(desc, f)
+    let color = Metal.item(Metal.colors(desc), 0)
+    Metal.format(color, RGBA16_FLOAT)
+    Metal.blend(color, true)
+    Metal.destination(color, 1) // MTLBlendFactorOne
+    let .Some(points) = Metal.renderPipeline(device, desc, mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(points)
+    let .Some(post) = Metal.computePipeline(device, kernel, mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(post)
+    let .Some(field) = texture(device, SHADER_READ | RENDER_TARGET) else { return .None }
+    .Some(Renderer {
+        device: Metal.retain(device), queue: Metal.queue(device),
+        points: Metal.retain(points), post: Metal.retain(post), field
+    })
+}
+
+priv fn close_gpu(move gpu: Renderer) needs { Metal } {
+    let Renderer { device, queue, points, post, field, previous } = gpu
+    if previous is .Some(image) { Metal.release(image) }
+    Metal.release(field)
+    Metal.release(post)
+    Metal.release(points)
+    Metal.release(queue)
+    Metal.release(device)
+}
+
+priv fn frame(mut gpu: Renderer, time: f32, count: u64) -> u64 needs { Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    // The UI queue may still be sampling an earlier frame. Never overwrite it.
+    let .Some(image) = texture(gpu.device, SHADER_READ | SHADER_WRITE) else { return 0 }
+    let seconds = time
+    let cb = Metal.buffer(gpu.queue)
+    let pass = Metal.pass(Metal.passClass())
+    let color = Metal.item(Metal.colors(pass), 0)
+    Metal.target(color, gpu.field)
+    Metal.load(color, 2) // Clear
+    Metal.store(color, 1) // Store
+    let r = Metal.render(cb, pass)
+    Metal.setRender(r, gpu.points)
+    Metal.vertexTime(r, mut seconds, 4, 0)
+    Metal.draw(r, 0, 0, 1, count) // MTLPrimitiveTypePoint
+    Metal.end(r)
+
+    let c = Metal.compute(cb)
+    Metal.setCompute(c, gpu.post)
+    Metal.bind(c, gpu.field, 0)
+    Metal.bind(c, if gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
+    Metal.bind(c, image, 2)
+    Metal.computeTime(c, mut seconds, 4, 0)
+    Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })
+    Metal.end(c)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 {
+        if Metal.error(cb) is .Some(error) { Metal.report(error.raw) }
+        Metal.release(image)
+        return 0
+    }
+    if gpu.previous is .Some(old) { Metal.release(old) }
+    gpu.previous = .Some(image)
+    image.raw
+}
