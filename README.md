@@ -1,10 +1,20 @@
 # Vessel
 
-A native Mac instrument for abstract motion graphics. The idea is to shape points with fields, instance geometry, then patch a Render node into compositing effects in the same graph. Eventually humans and agents will edit that graph together over MCP.
+A native Mac instrument for abstract motion graphics. Patch geometry, fields and instancing together and watch the result change on the GPU.
 
-**M0 feasibility spike.** Today you can play a spiral of 50,000 GPU instances with feedback, lens distortion, glare and grain. The graph editor, custom nodes and MCP are still on the [roadmap](docs/spec.md).
+**M1a · The first playable patch.** Tidal spiral starts with 50,000 points and six connected nodes. Change the field, bypass a stage or move the nodes around while it runs.
 
-![Vessel running on an M4 Mac, showing a teal spiral with gold edges](docs/m0-proof.png)
+![Vessel’s six-node patch, live Metal preview and parameter inspector](docs/m1a.png)
+
+## Try the patch
+
+- Select a node to inspect it. Drag its header to move it. Drag the value horizontally or use the inspector slider.
+- Pull the purple **Field** input on **Set Position** into empty space. The spiral loses its displacement. Drag **Noise → Field** back into that input to restore displacement.
+- Connect **Spiral Points** directly to **Render** to see the raw points. Reconnect **Instance on Points** to bring back sized, coloured dots.
+- Green sockets carry geometry, purple carries a field and teal carries a texture. Each input accepts one source. Invalid types and cycles leave the existing connection intact.
+- **⌘P** pauses playback. You can edit a paused frame. **Reset patch** restores the six nodes, wires and settings. **Esc** quits.
+
+This build has a fixed canvas and six nodes. Edits last for the session. Adding nodes, saving patches, undo and MCP are on the [roadmap](docs/spec.md).
 
 ## Run on Apple Silicon
 
@@ -19,7 +29,7 @@ blood build -o vessel
 ./vessel
 ```
 
-Press **⌘P** to pause or resume, **Tab** to focus the name field and **Esc** to quit. Names last for the session. The terminal logs wall time every 300 submitted frames.
+On an M4 Mac mini, the default patch with the editor visible submitted 1,800 frames in 30.0005 seconds after a 300-frame warm-up (60.00 fps, 16.67 ms/frame). This measures submission throughput at rest, without active dragging. The terminal logs wall time every 300 submitted frames. Run `blood test` for graph and interaction tests.
 
 All Vessel application code is written in Blood. The [renderer](metal.blood) calls Apple’s Metal API directly through Blood’s Objective-C interop. The GPU runs [Metal Shading Language embedded in Blood](shader.blood). Blood’s own `pkg/ui` supplies the native window. See the [M0 measurements and limitations](docs/m0-findings.md).
 

@@ -1,0 +1,235 @@
+namespace vessel
+
+priv const WIDTH: f32 = 712.0
+priv const HEIGHT: f32 = 520.0
+priv const CARD: f32 = 176.0
+priv const TALL: f32 = 142.0
+
+@derive(Copy)
+priv struct Point { x: f32, y: f32 }
+priv fn point(x: f32, y: f32) -> Point { Point { x, y } }
+priv fn layout() -> Vec<Point> {
+    [point(26.0, 54.0), point(26.0, 302.0), point(267.0, 102.0),
+     point(508.0, 44.0), point(267.0, 340.0), point(508.0, 312.0)]
+}
+
+@derive(Copy)
+priv enum Action { Idle, Move, Scrub, FromOutput, FromInput }
+
+priv struct State {
+    patch: Patch = Patch {}
+    places: Vec<Point> = layout()
+    selected: u64 = POSITION
+    action: Action = .Idle
+    origin: Point = Point { x: 0.0, y: 0.0 }
+    pointer: Point = Point { x: 0.0, y: 0.0 }
+    pin: u64 = NONE
+    dirty: bool = true
+    paused: bool = false
+    rate: str = "Warming up"
+    note: str = ""
+}
+
+@derive(Copy)
+priv enum Msg { Drag(ui.DragEvent), Slider(ui.DragEvent), Reset, Toggle, Quit }
+
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn title(id: u64) -> str {
+    match id {
+        0 => "Spiral Points"
+        1 => "Noise"
+        2 => "Set Position"
+        3 => "Instance on Points"
+        4 => "Render"
+        _ => "Output"
+    }
+}
+
+priv fn parameter(id: u64) -> str {
+    match id {
+        0 => "Points"
+        1 => "Frequency"
+        2 => "Offset"
+        3 => "Dot size"
+        4 => "Glare"
+        _ => "Gain"
+    }
+}
+
+priv fn bounds(id: u64) -> (f32, f32) {
+    match id {
+        0 => (2.0, 200.0)
+        1 => (1.0, 100.0)
+        2 => (0.0, 200.0)
+        3 => (20.0, 400.0)
+        4 => (0.0, 200.0)
+        _ => (0.0, 250.0)
+    }
+}
+
+priv fn display(id: u64, value: u64) -> str {
+    if id == SPIRAL { return "${value * 500}" }
+    if id == NOISE { return "${value / 10}.${value % 10}" }
+    "${value}%"
+}
+
+priv fn inlet(s: State, pin: u64) -> Point {
+    let p = s.places[target(pin)]
+    point(p.x, p.y + if pin == 1 { 86.0 } else { 58.0 })
+}
+
+priv fn outlet(s: State, id: u64) -> Point {
+    let p = s.places[id]
+    point(p.x + CARD, p.y + 58.0)
+}
+
+priv fn near(a: Point, b: Point) -> bool {
+    let x = a.x - b.x
+    let y = a.y - b.y
+    x*x + y*y <= 169.0
+}
+
+priv fn socket(s: State, p: Point, input: bool) -> u64 {
+    for i in 0..5 {
+        if near(p, if input { inlet(s, i) } else { outlet(s, i) }) { return i }
+    }
+    NONE
+}
+
+priv fn empty_space(s: State, p: Point) -> bool {
+    if p.x < 0.0 || p.y < 0.0 || p.x > WIDTH || p.y > HEIGHT { return false }
+    for at in s.places {
+        if p.x >= at.x && p.x <= at.x + CARD && p.y >= at.y && p.y <= at.y + TALL { return false }
+    }
+    true
+}
+
+priv fn start_drag(mut s: State, p: Point) {
+    s.note = ""
+    s.action = .Idle
+    let pin = socket(s, p, true)
+    if pin != NONE {
+        s.action = .FromInput
+        s.pin = pin
+        s.selected = target(pin)
+        return
+    }
+    let src = socket(s, p, false)
+    if src != NONE {
+        s.action = .FromOutput
+        s.pin = src
+        s.selected = src
+        return
+    }
+    for i in 0..7 {
+        let id = if i == 0 { s.selected } else { 6 - i }
+        let at = s.places[id]
+        let x = p.x - at.x
+        let y = p.y - at.y
+        if x >= 0.0 && x <= CARD && y >= 0.0 && y <= TALL {
+            s.selected = id
+            if y >= 99.0 {
+                s.action = .Scrub
+                s.origin = point(s.patch.values[id].to_f32(), 0.0)
+            } else {
+                s.action = .Move
+                s.origin = at
+            }
+            return
+        }
+    }
+}
+
+priv fn adjust(mut s: State, value: f32) {
+    let (lo, hi) = bounds(s.selected)
+    let n = (clamp(value, lo, hi) + 0.5).to_u64()
+    if n != s.patch.values[s.selected] {
+        s.patch.values[s.selected] = n
+        s.dirty = true
+    }
+}
+
+priv fn drag(mut s: State, ev: ui.DragEvent) {
+    let p = point(ev.x - ev.rect.x, ev.y - ev.rect.y)
+    s.pointer = p
+    if ev.kind is .Cancel { s.action = .Idle; return }
+    if ev.kind is .Start { start_drag(mut s, p); return }
+    let action = s.action
+    match action {
+        .Idle => ()
+        .Move => {
+            s.places[s.selected] = point(clamp(s.origin.x + ev.dx, 12.0, WIDTH - CARD - 12.0),
+                                        clamp(s.origin.y + ev.dy, 8.0, HEIGHT - TALL - 8.0))
+        }
+        .Scrub => {
+            let (lo, hi) = bounds(s.selected)
+            let value = s.origin.x + ev.dx * (hi - lo) / 200.0
+            adjust(mut s, value)
+        }
+        _ => {
+            if ev.kind is .End {
+                let reverse = action is .FromInput
+                let src = if reverse { socket(s, p, false) } else { s.pin }
+                let pin = if reverse { s.pin } else { socket(s, p, true) }
+                if accepts(s.patch, src, pin) {
+                    s.patch.links[pin] = src
+                    s.dirty = true
+                } else if reverse && src == NONE && socket(s, p, true) == NONE && empty_space(s, p) {
+                    s.patch.links[pin] = NONE
+                    s.dirty = true
+                } else {
+                    s.note = "Use matching sockets without creating a cycle."
+                }
+            }
+        }
+    }
+    if ev.kind is .End { s.action = .Idle }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Drag(ev) => drag(mut s, ev)
+        .Slider(ev) => {
+            if !(ev.kind is .Cancel) {
+                let (lo, hi) = bounds(s.selected)
+                adjust(mut s, lo + clamp((ev.x - ev.rect.x - 7.0) / (ev.rect.w - 14.0), 0.0, 1.0) * (hi - lo))
+            }
+        }
+        .Reset => {
+            s.patch = Patch {}
+            s.places = layout()
+            s.action = .Idle
+            s.selected = POSITION
+            s.note = ""
+            s.dirty = true
+        }
+        .Toggle => s.paused = !s.paused
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+test "dragging an input to empty space disconnects it and wiring it back restores the preview" {
+    let s = State {}
+    let input = inlet(s, 4)
+    let output = outlet(s, RENDER)
+    let ev = ui.DragEvent { kind: .End, x: 100.0, y: 260.0, start_x: input.x, start_y: input.y, dx: 0.0, dy: 0.0, rect: ui.Rect.new(0.0, 0.0, WIDTH, HEIGHT) }
+    start_drag(mut s, input)
+    drag(mut s, ev)
+    assert evaluate(s.patch, 0.0).count == 0
+    start_drag(mut s, output)
+    drag(mut s, ui.DragEvent { x: input.x, y: input.y, ..ev })
+    assert evaluate(s.patch, 0.0).count == 50000
+}
+
+test "scrub values clamp at both ends" {
+    let s = State {}
+    s.selected = SPIRAL
+    adjust(mut s, -30.0)
+    assert evaluate(s.patch, 0.0).count == 1000
+    adjust(mut s, 500.0)
+    assert evaluate(s.patch, 0.0).count == 100000
+}

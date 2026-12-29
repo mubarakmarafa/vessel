@@ -1,51 +1,14 @@
 namespace vessel
 
-priv enum Msg { Rename(str), Toggle, Quit }
-priv struct State {
-    name: str = "Tidal spiral"
-    paused: bool = false
-    rate: str = "Warming up"
-}
-
 priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
-priv const COUNT: u64 = 50000
-
-priv fn draw(s: State, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 36.0, bottom: 16.0 }, bg: .Some(ui.Color.srgb(12, 15, 20, 1.0)) }) }) { v =>
-        v.key(.Escape, ui.Mods {}, .Quit)
-        v.key(.Char { ch: 112 }, ui.Mods { cmd: true }, .Toggle)
-        v.row("toolbar", ui.Box { gap: 18.0 }) { v =>
-            v.text("brand", "VESSEL", v.style(ui.Style { font: ui.Font { scale: 1.35 } }))
-            v.canvas("wire", ui.Size { w: 74.0, h: 26.0 }) { mut c, _ =>
-                let line = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.srgb(71, 238, 203, 1.0), caps: ui.CAP_ROUND }
-                c.quad_bezier(ui.canvas.Pt.new(5.0, 20.0), ui.canvas.Pt.new(40.0, 22.0), ui.canvas.Pt.new(69.0, 5.0), line)
-                c.ring(ui.canvas.Pt.new(5.0, 20.0), 3.0, 0.0, 6.283, 1.0, line)
-                c.ring(ui.canvas.Pt.new(69.0, 5.0), 3.0, 0.0, 6.283, 1.0, line)
-            }
-            v.field("name", "Study name", s.name, ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(26.0) }, |move value| .Rename(move value))
-            v.text("count", "50,000 points", ui.StyleId.none())
-            v.text("rate", s.rate, ui.StyleId.none())
-            v.button("play", if s.paused { "Resume" } else { "Pause" }, .Toggle)
-        }
-        v.image("preview", ui.Size { w: 864.0, h: 540.0 }, ui.ImageId.external(SLOT))
-    }
-}
-
-priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match move msg {
-        .Rename(value) => s.name = move value
-        .Toggle => s.paused = !s.paused
-        .Quit => cmds.quit()
-    }
-    move cmds
-}
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, ui.MacUnsafeHost, Metal, std.sys.Host } {
-        let sh = ui.Window.open(896.0, 640.0, "Vessel", .Dark, .Standard {})
+        let sh = ui.Window.open(1220.0, 674.0, "Vessel", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
-        let scene = ui.Scene.open<Msg>(64, 896.0, 640.0)
+        let _ = sh.set_min_size(1200.0, 654.0)
+        let scene = ui.Scene.open<Msg>(64, 1220.0, 674.0)
         let app = State {}
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
@@ -54,16 +17,23 @@ pub fn main() -> u8 {
         let start = last
         let elapsed: u64 = 0
         let frames: u64 = 0
-        let first = true
+        let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
             if !sh.poll_inputs_with(if app.paused { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             let now = std.perf.now_ns()
             if !app.paused { elapsed += now - last }
             last = now
-            if first || !app.paused {
-                first = false
-                let tex = frame(mut gpu, elapsed.to_f32() * 0.000000001, COUNT)
+            if app.dirty || !app.paused {
+                if app.dirty {
+                    frames = 0
+                    start = now
+                    app.rate = "Measuring…"
+                }
+                let plan = evaluate(app.patch, elapsed.to_f32() * 0.000000001)
+                count = plan.count
+                let tex = frame(mut gpu, plan, app.dirty)
+                app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }
                 scene.invalidate()
             }
@@ -80,7 +50,7 @@ pub fn main() -> u8 {
                 let ns = std.perf.now_ns() - start
                 let rate = (frames * 10000000000 + ns / 2) / ns
                 app.rate = "${rate / 10}.${rate % 10} fps"
-                std.sys.Stdio.write_out("$COUNT instances, $frames frames in $ns ns, ${app.rate}\n") ?? ()
+                std.sys.Stdio.write_out("$count instances, $frames frames in $ns ns, ${app.rate}\n") ?? ()
                 start += ns
                 frames = 0
             }

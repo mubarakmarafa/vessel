@@ -4,22 +4,35 @@ priv fn shader() -> str {
     """
 #include <metal_stdlib>
 using namespace metal;
+struct Params { float time, strands, frequency, amount, size, glow, gain, feedback, instanced; };
 struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; };
 
-vertex Dot spiral(uint id [[instance_id]], constant float &seconds [[buffer(0)]]) {
-    float t = seconds * 0.78539816;
+// Fixed-seed value noise. Interpolate adjacent lattice values with zero slope at the knots.
+float sample1(float x) {
+    float2 cell = floor(x) + float2(0,1);
+    float2 values = fract(sin(cell * 12.9898 + 7.13) * 43758.5453);
+    return 2.0 * mix(values.x, values.y, smoothstep(0.0, 1.0, fract(x))) - 1.0;
+}
+
+vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]) {
+    float t = params.time * 0.78539816;
     float u = float(id % 500) / 499.0;
-    float v = float(id / 500) / 99.0;
-    float a = u * 15.7 + 1.7 * v + t + .32 * sin(9*u - 2*t + 4*v);
-    float r = .09 + .84 * u + .12 * sin(3*a + t + 2*v) + .15 * v;
+    float v = float(id / 500) / max(1.0, params.strands - 1.0);
+    float a = u * 15.7 + 1.7 * v + t;
+    float r = .09 + .84 * u + .15 * v;
+    float field = sample1(params.frequency * (u * 3.0 + .35*v) + 1.5*sin(t));
+    float phase = params.frequency * (a-t) + 3*t + field;
     float z = sin(2*a - 3*t + 5*v);
-    float2 p = r * float2(cos(a), sin(a)) + .12 * float2(z, cos(3*a + 3*v + t));
-    p.y += .09 * sin(6*p.x + t);
+    a += params.amount * (.22 * sin(9*u - 2*t + 4*v) + .24 * field);
+    r += params.amount * .12 * sin(phase + t + 2*v);
+    float2 p = r * float2(cos(a), sin(a)) + params.amount * .12 * float2(z, cos(3*a + 3*v + t));
+    p.y += params.amount * .09 * sin(6*p.x + t);
     p *= float2(.81, .83);
     float k = .5 + .5 * z;
     float3 ink = mix(float3(.016,.075,.23), float3(.09,.86,.65), k);
     ink = mix(ink, float3(1,.67,.33), pow(v, 18.0));
-    return {float4(p,0,1), 1.8 + 2.9*k, ink * (.32 + .68*k)};
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, float3(.38,.63,.77)};
+    return {float4(p,0,1), params.size * (1.8 + 2.9*k), ink * (.32 + .68*k)};
 }
 
 fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
@@ -28,7 +41,7 @@ fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
 
 // One combined preview pass: radial distortion, short glare taps, feedback and grain.
 kernel void finish(texture2d<float> src, texture2d<float> history,
-                   texture2d<float, access::write> dst, constant float &t [[buffer(0)]],
+                   texture2d<float, access::write> dst, constant Params &params [[buffer(0)]],
                    uint2 pixel [[thread_position_in_grid]]) {
     constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 p = float2(pixel) + .5;
@@ -38,12 +51,12 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     for (int i=0; i<12; i++) {
         float a = i * 2.4;
         float2 tap = lens + float2(cos(a),sin(a)) * (2+i);
-        light += .052 * src.sample(s,tap).rgb;
+        light += params.glow * src.sample(s,tap).rgb;
     }
-    float grain = fract(52.982 * fract(dot(p+t, float2(.06711,.00584))));
+    float grain = fract(52.982 * fract(dot(p+params.time, float2(.06711,.00584))));
     float3 base = float3(.003,.005,.009) + .002 * grain;
     float3 trail = history.sample(s,p-q*.001).rgb;
-    dst.write(float4(mix(base + 1.0 - exp(-light), trail, .68), 1),pixel);
+    dst.write(float4(mix(base + 1.0 - exp(-light*params.gain), trail, params.feedback), 1),pixel);
 }
 """
 }

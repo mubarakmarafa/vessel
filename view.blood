@@ -1,0 +1,179 @@
+namespace vessel
+
+priv fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+priv fn ink() -> ui.Color { rgb(233, 236, 242) }
+priv fn muted() -> ui.Color { rgb(152, 162, 179) }
+priv fn accent(kind: Port) -> ui.Color {
+    match kind {
+        .Geometry => rgb(139, 218, 149)
+        .Field => rgb(190, 157, 255)
+        .Texture => rgb(72, 221, 209)
+    }
+}
+priv fn tone(id: u64) -> ui.Color { accent(if id == OUTPUT { .Texture } else { output_type(id) }) }
+
+priv fn text_style(color: ui.Color, size: f32) -> ui.Style {
+    ui.Style { font: ui.Font { size_pt: size }, color: .Some(color) }
+}
+
+priv fn label(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, size: f32) {
+    v.text(key, text, v.style(text_style(color, size)))
+}
+
+priv fn wire(mut c: ui.canvas.Ctx, a: Point, b: Point, color: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 2.15, ink: color, caps: ui.CAP_ROUND }
+    let pa = ui.canvas.Pt.new(a.x, a.y)
+    let pb = ui.canvas.Pt.new(b.x, b.y)
+    if a.x > b.x && b.y - a.y > 160.0 {
+        let y = (a.y + b.y) * 0.5 + 24.0
+        let mid = ui.canvas.Pt.new((a.x + b.x)*0.5, y)
+        c.cubic_bezier(pa, ui.canvas.Pt.new(a.x + 45.0, a.y), ui.canvas.Pt.new(a.x + 20.0, y), mid, st)
+        c.cubic_bezier(mid, ui.canvas.Pt.new(b.x - 20.0, y), ui.canvas.Pt.new(b.x - 45.0, b.y), pb, st)
+    } else {
+        let h = clamp((b.x - a.x) * 0.55, 36.0, 130.0)
+        c.cubic_bezier(pa, ui.canvas.Pt.new(a.x+h, a.y), ui.canvas.Pt.new(b.x-h, b.y), pb, st)
+    }
+}
+
+priv fn connections(s: State, mut c: ui.canvas.Ctx) {
+    let grid = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(29, 33, 41) }
+    for i in 0..30 {
+        let x = i.to_f32() * 24.0
+        c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, HEIGHT), grid)
+    }
+    for i in 0..22 {
+        let y = i.to_f32() * 24.0
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(WIDTH, y), grid)
+    }
+    for i in 0..5 {
+        let src = s.patch.links[i]
+        if src != NONE && !(s.action is .FromInput && s.pin == i) {
+            wire(mut c, outlet(s, src), inlet(s, i), accent(input_type(i)))
+        }
+    }
+    if s.action is .FromOutput { wire(mut c, outlet(s, s.pin), s.pointer, tone(s.pin)) }
+    if s.action is .FromInput { wire(mut c, s.pointer, inlet(s, s.pin), accent(input_type(s.pin))) }
+}
+
+priv fn jack(mut c: ui.canvas.Ctx, p: Point, color: ui.Color, lit: bool) {
+    let center = ui.canvas.Pt.new(p.x, p.y)
+    c.ring(center, 4.0, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: 7.0, ink: rgb(13, 16, 22) })
+    c.ring(center, 4.5, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: 2.5, ink: color })
+    if lit { c.ring(center, 1.8, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: 3.6, ink: color }) }
+}
+
+priv fn sockets(s: State, mut c: ui.canvas.Ctx) {
+    for i in 0..5 {
+        let out = !(s.action is .FromInput) || accepts(s.patch, i, s.pin)
+        let input = !(s.action is .FromOutput) || accepts(s.patch, s.pin, i)
+        jack(mut c, outlet(s, i), if out { tone(i) } else { muted() }, out)
+        jack(mut c, inlet(s, i), if input { accent(input_type(i)) } else { muted() }, input && s.patch.links[i] != NONE)
+    }
+}
+
+priv fn card(s: State, id: u64, mut v: ui.View<Msg>) {
+    let p = s.places[id]
+    let color = tone(id)
+    let edge = if s.selected == id { color } else { rgb(61, 68, 82) }
+    let offset = ui.Insets { top: p.y, left: p.x, right: 0.0, bottom: 0.0 }
+    v.col("place$id", ui.Box { pad: offset, snap: true }) { v =>
+        let surface = v.style(ui.Style { bg: .Some(rgb(32, 36, 46)), border_w: 1.0, border: .Some(edge), radius: 11.0 })
+        v.col("card", ui.Box { w: .Fixed(CARD), h: .Fixed(TALL), style: surface, pad: ui.Insets.xy(12.0, 8.0) }) { v =>
+            v.row("header", ui.Box { h: .Fixed(30.0), align: .Center, gap: 7.0 }) { v =>
+                v.rect("tag", ui.Box { w: .Fixed(3.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(color), radius: 1.5 }) })
+                label(mut v, "title", title(id), ink(), 14.0)
+            }
+            v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(53, 59, 71)) }) })
+            v.row("ports", ui.Box { h: .Fixed(38.0), align: .Center, justify: .SpaceBetween }) { v =>
+                let left = if id == OUTPUT { "Texture" } else if id == INSTANCE { "Points" } else if id >= POSITION { "Geometry" } else { "" }
+                let right = match id { 0 => "Points", 1 => "Field", 2 => "Geometry", 3 => "Instances", 4 => "Texture", _ => "" }
+                label(mut v, "in", left, muted(), 12.0)
+                label(mut v, "out", right, color, 12.0)
+            }
+            v.row("field", ui.Box { h: .Fixed(24.0) }) { v =>
+                if id == POSITION { label(mut v, "noise", "Field", accent(.Field), 12.0) }
+            }
+            let slot = v.style(ui.Style { bg: .Some(rgb(19, 22, 29)), radius: 6.0 })
+            v.row("value", ui.Box { style: slot, h: .Fixed(31.0), pad: ui.Insets.xy(9.0, 0.0), align: .Center, justify: .SpaceBetween }) { v =>
+                label(mut v, "key", parameter(id), muted(), 12.0)
+                label(mut v, "number", display(id, s.patch.values[id]), ink(), 13.0)
+            }
+        }
+    }
+}
+
+priv fn canvas(s: State, mut v: ui.View<Msg>) {
+    let size = ui.Size { w: WIDTH, h: HEIGHT }
+    let bg = v.style(ui.Style { bg: .Some(rgb(18, 21, 28)), radius: 12.0, clip_children: true })
+    v.stack("canvas", ui.Box { w: .Fixed(WIDTH), h: .Fixed(HEIGHT), style: bg, snap: true }) { v =>
+        v.canvas("wires", size) { mut c, _ => connections(s, mut c) }
+        for i in 0..6 { if i != s.selected { card(s, i, mut v) } }
+        card(s, s.selected, mut v)
+        v.canvas("ports", size) { mut c, _ => sockets(s, mut c) }
+        v.rect("gestures", ui.Box.fixed(WIDTH, HEIGHT))
+        v.on_drag(|ev| .Some(.Drag(ev)))
+    }
+}
+
+priv fn inspector(s: State, mut v: ui.View<Msg>) {
+    let id = s.selected
+    let value = s.patch.values[id]
+    let (lo, hi) = bounds(id)
+    let fraction = (value.to_f32() - lo) / (hi - lo)
+    let panel = v.style(ui.Style { bg: .Some(rgb(28, 32, 41)), radius: 12.0 })
+    v.col("inspector", ui.Box { h: .Fixed(214.0), style: panel, pad: ui.Insets.all(20.0), gap: 12.0 }) { v =>
+        label(mut v, "type", "INSPECTOR", muted(), 11.0)
+        label(mut v, "node", title(id), tone(id), 19.0)
+        v.row("param", ui.Box { justify: .SpaceBetween }) { v =>
+            label(mut v, "name", parameter(id), ink(), 14.0)
+            label(mut v, "val", display(id, value), ink(), 14.0)
+        }
+        v.canvas("slider", ui.Size { w: 408.0, h: 24.0 }) { mut c, _ =>
+            let left = ui.canvas.Pt.new(7.0, 12.0)
+            let knob = ui.canvas.Pt.new(7.0 + 394.0 * fraction, 12.0)
+            c.line(left, ui.canvas.Pt.new(401.0, 12.0), ui.canvas.StrokeStyle { width: 5.0, ink: rgb(58, 64, 77), caps: ui.CAP_ROUND })
+            c.line(left, knob, ui.canvas.StrokeStyle { width: 5.0, ink: tone(id), caps: ui.CAP_ROUND })
+            c.ring(knob, 3.5, 0.0, 6.284, 1.0, ui.canvas.StrokeStyle { width: 7.0, ink: ink() })
+        }
+        v.on_drag(|ev| .Some(.Slider(ev)))
+        let hint = match id {
+            0 => "Each strand adds 500 points."
+            1 => "Controls the frequency of the wave field."
+            2 => "Displaces points along the connected field."
+            3 => "Scales the dots drawn at each point."
+            4 => "Spreads light around nearby points."
+            _ => "Adjusts the final brightness."
+        }
+        label(mut v, "hint", hint, muted(), 13.0)
+    }
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(rgb(12, 14, 19)) })
+    v.col("root", ui.Box { h: .Fill, style: root, align: .Center, justify: .Center }) { v =>
+        v.key(.Escape, ui.Mods {}, .Quit)
+        v.key(.Char { ch: 112 }, ui.Mods { cmd: true }, .Toggle)
+        v.col("desk", ui.Box { w: .Fixed(1180.0), gap: 14.0, pad: ui.Insets { top: 24.0, bottom: 0.0, left: 0.0, right: 0.0 } }) { v =>
+            v.row("bar", ui.Box { h: .Fixed(44.0), align: .Center, gap: 18.0 }) { v =>
+                label(mut v, "brand", "VESSEL", accent(.Texture), 18.0)
+                label(mut v, "patch", "Tidal spiral", ink(), 16.0)
+                v.rect("space", ui.Box { w: .Fill, h: .Fixed(1.0) })
+                let n = evaluate(s.patch, 0.0).count
+                label(mut v, "count", if n == 0 { "Output disconnected" } else { "$n points" }, muted(), 13.0)
+                label(mut v, "rate", if s.paused { "Paused" } else { s.rate }, muted(), 13.0)
+                let button = v.style(ui.Style { bg: .Some(rgb(35, 40, 51)), hover_bg: .Some(rgb(54, 60, 72)), radius: 7.0 })
+                v.button_box("reset", "Reset patch", .Fixed(112.0), .Fixed(32.0), button, .Reset)
+                v.button_box("play", if s.paused { "Resume" } else { "Pause" }, .Fixed(86.0), .Fixed(32.0), button, .Toggle)
+            }
+            v.row("workspace", ui.Box { gap: 20.0 }) { v =>
+                canvas(s, mut v)
+                v.col("right", ui.Box { w: .Fixed(448.0), gap: 26.0 }) { v =>
+                    v.image("preview", ui.Size { w: 448.0, h: 280.0 }, ui.ImageId.external(SLOT))
+                    inspector(s, mut v)
+                }
+            }
+            let hint = if s.note != "" { s.note.clone() } else { "Drag nodes to move   ·   Drag values to scrub   ·   Connect matching sockets   ·   Pull an input into empty space to disconnect" }
+            label(mut v, "help", hint, muted(), 13.0)
+        }
+    }
+}

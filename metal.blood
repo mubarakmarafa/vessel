@@ -47,13 +47,13 @@ priv extern service Metal {
     @objc("setStoreAction:") fn store(color: Obj, action: u64)
     @objc("renderCommandEncoderWithDescriptor:") fn render(cb: Obj, pass: Obj) -> Obj
     @objc("setRenderPipelineState:") fn setRender(enc: Obj, pipeline: Obj)
-    @objc("setVertexBytes:length:atIndex:") fn vertexTime(enc: Obj, mut seconds: f32, length: u64, index: u64)
+    @objc("setVertexBytes:length:atIndex:") fn vertexParams(enc: Obj, uniforms: Uniforms, length: u64, index: u64)
     @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:") fn draw(enc: Obj, primitive: u64, start: u64, vertices: u64, instances: u64)
     @objc("endEncoding") fn end(enc: Obj)
     @objc("computeCommandEncoder") fn compute(cb: Obj) -> Obj
     @objc("setComputePipelineState:") fn setCompute(enc: Obj, pipeline: Obj)
     @objc("setTexture:atIndex:") fn bind(enc: Obj, texture: Obj, index: u64)
-    @objc("setBytes:length:atIndex:") fn computeTime(enc: Obj, mut seconds: f32, length: u64, index: u64)
+    @objc("setBytes:length:atIndex:") fn computeParams(enc: Obj, uniforms: Uniforms, length: u64, index: u64)
     @objc("dispatchThreads:threadsPerThreadgroup:") fn dispatch(enc: Obj, move grid: Size3, move group: Size3)
     @objc("commit") fn commit(cb: Obj)
     @objc("waitUntilCompleted") fn wait(cb: Obj)
@@ -140,12 +140,13 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(device)
 }
 
-priv fn frame(mut gpu: Renderer, time: f32, count: u64) -> u64 needs { Metal } {
+priv fn frame(mut gpu: Renderer, plan: Plan, reset: bool) -> u64 needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
     let .Some(image) = texture(gpu.device, SHADER_READ | SHADER_WRITE) else { return 0 }
-    let seconds = time
+    let uniforms = plan.uniforms
+    if reset { uniforms.feedback = 0.0 }
     let cb = Metal.buffer(gpu.queue)
     let pass = Metal.pass(Metal.passClass())
     let color = Metal.item(Metal.colors(pass), 0)
@@ -154,16 +155,16 @@ priv fn frame(mut gpu: Renderer, time: f32, count: u64) -> u64 needs { Metal } {
     Metal.store(color, 1) // Store
     let r = Metal.render(cb, pass)
     Metal.setRender(r, gpu.points)
-    Metal.vertexTime(r, mut seconds, 4, 0)
-    Metal.draw(r, 0, 0, 1, count) // MTLPrimitiveTypePoint
+    Metal.vertexParams(r, uniforms, 36, 0)
+    if plan.count > 0 { Metal.draw(r, 0, 0, 1, plan.count) } // MTLPrimitiveTypePoint
     Metal.end(r)
 
     let c = Metal.compute(cb)
     Metal.setCompute(c, gpu.post)
     Metal.bind(c, gpu.field, 0)
-    Metal.bind(c, if gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
+    Metal.bind(c, if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
     Metal.bind(c, image, 2)
-    Metal.computeTime(c, mut seconds, 4, 0)
+    Metal.computeParams(c, uniforms, 36, 0)
     Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })
     Metal.end(c)
     Metal.commit(cb)

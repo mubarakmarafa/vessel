@@ -1,0 +1,132 @@
+namespace vessel
+
+// Fixed node IDs for the first patch. Each input holds one source node ID.
+priv const SPIRAL: u64 = 0
+priv const NOISE: u64 = 1
+priv const POSITION: u64 = 2
+priv const INSTANCE: u64 = 3
+priv const RENDER: u64 = 4
+priv const OUTPUT: u64 = 5
+priv const NONE: u64 = 6
+
+@derive(Copy, Eq)
+priv enum Port { Geometry, Field, Texture }
+
+priv fn output_type(id: u64) -> Port {
+    if id == NOISE { .Field } else if id == RENDER { .Texture } else { .Geometry }
+}
+
+priv fn input_type(pin: u64) -> Port {
+    if pin == 1 { .Field } else if pin == 4 { .Texture } else { .Geometry }
+}
+
+// Pin order: Set Position geometry, Set Position field, Instance points,
+// Render geometry, Output texture.
+priv fn target(pin: u64) -> u64 { if pin == 0 { POSITION } else { pin + 1 } }
+
+priv struct Patch {
+    links: Vec<u64> = [SPIRAL, NOISE, POSITION, INSTANCE, RENDER]
+    // Number of 500-point strands, noise frequency, displacement, size, glow, gain.
+    values: Vec<u64> = [100, 30, 100, 100, 52, 100]
+}
+
+priv fn accepts(p: Patch, src: u64, pin: u64) -> bool {
+    if src >= OUTPUT || pin >= 5 || output_type(src) != input_type(pin) { return false }
+    let cursor = src
+    for _ in 0..6 {
+        if cursor == target(pin) { return false }
+        if cursor == POSITION { cursor = p.links[0] }
+        else if cursor == INSTANCE { cursor = p.links[2] }
+        else { return true }
+    }
+    false
+}
+
+// ABI shared with the vertex and compute stages. Nine 32-bit floats.
+@derive(Copy)
+@repr(C)
+priv struct Uniforms {
+    time: f32
+    strands: f32
+    frequency: f32
+    amount: f32
+    size: f32
+    glow: f32
+    gain: f32
+    feedback: f32 = 0.68
+    instanced: f32
+}
+
+@derive(Copy)
+priv struct Plan {
+    count: u64
+    uniforms: Uniforms
+}
+
+priv fn evaluate(p: Patch, time: f32) -> Plan {
+    let cursor = if p.links[4] == RENDER { p.links[3] } else { NONE }
+    let displaced = false
+    let instances = false
+    for _ in 0..3 {
+        if cursor == POSITION {
+            displaced = p.links[1] == NOISE
+            cursor = p.links[0]
+        } else if cursor == INSTANCE {
+            instances = true
+            cursor = p.links[2]
+        } else { break }
+    }
+    Plan {
+        count: if cursor == SPIRAL { p.values[SPIRAL] * 500 } else { 0 }
+        uniforms: Uniforms {
+            time, strands: p.values[SPIRAL].to_f32()
+            frequency: p.values[NOISE].to_f32() / 10.0
+            amount: if displaced { p.values[POSITION].to_f32() / 100.0 } else { 0.0 }
+            size: if instances { p.values[INSTANCE].to_f32() / 100.0 } else { 1.0 }
+            glow: p.values[RENDER].to_f32() / 1000.0
+            gain: p.values[OUTPUT].to_f32() / 100.0
+            instanced: if instances { 1.0 } else { 0.0 }
+        }
+    }
+}
+
+test "pull only connected nodes and bypass optional stages" {
+    let p = Patch {}
+    assert evaluate(p, 0.0).count == 50000
+    assert evaluate(p, 0.0).uniforms.amount == 1.0
+    p.links[1] = NONE
+    assert evaluate(p, 0.0).uniforms.amount == 0.0
+    p.links[3] = SPIRAL
+    assert evaluate(p, 0.0).uniforms.instanced == 0.0
+    p.values[SPIRAL] = 40
+    assert evaluate(p, 0.0).count == 20000
+    p.links[4] = NONE
+    assert evaluate(p, 0.0).count == 0
+}
+
+test "typed sockets reject self links and longer cycles" {
+    let p = Patch {}
+    assert !accepts(p, POSITION, 0)
+    assert !accepts(p, INSTANCE, 0)
+    assert !accepts(p, SPIRAL, 1)
+    assert !accepts(p, NOISE, 3)
+    assert accepts(p, SPIRAL, 3)
+    assert accepts(p, RENDER, 4)
+}
+
+test "each required edge gates the preview while noise is optional" {
+    for pin in 0..5 {
+        let p = Patch {}
+        p.links[pin] = NONE
+        assert (evaluate(p, 0.0).count == 0) == (pin != 1)
+    }
+}
+
+test "all controls reach their GPU inputs" {
+    let p = Patch { values: [20, 55, 75, 150, 125, 200] }
+    let plan = evaluate(p, 8.0)
+    let u = plan.uniforms
+    assert plan.count == 10000
+    assert u.time == 8.0 && u.frequency == 5.5 && u.amount == 0.75
+    assert u.size == 1.5 && u.glow == 0.125 && u.gain == 2.0
+}
