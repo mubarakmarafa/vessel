@@ -1,0 +1,93 @@
+namespace vessel
+
+priv fn palette(mut s: State, pending: u64, upstream: bool) {
+    s.insert_at = s.pointer
+    s.pending = pending
+    s.upstream = upstream
+    s.palette = true
+    s.cursor = 0
+    s.query = ""
+}
+
+priv fn port_name(k: u64, lane: u64) -> str {
+    if lane == 2 { return parameter(k) }
+    if k == SCATTER {
+        return match lane { 0 => "Points", 1 => "Instance", 3 => "Rotation", _ => "Selection" }
+    }
+    if lane == 1 { return if k == SINE { "Phase" } else { "Field" } }
+    if scalar(k) { return "Value" }
+    if effect(k) || k == OUTPUT { return "Texture" }
+    "Geometry"
+}
+priv fn choice_name(s: State, option: u64) -> str {
+    let k = option%KINDS
+    let name = title(k)
+    if s.pending == NONE || s.upstream { return name.clone() }
+    let port = port_name(k,option/KINDS)
+    if k == SCATTER { return "Instance  ·  $port" }
+    "$name  ·  $port"
+}
+
+// Rank exact names first. Subsequence matching accepts short forms like "iop".
+priv fn rank(name: str, query: str) -> u64 {
+    if query.len == 0 || name == query { return 0 }
+    if name.starts_with(query) { return 1 }
+    if name.contains(query) { return 2 }
+    let j: u64 = 0
+    for i in 0..name.len {
+        if name.byte(i) == query.byte(j) {
+            j += 1
+            if j == query.len { return 3 }
+        }
+    }
+    NONE
+}
+
+// Encode a candidate as node kind + target lane. A mesh, for example,
+// can supply either Points or Instance on a new Instance on Points node.
+priv fn matches(s: State) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let scores: Vec<u64> = []
+    let q = std.text.ascii_lower_str(s.query.trim())
+    let linked = s.pending < s.patch.nodes.len()
+    let pair = Patch { nodes: [node(NONE,0.0,0.0),node(NONE,0.0,0.0)] }
+    if linked { pair.nodes[0] = node(s.patch.nodes[s.pending].kind,0.0,0.0) }
+    for i in 0..KINDS {
+        pair.nodes[1] = node(i,0.0,0.0)
+        let score = rank(std.text.ascii_lower_str(title(i)),q)
+        for lane in 0..5 {
+            if !linked || s.upstream {
+                if lane != 0 { break }
+                if linked && !compatible(pair,1,0,s.lane) { continue }
+            } else if !inlet(i,lane) || !compatible(pair,0,1,lane) { continue }
+            let option = i+lane*KINDS
+            let weight = if score == NONE && linked && !s.upstream { rank(std.text.ascii_lower_str(choice_name(s,option)),q) } else { score }
+            if weight == NONE { continue }
+            let at = found.len()
+            found.push(option)
+            scores.push(weight)
+            while at > 0 && scores[at-1] > weight {
+                found[at] = found[at-1]
+                scores[at] = scores[at-1]
+                at -= 1
+            }
+            found[at] = option
+            scores[at] = weight
+        }
+    }
+    move found
+}
+
+priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
+    add(mut s,option)
+    if s.palette { return }
+    for n in s.patch.nodes {
+        if !n.selected { continue }
+        let corner = screen(s,n.x,n.y)
+        let available = if s.controls { w-304.0 } else { w-18.0 }
+        let x = clamp(corner.x,18.0,clamp(available-wide(n)*s.scale,18.0,w))
+        let y = clamp(corner.y,94.0,clamp(h-80.0-tall(n)*s.scale,94.0,h))
+        s.pan = point(s.pan.x+x-corner.x,s.pan.y+y-corner.y)
+        break
+    }
+}

@@ -105,6 +105,11 @@ priv struct State {
     pulse_dst: u64 = NONE
     pulse_lane: u64 = 0
     pulse_age: f32 = 1.0
+    pulse_end: f32 = 0.0
+    arrivals: Vec<f32> = []
+    pending: u64 = NONE
+    upstream: bool = false
+    precision: f32 = 1.0
     patch: Patch = starter()
     undo: Vec<Patch> = []
     redo: Vec<Patch> = []
@@ -118,6 +123,12 @@ priv struct State {
     pin: u64 = NONE
     dirty: bool = true
     paused: bool = false
+    elapsed: u64 = 0
+    looping: bool = false
+    seek_base: u64 = 0
+    period: u64 = 8
+    controls: bool = false
+    page: u64 = 0
     rate: str = "Warming up"
     note: str = ""
     palette: bool = false
@@ -128,7 +139,7 @@ priv struct State {
 
 priv enum Msg {
     Slider(u64,ui.DragEvent), Pointer(ui.InputEvent), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
-    Spheres(f32,f32), File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64), Next, Prev, Choose
+    Pin(u64), Controls, Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, Spheres(f32,f32), File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -184,6 +195,10 @@ priv fn put(mut p: Patch, n: Node) -> u64 {
     p.nodes.push(n)
     p.nodes.len() - 1
 }
+priv fn empty_patch(p: Patch) -> bool {
+    for n in p.nodes { if n.kind != NONE { return false } }
+    true
+}
 priv fn room(mut s: State, needed: u64) -> bool {
     let used: u64 = 0
     for n in s.patch.nodes { if n.kind != NONE { used += 1 } }
@@ -191,15 +206,28 @@ priv fn room(mut s: State, needed: u64) -> bool {
     s.note = "A patch can hold 4,096 nodes."
     false
 }
-priv fn add(mut s: State, kind: u64) {
-    if kind >= KINDS || !room(mut s,1) { return }
+priv fn add(mut s: State, option: u64) {
+    let kind = option%KINDS
+    if option >= 5*KINDS || !room(mut s,1) { return }
     let pos = world(s, s.insert_at)
     checkpoint(mut s)
     select_all(mut s.patch, false)
-    let n = node(kind, pos.x - 80.0, pos.y - 30.0)
+    let linked = s.palette && s.pending < s.patch.nodes.len()
+    let lane = if s.upstream { s.lane } else { option/KINDS }
+    let x = if !linked { pos.x-80.0 } else if s.upstream { pos.x-CARD } else { pos.x }
+    let y = if !linked { pos.y-30.0 } else if s.upstream { pos.y-58.0 } else {
+        pos.y-match lane { 0 => 58.0, 1 => 86.0, 2 => tall(node(kind,0.0,0.0))-26.0, 3 => 114.0, _ => 142.0 }
+    }
+    let n = node(kind,x,y)
     let i = put(mut s.patch, Node { selected: true, ..n })
     if kind == OUTPUT { s.patch.active = i }
+    if linked {
+        let src = if s.upstream { i } else { s.pending }
+        let dst = if s.upstream { s.pending } else { i }
+        if compatible(s.patch,src,dst,lane) { attach(mut s,src,dst,lane) }
+    }
     s.palette = false
+    s.pending = NONE
 }
 priv fn edit_selection(mut s: State, duplicate: bool) {
     let selected: u64 = 0
@@ -290,7 +318,7 @@ priv fn hit(s: State, p: Point) -> u64 {
     NONE
 }
 priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
-    s.pulse_age = 1.0
+    stop_flow(mut s)
     s.origin = p
     s.note = ""
     s.action = .Idle
@@ -305,6 +333,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
     }
     let id = hit(s, p)
     if id == NONE {
+        if clicks >= 2 && !shift { palette(mut s,NONE,false); return false }
         if !shift { select_all(mut s.patch, false) }
         s.action = if shift { .Box } else { .Pan }
     } else {
@@ -375,18 +404,21 @@ priv fn connect(mut s: State) {
     let lane = if reverse { s.lane } else { port }
     if !compatible(s.patch,src,dst,lane) {
         let (same, _) = socket(s, s.pointer, reverse)
+        if other == NONE && same == NONE && hit(s,s.pointer) == NONE &&
+            (!reverse || link(s.patch.nodes[s.pin],lane) == NONE) {
+            palette(mut s,s.pin,reverse)
+            return
+        }
         if !reverse || src != NONE || same != NONE || hit(s, s.pointer) != NONE {
             s.note = "Connect matching sockets without creating a cycle."
             return
         }
     }
-    let n = s.patch.nodes[dst]
     checkpoint(mut s)
-    if src != NONE {
-        s.pulse_dst = dst
-        s.pulse_lane = lane
-        s.pulse_age = 0.0
-    }
+    attach(mut s,src,dst,lane)
+}
+priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
+    let n = s.patch.nodes[dst]
     s.patch.nodes[dst] = match lane {
         0 => Node { src, ..n }
         1 => Node { field: src, ..n }
@@ -394,11 +426,12 @@ priv fn connect(mut s: State) {
         3 => Node { rotation: packed(src), ..n }
         _ => Node { selection: packed(src), ..n }
     }
+    if src != NONE { trace(mut s,dst,lane) }
 }
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
     s.pointer = pos
-    let dx = (pos.x - s.origin.x)/s.scale
+    let dx = (pos.x - s.origin.x)/s.scale * (if s.action == .Scrub || s.action == .Detail { s.precision } else { 1.0 })
     let dy = (pos.y - s.origin.y)/s.scale
     if s.action == .Pan {
         s.pan = point(s.pan.x + delta.x, s.pan.y + delta.y)
@@ -440,20 +473,13 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         if s.before is .Some(old) && (dx != 0.0 || dy != 0.0) && (s.action != .Resize || old.nodes[s.pin].preview != s.patch.nodes[s.pin].preview) {
             let prior = old.clone()
             save(mut s, move prior)
+            if s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
         }
         s.before = .None
         s.action = .Idle
     }
 }
 
-priv fn matches(s: State) -> Vec<u64> {
-    let found: Vec<u64> = []
-    let q = std.text.ascii_lower_str(s.query.trim())
-    for i in 0..KINDS {
-        if std.text.ascii_lower_str(title(i)).contains(q) { found.push(i) }
-    }
-    move found
-}
 priv fn cancel(mut s: State) {
     if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true }
     s.before = .None
@@ -461,8 +487,43 @@ priv fn cancel(mut s: State) {
 }
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
-    if !(msg is .Pointer) { s.note = ""; s.pulse_age = 1.0 }
+    if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
+    if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape) {
+        s.palette = false
+        s.pending = NONE
+    }
     match move msg {
+        .Pin(id) => {
+            if id < s.patch.nodes.len() {
+                let n = s.patch.nodes[id]
+                checkpoint(mut s)
+                s.patch.nodes[id] = Node { pinned: !n.pinned, ..n }
+                if !n.pinned {
+                    s.controls = true
+                    let before: u64 = 0
+                    for i in 0..id { if s.patch.nodes[i].pinned { before += 1 } }
+                    s.page = before/4
+                }
+            }
+        }
+        .Controls => { s.controls = !s.controls; s.page = 0 }
+        .Page(page) => s.page = page
+        .Seek(ev) => {
+            if !(ev.kind is .Cancel) {
+                if ev.kind is .Start { s.seek_base = timeline_base(s) }
+                s.paused = true
+                let pos = clamp((ev.x-ev.rect.x-6.0)/(ev.rect.w-12.0),0.0,1.0)
+                let ns = (pos*s.period.to_f32()*1000000000.0).to_u64()
+                s.elapsed = s.seek_base + if pos >= 1.0 { s.period*1000000000-1 } else { ns }
+                s.dirty = true
+            }
+        }
+        .Rewind => { s.elapsed = 0; s.dirty = true }
+        .Loop => { s.looping = !s.looping; if s.looping { advance(mut s,0) } }
+        .Period => {
+            s.period = if s.period == 32 { 4 } else { s.period*2 }
+            if s.looping { advance(mut s,0) }
+        }
         .Slider(id,ev) => {
             if ev.kind is .Cancel { cancel(mut s) }
             else if id < s.patch.nodes.len() {
@@ -482,6 +543,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                         if s.before is .Some(old) && old.nodes[id].value != value {
                             let prior = old.clone()
                             save(mut s,move prior)
+                            trace(mut s,id,NONE)
                         }
                         s.before = .None
                         s.action = .Idle
@@ -491,11 +553,13 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         }
         .Pointer(ev) => {
             let p = point(ev.x, ev.y)
+            let was_open = s.palette
             match ev.kind {
                 .Down { clicks, .. } => {
+                    s.precision = if ev.mods.opt { 0.1 } else if ev.mods.cmd { 3.0 } else { 1.0 }
                     s.pointer = p
-                    if s.palette { s.palette = false }
-                    else if start(mut s, p, ev.mods.shift, clicks) { s.full = true; cmds.fullscreen() }
+                    if s.palette { s.palette = false; s.pending = NONE }
+                    else if start(mut s, p, ev.mods.shift, clicks) { s.full = true; s.controls = false; cmds.fullscreen() }
                 }
                 .Move => { if !s.palette { motion(mut s, p, false) } }
                 .Up => motion(mut s, p, true)
@@ -508,20 +572,25 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 }
                 _ => ()
             }
+            if !was_open && s.palette { cmds.focus(ui.key("root").child("dialog").child("palette").child("query")) }
         }
         .Escape => {
-            if s.full { s.full = false; cmds.fullscreen() }
+            if s.full { s.full = false; s.controls = false; cmds.fullscreen() }
+            else if s.palette { s.palette = false; s.pending = NONE }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
         }
-        .Screen => { s.full = !s.full; cmds.fullscreen() }
+        .Trace => trace(mut s,NONE,NONE)
+        .Arrange(w,h) => arrange(mut s,w,h)
+        .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; s.scale = 1.0; s.pan = point(0.0,0.0) }
+        .Screen => { s.full = !s.full; s.controls = false; cmds.fullscreen() }
         .Fit(w,h) => fit(mut s, w, h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
         .Listen => { s.listen = !s.listen; s.dirty = true }
         .File(action,w,h) => { s.io = action; s.viewport = point(w,h) }
-        .Spheres(w,h) => { checkpoint(mut s); s.patch = spheres(); fit(mut s,w,h) }
-        .Pulse(w,h) => { checkpoint(mut s); s.patch = pulse(); fit(mut s,w,h) }
-        .Reset(w,h) => { checkpoint(mut s); s.patch = starter(); fit(mut s,w,h); s.note = "" }
+        .Spheres(w,h) => { s.controls = false; checkpoint(mut s); s.patch = spheres(); fit(mut s,w,h) }
+        .Pulse(w,h) => { s.controls = false; checkpoint(mut s); s.patch = pulse(); fit(mut s,w,h) }
+        .Reset(w,h) => { s.controls = false; checkpoint(mut s); s.patch = starter(); fit(mut s,w,h); s.note = "" }
         .Undo => {
             if s.undo.try_pop() is .Some(p) { s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
         }
@@ -532,17 +601,14 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Duplicate => edit_selection(mut s, true)
         .Delete => edit_selection(mut s, false)
         .Add => {
-            s.insert_at = s.pointer
-            s.palette = true
-            s.query = ""
-            s.cursor = 0
+            palette(mut s,NONE,false)
             cmds.focus(ui.key("root").child("dialog").child("palette").child("query"))
         }
         .Search(q) => { s.query = move q; s.cursor = 0 }
         .Next => { if s.cursor + 1 < matches(s).len() { s.cursor += 1 } }
         .Prev => { if s.cursor > 0 { s.cursor -= 1 } }
-        .Insert(k) => add(mut s, k)
-        .Choose => { if matches(s).get_cloned(s.cursor) is .Some(k) { add(mut s, k) } }
+        .Insert(k,w,h) => insert_visible(mut s,k,w,h)
+        .Choose(w,h) => { if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) } }
     }
     move cmds
 }

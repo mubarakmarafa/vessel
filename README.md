@@ -12,7 +12,19 @@ A native Mac instrument for abstract motion graphics. Patch geometry, fields and
 2. **Spin cubes.** Hover over empty space, press Tab, type Cube and press Return. Connect its Mesh output to **Instance** on Instance on Points. Connect Scene Time to **Rotation**. The original scale field keeps working.
 3. **Change the geometry.** Drag Vertices X or Vertices Y on Grid. Drag Subdivisions on Ico Sphere to switch between 20, 80 and 320 triangles. Wire a primitive directly into Render to see a single mesh.
 
-Diamond sockets mark fields. Drag a white cable toward a compatible socket to snap it into place. A red pulse runs to the receiving node on connection. Pull an input into empty space to unplug it.
+## Build a patch from scratch
+
+Click **New**, then double-click empty space and search for Cube. Drag its Mesh output to empty space, type Render and press Return. Drag Render’s Texture output to empty space and choose Output. Each new node and its cable share one undo step. **Arrange** lays the graph out from left to right and fits it to the window.
+
+Diamond sockets mark fields. A white cable snaps to compatible sockets as you drag. Drop an empty input on the canvas to search for a source. Pull a connected input into empty space to unplug it. Escape cancels the picker.
+
+[Watch the five-second demo](trace.mp4) of the red pulse. A connection sends it through the receiving node and down each branch. Click **Trace** to follow all inputs that lead to the active Output, including when playback is paused. The animation shows dependencies, independent of actual GPU timing.
+
+### Perform a patch
+
+Select a node and click **Pin** to keep its slider in a floating panel. **Pins** or ⌘I shows and hides the panel. Present starts with the controls hidden. Press Tab in fullscreen to bring them back. Pins save with the patch.
+
+Click empty space to reveal the time ruler. Drag to seek and pause, use ↤ to rewind, or press ⌘P to resume. The duration button cycles through 4, 8, 16 and 32 seconds. **Loop** repeats the chosen interval from zero. With looping off, the ruler follows successive intervals. Scrubbing changes scene time and resets feedback. It cannot replay past live inputs. Playback settings last for the current session.
 
 ## Run on Apple Silicon
 
@@ -48,9 +60,14 @@ Pull the Field input on Set Position into empty space. The spiral loses its disp
 | --- | --- |
 | Pan | Drag empty space or scroll with two fingers |
 | Zoom | Pinch, mouse wheel, ⌘ scroll or the − / + buttons |
+| New patch | ⌘N |
 | Fit graph | ⌘0 |
-| Add | Tab, type a name, choose with ↑ / ↓ and Return |
+| Arrange graph | ⌘L |
+| Trace active Output | ⌘T |
+| Toggle pinned controls | ⌘I or Tab in fullscreen |
+| Add | Tab or double-click empty space. Type a name or initials, then use ↑ / ↓ and Return |
 | Move or adjust | Drag a node header, scrub a value horizontally or select a node and use the floating slider |
+| Adjust scrub speed | Hold Option for fine or Command for coarse before dragging a value |
 | Change colour | Click one of six swatches below the Output image |
 | Resize preview | Drag the lower-right grip on Output. The image stays at 16∶10 |
 | Select several | Shift-click nodes, Shift-drag a box or ⌘A |
@@ -62,7 +79,7 @@ Pull the Field input on Set Position into empty space. The spiral loses its disp
 
 The floating slider sets the manual value. When a signal is connected, the readout on the node shows the resulting value. Select several nodes to duplicate or delete them together from the floating toolbar.
 
-Click an Output to make it live. Resizing changes only its canvas footprint. The renderer still draws at 1728 × 1080. Only one renders at a time. To start empty, use ⌘A then Delete. Reset restores the six-node starter. Undo keeps up to 80 edits in memory.
+Click an Output to make it live. Resizing changes only its canvas footprint. The renderer still draws at 1728 × 1080. Only one renders at a time. New clears the canvas in one undoable step. Reset restores the six-node starter. Undo keeps up to 80 edits in memory.
 
 ## Development
 

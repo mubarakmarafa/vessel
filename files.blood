@@ -10,6 +10,7 @@ priv struct Record {
     source: Option<u64>
     field: Option<u64>
     signal: Option<u64>
+    @std.Json(omit_empty: true) pinned: Option<bool>
     @std.Json(omit_empty: true) preview: Option<u32>
     @std.Json(omit_empty: true) tint: Option<u8>
     @std.Json(omit_empty: true) detail: Option<u16>
@@ -35,6 +36,7 @@ priv fn encode_patch(p: Patch) -> str {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
         nodes.push(Record { id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value,
+            pinned: if n.pinned { .Some(true) } else { .None }
             preview: if n.preview == 480 { .None } else { .Some(n.preview) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
             detail: if n.detail == 0 { .None } else { .Some(n.detail) }
@@ -76,7 +78,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let preview = if r.preview is .Some(size) { size } else { 480 }
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
-        p.nodes[r.id] = Node { kind, detail, preview, tint, value: r.value, x: r.x, y: r.y }
+        p.nodes[r.id] = Node { kind, detail, preview, tint, pinned: r.pinned is .Some(true), value: r.value, x: r.x, y: r.y }
     }
     // Install links only after validating all IDs. Incremental insertion keeps
     // accepts()'s upstream walk acyclic even for adversarial file order.

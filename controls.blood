@@ -1,0 +1,94 @@
+namespace vessel
+
+priv fn advance(mut s: State, ns: u64) {
+    s.elapsed += ns
+    let duration = s.period*1000000000
+    if s.looping && s.elapsed >= duration {
+        s.elapsed %= duration
+        s.dirty = true
+    }
+}
+
+priv fn control_slider(s: State, id: u64, width: f32, mut v: ui.View<Msg>) {
+    let n = s.patch.nodes[id]
+    let (lo,hi) = bounds(n.kind)
+    v.canvas("slider",ui.Size { w: width,h: 30.0 }) { mut c,_ =>
+        let x = 7.0+(width-14.0)*(n.value.to_f32()-lo)/(hi-lo)
+        let a = ui.canvas.Pt.new(7.0,15.0)
+        let b = ui.canvas.Pt.new(x,15.0)
+        c.line(a,ui.canvas.Pt.new(width-7.0,15.0),ui.canvas.StrokeStyle { width: 4.0,ink: rgb(72,72,74),caps: ui.CAP_ROUND })
+        c.line(a,b,ui.canvas.StrokeStyle { width: 4.0,ink: ink(),caps: ui.CAP_ROUND })
+        let grab = s.action == .Slider && s.pin == id
+        c.ring(b,3.5,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: if grab { 9.0 } else { 7.0 },ink: ink() })
+    }
+    v.on_drag(|ev| .Some(.Slider(id,ev)))
+    v.row("readout",ui.Box { w: .Fixed(50.0),h: .Fixed(30.0),align: .Center,justify: .Center }) { v =>
+        label(mut v,"amount",display(n.kind,n.value),ink(),12.0)
+    }
+}
+
+priv fn performance(s: State, mut v: ui.View<Msg>) {
+    let ids: Vec<u64> = []
+    for i in 0..s.patch.nodes.len() {
+        if s.patch.nodes[i].pinned && s.patch.nodes[i].kind != NONE { ids.push(i) }
+    }
+    let page = if s.page*4 < ids.len() { s.page } else { 0 }
+    let panel = v.style(ui.Style { bg: .Some(rgb(28,28,29)),radius: 16.0,border: .Some(rgb(70,70,72)),border_w: 1.0 })
+    v.col("controls",ui.Box { h: .Fill,align: .End,justify: .Center,pad: ui.Insets.all(18.0) }) { v =>
+        v.col("panel",ui.Box { w: .Fixed(266.0),pad: ui.Insets.all(14.0),gap: 6.0,style: panel }) { v =>
+            v.row("heading",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+                heading(mut v,"name","Pinned controls",14.0)
+                button(mut v,"hide","Hide  ⌘I",78.0,.Controls,false)
+            }
+            if ids.len() == 0 { label(mut v,"empty","Select a node and click Pin.",muted(),13.0) }
+            for index in (page*4)..(page*4+4) {
+                if index >= ids.len() { break }
+                let id = ids[index]
+                let n = s.patch.nodes[id]
+                v.col("pin$id",ui.Box {}) { v =>
+                    label(mut v,"name","${title(n.kind)}   ·   ${parameter(n.kind)}",muted(),12.0)
+                    v.row("control",ui.Box { align: .Center,gap: 5.0 }) { v =>
+                        control_slider(s,id,176.0,mut v)
+                    }
+                }
+            }
+            if ids.len() > 4 {
+                v.row("pages",ui.Box { justify: .SpaceBetween,align: .Center }) { v =>
+                    let pages = (ids.len()+3)/4
+                    button(mut v,"previous","‹",32.0,.Page((page+pages-1)%pages),false)
+                    label(mut v,"index","${page+1} / $pages",muted(),12.0)
+                    button(mut v,"next","›",32.0,.Page((page+1)%pages),false)
+                }
+            }
+        }
+    }
+}
+
+priv fn timeline_base(s: State) -> u64 {
+    let duration = s.period*1000000000
+    s.elapsed - s.elapsed%duration
+}
+
+priv fn transport(s: State, group: ui.Box, mut v: ui.View<Msg>) {
+    v.row("timeline",group) { v =>
+        button(mut v,"rewind","↤",32.0,.Rewind,false)
+        let t = s.elapsed/10000000
+        v.row("clock",ui.Box { w: .Fixed(64.0),align: .Center,h: .Fixed(30.0) }) { v =>
+            label(mut v,"seconds","${t/100}.${t/10%10}${t%10} s",ink(),12.0)
+        }
+        let width: f32 = if v.width() < 1100.0 { 150.0 } else { 208.0 }
+        v.canvas("ruler",ui.Size { w: width,h: 30.0 }) { mut c,_ =>
+            let progress = clamp((s.elapsed-timeline_base(s)).to_f32()/(s.period.to_f32()*1000000000.0),0.0,1.0)
+            let x = 6.0+(width-12.0)*progress
+            for j in 0..41 {
+                let tick = 6.0+(width-12.0)*j.to_f32()/40.0
+                let d: f32 = if j%5 == 0 { 7.0 } else { 3.5 }
+                c.line(ui.canvas.Pt.new(tick,15.0-d),ui.canvas.Pt.new(tick,15.0+d),ui.canvas.StrokeStyle { width: 1.25,ink: if tick < x { ink() } else { muted() } })
+            }
+            c.line(ui.canvas.Pt.new(x,4.0),ui.canvas.Pt.new(x,26.0),ui.canvas.StrokeStyle { width: 3.0,ink: ink(),caps: ui.CAP_ROUND })
+        }
+        v.on_drag(|ev| .Some(.Seek(ev)))
+        button(mut v,"loop","Loop",48.0,.Loop,s.looping)
+        button(mut v,"period","${s.period} s",46.0,.Period,false)
+    }
+}

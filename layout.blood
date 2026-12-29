@@ -1,0 +1,84 @@
+namespace vessel
+
+// Count every input independently, including repeated uses of the same source.
+// The resulting order is shared by auto layout and the flow animation.
+priv struct Order {
+    ids: Vec<u64> = []
+    level: Vec<u64> = []
+}
+
+priv fn ordered(p: Patch) -> Order {
+    let count = p.nodes.len()
+    let order = Order { level: std.Vec.filled<u64>(count,0) }
+    let degree = std.Vec.filled<u64>(count,0)
+    let first = std.Vec.filled<u64>(count,NONE)
+    let next: Vec<u64> = []
+    let targets: Vec<u64> = []
+    for i in 0..count {
+        let n = p.nodes[i]
+        if n.kind == NONE { continue }
+        for j in 0..5 {
+            let src = link(n,j)
+            if src == NONE { continue }
+            next.push(first[src])
+            first[src] = targets.len()
+            targets.push(i)
+            degree[i] += 1
+        }
+        if degree[i] == 0 { order.ids.push(i) }
+    }
+    let cursor: u64 = 0
+    while cursor < order.ids.len() {
+        let src = order.ids[cursor]
+        let edge = first[src]
+        while edge != NONE {
+            let dst = targets[edge]
+            if order.level[dst] <= order.level[src] { order.level[dst] = order.level[src]+1 }
+            degree[dst] -= 1
+            if degree[dst] == 0 { order.ids.push(dst) }
+            edge = next[edge]
+        }
+        cursor += 1
+    }
+    move order
+}
+
+priv fn arrange(mut s: State, w: f32, h: f32) {
+    let order = ordered(s.patch)
+    let total = order.ids.len()
+    if total == 0 { return }
+    let width = std.Vec.filled<f32>(total,0.0)
+    let height = std.Vec.filled<f32>(total,0.0)
+    for i in order.ids {
+        let n = s.patch.nodes[i]
+        let col = order.level[i]
+        if width[col] < wide(n) { width[col] = wide(n) }
+        height[col] += tall(n)+42.0
+    }
+    let x: f32 = 0.0
+    for col in 0..total {
+        let step = width[col]+68.0
+        width[col] = x
+        x += step
+        height[col] = 0.5*(42.0-height[col])
+    }
+    checkpoint(mut s)
+    // Keep existing vertical order within a column.
+    let ids = order.ids.clone()
+    for i in 1..total {
+        let key = ids[i]
+        let j = i
+        while j > 0 && order.level[ids[j-1]] == order.level[key] && s.patch.nodes[ids[j-1]].y > s.patch.nodes[key].y {
+            ids[j] = ids[j-1]
+            j -= 1
+        }
+        ids[j] = key
+    }
+    for i in ids {
+        let n = s.patch.nodes[i]
+        let col = order.level[i]
+        s.patch.nodes[i] = Node { x: width[col], y: height[col], ..n }
+        height[col] += tall(n)+42.0
+    }
+    fit(mut s,w,h)
+}

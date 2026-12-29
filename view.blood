@@ -65,9 +65,8 @@ priv fn paths(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
             let a = jack_at(s,src,false,false)
             let b = input_at(s,i,lane)
             wire(mut c,a,b,rgb(123,125,130))
-            if s.pulse_dst == i && s.pulse_lane == lane && s.pulse_age < 0.7 {
-                flow(mut c,a,b,s.pulse_age)
-            }
+            let age = wire_age(s,i,lane)
+            if age >= 0.0 && age < 0.37 { flow(mut c,a,b,age) }
         }
     }
     if first != 0 || !(s.action == .FromInput || s.action == .FromOutput) { return }
@@ -96,14 +95,15 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
                 let dy = p.y-s.pointer.y
                 c.ring(ui.canvas.Pt.new(p.x,p.y),9.0,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 1.2+2.8*ease((676.0-dx*dx-dy*dy)/470.0), ink: ink() })
             }
-            let lit = s.pulse_dst == i && s.pulse_lane == lane && s.pulse_age > 0.24 && s.pulse_age < 0.55
+            let age = if input { wire_age(s,i,lane)-0.24 } else { s.pulse_age-arrival(s,i)-0.10 }
+            let lit = age >= 0.0 && age < 0.31
             let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink() }
             let field = if input {
                 (n.kind == SCATTER && lane >= 2) || (n.kind == POSITION && lane == 1) || (scalar(n.kind) && lane != 2)
             } else { output_type(n.kind) == .Field }
             let filled = !input || link(n,lane) != NONE
             if field { diamond(mut c,p,color,filled) } else { jack(mut c,p,color,filled) }
-            if lit { splash(mut c,p,(s.pulse_age-0.24)/0.31) }
+            if lit && input && s.pulse_dst == i && s.pulse_lane == lane { splash(mut c,p,age/0.31) }
         }
     }
     if first == 0 && s.action == .Box {
@@ -142,22 +142,34 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     let p = screen(s,n.x,n.y)
     if p.x > w || p.y > h || p.x + wide(n)*z < 0.0 || p.y + tall(n)*z < 0.0 { return }
     let color = tone(k)
-    let edge = if n.selected { accent(.Texture) } else if hovered == i { rgb(121,126,139) } else { rgb(64,65,73) }
+    let age = s.pulse_age-arrival(s,i)
+    let beat = if age >= 0.0 && age < 0.40 { ease(age/0.075)*(1.0-ease((age-0.075)/0.325)) } else { 0.0 }
+    let edge = if beat > 0.0 { ui.Color.srgb(255,43,67,0.3+0.7*beat) } else if n.selected { accent(.Texture) } else if hovered == i { rgb(121,126,139) } else { rgb(64,65,73) }
     // Centre an oversized placement box to allow partially visible nodes on all four edges.
     let pad = ui.Insets { top: p.y+1800.0, left: p.x+2400.0, right: 0.0, bottom: 0.0 }
     v.col("place$i", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, snap: true }) { v =>
         v.col("plane", ui.Box { w: .Fixed(w+4800.0), h: .Fixed(h+3600.0), pad, snap: true }) { v =>
-            let surface = v.style(ui.Style { bg: .Some(rgb(33,33,34)), border_w: if n.selected { 1.8 } else { 1.0 }, border: .Some(edge), radius: 14.0*z, clip_children: true })
+            let surface = v.style(ui.Style { bg: .Some(rgb(33,33,34)), border_w: if n.selected { 1.8+beat*0.5 } else { 1.0+0.7*beat }, border: .Some(edge), radius: 14.0*z, clip_children: true })
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(12.0*z, 8.0*z) }) { v =>
                 v.row("header", ui.Box { h: .Fixed(30.0*z), align: .Center, gap: 6.0*z }) { v =>
-                    v.rect("tag", ui.Box { w: .Fixed(4.0*z), h: .Fixed(13.0*z), style: v.style(ui.Style { bg: .Some(color), radius: 2.0 }) })
+                    v.rect("tag", ui.Box { w: .Fixed(4.0*z), h: .Fixed(13.0*z), style: v.style(ui.Style { bg: .Some(if beat > 0.1 { blood_red() } else { color }), radius: 2.0 }) })
                     heading(mut v, "title", title(k), 13.0*z)
                     if k == OUTPUT {
                         v.rect("space", ui.Box { h: .Fixed(1.0) })
                         label(mut v, "full", "Fullscreen  ↗", color, 12.0*z)
                     }
                 }
-                v.rect("line", ui.Box { h: .Fixed(z), style: v.style(ui.Style { bg: .Some(rgb(56,58,64)) }) })
+                let span = (wide(n)-24.0)*z
+                v.canvas("line",ui.Size { w: span,h: z }) { mut c,_ =>
+                    c.line(ui.canvas.Pt.new(0.0,z*0.5),ui.canvas.Pt.new(span,z*0.5),ui.canvas.StrokeStyle { width: z,ink: rgb(56,56,58) })
+                    if beat > 0.0 {
+                        let tail = span*ease((age-0.065)/0.18)
+                        let head = span*ease(age/0.12)
+                        if head > tail {
+                            c.line(ui.canvas.Pt.new(tail,z*0.5),ui.canvas.Pt.new(head,z*0.5),ui.canvas.StrokeStyle { width: z*2.0,caps: ui.CAP_ROUND,ink: blood_red() })
+                        }
+                    }
+                }
                 v.row("ports", ui.Box { h: .Fixed(38.0*z), align: .Center, justify: .SpaceBetween }) { v =>
                     let left = if k == OUTPUT || effect(k) { "Texture" } else if source_kind(k) { if k == AUDIO && !s.live.listening { "Off" } else { "${(reading(k,s.live)*100.0).to_u64()}%" } } else if k == INSTANCE || k == SCATTER { "Points" } else if scalar(k) && has_input(k) { "Value" } else if has_input(k) { "Geometry" } else { "" }
                     let right = match k { id if point_kind(id) => "Points", 1 => "Field", 2 => "Geometry", 3 => "Sprites", 19 => "Instances", id if primitive(id) => "Mesh", id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }, 4 => "Texture", id if source_kind(id) => "Signal", id if effect(id) => "Texture", _ => if s.patch.active == i { "Live" } else { "Click to activate" } }
@@ -292,7 +304,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Char { ch: 112 }, ui.Mods { cmd: true }, .Toggle)
         v.key(.Char { ch: 102 }, ui.Mods { cmd: true, ctrl: true }, .Screen)
+        if !s.palette { v.key(.Char { ch: 105 },ui.Mods { cmd: true },.Controls) }
         if s.full {
+            v.key(.Tab,ui.Mods {},.Controls)
             let width = if w < height*1.6 { w } else { height*1.6 }
             v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
                 v.image("screen",ui.Size { w: width,h: width/1.6 },ui.ImageId.external(SLOT))
@@ -301,6 +315,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             if !s.palette {
                 v.key(.Char { ch: 115 },ui.Mods { cmd: true },.File(1,w,h))
                 v.key(.Char { ch: 111 },ui.Mods { cmd: true },.File(2,w,h))
+                v.key(.Char { ch: 110 },ui.Mods { cmd: true },.New)
+                v.key(.Char { ch: 108 },ui.Mods { cmd: true },.Arrange(w,h))
+                v.key(.Char { ch: 116 },ui.Mods { cmd: true },.Trace)
                 v.key(.Tab, ui.Mods {}, .Add)
                 v.key(.Backspace, ui.Mods {}, .Delete)
                 v.key(.Delete, ui.Mods {}, .Delete)
@@ -315,12 +332,21 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             canvas(s,w,h,mut v)
             let bar = v.style(ui.Style { bg: .Some(rgb(35,35,36)),border: .Some(rgb(69,71,79)),border_w: 1.0,radius: 14.0 })
             let group = ui.Box { w: .Hug,h: .Fixed(46.0),pad: ui.Insets.xy(8.0,0.0),gap: 4.0,align: .Center,style: bar }
+            if !s.palette && s.patch.active == NONE && empty_patch(s.patch) {
+                v.col("empty",ui.Box { h: .Fill,align: .Center,justify: .Center,gap: 9.0 }) { v =>
+                    heading(mut v,"title","Start a patch",20.0)
+                    label(mut v,"help","Double-click anywhere or press Tab to add a node",muted(),13.0)
+                    label(mut v,"example","Try Cube  →  Render  →  Output",muted(),13.0)
+                }
+            }
             v.col("hud",ui.Box { h: .Fill,pad: ui.Insets { top: 36.0,left: 18.0,right: 18.0,bottom: 18.0 },justify: .SpaceBetween }) { v =>
                 v.row("top",ui.Box { justify: .SpaceBetween }) { v =>
                     v.row("project",group) { v =>
+                        button(mut v,"new","New",46.0,.New,false)
                         button(mut v,"open","Open",54.0,.File(2,w,h),false)
                         button(mut v,"save","Save",50.0,.File(1,w,h),false)
-                        button(mut v,"reset","Reset",54.0,.Reset(w,h),false)
+                        button(mut v,"reset","Reset",58.0,.Reset(w,h),false)
+                        button(mut v,"pins","Pins",44.0,.Controls,s.controls)
                     }
                     v.row("edit",group) { v =>
                         button(mut v,"undo","Undo",54.0,.Undo,false)
@@ -340,7 +366,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         button(mut v,"minus","−",30.0,.Scale(0.83333),false)
                         label(mut v,"scale","${(s.scale*100.0+0.5).to_u64()}%",ink(),12.0)
                         button(mut v,"plus","+",30.0,.Scale(1.2),false)
-                        button(mut v,"fit","Fit  ⌘0",62.0,.Fit(w,h),false)
+                        button(mut v,"fit","Fit",32.0,.Fit(w,h),false)
+                        button(mut v,"layout","Arrange",70.0,.Arrange(w,h),false)
                     }
                     let id = NONE
                     let selected: u64 = 0
@@ -356,43 +383,38 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         v.row("selection",group) { v =>
                             if selected == 1 {
                                 let n = s.patch.nodes[id]
-                                let (lo,hi) = bounds(n.kind)
-                                let color = tone(n.kind)
                                 label(mut v,"property",parameter(n.kind),ink(),13.0)
-                                v.canvas("slider",ui.Size { w: 158.0,h: 30.0 }) { mut c,_ =>
-                                    let x = 7.0+144.0*(n.value.to_f32()-lo)/(hi-lo)
-                                    let a = ui.canvas.Pt.new(7.0,15.0)
-                                    let b = ui.canvas.Pt.new(x,15.0)
-                                    c.line(a,ui.canvas.Pt.new(151.0,15.0),ui.canvas.StrokeStyle { width: 4.0,ink: rgb(72,75,85),caps: ui.CAP_ROUND })
-                                    c.line(a,b,ui.canvas.StrokeStyle { width: 4.0,ink: color,caps: ui.CAP_ROUND })
-                                    c.ring(b,3.5,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 7.0,ink: if s.action == .Slider { color } else { ink() } })
-                                }
-                                v.on_drag(|ev| .Some(.Slider(id,ev)))
-                                v.row("readout",ui.Box { w: .Fixed(50.0),h: .Fixed(30.0),align: .Center,justify: .Center }) { v =>
-                                    label(mut v,"amount",display(n.kind,n.value),color,12.0)
-                                }
+                                control_slider(s,id,if w < 1100.0 { 98.0 } else { 158.0 },mut v)
+                                button(mut v,"pin",if n.pinned { "Unpin" } else { "Pin" },54.0,.Pin(id),n.pinned)
                             } else { label(mut v,"total","$selected selected",ink(),13.0) }
                             button(mut v,"copy","Duplicate",80.0,.Duplicate,false)
                             button(mut v,"remove","Delete",58.0,.Delete,false)
                         }
                     } else {
-                        label(mut v,"tip","Tab to add   ·   Shift to select   ·   Drag values to scrub",muted(),12.0)
+                        transport(s,group,mut v)
                     }
                     v.row("stats",group) { v =>
+                        button(mut v,"trace","Trace",52.0,.Trace,s.pulse_age < s.pulse_end)
                         let count = plan.count
-                        label(mut v,"count",if plan.mesh.vertices > 0 { "$count sites  " } else if count > 0 { "$count points  " } else { "No signal  " },muted(),12.0)
+                        label(mut v,"count",if plan.mesh.vertices > 0 && count == 1 { "1 mesh  " } else if plan.mesh.vertices > 0 { "$count sites  " } else if count > 0 { "$count points  " } else { "No signal  " },muted(),12.0)
                         label(mut v,"fps",if s.paused { "Paused" } else { s.rate },accent(.Texture),12.0)
                     }
                 }
             }
             if s.palette {
-                v.key(.Enter,ui.Mods {},.Choose)
+                v.key(.Enter,ui.Mods {},.Choose(w,h))
                 v.key(.Down,ui.Mods {},.Next)
                 v.key(.Up,ui.Mods {},.Prev)
                 let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(81,85,95)), border_w: 1.0, radius: 14.0 })
                 v.col("dialog",ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                    v.col("palette",ui.Box { w: .Fixed(632.0), style, pad: ui.Insets.all(14.0), gap: 6.0 }) { v =>
-                        label(mut v,"title","Add node",ink(),15.0)
+                    let found = matches(s)
+                    let columns: u64 = if found.len() <= 6 { 1 } else if found.len() <= 16 { 2 } else { 3 }
+                    v.col("palette",ui.Box { w: .Fixed(if columns == 1 { 342.0 } else if columns == 2 { 484.0 } else { 632.0 }), style, pad: ui.Insets.all(14.0), gap: 6.0 }) { v =>
+                        let prompt = if s.pending >= s.patch.nodes.len() { "Add node" } else {
+                            let k = s.patch.nodes[s.pending].kind
+                            if s.upstream { "Connect to ${title(k)}  ·  ${port_name(k,s.lane)}" } else { "Connect from ${title(k)}" }
+                        }
+                        heading(mut v,"title",prompt,15.0)
                         v.field("query","Search nodes",s.query,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Search(move q))
                         v.on_input_masked(ui.InputMask.of(.Key), |move ev| {
                             if ev.kind is .Key { key, .. } {
@@ -401,28 +423,31 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             }
                             .Pass
                         })
-                        let found = matches(s)
-                        let rows = (found.len()+2)/3
+                        let page = (s.cursor/27)*27
+                        let visible = if found.len()-page > 27 { 27 } else { found.len()-page }
+                        let rows = (visible+columns-1)/columns
                         for row in 0..rows {
                             v.row("row$row",ui.Box { gap: 8.0 }) { v =>
-                                for column in 0..3 {
-                                    let j = row + column*rows
+                                for column in 0..columns {
+                                    let j = page + row + column*rows
                                     if j < found.len() {
                                         let k = found[j]
-                                        let color = tone(k)
+                                        let color = tone(k%KINDS)
                                         let active = s.cursor == j
                                         let style = v.style(ui.Style { radius: 6.0, color: .Some(color),
-                                            bg: .Some(if active { rgb(58,63,73) } else { rgb(26,27,32) }),
+                                            bg: .Some(if active { rgb(61,61,63) } else { rgb(26,26,27) }),
                                             hover_bg: .Some(rgb(53,57,66)), border_w: if active { 1.0 } else { 0.0 }, border: .Some(color) })
-                                        v.button_box("result$k",title(k),.Fixed(196.0),.Fixed(32.0),style,.Insert(k))
+                                        v.button_box("result$k",choice_name(s,k),.Fixed(if columns == 1 { 314.0 } else if columns == 2 { 224.0 } else { 196.0 }),.Fixed(32.0),style,.Insert(k,w,h))
                                     }
                                 }
                             }
                         }
+                        if found.len() > 27 { label(mut v,"more","↑ ↓   ${s.cursor+1} of ${found.len()}",muted(),12.0) }
                         if found.len() == 0 { label(mut v,"empty","No matching nodes",muted(),13.0) }
                     }
                 }
             }
         }
+        if s.controls && !s.palette { performance(s,mut v) }
     }
 }

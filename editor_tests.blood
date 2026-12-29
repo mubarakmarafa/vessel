@@ -264,3 +264,102 @@ test "invalid subdivisions and excessive mesh draws are bounded" {
     let plan = evaluate(p,0.0)
     assert plan.count == 0 && plan.warning != ""
 }
+
+test "empty cable drops offer only matching inputs and create one undo step" {
+    let s = State { patch: spheres() }
+    let _ = start(mut s,jack_at(s,1,false,false),false,1)
+    motion(mut s,point(450.0,30.0),true)
+    assert s.palette && !s.upstream && s.pending == 1
+    assert s.undo.len() == 0
+    s.query = "iop"
+    let options = matches(s)
+    assert options.len() == 2 && options[0] == SCATTER && options[1] == SCATTER+KINDS
+    add(mut s,options[1])
+    assert !s.palette && s.patch.nodes[10].field == 1 && s.patch.nodes[10].src == NONE
+    assert s.undo.len() == 1 && s.undo[0].nodes.len() == 10
+    assert s.pulse_dst == 10 && s.pulse_lane == 1
+}
+
+test "dragging from vacant selection filters to boolean sources" {
+    let s = State { patch: spheres() }
+    let _ = start(mut s,input_at(s,6,4),false,1)
+    motion(mut s,point(445.0,46.0),true)
+    let choices = matches(s)
+    assert s.palette && s.upstream && choices.len() == 1 && choices[0] == LESS
+    add(mut s,choices[0])
+    assert link(s.patch.nodes[6],4) == 10
+    let _ = start(mut s,input_at(s,6,4),false,1)
+    motion(mut s,point(121.0,24.0),true)
+    assert !s.palette && link(s.patch.nodes[6],4) == NONE
+}
+
+test "arrange separates columns, keeps all five links and skips deleted slots" {
+    let s = State { patch: spheres() }
+    s.patch.nodes.push(node(NONE,0.0,0.0))
+    s.patch.nodes.push(Node { src: 2, ..node(LESS,0.0,0.0) })
+    s.patch.nodes[6] = Node { rotation: packed(3), selection: packed(11), ..s.patch.nodes[6] }
+    arrange(mut s,960.0,540.0)
+    assert s.undo.len() == 1 && s.undo[0].nodes[6].x == 700.0
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if n.kind == NONE { continue }
+        for j in 0..5 {
+            let src = link(n,j)
+            assert src == link(s.undo[0].nodes[i],j)
+            if src == NONE { continue }
+            let parent = s.patch.nodes[src]
+            assert parent.x+wide(parent) < n.x
+        }
+        for j in 0..i {
+            let m = s.patch.nodes[j]
+            if m.kind == NONE { continue }
+            assert n.x+wide(n) <= m.x || m.x+wide(m) <= n.x || n.y+tall(n) <= m.y || m.y+tall(m) <= n.y
+        }
+    }
+}
+
+test "trace only follows active ancestors or the changed branch and waits at merges" {
+    let s = State { patch: spheres() }
+    s.patch.nodes[6] = Node { rotation: packed(3), ..s.patch.nodes[6] }
+    trace(mut s,NONE,NONE)
+    assert arrival(s,9) < 0.0 && arrival(s,0) == 0.0
+    assert arrival(s,6) > arrival(s,5) && arrival(s,8) > arrival(s,7)
+    trace(mut s,4,1)
+    assert arrival(s,4) == 0.24 && arrival(s,0) < 0.0 && arrival(s,3) < 0.0
+    assert wire_age(s,4,1) == 0.0 && wire_age(s,4,0) < 0.0
+    assert arrival(s,8) > 1.0 && s.undo.len() == 0
+    s.pulse_age = s.pulse_end
+    assert arrival(s,8) < 0.0
+}
+
+test "pins persist and looping retains fractional overshoot" {
+    let s = State { looping: true, elapsed: 7999000000 }
+    s.patch.nodes[3] = Node { pinned: true, ..s.patch.nodes[3] }
+    let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert p.nodes[3].pinned && !p.nodes[0].pinned
+    advance(mut s,2000000)
+    assert s.elapsed == 1000000
+    s.looping = false
+    advance(mut s,8000000000)
+    assert s.elapsed == 8001000000
+}
+
+test "new Output is visible above the controls without moving its world position" {
+    let s = State { patch: Patch {}, pointer: point(1160.0,640.0) }
+    palette(mut s,NONE,false)
+    insert_visible(mut s,OUTPUT,1360.0,790.0)
+    let n = s.patch.nodes[0]
+    let corner = screen(s,n.x,n.y)
+    assert n.x == 1080.0 && n.y == 610.0
+    assert corner.x+wide(n) <= 1342.0 && corner.y+tall(n) <= 710.0
+}
+
+test "double click opens a fresh palette with exact names before fuzzy matches" {
+    let s = State { patch: Patch {} }
+    s.pointer = point(100.0,100.0)
+    let _ = start(mut s,s.pointer,false,2)
+    s.query = "grid"
+    let choices = matches(s)
+    assert s.palette && s.pending == NONE && choices[0] == MESH_GRID && choices[1] == GRID_POINTS
+    assert s.undo.len() == 0
+}

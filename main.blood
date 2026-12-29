@@ -29,12 +29,11 @@ pub fn main() -> u8 {
         defer close_gpu(move gpu)
         let last = std.perf.now_ns()
         let start = last
-        let elapsed: u64 = 0
         let frames: u64 = 0
         let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
-            if !sh.poll_inputs_with(if app.paused && app.pulse_age >= 0.7 { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            if !sh.poll_inputs_with(if app.paused && app.pulse_age >= app.pulse_end { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
                 let view = Gestures.view(win)
                 Gestures.attach(view, pinch)
@@ -56,9 +55,9 @@ pub fn main() -> u8 {
                 let sample_time = metrics.last
                 sample(mut metrics,mut app.live,now,(now-last).to_f32()*0.000000001)
                 if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu) }
-                elapsed += now - last
+                advance(mut app,now-last)
             }
-            if app.pulse_age < 0.7 {
+            if app.pulse_age < app.pulse_end {
                 app.pulse_age += (now-last).to_f32()*0.000000001
                 scene.invalidate()
             }
@@ -69,7 +68,7 @@ pub fn main() -> u8 {
                     start = now
                     app.rate = "Measuring…"
                 }
-                let plan = live_plan(app.patch, elapsed.to_f32() * 0.000000001,app.live)
+                let plan = live_plan(app.patch, app.elapsed.to_f32() * 0.000000001,app.live)
                 count = plan.count
                 let tex = frame(mut gpu, plan, history, app.dirty)
                 app.dirty = false

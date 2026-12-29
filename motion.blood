@@ -54,3 +54,56 @@ priv fn splash(mut c: ui.canvas.Ctx, p: Point, t: f32) {
         })
     }
 }
+
+// Arrival times belong to the editor only. A connection starts with a single
+// cable, an edit starts at a node, and Trace walks the active Output's ancestry.
+priv fn trace(mut s: State, root: u64, lane: u64) {
+    let order = ordered(s.patch)
+    let times = std.Vec.filled<f32>(s.patch.nodes.len(),-1.0)
+    if root == NONE {
+        if s.patch.active == NONE { s.note = "Connect an Output to trace the patch."; return }
+        times[s.patch.active] = 0.0
+        let j = order.ids.len()
+        while j > 0 {
+            j -= 1
+            let i = order.ids[j]
+            if times[i] < 0.0 { continue }
+            for k in 0..5 {
+                let src = link(s.patch.nodes[i],k)
+                if src != NONE { times[src] = 0.0 }
+            }
+        }
+    } else { times[root] = if lane == NONE { 0.0 } else { 0.24 } }
+    let end: f32 = 0.0
+    for i in order.ids {
+        if root == NONE && times[i] < 0.0 { continue }
+        for k in 0..5 {
+            let src = link(s.patch.nodes[i],k)
+            if src == NONE || times[src] < 0.0 { continue }
+            // Merge only after the last incoming pulse arrives.
+            if times[i] < times[src]+0.34 { times[i] = times[src]+0.34 }
+        }
+        if times[i] > end { end = times[i] }
+    }
+    s.arrivals = move times
+    s.pulse_dst = root
+    s.pulse_lane = lane
+    s.pulse_age = 0.0
+    s.pulse_end = end+0.42
+}
+
+priv fn arrival(s: State, i: u64) -> f32 {
+    if s.pulse_age >= s.pulse_end || i >= s.arrivals.len() { return -1.0 }
+    s.arrivals[i]
+}
+priv fn wire_age(s: State, i: u64, lane: u64) -> f32 {
+    if arrival(s,i) < 0.0 { return -1.0 }
+    if i == s.pulse_dst && lane == s.pulse_lane { return s.pulse_age }
+    let t = arrival(s,link(s.patch.nodes[i],lane))
+    if t < 0.0 { return -1.0 }
+    s.pulse_age-t-0.10
+}
+priv fn stop_flow(mut s: State) {
+    s.pulse_age = 1.0
+    s.pulse_end = 0.0
+}
