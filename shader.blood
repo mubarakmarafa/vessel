@@ -14,7 +14,7 @@ float sample1(float x) {
     return 2.0 * mix(values.x, values.y, smoothstep(0.0, 1.0, fract(x))) - 1.0;
 }
 
-vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]) {
+float4 pointPosition(uint id,constant Params &params) {
     float t = params.time * 0.78539816;
     float u = float(id % 500) / 499.0;
     float v = float(id / 500) / max(1.0, params.strands - 1.0);
@@ -39,7 +39,13 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
     }
     p.y += params.amount * .09 * sin(6*p.x + t);
     p *= float2(.81, .83);
-    float k = .5 + .5 * z;
+    return float4(p,z*.22,v);
+}
+vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]) {
+    float4 item = pointPosition(id,params);
+    float2 p = item.xy;
+    float v = item.w;
+    float k = .5 + .5 * item.z/.22;
     float3 low = float3(.016,.075,.23), high = float3(.09,.86,.65), edge = float3(1,.67,.33);
     switch (int(params.tint)) {
         case 1: low = float3(.012,.018,.21); high = float3(.06,.35,1); edge = float3(.4,1,1); break;
@@ -55,6 +61,146 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
 
 fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
     return float4(d.ink * max(0.0, 1.0 - 2.0*length(xy-.5)), 1);
+}
+
+// One unit icosahedron, expanded only for the triangles being drawn.
+constant float g = 1.61803399;
+constant float3 corners[12] = {
+    {-1,g,0},{1,g,0},{-1,-g,0},{1,-g,0},{0,-1,g},{0,1,g},
+    {0,-1,-g},{0,1,-g},{g,0,-1},{g,0,1},{-g,0,-1},{-g,0,1}
+};
+constant uint3 faces[20] = {
+    {0,11,5},{0,5,1},{0,1,7},{0,7,10},{0,10,11},
+    {1,5,9},{5,11,4},{11,10,2},{10,7,6},{7,1,8},
+    {3,9,4},{3,4,2},{3,2,6},{3,6,8},{3,8,9},
+    {4,9,5},{2,4,11},{6,2,10},{8,6,7},{9,8,1}
+};
+float3 ico(uint vid, int level) {
+    uint face = vid/3;
+    uint3 f = faces[face >> (2*(level-1))];
+    float3 a=normalize(corners[f.x]), b=normalize(corners[f.y]), c=normalize(corners[f.z]);
+    for(int i=level-2;i>=0;i--) {
+        float3 ab=normalize(a+b), bc=normalize(b+c), ca=normalize(c+a);
+        switch ((face>>(2*i))&3) {
+            case 0: b=ab; c=ca; break;
+            case 1: a=ab; c=bc; break;
+            case 2: a=ca; b=bc; break;
+            default: a=ab; b=bc; c=ca;
+        }
+    }
+    return vid%3==0 ? a : vid%3==1 ? b : c;
+}
+// Vertex-domain access without duplicate triangle corners.
+float3 spherePoint(uint id, uint level) {
+    if (id<12) return normalize(corners[id]);
+    id-=12;
+    uint perEdge = level==2 ? 1 : 3;
+    if (id<30*perEdge) {
+        uint edge=id/perEdge;
+        for (uint i=0;i<20;i++) {
+            uint3 f=faces[i];
+            for(uint j=0;j<3;j++) {
+                uint a=f[j], b=f[(j+1)%3];
+                if(a>=b) continue;
+                if(edge--==0) {
+                    float3 mid=normalize(corners[a]+corners[b]);
+                    if(level==2 || id%3==1) return mid;
+                    return normalize(mid+normalize(corners[id%3==0?a:b]));
+                }
+            }
+        }
+    }
+    uint interior=id-90;
+    return ico(((interior/3)*16+15)*3+interior%3,3);
+}
+float3 cubePoint(uint i) {
+    return float3(i&1,(i>>1)&1,(i>>2)&1)-.5;
+}
+float3 unitMesh(uint v,constant float* d) {
+    if(d[0]==18) return ico(v,int(d[2]));
+    constexpr uint order[6]={0,1,3,0,3,2};
+    uint q=order[v%6];
+    float2 uv=float2(q&1,q>>1);
+    if(d[0]==16) {
+        uint cols=uint(d[11])-1;
+        return float3((float2(v/6%cols,v/6/cols)+uv)/float2(cols,d[2]-1)-.5,0);
+    }
+    float3 a=float3(uv,float(v/6%2))-.5;
+    return v<12 ? a : v<24 ? a.zxy : a.yzx;
+}
+
+float fieldValue(uint slot,uint id,float time,constant float* d,constant float* samples) {
+    int length=int(d[8+slot]);
+    float v=length==0 && slot!=1 ? 1 : 0;
+    for(int i=length-1;i>=0;i--) {
+        uint ptr=12+slot*96+3*i;
+        float x=d[ptr+1]*.01;
+        switch(int(d[ptr])) {
+            case 20: v=float(id)*x; break;
+            case 21: v=time*.78539816*x; break;
+            case 22: v=sin(v+d[ptr+2])*x; break;
+            case 23: v=mix(min(.07,x),x,saturate(.5+.5*v)); break;
+            case 24: v=2*saturate(samples[id%1024]*x)-1; break;
+            case 25: v=v<d[ptr+1]?1:0; break;
+            default: v=x;
+        }
+    }
+    return v;
+}
+float2 turn(float2 p,float a) {
+    return float2(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a));
+}
+struct Surface { float4 pos [[position]]; float3 view; float3 normal; float3 albedo; float smoothness; };
+vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
+    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]]) {
+    if(fieldValue(2,id,u.time,d,samples)<.5) return {float4(2,2,2,1),0,0,0,0};
+    float scale=fieldValue(0,id,u.time,d,samples)*d[3];
+    float spin=fieldValue(1,id,u.time,d,samples);
+    float3 center=0;
+    float fit=1;
+    int source=int(d[4])-1;
+    if(source==16) {
+        center.xy=float2(id/uint(d[6]),id%uint(d[6]))-(float2(d[5],d[6])-1)*.5;
+        fit=1.72/max(d[6],d[5]/1.5);
+    } else if(source==17 || source==18) {
+        center=source==17 ? cubePoint(id) : spherePoint(id,uint(d[6]));
+        center*=d[5]/100;
+        fit=.64;
+    } else if(source>=0) {
+        center=pointPosition(id,u).xyz;
+        scale*=.38/sqrt(d[7]);
+    } else {
+        fit=d[0]==18 ? .78 : 1.15;
+    }
+    float3 normal=unitMesh(v,d);
+    normal.xy=turn(normal.xy,spin);
+    float3 p=(center+normal*d[1]*scale)*fit;
+    float yaw=source==16 ? -.12 : .53;
+    float pitch=source==16 ? -.43 : -.46;
+    p.xz=turn(p.xz,yaw); p.yz=turn(p.yz,pitch);
+    normal.xz=turn(normal.xz,yaw); normal.yz=turn(normal.yz,pitch);
+    float w=4.5-p.z;
+    float3 color=float3(.08,.84,.73);
+    switch(int(u.tint)) {
+        case 1: color=float3(.065,.31,1); break;
+        case 2: color=float3(.53,.2,1); break;
+        case 3: color=float3(1,.065,.14); break;
+        case 4: color=float3(1,.46,.045); break;
+        case 5: color=float3(.88); break;
+    }
+    return {float4(4.5*p.x/1.6,4.5*p.y,1.01*w-.1,w),p,normal,color,d[0]==18 ? .78f : 0.0f};
+}
+fragment float4 surface(Surface s [[stage_in]]) {
+    float3 n=normalize(cross(dfdx(s.view),dfdy(s.view)));
+    float3 eye=normalize(float3(0,0,4.5)-s.view);
+    if(dot(n,eye)<0) n=-n;
+    if(s.smoothness>0) n=normalize(mix(n,normalize(s.normal),s.smoothness));
+    float3 key=normalize(float3(-.55,.85,.52));
+    float light=saturate(dot(n,key));
+    float rim=pow(1-saturate(dot(n,eye)),3.0);
+    float spec=pow(saturate(dot(n,normalize(key+eye))),43.0);
+    float3 c=s.albedo*(.08+1.5*light)+float3(.42,.64,.96)*rim+2.2*spec;
+    return float4(c,1);
 }
 
 // One compute dispatch per connected effect. Operation IDs match graph.blood.

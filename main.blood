@@ -19,6 +19,7 @@ pub fn main() -> u8 {
         let _ = sh.set_min_size(960.0, 540.0)
         let scene = ui.Scene.open<Msg>(64, 1360.0, 790.0)
         let metrics = sampler()
+        let history = std.buf.filled<f32>(1024,0.0)
         let tap = Tap {}
         defer stop_audio(mut tap)
         let app = State {}
@@ -33,7 +34,7 @@ pub fn main() -> u8 {
         let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
-            if !sh.poll_inputs_with(if app.paused { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            if !sh.poll_inputs_with(if app.paused && app.pulse_age >= 0.7 { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
                 let view = Gestures.view(win)
                 Gestures.attach(view, pinch)
@@ -52,8 +53,14 @@ pub fn main() -> u8 {
             let now = std.perf.now_ns()
             audio_tick(mut tap,mut app,now,(now-last).to_f32()*0.000000001)
             if !app.paused {
+                let sample_time = metrics.last
                 sample(mut metrics,mut app.live,now,(now-last).to_f32()*0.000000001)
+                if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu) }
                 elapsed += now - last
+            }
+            if app.pulse_age < 0.7 {
+                app.pulse_age += (now-last).to_f32()*0.000000001
+                scene.invalidate()
             }
             last = now
             if app.dirty || !app.paused {
@@ -64,7 +71,7 @@ pub fn main() -> u8 {
                 }
                 let plan = live_plan(app.patch, elapsed.to_f32() * 0.000000001,app.live)
                 count = plan.count
-                let tex = frame(mut gpu, plan, app.dirty)
+                let tex = frame(mut gpu, plan, history, app.dirty)
                 app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }
                 scene.invalidate()

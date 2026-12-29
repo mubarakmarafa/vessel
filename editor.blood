@@ -15,7 +15,7 @@ priv fn title(id: u64) -> str {
         0 => "Spiral Points"
         1 => "Noise"
         2 => "Set Position"
-        3 => "Instance on Points"
+        3 => "Point Sprites"
         4 => "Render"
         5 => "Output"
         6 => "CPU Load"
@@ -27,7 +27,17 @@ priv fn title(id: u64) -> str {
         12 => "Feedback"
         13 => "Grid Points"
         14 => "Circle"
-        _ => "Random Points"
+        15 => "Random Points"
+        16 => "Grid"
+        17 => "Cube"
+        18 => "Ico Sphere"
+        19 => "Instance on Points"
+        20 => "Index"
+        21 => "Scene Time"
+        22 => "Sine"
+        23 => "Map Range"
+        24 => "CPU History"
+        _ => "Less Than"
     }
 }
 
@@ -43,6 +53,16 @@ priv fn parameter(id: u64) -> str {
         11 => "Grain"
         12 => "Trail"
         k if source_kind(k) => "Sensitivity"
+        16 => "Vertices X"
+        17 => "Size"
+        18 => "Radius"
+        19 => "Scale"
+        20 => "Step"
+        21 => "Speed"
+        22 => "Amplitude"
+        23 => "Max scale"
+        24 => "Sensitivity"
+        25 => "Threshold"
         _ => "Gain"
     }
 }
@@ -50,6 +70,10 @@ priv fn parameter(id: u64) -> str {
 priv fn bounds(id: u64) -> (f32, f32) {
     match id {
         k if point_kind(k) => (2.0, 200.0)
+        16 => (2.0,32.0)
+        17 | 18 | 19 => (1.0,300.0)
+        23 => (7.0,250.0)
+        25 => (0.0,1024.0)
         1 => (1.0, 100.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
@@ -62,21 +86,25 @@ priv fn bounds(id: u64) -> (f32, f32) {
 
 priv fn display(id: u64, value: u64) -> str {
     if point_kind(id) { return "${value * 500}" }
+    if id == MESH_GRID || id == LESS { return "$value" }
     if id == NOISE { return "${value / 10}.${value % 10}" }
     "${value}%"
 }
 
 priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 24.0 } else { CARD } }
-priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32()*0.625 + 158.0 } else { TALL } }
+priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32()*0.625 + 158.0 } else if n.kind == SCATTER { TALL+56.0 } else { TALL } }
 
 @derive(Copy, Eq)
-priv enum Action { Idle, Move, Resize, Slider, Scrub, FromOutput, FromInput, Pan, Box }
+priv enum Action { Idle, Move, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
 priv struct State {
     live: Signals = Signals {}
     viewport: Point = Point { x: 1220.0, y: 564.0 }
     io: u64 = 0
     listen: bool = false
-    signal_pin: bool = false
+    lane: u64 = 0
+    pulse_dst: u64 = NONE
+    pulse_lane: u64 = 0
+    pulse_age: f32 = 1.0
     patch: Patch = starter()
     undo: Vec<Patch> = []
     redo: Vec<Patch> = []
@@ -88,7 +116,6 @@ priv struct State {
     pan: Point = Point { x: 0.0, y: 0.0 }
     scale: f32 = 1.0
     pin: u64 = NONE
-    field: bool = false
     dirty: bool = true
     paused: bool = false
     rate: str = "Warming up"
@@ -101,7 +128,7 @@ priv struct State {
 
 priv enum Msg {
     Slider(u64,ui.DragEvent), Pointer(ui.InputEvent), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
-    File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64), Next, Prev, Choose
+    Spheres(f32,f32), File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64), Next, Prev, Choose
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -199,6 +226,8 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
                 src: if n.src == NONE { NONE } else { ids[n.src] }
                 signal: if n.signal == NONE { NONE } else { ids[n.signal] }
                 field: if n.field == NONE { NONE } else { ids[n.field] }
+                rotation: remap(n.rotation,ids)
+                selection: remap(n.selection,ids)
                 ..copy
             }
         }
@@ -209,6 +238,8 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
             if n.selected { s.patch.nodes[i] = node(NONE, 0.0, 0.0); continue }
             if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
             s.patch.nodes[i] = Node {
+                rotation: surviving(n.rotation,old)
+                selection: surviving(n.selection,old)
                 src: if n.src != NONE && old[n.src].selected { NONE } else { n.src }
                 signal: if n.signal != NONE && old[n.signal].selected { NONE } else { n.signal }
                 field: if n.field != NONE && old[n.field].selected { NONE } else { n.field }
@@ -231,23 +262,23 @@ priv fn signal_at(s: State, id: u64) -> Point {
     let n = s.patch.nodes[id]
     screen(s,n.x,n.y+tall(n)-26.0)
 }
-priv fn signal_hit(s: State, p: Point) -> u64 {
-    for j in 0..s.patch.nodes.len() {
-        let i = s.patch.nodes.len()-j-1
-        let n = s.patch.nodes[i]
-        if n.kind != NONE && !source_kind(n.kind) && near(signal_at(s,i),p) { return i }
-    }
-    NONE
+priv fn input_at(s: State, id: u64, lane: u64) -> Point {
+    if lane == 2 { return signal_at(s,id) }
+    let n = s.patch.nodes[id]
+    screen(s,n.x,n.y + match lane { 0 => 58.0, 1 => 86.0, 3 => 114.0, _ => 142.0 })
 }
-priv fn socket(s: State, p: Point, input: bool) -> (u64, bool) {
+priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
     for j in 0..s.patch.nodes.len() {
-        let i = s.patch.nodes.len() - 1 - j
+        let i = s.patch.nodes.len()-1-j
         let k = s.patch.nodes[i].kind
-        if k == NONE || (input && !has_input(k)) || (!input && k == OUTPUT) { continue }
-        if input && k == POSITION && near(jack_at(s, i, true, true), p) { return (i, true) }
-        if near(jack_at(s, i, input, false), p) { return (i, false) }
+        if k == NONE { continue }
+        if input {
+            for lane in 0..5 {
+                if inlet(k,lane) && near(input_at(s,i,lane),p) { return (i,lane) }
+            }
+        } else if k != OUTPUT && near(jack_at(s,i,false,false),p) { return (i,0) }
     }
-    (NONE, false)
+    (NONE,0)
 }
 priv fn hit(s: State, p: Point) -> u64 {
     let a = world(s, p)
@@ -259,23 +290,16 @@ priv fn hit(s: State, p: Point) -> u64 {
     NONE
 }
 priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
+    s.pulse_age = 1.0
     s.origin = p
     s.note = ""
     s.action = .Idle
-    s.signal_pin = false
-    let signal = signal_hit(s,p)
-    if signal != NONE {
-        s.action = .FromInput
-        s.pin = signal
-        s.signal_pin = true
-        return false
-    }
     for k in 0..2 {
-        let (id, field) = socket(s, p, k == 0)
+        let (id, lane) = socket(s, p, k == 0)
         if id != NONE {
             s.action = if k == 0 { .FromInput } else { .FromOutput }
             s.pin = id
-            s.field = field
+            s.lane = lane
             return false
         }
     }
@@ -300,7 +324,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
                 return false
             }
             if bottom >= 42.0 && bottom <= 82.0 && x >= 12.0 && x < 192.0 {
-                let tint = ((x-12.0)/30.0).to_u32()
+                let tint = ((x-12.0)/30.0).to_u8()
                 if tint != n.tint {
                     checkpoint(mut s)
                     s.patch.nodes[id] = Node { selected: true, tint, ..n }
@@ -311,18 +335,45 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         }
         s.pin = id
         s.action = if pos.y - n.y > tall(n) - 42.0 { .Scrub } else { .Move }
+        if (n.kind == MESH_GRID || n.kind == ICO) && pos.y-n.y >= 76.0 && pos.y-n.y <= 100.0 { s.action = .Detail }
         s.before = .Some(s.patch.clone())
     }
     false
 }
+// The white cable and mouse-up use the same closest compatible socket.
+priv fn magnet(s: State) -> (u64,u64) {
+    let reverse = s.action == .FromInput
+    let (direct,port) = socket(s,s.pointer,!reverse)
+    if direct != NONE { return (direct,port) }
+    let best = NONE
+    let lane: u64 = 0
+    let distance: f32 = 26.0*26.0
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if n.kind == NONE { continue }
+        for j in 0..5 {
+            if reverse && j != 0 { break }
+            if !reverse && !inlet(n.kind,j) { continue }
+            let a = if reverse { jack_at(s,i,false,false) } else { input_at(s,i,j) }
+            let dx = a.x-s.pointer.x
+            let dy = a.y-s.pointer.y
+            let d = dx*dx+dy*dy
+            if d >= distance { continue }
+            if !(if reverse { compatible(s.patch,i,s.pin,s.lane) } else { compatible(s.patch,s.pin,i,j) }) { continue }
+            distance = d
+            lane = j
+            best = i
+        }
+    }
+    (best,lane)
+}
 priv fn connect(mut s: State) {
     let reverse = s.action == .FromInput
-    let (other, field) = socket(s, s.pointer, !reverse)
+    let (other, port) = magnet(s)
     let src = if reverse { other } else { s.pin }
-    let sig = if reverse { s.signal_pin } else { signal_hit(s,s.pointer) != NONE }
-    let dst = if reverse { s.pin } else if sig { signal_hit(s,s.pointer) } else { other }
-    let second = if reverse { s.field } else { field }
-    if !(if sig { accepts_signal(s.patch,src,dst) } else { accepts(s.patch, src, dst, second) }) {
+    let dst = if reverse { s.pin } else { other }
+    let lane = if reverse { s.lane } else { port }
+    if !compatible(s.patch,src,dst,lane) {
         let (same, _) = socket(s, s.pointer, reverse)
         if !reverse || src != NONE || same != NONE || hit(s, s.pointer) != NONE {
             s.note = "Connect matching sockets without creating a cycle."
@@ -331,7 +382,18 @@ priv fn connect(mut s: State) {
     }
     let n = s.patch.nodes[dst]
     checkpoint(mut s)
-    s.patch.nodes[dst] = if sig { Node { signal: src, ..n } } else if second { Node { field: src, ..n } } else { Node { src, ..n } }
+    if src != NONE {
+        s.pulse_dst = dst
+        s.pulse_lane = lane
+        s.pulse_age = 0.0
+    }
+    s.patch.nodes[dst] = match lane {
+        0 => Node { src, ..n }
+        1 => Node { field: src, ..n }
+        2 => Node { signal: src, ..n }
+        3 => Node { rotation: packed(src), ..n }
+        _ => Node { selection: packed(src), ..n }
+    }
 }
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
@@ -356,6 +418,11 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
                 let n = old.nodes[i]
                 if n.selected { s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n } }
             }
+        } else if s.action == .Detail {
+            let n = old.nodes[s.pin]
+            let detail = if n.kind == ICO { clamp(n.detail.to_f32()+dx/45.0,1.0,3.0) } else { clamp(n.detail.to_f32()+dx/6.0,2.0,32.0) }
+            s.patch.nodes[s.pin] = Node { detail: (detail+0.5).to_u16(), ..n }
+            s.dirty = true
         } else if s.action == .Resize {
             let n = old.nodes[s.pin]
             // Project the drag onto the 16:10 diagonal in canvas coordinates.
@@ -394,7 +461,7 @@ priv fn cancel(mut s: State) {
 }
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
-    if !(msg is .Pointer) { s.note = "" }
+    if !(msg is .Pointer) { s.note = ""; s.pulse_age = 1.0 }
     match move msg {
         .Slider(id,ev) => {
             if ev.kind is .Cancel { cancel(mut s) }
@@ -452,6 +519,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Toggle => s.paused = !s.paused
         .Listen => { s.listen = !s.listen; s.dirty = true }
         .File(action,w,h) => { s.io = action; s.viewport = point(w,h) }
+        .Spheres(w,h) => { checkpoint(mut s); s.patch = spheres(); fit(mut s,w,h) }
         .Pulse(w,h) => { checkpoint(mut s); s.patch = pulse(); fit(mut s,w,h) }
         .Reset(w,h) => { checkpoint(mut s); s.patch = starter(); fit(mut s,w,h); s.note = "" }
         .Undo => {

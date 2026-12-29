@@ -2,9 +2,17 @@
 
 A native Mac instrument for abstract motion graphics. Patch geometry, fields and instancing together and watch the result change on the GPU.
 
-**Try Pulse.** Click Pulse in the toolbar to load a reactive spiral. CPU load drives displacement, RAM use changes dot size, and optional system audio drives glare. Press **Present** to watch it fullscreen and **Esc** to get back to the patch.
+**Click Spheres** to open [Sphere Field](examples/Spheres.vessel). A wave passes through 77 spheres. Each one gets its own radius from its index and the scene clock. Click **Present** for fullscreen and **Esc** to return.
 
-![Pulse with live CPU and memory signals, four compositing stages and an Output preview](docs/pulse.png)
+![Sphere Field running in Vessel with a grid, field nodes and a live 3D Output](docs/spheres.png)
+
+## Three ways to change the scene
+
+1. **Visualise CPU history.** Drag the CPU History output to **Value** on Map Range, replacing Sine. Each sphere reads a different sample, newest first. The 11 × 7 grid shows about 19 seconds of activity at four samples per second. Try scrubbing Sensitivity. Use ⌘Z to get the wave back.
+2. **Spin cubes.** Hover over empty space, press Tab, type Cube and press Return. Connect its Mesh output to **Instance** on Instance on Points. Connect Scene Time to **Rotation**. The original scale field keeps working.
+3. **Change the geometry.** Drag Vertices X or Vertices Y on Grid. Drag Subdivisions on Ico Sphere to switch between 20, 80 and 320 triangles. Wire a primitive directly into Render to see a single mesh.
+
+Diamond sockets mark fields. Drag a white cable toward a compatible socket to snap it into place. A red pulse runs to the receiving node on connection. Pull an input into empty space to unplug it.
 
 ## Run on Apple Silicon
 
@@ -21,7 +29,7 @@ make run
 
 ### Live inputs
 
-Orange sockets beside values accept signals. Drag CPU Load into Glare's Bloom socket to replace System Audio. Scrub Sensitivity on the source or the underlying value on the destination. The number turns orange to show the result. Pull the input into empty space to restore its manual value.
+Click **Pulse** to load a spiral driven by CPU load, RAM use and optional system audio. Round sockets beside values accept signals. Drag CPU Load into Glare's Bloom socket to replace System Audio. Scrub Sensitivity on the source or the underlying value on the destination. Pull the input into empty space to restore its manual value.
 
 - **CPU Load** measures the busy fraction of CPU ticks across cores. **RAM Load** is an estimate based on active, wired and compressed pages. Both sample four times per second and smooth the result between samples.
 - **System Audio** is experimental and off by default. Click **Audio off** to request system playback access in macOS. The meter uses the mono playback level, without a microphone or audio files. Click **Audio on** to stop. Permission and captured samples are never written to a patch. Without capture the manual value stays active. Hardware capture still needs verification on a Mac with permission granted.
@@ -34,7 +42,7 @@ Try [Pulse](examples/Pulse.vessel), [Current](examples/Current.vessel) or [Orbit
 
 ## Try the patch
 
-Pull the purple Field input on Set Position into empty space. The spiral loses its displacement. Drag the Noise output back to that socket. Try wiring Spiral Points straight into Render to bypass the dots and displacement. Green carries geometry, purple carries a field, orange carries a signal and teal carries a texture. Compatible sockets light up as you drag.
+Pull the Field input on Set Position into empty space. The spiral loses its displacement. Drag the Noise output back to that socket. Try wiring Spiral Points straight into Render to bypass the dots and displacement. Compatible sockets light up as you drag.
 
 | Action | Control |
 | --- | --- |
@@ -52,13 +60,15 @@ Pull the purple Field input on Set Position into empty space. The spiral loses i
 | Pause / resume | ⌘P |
 | Present | Double-click Output, press ⌃⌘F or click Present. Esc returns to the canvas |
 
-The floating slider sets the manual value. When a signal is connected, the orange readout on the node shows the resulting value. Select several nodes to duplicate or delete them together from the floating toolbar.
+The floating slider sets the manual value. When a signal is connected, the readout on the node shows the resulting value. Select several nodes to duplicate or delete them together from the floating toolbar.
 
 Click an Output to make it live. Resizing changes only its canvas footprint. The renderer still draws at 1728 × 1080. Only one renders at a time. To start empty, use ⌘A then Delete. Reset restores the six-node starter. Undo keeps up to 80 edits in memory.
 
 ## Development
 
-The 16 node types share a specialised renderer. Repeated position and instance operations fold into shared shader parameters. Texture effects execute as separate passes. Graph files currently support up to 4,096 node slots. See the [visualiser direction](docs/visualiser.md) and [original spec](docs/spec.md).
+The 26 node types share a specialised renderer. The mesh path draws depth-tested triangles with perspective and fixed lighting. One active Output can display a single mesh or one instanced prototype. Scale is uniform per instance, Rotation is local Z in radians, and Selection takes a Less Than field. Map Range clamps −1…1 to 7% through the chosen maximum. Scene Time at 100% advances one turn every eight seconds. CPU History keeps 1,024 samples in memory and wraps indices. Samples are local to the running session.
+
+This is a subset of [Blender’s geometry model](docs/geometry-nodes-research.md). There is no mesh editing, realization, nested instancing or general transform stack yet. Existing 0.1 dot patches still open with the original node shown as Point Sprites. The mesh version of Instance on Points needs both geometry inputs. Fields run in the vertex shader. The preview limits each field chain to 32 nodes and each mesh draw to 12 million submitted vertices. The counter reports candidate sites before Selection. Texture effects execute as separate passes. Files support 4,096 node slots. See the [visualiser direction](docs/visualiser.md) and [original spec](docs/spec.md).
 
 The terminal logs wall time every 300 submitted frames. Run `blood test` for graph and interaction tests.
 

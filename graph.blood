@@ -17,7 +17,17 @@ priv const FEEDBACK: u64 = 12
 priv const GRID_POINTS: u64 = 13
 priv const CIRCLE: u64 = 14
 priv const RANDOM: u64 = 15
-priv const KINDS: u64 = 16
+priv const MESH_GRID: u64 = 16
+priv const CUBE: u64 = 17
+priv const ICO: u64 = 18
+priv const SCATTER: u64 = 19
+priv const INDEX: u64 = 20
+priv const CLOCK: u64 = 21
+priv const SINE: u64 = 22
+priv const MAP_RANGE: u64 = 23
+priv const HISTORY: u64 = 24
+priv const LESS: u64 = 25
+priv const KINDS: u64 = 26
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -25,13 +35,13 @@ priv enum Port { Geometry, Field, Texture, Signal }
 
 priv fn output_type(id: u64) -> Port {
     if source_kind(id) { return .Signal }
-    if id == NOISE { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
+    if id == NOISE || scalar(id) { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
 }
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn source_kind(k: u64) -> bool { k >= CPU && k <= AUDIO }
 priv fn effect(k: u64) -> bool { k >= GLARE && k <= FEEDBACK }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -57,6 +67,8 @@ priv struct Pass { kind: u64, value: f32 }
 priv struct Plan {
     passes: Vec<Pass> = []
     count: u64
+    mesh: Mesh = Mesh {}
+    warning: str = ""
     uniforms: Uniforms
 }
 
@@ -71,7 +83,10 @@ priv struct Node {
     signal: u64 = NONE
     selected: bool = false
     preview: u32 = 480
-    tint: u32 = 0
+    tint: u8 = 0
+    detail: u16 = 0
+    rotation: u16 = 0
+    selection: u16 = 0
 }
 
 priv struct Patch {
@@ -80,8 +95,8 @@ priv struct Patch {
 }
 
 priv fn node(kind: u64, x: f32, y: f32) -> Node {
-    let value: u64 = match kind { 1 => 30, 4 => 100, 9 => 52, 10 => 60, 11 => 25, 12 => 68, _ => 100 }
-    Node { kind, x, y, value }
+    let value: u64 = match kind { 16 => 11, 23 => 46, 24 => 180, 25 => 39, 1 => 30, 4 => 100, 9 => 52, 10 => 60, 11 => 25, 12 => 68, _ => 100 }
+    Node { kind, x, y, value, detail: if kind == MESH_GRID { 7 } else if kind == ICO { 2 } else { 0 } }
 }
 
 priv fn starter() -> Patch {
@@ -103,9 +118,20 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NONE || !has_input(to) { return false }
-    if field { return to == POSITION && from == NOISE }
-    let expected: Port = if to == OUTPUT || effect(to) { .Texture } else { .Geometry }
-    if output_type(from) != expected { return false }
+    if field {
+        if to == SCATTER { return primitive(from) }
+        if to == SINE { return from == CLOCK || source_kind(from) }
+        return to == POSITION && from == NOISE
+    }
+    if scalar(to) {
+        if !scalar(from) && !source_kind(from) { return false }
+    } else if to == SCATTER {
+        return primitive(from) || point_kind(from) || from == POSITION
+    } else {
+        let expected: Port = if to == OUTPUT || effect(to) { .Texture } else { .Geometry }
+        if output_type(from) != expected { return false }
+        if (primitive(from) || from == SCATTER) && to != RENDER { return false }
+    }
     let cursor = src
     while cursor != NONE {
         if cursor == dst { return false }
@@ -115,7 +141,9 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
 }
 
 priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
-    src < p.nodes.len() && dst < p.nodes.len() && source_kind(p.nodes[src].kind) &&
+    if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
+    if p.nodes[dst].kind == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
+    source_kind(p.nodes[src].kind) &&
         p.nodes[dst].kind < KINDS && !source_kind(p.nodes[dst].kind)
 }
 
@@ -126,7 +154,7 @@ priv fn reading(k: u64, live: Signals) -> f32 {
 // A disconnected or disabled source leaves the manual value intact.
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
     let base = n.value.to_f32()
-    if n.signal == NONE { return base }
+    if n.signal == NONE || n.kind == SCATTER { return base }
     let src = p.nodes[n.signal]
     if src.kind == AUDIO && !live.listening { return base }
     let level = reading(src.kind, live) * src.value.to_f32()/100.0
@@ -164,6 +192,7 @@ priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
         let n = p.nodes[cursor]
         let value = driven(p,n,live)
         match n.kind {
+            k if primitive(k) || k == SCATTER => return mesh_plan(p,n,u,live,move passes)
             k if point_kind(k) => {
                 u.shape = k.to_f32()
                 u.strands = std.f32.floor(value)

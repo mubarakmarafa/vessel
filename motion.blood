@@ -1,0 +1,56 @@
+namespace vessel
+
+priv fn blood_red() -> ui.Color { rgb(255,43,67) }
+priv fn ease(t: f32) -> f32 {
+    let x = clamp(t,0.0,1.0)
+    x*x*(3.0-2.0*x)
+}
+priv fn curve(a: Point, b: Point, c: Point, d: Point, t: f32) -> Point {
+    let u = 1.0-t
+    point(u*u*u*a.x+3.0*u*u*t*b.x+3.0*u*t*t*c.x+t*t*t*d.x,
+          u*u*u*a.y+3.0*u*u*t*b.y+3.0*u*t*t*c.y+t*t*t*d.y)
+}
+priv fn along(a: Point, b: Point, t: f32) -> Point {
+    if a.x > b.x && (b.y-a.y > 100.0 || a.y-b.y > 100.0) {
+        let y = (a.y+b.y)*0.5+10.0
+        let mid = point((a.x+b.x)*0.5,y)
+        if t < 0.5 { return curve(a,point(a.x+45.0,a.y),point(a.x+20.0,y),mid,t*2.0) }
+        return curve(mid,point(b.x-20.0,y),point(b.x-45.0,b.y),b,t*2.0-1.0)
+    }
+    let h = clamp((b.x-a.x)*0.55,36.0,130.0)
+    curve(a,point(a.x+h,a.y),point(b.x-h,b.y),b,t)
+}
+priv fn pull(cursor: Point, target: Point) -> Point {
+    let dx = target.x-cursor.x
+    let dy = target.y-cursor.y
+    let factor = ease((676.0-dx*dx-dy*dy)/470.0)
+    point(cursor.x+factor*dx,cursor.y+factor*dy)
+}
+priv fn flow(mut c: ui.canvas.Ctx, a: Point, b: Point, age: f32) {
+    let head = ease(age/0.24)
+    let tail = ease((age-0.105)/0.26)
+    if tail >= head { return }
+    let prev = along(a,b,tail)
+    for j in 1..=22 {
+        let t = j.to_f32()/22.0
+        let next = along(a,b,tail+(head-tail)*t)
+        c.line(ui.canvas.Pt.new(prev.x,prev.y),ui.canvas.Pt.new(next.x,next.y),ui.canvas.StrokeStyle {
+            width: 1.2+2.6*t*t, caps: ui.CAP_ROUND, ink: ui.Color.srgb(255,36,60,ease(t))
+        })
+        prev = next
+    }
+}
+priv fn splash(mut c: ui.canvas.Ctx, p: Point, t: f32) {
+    let radius = 6.0+6.0*std.f32.sin(6.28*t)*(1.0-t)*(1.0-t)
+    c.ring(ui.canvas.Pt.new(p.x,p.y),radius,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: ui.Color.srgb(255,50,68,1.0-ease(t)) })
+    let burst = 1.0-(1.0-t)*(1.0-t)*(1.0-t)
+    for j in 0..11 {
+        let angle = j.to_f32()*2.4
+        let r = 6.0+burst*(14.0+(j*17%23).to_f32())
+        let x = p.x+r*std.f32.cos(angle)
+        let y = p.y+r*std.f32.sin(angle)+t*t*9.0
+        c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(x+0.5,y+0.5),ui.canvas.StrokeStyle {
+            width: 2.6-1.6*ease(t),caps: ui.CAP_ROUND,ink: ui.Color.srgb(255,51,72,1.0-ease(t))
+        })
+    }
+}

@@ -11,7 +11,13 @@ priv struct Record {
     field: Option<u64>
     signal: Option<u64>
     @std.Json(omit_empty: true) preview: Option<u32>
-    @std.Json(omit_empty: true) tint: Option<u32>
+    @std.Json(omit_empty: true) tint: Option<u8>
+    @std.Json(omit_empty: true) detail: Option<u16>
+    @std.Json(omit_empty: true) rotation: Option<u64>
+    @std.Json(omit_empty: true) selection: Option<u64>
+    @std.Json(omit_empty: true) instance: Option<u64>
+    @std.Json(omit_empty: true) scale: Option<u64>
+    @std.Json(omit_empty: true) mesh_inputs: Option<bool>
 }
 
 @derive(std.Json)
@@ -28,10 +34,16 @@ priv fn encode_patch(p: Patch) -> str {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        nodes.push(Record { id: i, kind: title(n.kind), x: n.x, y: n.y, value: n.value,
+        nodes.push(Record { id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value,
             preview: if n.preview == 480 { .None } else { .Some(n.preview) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
-            source: optional_id(n.src), field: optional_id(n.field), signal: optional_id(n.signal) })
+            detail: if n.detail == 0 { .None } else { .Some(n.detail) }
+            rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
+            mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
+            instance: if n.kind == SCATTER { optional_id(n.field) } else { .None }
+            scale: if n.kind == SCATTER { optional_id(n.signal) } else { .None }
+            source: optional_id(n.src), field: if n.kind == SCATTER { .None } else { optional_id(n.field) }
+            signal: if n.kind == SCATTER { .None } else { optional_id(n.signal) } })
     }
     let doc = Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes }
     let json = std.json.encode(doc)
@@ -51,24 +63,38 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let kind = NONE
         for k in 0..KINDS { if r.kind == title(k) { kind = k; break } }
         if kind == NONE { return .None }
+        if kind == SCATTER && !(r.mesh_inputs is .Some(true)) { kind = INSTANCE }
+        let detail = if r.detail is .Some(d) { d } else { node(kind,0.0,0.0).detail }
+        if kind == MESH_GRID {
+            if detail < 2 || detail > 32 { return .None }
+        } else if kind == ICO {
+            if detail < 1 || detail > 3 { return .None }
+        } else if detail != 0 { return .None }
         let (lo,hi) = bounds(kind)
         if r.value < lo.to_u64() || r.value > hi.to_u64() { return .None }
         if kind != OUTPUT && (r.preview is .Some || r.tint is .Some) { return .None }
         let preview = if r.preview is .Some(size) { size } else { 480 }
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
-        p.nodes[r.id] = Node { kind, preview, tint, value: r.value, x: r.x, y: r.y }
+        p.nodes[r.id] = Node { kind, detail, preview, tint, value: r.value, x: r.x, y: r.y }
     }
     // Install links only after validating all IDs. Incremental insertion keeps
     // accepts()'s upstream walk acyclic even for adversarial file order.
     for r in doc.nodes {
         let src = resolve(r.source)
-        let field = resolve(r.field)
-        let signal = resolve(r.signal)
+        let mesh = p.nodes[r.id].kind == SCATTER
+        if mesh && (r.field is .Some || r.signal is .Some) { return .None }
+        if !mesh && (r.instance is .Some || r.scale is .Some || r.mesh_inputs is .Some) { return .None }
+        let field = if mesh { resolve(r.instance) } else { resolve(r.field) }
+        let signal = if mesh { resolve(r.scale) } else { resolve(r.signal) }
+        let rotation = resolve(r.rotation)
+        let selection = resolve(r.selection)
+        if rotation != NONE && !compatible(p,rotation,r.id,3) { return .None }
+        if selection != NONE && !compatible(p,selection,r.id,4) { return .None }
         if src != NONE && !accepts(p,src,r.id,false) { return .None }
         if field != NONE && !accepts(p,field,r.id,true) { return .None }
         if signal != NONE && !accepts_signal(p,signal,r.id) { return .None }
-        p.nodes[r.id] = Node { src, field, signal, ..p.nodes[r.id] }
+        p.nodes[r.id] = Node { src, field, signal, rotation: packed(rotation), selection: packed(selection), ..p.nodes[r.id] }
     }
     p.active = resolve(doc.active)
     if p.active != NONE && (p.active >= p.nodes.len() || p.nodes[p.active].kind != OUTPUT) { return .None }

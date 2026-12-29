@@ -25,6 +25,14 @@ priv extern service Metal {
     @objc("newFunctionWithName:") fn function(lib: Obj, name: Obj) -> Option<Obj>
     @objc_class("MTLRenderPipelineDescriptor") fn pipelineClass() -> Obj
     @objc("new") fn newObject(cls: Obj) -> Obj
+    @objc_class("MTLDepthStencilDescriptor") fn depthClass() -> Obj
+    @objc("setDepthAttachmentPixelFormat:") fn depthFormat(desc: Obj, format: u64)
+    @objc("setDepthWriteEnabled:") fn depthWrite(desc: Obj, enabled: bool)
+    @objc("setDepthCompareFunction:") fn compare(desc: Obj, mode: u64)
+    @objc("newDepthStencilStateWithDescriptor:") fn depthState(device: Obj, desc: Obj) -> Option<Obj>
+    @objc("depthAttachment") fn depthTarget(pass: Obj) -> Obj
+    @objc("setDepthStencilState:") fn setDepth(enc: Obj, state: Obj)
+    @objc("setVertexBytes:length:atIndex:") fn values(enc: Obj, @ptr data: [f32], length: u64, index: u64)
     @objc("setVertexFunction:") fn vertex(desc: Obj, f: Obj)
     @objc("setFragmentFunction:") fn fragment(desc: Obj, f: Obj)
     @objc("colorAttachments") fn colors(desc: Obj) -> Obj
@@ -69,6 +77,9 @@ priv const RENDER_TARGET: u64 = 4
 priv linear struct Renderer {
     device: Obj
     queue: Obj
+    solids: Obj
+    depth: Obj
+    state: Obj
     points: Obj
     post: Obj
     field: Obj
@@ -120,6 +131,30 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
         return .None
     }
     defer Metal.release(points)
+    let .Some(mv) = Metal.function(lib,Metal.string(strings,c"solid")) else { return .None }
+    defer Metal.release(mv)
+    let .Some(mf) = Metal.function(lib,Metal.string(strings,c"surface")) else { return .None }
+    defer Metal.release(mf)
+    Metal.vertex(desc,mv)
+    Metal.fragment(desc,mf)
+    Metal.blend(color,false)
+    Metal.depthFormat(desc,252) // MTLPixelFormatDepth32Float
+    let .Some(solids) = Metal.renderPipeline(device,desc,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(solids)
+    let depth_desc = Metal.descriptor(Metal.textureClass(),252,GRID.width,GRID.height,false)
+    Metal.usage(depth_desc,RENDER_TARGET)
+    Metal.storage(depth_desc,2)
+    let .Some(depth) = Metal.texture(device,depth_desc) else { return .None }
+    defer Metal.release(depth)
+    let state_desc = Metal.newObject(Metal.depthClass())
+    defer Metal.release(state_desc)
+    Metal.depthWrite(state_desc,true)
+    Metal.compare(state_desc,1) // MTLCompareFunctionLess
+    let .Some(state) = Metal.depthState(device,state_desc) else { return .None }
+    defer Metal.release(state)
     let .Some(post) = Metal.computePipeline(device, kernel, mut error) else {
         if error != 0 { Metal.report(error) }
         return .None
@@ -131,6 +166,7 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     defer Metal.release(ping)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     .Some(Renderer {
+        solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state),
         ping: Metal.retain(ping), pong,
         device: Metal.retain(device), queue: Metal.queue(device),
         points: Metal.retain(points), post: Metal.retain(post), field: Metal.retain(field)
@@ -138,7 +174,10 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, points, post, field, ping, pong, previous } = gpu
+    let Renderer { device, queue, solids, depth, state, points, post, field, ping, pong, previous } = gpu
+    Metal.release(solids)
+    Metal.release(depth)
+    Metal.release(state)
     Metal.release(ping)
     Metal.release(pong)
     if previous is .Some(image) { Metal.release(image) }
@@ -149,7 +188,7 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(device)
 }
 
-priv fn frame(mut gpu: Renderer, plan: Plan, reset: bool) -> u64 needs { Metal } {
+priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, reset: bool) -> u64 needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
@@ -162,10 +201,22 @@ priv fn frame(mut gpu: Renderer, plan: Plan, reset: bool) -> u64 needs { Metal }
     Metal.target(color, gpu.field)
     Metal.load(color, 2) // Clear
     Metal.store(color, 1) // Store
+    let solid = plan.mesh.vertices != 0
+    if solid {
+        let z = Metal.depthTarget(pass)
+        Metal.target(z,gpu.depth)
+        Metal.load(z,2)
+        Metal.store(z,0)
+    }
     let r = Metal.render(cb, pass)
-    Metal.setRender(r, gpu.points)
+    Metal.setRender(r,if solid { gpu.solids } else { gpu.points })
     Metal.vertexParams(r, uniforms, 48, 0)
-    if plan.count > 0 { Metal.draw(r, 0, 0, 1, plan.count) } // MTLPrimitiveTypePoint
+    if solid {
+        Metal.setDepth(r,gpu.state)
+        Metal.values(r,std.buf.slice<f32>(plan.mesh.data,0,300),1200,1)
+        Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
+        Metal.draw(r,3,0,plan.mesh.vertices,plan.count)
+    } else if plan.count > 0 { Metal.draw(r,0,0,1,plan.count) }
     Metal.end(r)
 
     // The evaluator walks backwards from Output. Encode forwards from Render,
