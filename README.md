@@ -28,7 +28,7 @@ Orange sockets beside values accept signals. Drag CPU Load into Glare's Bloom so
 
 ### Patch files
 
-Use **⌘S** to choose a destination for a readable JSON `.vessel` file and **⌘O** to open one. The file stores nodes, connections, values, layout and the active Output. Opened patches fit the canvas. Undo recovers the previous graph. Save before quitting, as there is no autosave.
+Use **⌘S** to choose a destination for a readable JSON `.vessel` file and **⌘O** to open one. The file stores nodes, connections, values, layout, the active Output and each Output’s preview size and palette. Opened patches fit the canvas. Undo recovers the previous graph. Save before quitting, as there is no autosave.
 
 Try [Pulse](examples/Pulse.vessel), [Current](examples/Current.vessel) or [Orbit](examples/Orbit.vessel). Each uses four real GPU passes between Render and Output. Rearrange Glare, Lens Distortion, Grain and Feedback to change the result. Feedback samples the previous final Output, and resets on patch edits.
 
@@ -42,7 +42,9 @@ Pull the purple Field input on Set Position into empty space. The spiral loses i
 | Zoom | Pinch, mouse wheel, ⌘ scroll or the − / + buttons |
 | Fit graph | ⌘0 |
 | Add | Tab, type a name, choose with ↑ / ↓ and Return |
-| Move or adjust | Drag a node header or scrub its value horizontally |
+| Move or adjust | Drag a node header, scrub a value horizontally or select a node and use the floating slider |
+| Change colour | Click one of six swatches below the Output image |
+| Resize preview | Drag the lower-right grip on Output. The image stays at 16∶10 |
 | Select several | Shift-click nodes, Shift-drag a box or ⌘A |
 | Duplicate selection with internal wires | ⌘D |
 | Delete selection | Backspace or Delete |
@@ -50,7 +52,9 @@ Pull the purple Field input on Set Position into empty space. The spiral loses i
 | Pause / resume | ⌘P |
 | Present | Double-click Output, press ⌃⌘F or click Present. Esc returns to the canvas |
 
-Click an Output to make it live. Only one renders at a time. To start empty, use ⌘A then Delete. Reset restores the six-node starter. Undo keeps up to 80 edits in memory.
+The floating slider sets the manual value. When a signal is connected, the orange readout on the node shows the resulting value. Select several nodes to duplicate or delete them together from the floating toolbar.
+
+Click an Output to make it live. Resizing changes only its canvas footprint. The renderer still draws at 1728 × 1080. Only one renders at a time. To start empty, use ⌘A then Delete. Reset restores the six-node starter. Undo keeps up to 80 edits in memory.
 
 ## Development
 

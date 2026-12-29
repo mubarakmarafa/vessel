@@ -146,3 +146,40 @@ test "a signal can be rewired, duplicated and removed without losing its manual 
     motion(mut s,point(0.0,0.0),true)
     assert s.patch.nodes[22].signal == NONE && s.patch.nodes[9].signal == 6
 }
+
+test "Output colour and resized preview survive a patch round trip" {
+    let s = State {}
+    fit(mut s,960.0,540.0)
+    let n = s.patch.nodes[5]
+    let chip = screen(s,n.x+87.0,n.y+tall(n)-61.0)
+    assert !start(mut s,chip,false,1)
+    motion(mut s,chip,true)
+    assert s.undo.len() == 1 && s.undo[0].nodes[5].tint == 0
+    let grip = screen(s,n.x+wide(n)-18.0,n.y+tall(n)-20.0)
+    assert !start(mut s,grip,false,1)
+    assert s.action == .Resize
+    motion(mut s,point(grip.x+80.0*s.scale,grip.y+50.0*s.scale),false)
+    motion(mut s,point(grip.x+160.0*s.scale,grip.y+100.0*s.scale),true)
+    assert s.undo.len() == 2 && s.undo[1].nodes[5].preview == 480
+    let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert p.nodes[5].preview == 640 && p.nodes[5].tint == 2
+    assert evaluate(p,0.0).uniforms.tint == 2.0
+    assert p.nodes[5].value == n.value && p.nodes[5].x == n.x
+}
+
+test "Output resizing clamps, cancels and rejects invalid file settings" {
+    let s = State {}
+    let n = s.patch.nodes[5]
+    let grip = point(n.x+wide(n)-18.0,n.y+tall(n)-20.0)
+    let _ = start(mut s,grip,false,1)
+    motion(mut s,point(5000.0,5000.0),false)
+    assert s.patch.nodes[5].preview == 1080
+    motion(mut s,point(0.0,0.0),false)
+    assert s.patch.nodes[5].preview == 288
+    cancel(mut s)
+    assert s.patch.nodes[5].preview == 480 && s.undo.len() == 0
+    s.patch.nodes[5] = Node { preview: 1, ..n }
+    assert decode_patch(encode_patch(s.patch)) is .None
+    s.patch.nodes[5] = Node { tint: 6, ..n }
+    assert decode_patch(encode_patch(s.patch)) is .None
+}

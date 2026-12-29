@@ -10,6 +10,8 @@ priv struct Record {
     source: Option<u64>
     field: Option<u64>
     signal: Option<u64>
+    @std.Json(omit_empty: true) preview: Option<u32>
+    @std.Json(omit_empty: true) tint: Option<u32>
 }
 
 @derive(std.Json)
@@ -27,6 +29,8 @@ priv fn encode_patch(p: Patch) -> str {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
         nodes.push(Record { id: i, kind: title(n.kind), x: n.x, y: n.y, value: n.value,
+            preview: if n.preview == 480 { .None } else { .Some(n.preview) }
+            tint: if n.tint == 0 { .None } else { .Some(n.tint) }
             source: optional_id(n.src), field: optional_id(n.field), signal: optional_id(n.signal) })
     }
     let doc = Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes }
@@ -49,7 +53,11 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if kind == NONE { return .None }
         let (lo,hi) = bounds(kind)
         if r.value < lo.to_u64() || r.value > hi.to_u64() { return .None }
-        p.nodes[r.id] = Node { kind, value: r.value, x: r.x, y: r.y }
+        if kind != OUTPUT && (r.preview is .Some || r.tint is .Some) { return .None }
+        let preview = if r.preview is .Some(size) { size } else { 480 }
+        let tint = if r.tint is .Some(t) { t } else { 0 }
+        if preview < 288 || preview > 1080 || tint > 5 { return .None }
+        p.nodes[r.id] = Node { kind, preview, tint, value: r.value, x: r.x, y: r.y }
     }
     // Install links only after validating all IDs. Incremental insertion keeps
     // accepts()'s upstream walk acyclic even for adversarial file order.

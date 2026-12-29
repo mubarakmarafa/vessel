@@ -33,7 +33,7 @@ priv fn source_kind(k: u64) -> bool { k >= CPU && k <= AUDIO }
 priv fn effect(k: u64) -> bool { k >= GLARE && k <= FEEDBACK }
 priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) }
 
-// ABI shared with the vertex and compute stages. Eleven 32-bit floats.
+// ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
 @repr(C)
 priv struct Uniforms {
@@ -47,6 +47,7 @@ priv struct Uniforms {
     gain: f32
     operation: f32 = 0.0
     strength: f32 = 0.0
+    tint: f32 = 0.0
     instanced: f32
 }
 
@@ -69,6 +70,8 @@ priv struct Node {
     field: u64 = NONE
     signal: u64 = NONE
     selected: bool = false
+    preview: u32 = 480
+    tint: u32 = 0
 }
 
 priv struct Patch {
@@ -89,7 +92,7 @@ priv fn starter() -> Patch {
             Node { src: 0, field: 1, ..node(POSITION, 287.0, 178.0) },
             Node { src: 2, ..node(INSTANCE, 530.0, 73.0) },
             Node { src: 3, ..node(RENDER, 530.0, 335.0) },
-            Node { src: 4, ..node(OUTPUT, 796.0, 131.0) }
+            Node { src: 4, ..node(OUTPUT, 790.0, 50.0) }
         ]
         active: 5
     }
@@ -181,7 +184,7 @@ priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
                 u.instanced = 1.0
             }
             4 => u.exposure = value / 100.0
-            5 => u.gain = value / 100.0
+            5 => { u.gain = value / 100.0; u.tint = n.tint.to_f32() }
             k if effect(k) => passes.push(Pass { kind: k, value: value/100.0 })
             _ => break
         }

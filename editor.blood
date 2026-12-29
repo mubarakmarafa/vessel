@@ -66,11 +66,11 @@ priv fn display(id: u64, value: u64) -> str {
     "${value}%"
 }
 
-priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { 380.0 } else { CARD } }
-priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { 338.0 } else { TALL } }
+priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 24.0 } else { CARD } }
+priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32()*0.625 + 158.0 } else { TALL } }
 
 @derive(Copy, Eq)
-priv enum Action { Idle, Move, Scrub, FromOutput, FromInput, Pan, Box }
+priv enum Action { Idle, Move, Resize, Slider, Scrub, FromOutput, FromInput, Pan, Box }
 priv struct State {
     live: Signals = Signals {}
     viewport: Point = Point { x: 1220.0, y: 564.0 }
@@ -100,7 +100,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Pointer(ui.InputEvent), Reset, Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Slider(u64,ui.DragEvent), Pointer(ui.InputEvent), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
     File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64), Next, Prev, Choose
 }
 
@@ -129,9 +129,9 @@ priv fn fit(mut s: State, w: f32, h: f32) {
     }
     if r < l { s.scale = 1.0; s.pan = point(0.0, 0.0); return }
     let sx = (w - 100.0)/(r-l)
-    let sy = (h - 100.0)/(b-t)
+    let sy = (h - 196.0)/(b-t)
     s.scale = clamp(if sx < sy { sx } else { sy }, 0.01, 1.5)
-    s.pan = point((w - (r+l)*s.scale)*0.5, (h - (b+t)*s.scale)*0.5)
+    s.pan = point((w - (r+l)*s.scale)*0.5, (h - (b+t)*s.scale)*0.5 + 6.0)
 }
 
 priv fn select_all(mut p: Patch, selected: bool) {
@@ -291,7 +291,23 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         let pos = world(s, p)
         if n.kind == OUTPUT {
             if s.patch.active != id { s.patch.active = id; s.dirty = true }
-            if clicks >= 2 || (pos.x > n.x + 280.0 && pos.y < n.y + 38.0) { return true }
+            let x = pos.x - n.x
+            let bottom = tall(n) - (pos.y - n.y)
+            if x >= wide(n)-30.0 && bottom <= 34.0 {
+                s.pin = id
+                s.action = .Resize
+                s.before = .Some(s.patch.clone())
+                return false
+            }
+            if bottom >= 42.0 && bottom <= 82.0 && x >= 12.0 && x < 192.0 {
+                let tint = ((x-12.0)/30.0).to_u32()
+                if tint != n.tint {
+                    checkpoint(mut s)
+                    s.patch.nodes[id] = Node { selected: true, tint, ..n }
+                }
+                return false
+            }
+            if (clicks >= 2 && bottom > 82.0) || (x > wide(n)-108.0 && pos.y < n.y+38.0) { return true }
         }
         s.pin = id
         s.action = if pos.y - n.y > tall(n) - 42.0 { .Scrub } else { .Move }
@@ -340,6 +356,11 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
                 let n = old.nodes[i]
                 if n.selected { s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n } }
             }
+        } else if s.action == .Resize {
+            let n = old.nodes[s.pin]
+            // Project the drag onto the 16:10 diagonal in canvas coordinates.
+            let size = clamp(n.preview.to_f32() + (dx + 0.625*dy)/1.390625, 288.0, 1080.0)
+            s.patch.nodes[s.pin] = Node { preview: (size+0.5).to_u32(), ..n }
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
             let (lo, hi) = bounds(n.kind)
@@ -349,7 +370,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         }
     } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
     if end {
-        if s.before is .Some(old) && (dx != 0.0 || dy != 0.0) {
+        if s.before is .Some(old) && (dx != 0.0 || dy != 0.0) && (s.action != .Resize || old.nodes[s.pin].preview != s.patch.nodes[s.pin].preview) {
             let prior = old.clone()
             save(mut s, move prior)
         }
@@ -372,9 +393,35 @@ priv fn cancel(mut s: State) {
     s.action = .Idle
 }
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    if !(msg is .Pointer) && s.action != .Idle { cancel(mut s) }
+    if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer) { s.note = "" }
     match move msg {
+        .Slider(id,ev) => {
+            if ev.kind is .Cancel { cancel(mut s) }
+            else if id < s.patch.nodes.len() {
+                if ev.kind is .Start {
+                    s.before = .Some(s.patch.clone())
+                    s.action = .Slider
+                    s.pin = id
+                }
+                if s.action == .Slider && s.pin == id {
+                    let n = s.patch.nodes[id]
+                    let (lo,hi) = bounds(n.kind)
+                    let fraction = clamp((ev.x - ev.rect.x - 7.0)/(ev.rect.w - 14.0),0.0,1.0)
+                    let value = (lo + fraction*(hi-lo) + 0.5).to_u64()
+                    s.patch.nodes[id] = Node { value, ..n }
+                    s.dirty = true
+                    if ev.kind is .End {
+                        if s.before is .Some(old) && old.nodes[id].value != value {
+                            let prior = old.clone()
+                            save(mut s,move prior)
+                        }
+                        s.before = .None
+                        s.action = .Idle
+                    }
+                }
+            }
+        }
         .Pointer(ev) => {
             let p = point(ev.x, ev.y)
             match ev.kind {
@@ -406,7 +453,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Listen => { s.listen = !s.listen; s.dirty = true }
         .File(action,w,h) => { s.io = action; s.viewport = point(w,h) }
         .Pulse(w,h) => { checkpoint(mut s); s.patch = pulse(); fit(mut s,w,h) }
-        .Reset => { checkpoint(mut s); s.patch = starter(); s.pan = point(0.0, 0.0); s.scale = 1.0; s.note = "" }
+        .Reset(w,h) => { checkpoint(mut s); s.patch = starter(); fit(mut s,w,h); s.note = "" }
         .Undo => {
             if s.undo.try_pop() is .Some(p) { s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
         }

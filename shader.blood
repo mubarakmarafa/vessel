@@ -4,7 +4,7 @@ priv fn shader() -> str {
     """
 #include <metal_stdlib>
 using namespace metal;
-struct Params { float time, strands, frequency, amount, size, shape, exposure, gain, operation, strength, instanced; };
+struct Params { float time, strands, frequency, amount, size, shape, exposure, gain, operation, strength, tint, instanced; };
 struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; };
 
 // Fixed-seed value noise. Interpolate adjacent lattice values with zero slope at the knots.
@@ -40,9 +40,16 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
     p.y += params.amount * .09 * sin(6*p.x + t);
     p *= float2(.81, .83);
     float k = .5 + .5 * z;
-    float3 ink = mix(float3(.016,.075,.23), float3(.09,.86,.65), k);
-    ink = mix(ink, float3(1,.67,.33), pow(v, 18.0));
-    if (params.instanced == 0) return {float4(p,0,1), 2.0, float3(.38,.63,.77)};
+    float3 low = float3(.016,.075,.23), high = float3(.09,.86,.65), edge = float3(1,.67,.33);
+    switch (int(params.tint)) {
+        case 1: low = float3(.012,.018,.21); high = float3(.06,.35,1); edge = float3(.4,1,1); break;
+        case 2: low = float3(.08,.016,.23); high = float3(.58,.23,1); edge = float3(1,.5,.95); break;
+        case 3: low = float3(.24,.009,.08); high = float3(1,.12,.28); edge = float3(1,.72,.33); break;
+        case 4: low = float3(.21,.045,.004); high = float3(1,.54,.04); edge = float3(1,.94,.66); break;
+        case 5: low = float3(.044); high = float3(.94); edge = float3(1); break;
+    }
+    float3 ink = mix(mix(low, high, k), edge, pow(v, 18.0));
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, params.tint == 0 ? float3(.38,.63,.77) : ink};
     return {float4(p,0,1), params.size * (1.8 + 2.9*k), ink * (.32 + .68*k)};
 }
 
