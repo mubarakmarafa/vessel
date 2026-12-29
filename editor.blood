@@ -37,7 +37,8 @@ priv fn title(id: u64) -> str {
         22 => "Sine"
         23 => "Map Range"
         24 => "CPU History"
-        _ => "Less Than"
+        25 => "Less Than"
+        _ => "Colour"
     }
 }
 
@@ -92,7 +93,7 @@ priv fn display(id: u64, value: u64) -> str {
 }
 
 priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 24.0 } else { CARD } }
-priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32()*0.625 + 158.0 } else if n.kind == SCATTER { TALL+56.0 } else { TALL } }
+priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32()*0.625 + 107.0 } else if n.kind == COLOUR { TALL+8.0 } else if n.kind == SCATTER { TALL+56.0 } else { TALL } }
 
 @derive(Copy, Eq)
 priv enum Action { Idle, Move, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
@@ -352,18 +353,19 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
                 s.before = .Some(s.patch.clone())
                 return false
             }
-            if bottom >= 42.0 && bottom <= 82.0 && x >= 12.0 && x < 192.0 {
-                let tint = ((x-12.0)/30.0).to_u8()
-                if tint != n.tint {
-                    checkpoint(mut s)
-                    s.patch.nodes[id] = Node { selected: true, tint, ..n }
-                }
-                return false
+            if clicks >= 2 || (x > wide(n)-108.0 && pos.y < n.y+38.0) { return true }
+        }
+        if n.kind == COLOUR && pos.y >= n.y+77.0 && pos.y < n.y+109.0 && pos.x >= n.x+12.0 && pos.x < n.x+162.0 {
+            let tint = ((pos.x-n.x-12.0)/25.0).to_u8()
+            if tint != n.tint {
+                checkpoint(mut s)
+                s.patch.nodes[id] = Node { selected: true, tint, ..n }
+                trace(mut s,id,NONE)
             }
-            if (clicks >= 2 && bottom > 82.0) || (x > wide(n)-108.0 && pos.y < n.y+38.0) { return true }
+            return false
         }
         s.pin = id
-        s.action = if pos.y - n.y > tall(n) - 42.0 { .Scrub } else { .Move }
+        s.action = if n.kind != OUTPUT && pos.y - n.y > tall(n) - 41.0 { .Scrub } else { .Move }
         if (n.kind == MESH_GRID || n.kind == ICO) && pos.y-n.y >= 76.0 && pos.y-n.y <= 100.0 { s.action = .Detail }
         s.before = .Some(s.patch.clone())
     }

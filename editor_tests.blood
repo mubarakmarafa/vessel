@@ -19,14 +19,14 @@ test "group duplicate remaps internal wires and deletion preserves the original 
     let s = State {}
     select_all(mut s.patch,true)
     edit_selection(mut s,true)
-    assert s.patch.active == 11
-    assert s.patch.nodes[8].src == 6 && s.patch.nodes[8].field == 7
-    assert s.patch.nodes[11].src == 10
+    assert s.patch.active == 12
+    assert s.patch.nodes[9].src == 7 && s.patch.nodes[9].field == 8
+    assert s.patch.nodes[12].src == 13 && s.patch.nodes[13].src == 11
     assert evaluate(s.patch,0.0).count == 50000
     edit_selection(mut s,false)
     assert s.patch.active == 5 && evaluate(s.patch,0.0).count == 50000
     add(mut s,NOISE)
-    assert s.patch.nodes[6].kind == NOISE
+    assert s.patch.nodes[7].kind == NOISE
     assert s.patch.nodes[2].field == 1
 }
 
@@ -140,21 +140,22 @@ test "a signal can be rewired, duplicated and removed without losing its manual 
     assert s.patch.nodes[9].signal == 6 && s.patch.nodes[9].value == 95
     select_all(mut s.patch,true)
     edit_selection(mut s,true)
-    assert s.patch.nodes[22].signal == 19
-    let copy = signal_at(s,22)
+    assert s.patch.nodes[23].signal == 20
+    let copy = signal_at(s,23)
     let _ = start(mut s,copy,false,1)
     motion(mut s,point(0.0,0.0),true)
-    assert s.patch.nodes[22].signal == NONE && s.patch.nodes[9].signal == 6
+    assert s.patch.nodes[23].signal == NONE && s.patch.nodes[9].signal == 6
 }
 
-test "Output colour and resized preview survive a patch round trip" {
+test "Colour node and resized Output preview survive a patch round trip" {
     let s = State {}
     fit(mut s,960.0,540.0)
     let n = s.patch.nodes[5]
-    let chip = screen(s,n.x+87.0,n.y+tall(n)-61.0)
+    let grade = s.patch.nodes[6]
+    let chip = screen(s,grade.x+74.5,grade.y+93.0)
     assert !start(mut s,chip,false,1)
     motion(mut s,chip,true)
-    assert s.undo.len() == 1 && s.undo[0].nodes[5].tint == 0
+    assert s.undo.len() == 1 && s.undo[0].nodes[6].tint == 0
     let grip = screen(s,n.x+wide(n)-18.0,n.y+tall(n)-20.0)
     assert !start(mut s,grip,false,1)
     assert s.action == .Resize
@@ -162,7 +163,7 @@ test "Output colour and resized preview survive a patch round trip" {
     motion(mut s,point(grip.x+160.0*s.scale,grip.y+100.0*s.scale),true)
     assert s.undo.len() == 2 && s.undo[1].nodes[5].preview == 480
     let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
-    assert p.nodes[5].preview == 640 && p.nodes[5].tint == 2
+    assert p.nodes[5].preview == 640 && p.nodes[6].tint == 2
     assert evaluate(p,0.0).uniforms.tint == 2.0
     assert p.nodes[5].value == n.value && p.nodes[5].x == n.x
 }
@@ -213,20 +214,20 @@ test "Sphere Field draws 77 instances with the reference topology and ordered fi
 test "independent rotation and selection wires round trip, duplicate and disconnect" {
     let s = State { patch: spheres() }
     s.patch.nodes.push(Node { src: 2, ..node(LESS,0.0,0.0) })
-    assert compatible(s.patch,3,6,3) && compatible(s.patch,10,6,4)
+    assert compatible(s.patch,3,6,3) && compatible(s.patch,11,6,4)
     assert !compatible(s.patch,1,6,3) && !compatible(s.patch,2,6,4)
     assert !compatible(s.patch,5,4,0) && !compatible(s.patch,4,6,1)
-    s.patch.nodes[6] = Node { rotation: packed(3), selection: packed(10), ..s.patch.nodes[6] }
+    s.patch.nodes[6] = Node { rotation: packed(3), selection: packed(11), ..s.patch.nodes[6] }
     let text = encode_patch(s.patch)
     let .Some(p) = decode_patch(text) else { assert false; return }
     assert encode_patch(p) == text && p.nodes[6].field == 1 && p.nodes[6].signal == 5
     select_all(mut s.patch,true)
     edit_selection(mut s,true)
-    assert link(s.patch.nodes[17],3) == 14 && link(s.patch.nodes[17],4) == 21
+    assert link(s.patch.nodes[18],3) == 15 && link(s.patch.nodes[18],4) == 23
     select_all(mut s.patch,false)
-    s.patch.nodes[14] = Node { selected: true, ..s.patch.nodes[14] }
+    s.patch.nodes[15] = Node { selected: true, ..s.patch.nodes[15] }
     edit_selection(mut s,false)
-    assert link(s.patch.nodes[17],3) == NONE && link(s.patch.nodes[6],3) == 3
+    assert link(s.patch.nodes[18],3) == NONE && link(s.patch.nodes[6],3) == 3
 }
 
 test "CPU samples advance newest first and field chain accepts history" {
@@ -275,9 +276,9 @@ test "empty cable drops offer only matching inputs and create one undo step" {
     let options = matches(s)
     assert options.len() == 2 && options[0] == SCATTER && options[1] == SCATTER+KINDS
     add(mut s,options[1])
-    assert !s.palette && s.patch.nodes[10].field == 1 && s.patch.nodes[10].src == NONE
-    assert s.undo.len() == 1 && s.undo[0].nodes.len() == 10
-    assert s.pulse_dst == 10 && s.pulse_lane == 1
+    assert !s.palette && s.patch.nodes[11].field == 1 && s.patch.nodes[11].src == NONE
+    assert s.undo.len() == 1 && s.undo[0].nodes.len() == 11
+    assert s.pulse_dst == 11 && s.pulse_lane == 1
 }
 
 test "dragging from vacant selection filters to boolean sources" {
@@ -287,7 +288,7 @@ test "dragging from vacant selection filters to boolean sources" {
     let choices = matches(s)
     assert s.palette && s.upstream && choices.len() == 1 && choices[0] == LESS
     add(mut s,choices[0])
-    assert link(s.patch.nodes[6],4) == 10
+    assert link(s.patch.nodes[6],4) == 11
     let _ = start(mut s,input_at(s,6,4),false,1)
     motion(mut s,point(121.0,24.0),true)
     assert !s.palette && link(s.patch.nodes[6],4) == NONE
@@ -297,7 +298,7 @@ test "arrange separates columns, keeps all five links and skips deleted slots" {
     let s = State { patch: spheres() }
     s.patch.nodes.push(node(NONE,0.0,0.0))
     s.patch.nodes.push(Node { src: 2, ..node(LESS,0.0,0.0) })
-    s.patch.nodes[6] = Node { rotation: packed(3), selection: packed(11), ..s.patch.nodes[6] }
+    s.patch.nodes[6] = Node { rotation: packed(3), selection: packed(12), ..s.patch.nodes[6] }
     arrange(mut s,960.0,540.0)
     assert s.undo.len() == 1 && s.undo[0].nodes[6].x == 700.0
     for i in 0..s.patch.nodes.len() {
@@ -362,4 +363,42 @@ test "double click opens a fresh palette with exact names before fuzzy matches" 
     let choices = matches(s)
     assert s.palette && s.pending == NONE && choices[0] == MESH_GRID && choices[1] == GRID_POINTS
     assert s.undo.len() == 0
+}
+
+test "legacy Output migrates palette, pin and signal-driven gain once" {
+    let p = starter()
+    p.nodes[6] = node(CPU,30.0,10.0)
+    p.nodes[5] = Node { src: 4, signal: 6, value: 120, tint: 4, pinned: true, preview: 537, ..p.nodes[5] }
+    let .Some(m) = decode_patch(encode_patch(p)) else { assert false; return }
+    let viewer = m.nodes[5]
+    let grade = m.nodes[viewer.src]
+    assert viewer.preview == 537 && viewer.tint == 0 && viewer.signal == NONE && !viewer.pinned
+    assert grade.kind == COLOUR && grade.src == 4 && grade.value == 120 && grade.signal == 6 && grade.pinned
+    assert !accepts_signal(m,6,5) && !inlet(OUTPUT,2)
+    let plan = live_plan(m,0.0,Signals { cpu: 0.5 })
+    assert plan.uniforms.tint == 4.0 && plan.uniforms.gain > 1.37 && plan.uniforms.gain < 1.39
+    let .Some(again) = decode_patch(encode_patch(m)) else { assert false; return }
+    assert encode_patch(again) == encode_patch(m)
+}
+
+test "viewer only displays and resizes, and bypassing Colour restores defaults" {
+    let s = State {}
+    let n = s.patch.nodes[5]
+    let _ = start(mut s,point(n.x+60.0,n.y+tall(n)-24.0),false,1)
+    assert s.action == .Move
+    cancel(mut s)
+    s.patch.nodes[6] = Node { tint: 3, value: 180, ..s.patch.nodes[6] }
+    let graded = evaluate(s.patch,0.0)
+    assert graded.uniforms.tint == 3.0 && graded.uniforms.gain == 1.8
+    s.patch.nodes[5] = Node { src: 4, ..n }
+    let raw = evaluate(s.patch,0.0)
+    assert raw.uniforms.tint == 0.0 && raw.uniforms.gain == 1.0
+}
+
+test "pulse leaves a gradient across the whole wire before fading to metal" {
+    let start = trail_ink(0.0,0.24)
+    let tip = trail_ink(1.0,0.24)
+    assert start.r > start.g && tip.r > start.r && tip.r < 1.0
+    assert trail_ink(0.0,FLOW_END).r == cable_ink().r
+    assert trail_ink(1.0,FLOW_END).g == cable_ink().g
 }

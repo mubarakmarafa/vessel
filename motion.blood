@@ -1,6 +1,6 @@
 namespace vessel
 
-priv fn blood_red() -> ui.Color { rgb(255,43,67) }
+priv fn blood_red() -> ui.Color { rgb(190,40,55) }
 priv fn ease(t: f32) -> f32 {
     let x = clamp(t,0.0,1.0)
     x*x*(3.0-2.0*x)
@@ -26,23 +26,53 @@ priv fn pull(cursor: Point, target: Point) -> Point {
     let factor = ease((676.0-dx*dx-dy*dy)/470.0)
     point(cursor.x+factor*dx,cursor.y+factor*dy)
 }
+priv const FLOW_END: f32 = 0.61
+priv fn cable_ink() -> ui.Color { rgb(123,125,130) }
+
+// Colour stays behind the leading edge, then the entire cable fades together.
+priv fn trail_ink(t: f32, age: f32) -> ui.Color {
+    let wine = rgb(124,23,44).mix_srgb(blood_red(),ease(t))
+    let warm = wine.mix_srgb(rgb(225,81,76),ease((t-0.82)/0.18))
+    warm.mix_srgb(cable_ink(),ease((age-0.30)/(FLOW_END-0.30)))
+}
+
+// Three feathered radial layers, with no hard outline at the edge of the halo.
+priv fn halo(mut c: ui.canvas.Ctx, p: Point, radius: f32, opacity: f32) {
+    let center = ui.canvas.Pt.new(p.x,p.y)
+    let hot = ui.Color.srgb(219,39,49,opacity)
+    let clear = hot.with_alpha(0.0)
+    let prev = ui.canvas.Pt.new(p.x+radius,p.y)
+    for j in 1..=8 {
+        let angle = j.to_f32()*0.78539816
+        let next = ui.canvas.Pt.new(p.x+radius*std.f32.cos(angle),p.y+radius*std.f32.sin(angle))
+        c.tri(center,prev,next,hot,clear,clear,0)
+        prev = next
+    }
+}
+
 priv fn flow(mut c: ui.canvas.Ctx, a: Point, b: Point, age: f32) {
     let head = ease(age/0.24)
-    let tail = ease((age-0.105)/0.26)
-    if tail >= head { return }
-    let prev = along(a,b,tail)
-    for j in 1..=22 {
-        let t = j.to_f32()/22.0
-        let next = along(a,b,tail+(head-tail)*t)
+    let light = ease(age/0.055)*(1.0-ease((age-0.20)/0.15))
+    if light > 0.0 {
+        let tip = along(a,b,head)
+        halo(mut c,tip,16.0,0.045*light)
+        halo(mut c,tip,10.0,0.13*light)
+        halo(mut c,tip,5.5,0.24*light)
+    }
+    let prev = a
+    let fade = 1.0-ease((age-0.30)/(FLOW_END-0.30))
+    for j in 1..=36 {
+        let t = j.to_f32()/36.0
+        let next = along(a,b,head*t)
         c.line(ui.canvas.Pt.new(prev.x,prev.y),ui.canvas.Pt.new(next.x,next.y),ui.canvas.StrokeStyle {
-            width: 1.2+2.6*t*t, caps: ui.CAP_ROUND, ink: ui.Color.srgb(255,36,60,ease(t))
+            width: 2.15+fade*(0.40+0.85*ease((t-0.75)/0.25)), caps: ui.CAP_ROUND, ink: trail_ink(t,age)
         })
         prev = next
     }
 }
 priv fn splash(mut c: ui.canvas.Ctx, p: Point, t: f32) {
     let radius = 6.0+6.0*std.f32.sin(6.28*t)*(1.0-t)*(1.0-t)
-    c.ring(ui.canvas.Pt.new(p.x,p.y),radius,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: ui.Color.srgb(255,50,68,1.0-ease(t)) })
+    c.ring(ui.canvas.Pt.new(p.x,p.y),radius,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: blood_red().with_alpha(1.0-ease(t)) })
     let burst = 1.0-(1.0-t)*(1.0-t)*(1.0-t)
     for j in 0..11 {
         let angle = j.to_f32()*2.4
@@ -50,7 +80,7 @@ priv fn splash(mut c: ui.canvas.Ctx, p: Point, t: f32) {
         let x = p.x+r*std.f32.cos(angle)
         let y = p.y+r*std.f32.sin(angle)+t*t*9.0
         c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(x+0.5,y+0.5),ui.canvas.StrokeStyle {
-            width: 2.6-1.6*ease(t),caps: ui.CAP_ROUND,ink: ui.Color.srgb(255,51,72,1.0-ease(t))
+            width: 2.6-1.6*ease(t),caps: ui.CAP_ROUND,ink: blood_red().with_alpha(1.0-ease(t))
         })
     }
 }

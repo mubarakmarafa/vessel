@@ -54,6 +54,8 @@ priv fn encode_patch(p: Patch) -> str {
 
 priv fn resolve(id: Option<u64>) -> u64 { if id is .Some(i) { i } else { NONE } }
 
+priv fn accepts_legacy_gain(p: Patch, id: u64) -> bool { id < p.nodes.len() && source_kind(p.nodes[id].kind) }
+
 priv fn decode_patch(text: str) -> Option<Patch> {
     let doc = std.json.decode<Document>(text) ?? return .None
     if doc.vessel_version != "0.1" || doc.blood_version != "0.0.26" { return .None }
@@ -74,7 +76,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         } else if detail != 0 { return .None }
         let (lo,hi) = bounds(kind)
         if r.value < lo.to_u64() || r.value > hi.to_u64() { return .None }
-        if kind != OUTPUT && (r.preview is .Some || r.tint is .Some) { return .None }
+        if kind != OUTPUT && (r.preview is .Some || (kind != COLOUR && r.tint is .Some)) { return .None }
         let preview = if r.preview is .Some(size) { size } else { 480 }
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
@@ -95,8 +97,18 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if selection != NONE && !compatible(p,selection,r.id,4) { return .None }
         if src != NONE && !accepts(p,src,r.id,false) { return .None }
         if field != NONE && !accepts(p,field,r.id,true) { return .None }
-        if signal != NONE && !accepts_signal(p,signal,r.id) { return .None }
+        if signal != NONE && !accepts_signal(p,signal,r.id) && !(p.nodes[r.id].kind == OUTPUT && accepts_legacy_gain(p,signal)) { return .None }
         p.nodes[r.id] = Node { src, field, signal, rotation: packed(rotation), selection: packed(selection), ..p.nodes[r.id] }
+    }
+    // Migrate the original Output controls after validating all original IDs.
+    // Leave default direct Render → Output links alone.
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind != OUTPUT || (n.value == 100 && n.tint == 0 && n.signal == NONE && !n.pinned) { continue }
+        let grade = Node { src: n.src, tint: n.tint, value: n.value, signal: n.signal, pinned: n.pinned, ..node(COLOUR,n.x,n.y) }
+        let id = put(mut p,grade)
+        if id >= 4096 { return .None }
+        p.nodes[i] = Node { src: id, preview: n.preview, ..node(OUTPUT,n.x+236.0,n.y) }
     }
     p.active = resolve(doc.active)
     if p.active != NONE && (p.active >= p.nodes.len() || p.nodes[p.active].kind != OUTPUT) { return .None }

@@ -27,7 +27,8 @@ priv const SINE: u64 = 22
 priv const MAP_RANGE: u64 = 23
 priv const HISTORY: u64 = 24
 priv const LESS: u64 = 25
-priv const KINDS: u64 = 26
+priv const COLOUR: u64 = 26
+priv const KINDS: u64 = 27
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -40,7 +41,7 @@ priv fn output_type(id: u64) -> Port {
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn source_kind(k: u64) -> bool { k >= CPU && k <= AUDIO }
-priv fn effect(k: u64) -> bool { k >= GLARE && k <= FEEDBACK }
+priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR }
 priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
@@ -107,8 +108,9 @@ priv fn starter() -> Patch {
             node(NOISE, 45.0, 320.0),
             Node { src: 0, field: 1, ..node(POSITION, 287.0, 178.0) },
             Node { src: 2, ..node(INSTANCE, 530.0, 73.0) },
-            Node { src: 3, ..node(RENDER, 530.0, 335.0) },
-            Node { src: 4, ..node(OUTPUT, 790.0, 50.0) }
+            Node { src: 3, ..node(RENDER, 530.0, 250.0) },
+            Node { src: 6, ..node(OUTPUT, 790.0, 100.0) },
+            Node { src: 4, ..node(COLOUR, 530.0, 427.0) }
         ]
         active: 5
     }
@@ -143,6 +145,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
 
 priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
+    if p.nodes[dst].kind == OUTPUT { return false }
     if p.nodes[dst].kind == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) &&
         p.nodes[dst].kind < KINDS && !source_kind(p.nodes[dst].kind)
@@ -170,14 +173,15 @@ priv fn pulse() -> Patch {
         Node { src: 0, field: 1, signal: 6, ..node(POSITION,230.0,103.0) },
         Node { src: 2, signal: 7, ..node(INSTANCE,454.0,30.0) },
         Node { src: 3, ..node(RENDER,680.0,30.0) },
-        Node { src: 12, ..node(OUTPUT,1150.0,148.0) },
+        Node { src: 13, ..node(OUTPUT,1150.0,212.0) },
         Node { value: 160, ..node(CPU,10.0,390.0) },
         node(RAM,230.0,390.0),
         Node { value: 200, ..node(AUDIO,454.0,390.0) },
         Node { src: 4, signal: 8, value: 95, ..node(GLARE,680.0,390.0) },
         Node { src: 9, ..node(LENS,910.0,390.0) },
         Node { src: 10, ..node(GRAIN,910.0,208.0) },
-        Node { src: 11, ..node(FEEDBACK,910.0,26.0) }
+        Node { src: 11, ..node(FEEDBACK,910.0,26.0) },
+        Node { src: 12, ..node(COLOUR,1150.0,25.0) }
     ], active: 5 }
 }
 
@@ -188,6 +192,7 @@ priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
     let passes: Vec<Pass> = []
     let u = Uniforms { time, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
                        exposure: 0.0, gain: 1.0, instanced: 0.0 }
+    let graded = false
     let cursor = p.active
     while cursor != NONE {
         let n = p.nodes[cursor]
@@ -214,7 +219,13 @@ priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
                 u.instanced = 1.0
             }
             4 => u.exposure = value / 100.0
-            5 => { u.gain = value / 100.0; u.tint = n.tint.to_f32() }
+            5 => ()
+            26 => {
+                // Palette is a render uniform. The closest Colour to Output
+                // selects it and gains multiply at the final tone map.
+                if !graded { u.tint = n.tint.to_f32(); graded = true }
+                u.gain = clamp(u.gain * value / 100.0,0.0,64.0)
+            }
             k if effect(k) => passes.push(Pass { kind: k, value: value/100.0 })
             _ => break
         }
