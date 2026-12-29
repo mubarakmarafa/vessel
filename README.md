@@ -2,7 +2,7 @@
 
 A native Mac instrument for abstract motion graphics. Patch geometry, fields and instancing together and watch the result change on the GPU.
 
-**Click Spheres** to open [Sphere Field](examples/Spheres.vessel). A wave passes through 77 spheres. Each one gets its own radius from its index and the scene clock. Choose a swatch on **Colour** and drag Gain to adjust brightness. Click **Present** for fullscreen and **Esc** to return.
+**Click Spheres** to open [Sphere Field](examples/Spheres.vessel). A wave passes through 77 spheres. Each one gets its own radius from its index and the scene clock. Click the sample on **Colour** to pick a colour or enter a hex value. Drag Gain to adjust brightness. Click **Present** for fullscreen and **Esc** to return.
 
 ![Sphere Field running in Vessel with a grid, field nodes and a live 3D Output](docs/spheres.png)
 
@@ -18,7 +18,7 @@ Click **New**, then double-click empty space and search for Cube. Drag its Mesh 
 
 Diamond sockets mark fields. A white cable snaps to compatible sockets as you drag. Drop an empty input on the canvas to search for a source. Pull a connected input into empty space to unplug it. Escape cancels the picker.
 
-[Watch the six-second demo](docs/trace.mp4) of the red pulse. The leading edge glows as it fills the cable from deep red to warm crimson. The colour fades after reaching the next node and the pulse continues down each branch. Click **Trace** to follow all inputs that lead to the active Output, including when playback is paused. The animation shows dependencies, independent of actual GPU timing.
+[Watch the eight-second demo](docs/trace.mp4) of cable lighting and live colour editing. The leading edge glows as it fills the cable from deep red to warm crimson. A Metal compute shader generates one shared light texture at startup. The editor moves it along the wire and fades a softer reflection across each socket. The colour fades after reaching the next node and the pulse continues down each branch. Click **Trace** to follow all inputs that lead to the active Output, including when playback is paused. The animation shows dependencies, independent of actual GPU timing.
 
 ### Perform a patch
 
@@ -68,7 +68,7 @@ Pull the Field input on Set Position into empty space. The spiral loses its disp
 | Add | Tab or double-click empty space. Type a name or initials, then use ↑ / ↓ and Return |
 | Move or adjust | Drag a node header, scrub a value horizontally or select a node and use the floating slider |
 | Adjust scrub speed | Hold Option for fine or Command for coarse before dragging a value |
-| Change colour | Connect Render → Colour → Output and click a swatch on Colour |
+| Change colour | Connect Render → Colour → Output. Click the sample, drag the hue strip and shade plane, or enter six hex digits and press Return |
 | Resize preview | Drag the lower-right grip on Output. The image stays at 16∶10 |
 | Select several | Shift-click nodes, Shift-drag a box or ⌘A |
 | Duplicate selection with internal wires | ⌘D |
@@ -76,6 +76,8 @@ Pull the Field input on Set Position into empty space. The spiral loses its disp
 | Undo / redo | ⌘Z / ⇧⌘Z |
 | Pause / resume | ⌘P |
 | Present | Double-click Output, press ⌃⌘F or click Present. Esc returns to the canvas |
+
+Every node follows the same layout. Drag the title to move it, connect inputs on the left and take the result from the right. Numeric rows show the label on the left and value on the right. Drag horizontally anywhere on the row to change it. Each drag is one undo step. The colour picker previews changes as you drag. Click outside or press Esc to close it.
 
 The floating slider sets the manual value. When a signal is connected, the readout on the node shows the resulting value. Select several nodes to duplicate or delete them together from the floating toolbar.
 
@@ -85,7 +87,7 @@ Click an Output to make it live. Resizing changes only its canvas footprint. The
 
 The 27 node types share a specialised renderer. The mesh path draws depth-tested triangles with perspective and fixed lighting. One active Output can display a single mesh or one instanced prototype. Scale is uniform per instance, Rotation is local Z in radians, and Selection takes a Less Than field. Map Range clamps −1…1 to 7% through the chosen maximum. Scene Time at 100% advances one turn every eight seconds. CPU History keeps 1,024 samples in memory and wraps indices. Samples are local to the running session.
 
-This is a subset of [Blender’s geometry model](docs/geometry-nodes-research.md). There is no mesh editing, realization, nested instancing or general transform stack yet. Existing 0.1 dot patches still open with the original node shown as Point Sprites. The mesh version of Instance on Points needs both geometry inputs. Fields run in the vertex shader. The preview limits each field chain to 32 nodes and each mesh draw to 12 million submitted vertices. The counter reports candidate sites before Selection. Glare, Lens Distortion, Grain and Feedback execute as separate passes. Colour controls the render palette and final gain. If several Colour nodes are connected, the one closest to Output sets the palette and their gains multiply up to 64×. Files support 4,096 node slots. See the [visualiser direction](docs/visualiser.md) and [original spec](docs/spec.md).
+This is a subset of [Blender’s geometry model](docs/geometry-nodes-research.md). There is no mesh editing, realization, nested instancing or general transform stack yet. Existing 0.1 dot patches still open with the original node shown as Point Sprites. The mesh version of Instance on Points needs both geometry inputs. Fields run in the vertex shader. The preview limits each field chain to 32 nodes and each mesh draw to 12 million submitted vertices. The counter reports candidate sites before Selection. Glare, Lens Distortion, Grain and Feedback execute as separate passes. Colour controls the base colour and final gain. Lighting and tone mapping affect the displayed pixels. Older swatches retain their original shading until you pick a new colour. If several Colour nodes are connected, the one closest to Output sets the colour and their gains multiply up to 64×. Files support 4,096 node slots. See the [visualiser direction](docs/visualiser.md) and [original spec](docs/spec.md).
 
 The terminal logs wall time every 300 submitted frames. Run `blood test` for graph and interaction tests.
 

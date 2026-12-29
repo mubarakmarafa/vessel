@@ -77,6 +77,7 @@ priv const RENDER_TARGET: u64 = 4
 priv linear struct Renderer {
     device: Obj
     queue: Obj
+    glow: Obj
     solids: Obj
     depth: Obj
     state: Obj
@@ -93,6 +94,29 @@ priv fn texture(device: Obj, usage: u64) -> Option<Obj> needs { Metal } {
     Metal.usage(desc, usage)
     Metal.storage(desc, 2) // MTLStorageModePrivate
     Metal.texture(device, desc)
+}
+
+// Generate once per device. All animated highlights reuse this small texture.
+priv fn cable_light(device: Obj, queue: Obj, lib: Obj) -> Option<Obj> needs { Metal } {
+    let .Some(kernel) = Metal.function(lib,Metal.string(Metal.stringClass(),c"cableLight")) else { return .None }
+    defer Metal.release(kernel)
+    let error: u64 = 0
+    let .Some(pipe) = Metal.computePipeline(device,kernel,mut error) else { return .None }
+    defer Metal.release(pipe)
+    let desc = Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,128,128,false)
+    Metal.usage(desc,SHADER_READ | SHADER_WRITE)
+    Metal.storage(desc,2)
+    let .Some(image) = Metal.texture(device,desc) else { return .None }
+    let cb = Metal.buffer(queue)
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,pipe)
+    Metal.bind(c,image,0)
+    Metal.dispatch(c,Size3 { width: 128, height: 128 },Size3 { width: 16, height: 16 })
+    Metal.end(c)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 { Metal.release(image); return .None }
+    .Some(image)
 }
 
 priv fn open_gpu() -> Option<Renderer> needs { Metal } {
@@ -164,17 +188,22 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     defer Metal.release(field)
     let .Some(ping) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     defer Metal.release(ping)
+    let queue = Metal.queue(device)
+    defer Metal.release(queue)
+    let .Some(glow) = cable_light(device,queue,lib) else { return .None }
+    defer Metal.release(glow)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     .Some(Renderer {
         solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state),
         ping: Metal.retain(ping), pong,
-        device: Metal.retain(device), queue: Metal.queue(device),
+        device: Metal.retain(device), queue: Metal.retain(queue), glow: Metal.retain(glow),
         points: Metal.retain(points), post: Metal.retain(post), field: Metal.retain(field)
     })
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, solids, depth, state, points, post, field, ping, pong, previous } = gpu
+    let Renderer { device, queue, glow, solids, depth, state, points, post, field, ping, pong, previous } = gpu
+    Metal.release(glow)
     Metal.release(solids)
     Metal.release(depth)
     Metal.release(state)

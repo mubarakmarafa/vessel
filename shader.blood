@@ -4,7 +4,23 @@ priv fn shader() -> str {
     """
 #include <metal_stdlib>
 using namespace metal;
+// A shared optical falloff for the moving core and the softer socket reflection.
+// Linear premultiplied light, fading to transparent before the texture boundary.
+kernel void cableLight(texture2d<float, access::write> dst [[texture(0)]], uint2 pixel [[thread_position_in_grid]]) {
+    float2 p = (float2(pixel) + .5) / 64.0 - 1.0;
+    float r2 = dot(p,p);
+    float core = .38 * exp(-r2 * 88.0);
+    float spill = .24 * exp(-r2 * 9.0) * (1.0-smoothstep(.65,1.0,r2));
+    float3 rgb = float3(.95,.075,.038)*core + float3(.68,.008,.024)*spill;
+    dst.write(float4(rgb,core+spill),pixel);
+}
+
 struct Params { float time, strands, frequency, amount, size, shape, exposure, gain, operation, strength, tint, instanced; };
+float3 customColor(float tint) {
+    uint bits = uint(-tint - 1.0);
+    float3 c = float3(bits >> 16, (bits >> 8) & 255, bits & 255) / 255.0;
+    return select(pow((c+.055)/1.055, float3(2.4)), c/12.92, c<=.04045);
+}
 struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; };
 
 // Fixed-seed value noise. Interpolate adjacent lattice values with zero slope at the knots.
@@ -53,6 +69,11 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
         case 3: low = float3(.24,.009,.08); high = float3(1,.12,.28); edge = float3(1,.72,.33); break;
         case 4: low = float3(.21,.045,.004); high = float3(1,.54,.04); edge = float3(1,.94,.66); break;
         case 5: low = float3(.044); high = float3(.94); edge = float3(1); break;
+    }
+    if (params.tint < 0) {
+        high = customColor(params.tint);
+        low = high * .12;
+        edge = high * 1.65;
     }
     float3 ink = mix(mix(low, high, k), edge, pow(v, 18.0));
     if (params.instanced == 0) return {float4(p,0,1), 2.0, params.tint == 0 ? float3(.38,.63,.77) : ink};
@@ -188,6 +209,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         case 4: color=float3(1,.46,.045); break;
         case 5: color=float3(.88); break;
     }
+    if (u.tint < 0) color = customColor(u.tint);
     return {float4(4.5*p.x/1.6,4.5*p.y,1.01*w-.1,w),p,normal,color,d[0]==18 ? .78f : 0.0f};
 }
 fragment float4 surface(Surface s [[stage_in]]) {

@@ -67,8 +67,8 @@ test "one history entry for an entire multi-node drag" {
 
 test "scrub clamps and field input can be pulled off and reconnected" {
     let s = State {}
-    let _ = start(mut s,point(110.0,203.0),false,1)
-    motion(mut s,point(500.0,203.0),true)
+    let _ = start(mut s,point(110.0,175.0),false,1)
+    motion(mut s,point(500.0,175.0),true)
     assert evaluate(s.patch,0.0).count == 100000
     let a = jack_at(s,2,true,true)
     let b = jack_at(s,1,false,false)
@@ -152,10 +152,16 @@ test "Colour node and resized Output preview survive a patch round trip" {
     fit(mut s,960.0,540.0)
     let n = s.patch.nodes[5]
     let grade = s.patch.nodes[6]
-    let chip = screen(s,grade.x+74.5,grade.y+93.0)
+    let chip = screen(s,grade.x+74.5,grade.y+58.0)
     assert !start(mut s,chip,false,1)
     motion(mut s,chip,true)
-    assert s.undo.len() == 1 && s.undo[0].nodes[6].tint == 0
+    assert s.picker == 6 && s.undo.len() == 0
+    let hue = point(s.pop.x+80.0,s.pop.y+159.0)
+    assert !start(mut s,hue,false,1)
+    motion(mut s,hue,true)
+    assert s.undo.len() == 1 && s.undo[0].nodes[6].hue == 0
+    let chosen = render_colour(s.patch.nodes[6])
+    assert chosen < 0.0
     let grip = screen(s,n.x+wide(n)-18.0,n.y+tall(n)-20.0)
     assert !start(mut s,grip,false,1)
     assert s.action == .Resize
@@ -163,8 +169,8 @@ test "Colour node and resized Output preview survive a patch round trip" {
     motion(mut s,point(grip.x+160.0*s.scale,grip.y+100.0*s.scale),true)
     assert s.undo.len() == 2 && s.undo[1].nodes[5].preview == 480
     let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
-    assert p.nodes[5].preview == 640 && p.nodes[6].tint == 2
-    assert evaluate(p,0.0).uniforms.tint == 2.0
+    assert p.nodes[5].preview == 640 && p.nodes[6].hue != 0
+    assert evaluate(p,0.0).uniforms.tint == chosen
     assert p.nodes[5].value == n.value && p.nodes[5].x == n.x
 }
 
@@ -401,4 +407,60 @@ test "pulse leaves a gradient across the whole wire before fading to metal" {
     assert start.r > start.g && tip.r > start.r && tip.r < 1.0
     assert trail_ink(0.0,FLOW_END).r == cable_ink().r
     assert trail_ink(1.0,FLOW_END).g == cable_ink().g
+}
+
+test "every node keeps its sockets inside the card and uses the same value row" {
+    for k in 0..KINDS {
+        let n = node(k,0.0,0.0)
+        let s = State { patch: Patch { nodes: [n] } }
+        for lane in 0..5 {
+            if !inlet(k,lane) { continue }
+            let p = input_at(s,0,lane)
+            assert p.y > 0.0 && p.y < tall(n)
+            let (id,found) = socket(s,p,true)
+            assert id == 0 && found == lane
+        }
+        if k == OUTPUT { continue }
+        let _ = start(mut s,point(90.0,tall(n)-26.0),false,1)
+        assert s.action == .Scrub
+        cancel(mut s)
+        if body(k) == .Detail {
+            let _ = start(mut s,point(90.0,92.0),false,1)
+            assert s.action == .Detail
+        }
+    }
+}
+
+test "hex colours survive picker quantization, Metal packing and JSON" {
+    let s = State {}
+    for text in ["#000000","#FFFFFF","#FF0000","#00FF00","#0000FF","#FF8045","#1E43BC","#FDFEFF","#010202"] {
+        s.picker = 6
+        s.hex = text.clone()
+        apply_hex(mut s)
+        assert s.picker == NONE
+        let .Some(q) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+        assert hex_colour(colour_of(q.nodes[6])) == text
+        assert render_colour(q.nodes[6]) == evaluate(s.patch,0.0).uniforms.tint
+        if text == "#FFFFFF" { assert render_colour(q.nodes[6]) == -16777216.0 }
+        if text == "#000000" { assert render_colour(q.nodes[6]) == -1.0 }
+    }
+    let last = s.patch.nodes[6]
+    s.picker = 6
+    s.hex = "xx00ff"
+    apply_hex(mut s)
+    assert s.picker == 6 && s.patch.nodes[6] == last
+}
+
+test "picker drags clamp at the edges, preserve hue through black and cancel cleanly" {
+    let s = State { picker: 6, pop: point(40.0,40.0) }
+    let _ = start(mut s,point(80.0,90.0),false,1)
+    motion(mut s,point(300.0,300.0),false)
+    assert render_colour(s.patch.nodes[6]) == -1.0
+    cancel(mut s)
+    assert s.undo.len() == 0 && s.patch.nodes[6].hue == 0
+    let _ = start(mut s,point(80.0,90.0),false,1)
+    motion(mut s,point(110.0,120.0),false)
+    motion(mut s,point(300.0,300.0),true)
+    assert s.undo.len() == 1 && s.patch.nodes[6].hue != 0
+    assert render_colour(s.patch.nodes[6]) == -1.0
 }

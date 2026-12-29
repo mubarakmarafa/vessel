@@ -120,14 +120,17 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
     }
 }
 
-priv fn swatch(t: u64) -> ui.Color {
-    match t {
-        0 => rgb(72,221,209)
-        1 => rgb(80,151,255)
-        2 => rgb(179,129,255)
-        3 => rgb(255,95,125)
-        4 => rgb(255,185,75)
-        _ => ink()
+priv fn numeric_row(mut v: ui.View<Msg>, key: str, name: str, number: str, level: f32, z: f32, selected: bool, linked: bool) {
+    let slot = v.style(ui.Style { bg: .Some(rgb(20,20,21)), radius: 7.0*z,clip_children: true })
+    let width = (CARD-24.0)*z
+    v.row(key,ui.Box { h: .Fixed(30.0*z),align: .Center,gap: 8.0*z }) { v =>
+        v.stack("value",ui.Box { w: .Fixed(width),h: .Fixed(30.0*z),style: slot }) { v =>
+            v.rect("fill",ui.Box { w: .Fixed(level*width),h: .Fixed(30.0*z),style: v.style(ui.Style { bg: .Some(if linked { rgb(62,62,65) } else if selected { rgb(73,74,76) } else { rgb(51,51,53) }) }) })
+            v.row("readout", ui.Box { w: .Fixed(width),h: .Fixed(30.0*z),pad: ui.Insets.xy(9.0*z,0.0), align: .Center, justify: .SpaceBetween }) { v =>
+                label(mut v,"key",name,rgb(191,191,194),12.0*z)
+                label(mut v,"number",number,if linked { accent(.Signal) } else { ink() },12.5*z)
+            }
+        }
     }
 }
 
@@ -146,7 +149,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     let age = s.pulse_age-arrival(s,i)
     let beat = if age >= 0.0 && age < 0.40 { ease(age/0.075)*(1.0-ease((age-0.075)/0.325)) } else { 0.0 }
     let border = if n.selected { accent(.Texture) } else if hovered == i { rgb(121,126,139) } else { rgb(64,65,73) }
-    let edge = border.mix_srgb(blood_red(),beat*0.75)
+    let edge = border.mix_srgb(blood_red(),beat*0.24)
     // Centre an oversized placement box to allow partially visible nodes on all four edges.
     let pad = ui.Insets { top: p.y+1800.0, left: p.x+2400.0, right: 0.0, bottom: 0.0 }
     v.col("place$i", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, snap: true }) { v =>
@@ -154,7 +157,6 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
             let surface = v.style(ui.Style { bg: .Some(rgb(33,33,34)), border_w: if n.selected { 1.8+beat*0.5 } else { 1.0+0.7*beat }, border: .Some(edge), radius: 14.0*z, clip_children: true })
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(12.0*z, 8.0*z) }) { v =>
                 v.row("header", ui.Box { h: .Fixed(30.0*z), align: .Center, gap: 6.0*z }) { v =>
-                    v.rect("tag", ui.Box { w: .Fixed(4.0*z), h: .Fixed(13.0*z), style: v.style(ui.Style { bg: .Some(if beat > 0.1 { blood_red() } else { color }), radius: 2.0 }) })
                     heading(mut v, "title", title(k), 13.0*z)
                     if k == OUTPUT {
                         v.rect("space", ui.Box { h: .Fixed(1.0) })
@@ -172,11 +174,36 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         }
                     }
                 }
-                v.row("ports", ui.Box { h: .Fixed(38.0*z), align: .Center, justify: .SpaceBetween }) { v =>
-                    let left = if k == OUTPUT || effect(k) { "Texture" } else if source_kind(k) { if k == AUDIO && !s.live.listening { "Off" } else { "${(reading(k,s.live)*100.0).to_u64()}%" } } else if k == INSTANCE || k == SCATTER { "Points" } else if scalar(k) && has_input(k) { "Value" } else if has_input(k) { "Geometry" } else { "" }
-                    let right = match k { id if point_kind(id) => "Points", 1 => "Field", 2 => "Geometry", 3 => "Sprites", 19 => "Instances", id if primitive(id) => "Mesh", id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }, 4 => "Texture", id if source_kind(id) => "Signal", id if effect(id) => "Texture", _ => if s.patch.active == i { "Live" } else { "Click to activate" } }
-                    label(mut v, "in", left, muted(), 12.0*z)
-                    label(mut v, "out", right, color, 12.0*z)
+                let part = body(k)
+                if part == .Colour {
+                    let hsv = colour_of(n)
+                    v.row("colour",ui.Box { h: .Fixed(38.0*z),align: .Center,gap: 9.0*z }) { v =>
+                        v.rect("sample",ui.Box { w: .Fixed(46.0*z),h: .Fixed(21.0*z),style: v.style(ui.Style {
+                            bg: .Some(sample_colour(hsv)), radius: 5.0*z, border_w: 1.0, border: .Some(if hovered == i || s.picker == i { ink() } else { rgb(92,92,94) })
+                        }) })
+                        label(mut v,"hex",hex_colour(hsv),ink(),12.5*z)
+                    }
+                } else {
+                    v.row("ports", ui.Box { h: .Fixed(38.0*z), align: .Center, justify: .SpaceBetween }) { v =>
+                        let left = if source_kind(k) {
+                            if k == AUDIO && !s.live.listening { "Off" } else { "${(reading(k,s.live)*100.0).to_u64()}%" }
+                        } else if has_input(k) { port_name(k,0) } else { "" }
+                        let right = match k {
+                            id if point_kind(id) => "Points"
+                            1 => "Field"
+                            2 => "Geometry"
+                            3 => "Sprites"
+                            19 => "Instances"
+                            id if primitive(id) => "Mesh"
+                            id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }
+                            4 => "Texture"
+                            id if source_kind(id) => "Signal"
+                            id if effect(id) => "Texture"
+                            _ => if s.patch.active == i { "Live" } else { "Click to activate" }
+                        }
+                        label(mut v,"in",left,muted(),12.0*z)
+                        label(mut v,"out",if left == right { "" } else { right },color,12.0*z)
+                    }
                 }
                 if k == OUTPUT {
                     if i == s.patch.active {
@@ -190,21 +217,14 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             }
                         }
                     }
-                } else if k == COLOUR {
-                    v.row("colours",ui.Box { h: .Fixed(32.0*z), align: .Center }) { v =>
-                        for t in 0..6 {
-                            v.col("chip$t", ui.Box { w: .Fixed(25.0*z), h: .Fixed(25.0*z), align: .Center, justify: .Center }) { v =>
-                                let hot = hovered == i && near(s.pointer,screen(s,n.x+24.5+25.0*t.to_f32(),n.y+93.0))
-                                let d = if t == n.tint.to_u64() { 21.0*z } else if hot { 19.0*z } else { 16.0*z }
-                                v.rect("sample",ui.Box { w: .Fixed(d),h: .Fixed(d),style: v.style(ui.Style {
-                                    bg: .Some(swatch(t)), radius: d*0.5, border: .Some(ink()), border_w: if t == n.tint.to_u64() { 2.0*z } else { 0.0 }
-                                }) })
-                            }
-                        }
-                    }
-                } else {
+                } else if part == .Detail {
+                    let name = if k == ICO { "Subdivisions" } else { "Vertices Y" }
+                    let level = if k == ICO { (n.detail.to_f32()-1.0)/2.0 } else { (n.detail.to_f32()-2.0)/30.0 }
+                    numeric_row(mut v,"detail",name,"${n.detail}",level,z,n.selected,false)
+                    v.rect("gap",ui.Box { h: .Fixed(6.0*z) })
+                } else if part != .Plain && part != .Colour {
                     v.row("field", ui.Box { h: .Fixed(24.0*z) }) { v =>
-                        if source_kind(k) {
+                        if part == .Meter {
                             v.canvas("meter",ui.Size { w: 150.0*z,h: 15.0*z }) { mut c,_ =>
                                 let level = reading(k,s.live)
                                 for j in 0..25 {
@@ -213,39 +233,21 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                                 }
                             }
                         }
-                        if k == SCATTER { label(mut v,"instance","Instance",ink(),12.0*z) }
-                        if k == SINE { label(mut v,"phase","Phase",muted(),12.0*z) }
-                        if k == HISTORY { label(mut v,"source","CPU  ·  4 Hz",muted(),11.5*z) }
-                        if k == MAP_RANGE { label(mut v,"range","−1 … 1   →   7% …",muted(),11.5*z) }
-                        if k == MESH_GRID || k == ICO {
-                            let name = if k == ICO { "Subdivisions" } else { "Vertices Y" }
-                            label(mut v,"detail","$name    ${n.detail}",ink(),12.0*z)
-                        }
-                        if k == POSITION { label(mut v, "noise", "Field", accent(.Field), 12.0*z) }
+                        if part == .Instances || part == .Secondary { label(mut v,"input",port_name(k,1),muted(),12.0*z) }
+                        if part == .Mapping { label(mut v,"range","−1 … 1   →   7% …",muted(),11.5*z) }
                     }
                 }
-                if k == SCATTER {
+                if part == .Instances {
                     for row in 0..2 {
                         v.row("input$row",ui.Box { h: .Fixed(28.0*z),align: .Center }) { v =>
-                            label(mut v,"name",if row == 0 { "Rotation" } else { "Selection" },muted(),12.0*z)
+                            label(mut v,"name",port_name(k,row+3),muted(),12.0*z)
                         }
                     }
                 }
                 if k != OUTPUT {
-                    let slot = v.style(ui.Style { bg: .Some(rgb(20,20,21)), radius: 7.0*z,clip_children: true })
-                    let width = (wide(n)-24.0)*z
                     let (lo,hi) = bounds(k)
                     let value = driven(s.patch,n,s.live)
-                    let level = clamp((value-lo)/(hi-lo),0.0,1.0)
-                    v.row("foot",ui.Box { h: .Fixed(30.0*z),align: .Center,gap: 8.0*z }) { v =>
-                        v.stack("value",ui.Box { w: .Fixed(width),h: .Fixed(30.0*z),style: slot }) { v =>
-                            v.rect("fill",ui.Box { w: .Fixed(level*width),h: .Fixed(30.0*z),style: v.style(ui.Style { bg: .Some(if n.signal != NONE { rgb(62,62,65) } else if n.selected { rgb(73,74,76) } else { rgb(51,51,53) }) }) })
-                            v.row("readout", ui.Box { w: .Fixed(width),h: .Fixed(30.0*z),pad: ui.Insets.xy(9.0*z,0.0), align: .Center, justify: .SpaceBetween }) { v =>
-                                label(mut v,"key",parameter(k),rgb(191,198,210),12.0*z)
-                                label(mut v,"number",display(k,value.to_u64()),if n.signal != NONE { accent(.Signal) } else { ink() },12.5*z)
-                            }
-                        }
-                    }
+                    numeric_row(mut v,"parameter",parameter(k),display(k,value.to_u64()),clamp((value-lo)/(hi-lo),0.0,1.0),z,n.selected,n.signal != NONE)
                 }
             }
         }
@@ -281,8 +283,9 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             let last = if first + 8 < count { first + 8 } else { count }
             v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,mut c) }
         }
+        illumination(s,w,h,false,mut v)
         // Independent canvas per active node. Even five simultaneous inputs
-        // fit the 256-stroke / 128-triangle limits (36 strokes + 24 tris each).
+        // fit the 256-stroke limit (36 strokes each).
         if s.pulse_age < s.pulse_end {
             for i in 0..count {
                 let visible = for lane in 0..5 {
@@ -302,13 +305,15 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         }
         let hovered = hit(s,s.pointer)
         for i in 0..count { card(s,i,hovered,w,h,mut v) }
+        illumination(s,w,h,true,mut v)
         for batch in 0..batches {
             let first = batch * 8
             let last = if first + 8 < count { first + 8 } else { count }
             v.canvas("ports$batch",size) { mut c, _ => ports(s,first,last,mut c) }
         }
         v.rect("gestures",ui.Box.fixed(w,h))
-        v.on_input_masked(ui.InputMask.pointer().with(.Wheel), |move ev| .Send(.Pointer(move ev)))
+        v.on_input_masked(ui.InputMask.pointer().with(.Wheel), |move ev| .Send(.Pointer(move ev,w,h)))
+        if s.picker != NONE { picker_panel(s,w,h,mut v) }
     }
 }
 
@@ -334,7 +339,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.image("screen",ui.Size { w: width,h: width/1.6 },ui.ImageId.external(SLOT))
             }
         } else {
-            if !s.palette {
+            if s.picker != NONE { v.key(.Enter,ui.Mods {},.ApplyHex) }
+            else if !s.palette {
                 v.key(.Char { ch: 115 },ui.Mods { cmd: true },.File(1,w,h))
                 v.key(.Char { ch: 111 },ui.Mods { cmd: true },.File(2,w,h))
                 v.key(.Char { ch: 110 },ui.Mods { cmd: true },.New)

@@ -93,11 +93,40 @@ priv fn display(id: u64, value: u64) -> str {
 }
 
 priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 24.0 } else { CARD } }
-priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32()*0.625 + 107.0 } else if n.kind == COLOUR { TALL+8.0 } else if n.kind == SCATTER { TALL+56.0 } else { TALL } }
+// Shared node anatomy. Layout, sockets, hit testing and drag placement use the same rows.
+@derive(Copy, Eq)
+priv enum Body { Plain, Meter, Detail, Secondary, Instances, Mapping, Colour, Viewer }
+priv fn body(k: u64) -> Body {
+    match k {
+        5 => .Viewer
+        16 | 18 => .Detail
+        19 => .Instances
+        2 | 22 => .Secondary
+        23 => .Mapping
+        26 => .Colour
+        id if source_kind(id) => .Meter
+        _ => .Plain
+    }
+}
+priv fn tall(n: Node) -> f32 {
+    match body(n.kind) {
+        .Viewer => n.preview.to_f32()*0.625 + 107.0
+        .Instances => TALL+56.0
+        .Plain | .Colour => TALL-24.0
+        .Detail => TALL+12.0
+        _ => TALL
+    }
+}
+priv fn port_y(n: Node, lane: u64) -> f32 {
+    match lane { 0 => 58.0, 1 => 86.0, 2 => tall(n)-26.0, 3 => 114.0, _ => 142.0 }
+}
 
 @derive(Copy, Eq)
-priv enum Action { Idle, Move, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
+priv enum Action { Idle, Move, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
 priv struct State {
+    picker: u64 = NONE
+    hex: str = ""
+    pop: Point = Point { x: 0.0, y: 0.0 }
     live: Signals = Signals {}
     viewport: Point = Point { x: 1220.0, y: 564.0 }
     io: u64 = 0
@@ -139,7 +168,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Slider(u64,ui.DragEvent), Pointer(ui.InputEvent), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Hex(str), ApplyHex, Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
     Pin(u64), Controls, Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, Spheres(f32,f32), File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Choose(f32,f32)
 }
 
@@ -217,7 +246,7 @@ priv fn add(mut s: State, option: u64) {
     let lane = if s.upstream { s.lane } else { option/KINDS }
     let x = if !linked { pos.x-80.0 } else if s.upstream { pos.x-CARD } else { pos.x }
     let y = if !linked { pos.y-30.0 } else if s.upstream { pos.y-58.0 } else {
-        pos.y-match lane { 0 => 58.0, 1 => 86.0, 2 => tall(node(kind,0.0,0.0))-26.0, 3 => 114.0, _ => 142.0 }
+        pos.y-port_y(node(kind,0.0,0.0),lane)
     }
     let n = node(kind,x,y)
     let i = put(mut s.patch, Node { selected: true, ..n })
@@ -280,7 +309,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
 
 priv fn jack_at(s: State, id: u64, input: bool, field: bool) -> Point {
     let n = s.patch.nodes[id]
-    screen(s, n.x + if input { 0.0 } else { CARD }, n.y + if field { 86.0 } else { 58.0 })
+    screen(s, n.x + if input { 0.0 } else { CARD }, n.y + port_y(n,if field { 1 } else { 0 }))
 }
 priv fn near(a: Point, b: Point) -> bool {
     let x = a.x - b.x
@@ -289,12 +318,12 @@ priv fn near(a: Point, b: Point) -> bool {
 }
 priv fn signal_at(s: State, id: u64) -> Point {
     let n = s.patch.nodes[id]
-    screen(s,n.x,n.y+tall(n)-26.0)
+    screen(s,n.x,n.y+port_y(n,2))
 }
 priv fn input_at(s: State, id: u64, lane: u64) -> Point {
     if lane == 2 { return signal_at(s,id) }
     let n = s.patch.nodes[id]
-    screen(s,n.x,n.y + match lane { 0 => 58.0, 1 => 86.0, 3 => 114.0, _ => 142.0 })
+    screen(s,n.x,n.y + port_y(n,lane))
 }
 priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
     for j in 0..s.patch.nodes.len() {
@@ -323,6 +352,8 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
     s.origin = p
     s.note = ""
     s.action = .Idle
+    let open_picker = s.picker
+    if s.picker != NONE && picker_down(mut s,p) { return false }
     for k in 0..2 {
         let (id, lane) = socket(s, p, k == 0)
         if id != NONE {
@@ -355,18 +386,19 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
             }
             if clicks >= 2 || (x > wide(n)-108.0 && pos.y < n.y+38.0) { return true }
         }
-        if n.kind == COLOUR && pos.y >= n.y+77.0 && pos.y < n.y+109.0 && pos.x >= n.x+12.0 && pos.x < n.x+162.0 {
-            let tint = ((pos.x-n.x-12.0)/25.0).to_u8()
-            if tint != n.tint {
-                checkpoint(mut s)
-                s.patch.nodes[id] = Node { selected: true, tint, ..n }
-                trace(mut s,id,NONE)
-            }
+        if body(n.kind) == .Colour && pos.y >= n.y+42.0 && pos.y < n.y+74.0 && pos.x >= n.x+12.0 && pos.x < n.x+164.0 {
+            if open_picker == id { return false }
+            s.picker = id
+            s.hex = hex_colour(colour_of(n))
+            let anchor = screen(s,n.x+88.0,n.y+58.0)
+            let above = anchor.y > s.viewport.y-344.0
+            s.pop = point(clamp(anchor.x-112.0,12.0,s.viewport.x-if s.controls { 522.0 } else { 236.0 }),
+                clamp(anchor.y + if above { -230.0-20.0*s.scale } else { 4.0+20.0*s.scale },86.0,s.viewport.y-302.0))
             return false
         }
         s.pin = id
-        s.action = if n.kind != OUTPUT && pos.y - n.y > tall(n) - 41.0 { .Scrub } else { .Move }
-        if (n.kind == MESH_GRID || n.kind == ICO) && pos.y-n.y >= 76.0 && pos.y-n.y <= 100.0 { s.action = .Detail }
+        s.action = if n.kind != OUTPUT && pos.y-n.y >= port_y(n,2)-15.0 && pos.y-n.y <= port_y(n,2)+15.0 { .Scrub } else { .Move }
+        if body(n.kind) == .Detail && pos.y-n.y >= 77.0 && pos.y-n.y <= 107.0 { s.action = .Detail }
         s.before = .Some(s.patch.clone())
     }
     false
@@ -435,7 +467,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     s.pointer = pos
     let dx = (pos.x - s.origin.x)/s.scale * (if s.action == .Scrub || s.action == .Detail { s.precision } else { 1.0 })
     let dy = (pos.y - s.origin.y)/s.scale
-    if s.action == .Pan {
+    let picking = s.action == .Hue || s.action == .Shade
+    if picking { pick(mut s,pos) } else if s.action == .Pan {
         s.pan = point(s.pan.x + delta.x, s.pan.y + delta.y)
     } else if s.action == .Box && end {
         let a = world(s, s.origin)
@@ -455,14 +488,14 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             }
         } else if s.action == .Detail {
             let n = old.nodes[s.pin]
-            let detail = if n.kind == ICO { clamp(n.detail.to_f32()+dx/45.0,1.0,3.0) } else { clamp(n.detail.to_f32()+dx/6.0,2.0,32.0) }
+            let detail = if n.kind == ICO { clamp(n.detail.to_f32()+dx/100.0,1.0,3.0) } else { clamp(n.detail.to_f32()+dx*30.0/200.0,2.0,32.0) }
             s.patch.nodes[s.pin] = Node { detail: (detail+0.5).to_u16(), ..n }
             s.dirty = true
         } else if s.action == .Resize {
             let n = old.nodes[s.pin]
             // Project the drag onto the 16:10 diagonal in canvas coordinates.
             let size = clamp(n.preview.to_f32() + (dx + 0.625*dy)/1.390625, 288.0, 1080.0)
-            s.patch.nodes[s.pin] = Node { preview: (size+0.5).to_u32(), ..n }
+            s.patch.nodes[s.pin] = Node { preview: (size+0.5).to_u16(), ..n }
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
             let (lo, hi) = bounds(n.kind)
@@ -472,10 +505,10 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         }
     } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
     if end {
-        if s.before is .Some(old) && (dx != 0.0 || dy != 0.0) && (s.action != .Resize || old.nodes[s.pin].preview != s.patch.nodes[s.pin].preview) {
+        if s.before is .Some(old) && (if picking { old.nodes[s.pin] != s.patch.nodes[s.pin] } else { dx != 0.0 || dy != 0.0 }) && (s.action != .Resize || old.nodes[s.pin].preview != s.patch.nodes[s.pin].preview) {
             let prior = old.clone()
             save(mut s, move prior)
-            if s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
+            if picking || s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
         }
         s.before = .None
         s.action = .Idle
@@ -484,13 +517,15 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 
 priv fn cancel(mut s: State) {
     if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true }
+    if s.picker != NONE { s.hex = hex_colour(colour_of(s.patch.nodes[s.picker])) }
     s.before = .None
     s.action = .Idle
 }
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
+    if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
-    if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape) {
+    if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
         s.pending = NONE
     }
@@ -553,7 +588,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 }
             }
         }
-        .Pointer(ev) => {
+        .Pointer(ev,w,h) => {
+            s.viewport = point(w,h)
             let p = point(ev.x, ev.y)
             let was_open = s.palette
             match ev.kind {
@@ -567,6 +603,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 .Up => motion(mut s, p, true)
                 .Cancel => cancel(mut s)
                 .Wheel { dx, dy, precise } => {
+                    s.picker = NONE
                     if s.action == .Idle && !s.palette {
                         if ev.mods.cmd || ev.mods.ctrl || !precise { zoom(mut s, 1.0 - dy*0.006, p) }
                         else { s.pan = point(s.pan.x-dx, s.pan.y-dy) }
@@ -577,7 +614,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if !was_open && s.palette { cmds.focus(ui.key("root").child("dialog").child("palette").child("query")) }
         }
         .Escape => {
-            if s.full { s.full = false; s.controls = false; cmds.fullscreen() }
+            if s.picker != NONE { s.picker = NONE }
+            else if s.full { s.full = false; s.controls = false; cmds.fullscreen() }
             else if s.palette { s.palette = false; s.pending = NONE }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
         }
@@ -606,6 +644,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             palette(mut s,NONE,false)
             cmds.focus(ui.key("root").child("dialog").child("palette").child("query"))
         }
+        .Hex(text) => s.hex = move text
+        .ApplyHex => apply_hex(mut s)
         .Search(q) => { s.query = move q; s.cursor = 0 }
         .Next => { if s.cursor + 1 < matches(s).len() { s.cursor += 1 } }
         .Prev => { if s.cursor > 0 { s.cursor -= 1 } }

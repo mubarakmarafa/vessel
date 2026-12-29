@@ -11,7 +11,8 @@ priv struct Record {
     field: Option<u64>
     signal: Option<u64>
     @std.Json(omit_empty: true) pinned: Option<bool>
-    @std.Json(omit_empty: true) preview: Option<u32>
+    @std.Json(omit_empty: true) preview: Option<u16>
+    @std.Json(omit_empty: true) hsv: Option<HSV>
     @std.Json(omit_empty: true) tint: Option<u8>
     @std.Json(omit_empty: true) detail: Option<u16>
     @std.Json(omit_empty: true) rotation: Option<u64>
@@ -38,6 +39,7 @@ priv fn encode_patch(p: Patch) -> str {
         nodes.push(Record { id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value,
             pinned: if n.pinned { .Some(true) } else { .None }
             preview: if n.preview == 480 { .None } else { .Some(n.preview) }
+            hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
             detail: if n.detail == 0 { .None } else { .Some(n.detail) }
             rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
@@ -77,10 +79,15 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let (lo,hi) = bounds(kind)
         if r.value < lo.to_u64() || r.value > hi.to_u64() { return .None }
         if kind != OUTPUT && (r.preview is .Some || (kind != COLOUR && r.tint is .Some)) { return .None }
+        if r.hsv is .Some(h) {
+            if kind != COLOUR || r.tint is .Some || h.hue < 0.0 || h.hue > 1.0 ||
+                h.saturation < 0.0 || h.saturation > 1.0 || h.brightness < 0.0 || h.brightness > 1.0 { return .None }
+        }
         let preview = if r.preview is .Some(size) { size } else { 480 }
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
         p.nodes[r.id] = Node { kind, detail, preview, tint, pinned: r.pinned is .Some(true), value: r.value, x: r.x, y: r.y }
+        if r.hsv is .Some(h) { p.nodes[r.id] = painted(p.nodes[r.id],h) }
     }
     // Install links only after validating all IDs. Incremental insertion keeps
     // accepts()'s upstream walk acyclic even for adversarial file order.

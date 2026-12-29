@@ -2,6 +2,8 @@ namespace vessel
 
 priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 
+priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, Sound, Metrics, std.sys.Host } {
         let sh = ui.Window.open(1360.0, 790.0, "Vessel", .Dark, .Standard {})
@@ -27,6 +29,7 @@ pub fn main() -> u8 {
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
         defer close_gpu(move gpu)
+        if !sh.bind_external(LIGHT,.MetalTexture,gpu.glow.raw,true) { return 3 }
         let last = std.perf.now_ns()
         let start = last
         let frames: u64 = 0
@@ -43,6 +46,7 @@ pub fn main() -> u8 {
             if delta != 0.0 {
                 Gestures.clear(pinch, 0.0)
                 if !app.full && !app.palette && app.action == .Idle {
+                    app.picker = NONE
                     let anchor = app.pointer
                     zoom(mut app, 1.0 + delta.to_f32(), anchor)
                     scene.invalidate()
