@@ -1,0 +1,196 @@
+namespace vessel
+
+priv fn selection_fixture() -> Patch {
+    let p = spheres()
+    p.nodes.push(Node { src: 2, ..node(LESS,14.0,950.0) })
+    p.nodes[6] = Node { rotation: packed(3), selection: packed(11), ..p.nodes[6] }
+    p.nodes[3] = Node { pinned: true, ..p.nodes[3] }
+    set_extra(mut p,7,Settings { light: 2.5, rx: -35.0 })
+    set_extra(mut p,8,Settings { x: 0.4, y: 0.3, z: 1.5, ry: 45.0 })
+    move p
+}
+
+test "selection clipboard strips external sockets and centres a sparse paste across boards" {
+    let s = State { patch: selection_fixture(), pan: point(-73.0,61.0), scale: 0.5 }
+    for id in [0u64,3,5,6,7,8,10] { s.patch.nodes[id] = Node { selected: true, ..s.patch.nodes[id] } }
+    copy_nodes(mut s,false)
+    assert s.revision == 0 && s.undo.len() == 0
+    let .Some(clip) = s.clipboard else { assert false; return }
+    assert clip.nodes.len() == 7 && clip.active == 5
+    assert clip.nodes[2].src == NONE && clip.nodes[3].src == 0 && clip.nodes[3].field == NONE
+    assert clip.nodes[3].signal == 2 && clip.nodes[3].rotation == packed(1) && clip.nodes[3].selection == 0
+    assert clip.nodes[5].src == 6 && clip.nodes[6].src == 4 && clip.nodes[1].pinned
+    // Occupied slots on the destination have no relation to the source IDs.
+    s.patch = Patch { nodes: [node(NONE,0.0,0.0),node(CUBE,30.0,70.0),node(NONE,0.0,0.0),
+        Node { selected: true, ..node(OUTPUT,700.0,500.0) }], active: 3 }
+    set_extra(mut s.patch,0,Settings { x: 1.5 })
+    paste_nodes(mut s,point(530.0,214.0))
+    assert s.revision == 1 && s.undo.len() == 1 && s.patch.active == 7
+    assert s.patch.nodes.len() == 9 && s.patch.nodes[1].kind == CUBE && !s.patch.nodes[3].selected
+    let n = s.patch.nodes[5]
+    assert n.kind == SCATTER && n.src == 0 && n.signal == 4 && n.field == NONE
+    assert n.rotation == packed(2) && n.selection == 0 && s.patch.nodes[2].pinned
+    assert s.patch.nodes[7].src == 8 && s.patch.nodes[8].src == 6
+    assert extra(s.patch,0) == Settings {} && extra(s.patch,6).light == 2.5 && extra(s.patch,7).ry == 45.0
+    let box = selection_box(s.patch)
+    let centre = screen(s,0.5*(box.left+box.right),0.5*(box.top+box.bottom))
+    assert box.count == 7 && centre.x == 530.0 && centre.y == 214.0
+    assert decode_patch(encode_patch(s.patch)) is .Some
+}
+
+test "selection paste remaps every input and keeps the active output among multiple previews" {
+    let s = State { patch: selection_fixture() }
+    s.patch.nodes.push(Node { src: 7, ..node(OUTPUT,1700.0,200.0) })
+    select_all(mut s.patch,true)
+    copy_nodes(mut s,false)
+    paste_nodes(mut s,point(640.0,380.0))
+    assert s.patch.active == 21 && s.patch.nodes[25].kind == OUTPUT
+    for lane in 0..5 { assert link(s.patch.nodes[19],lane) == link(s.patch.nodes[6],lane)+13 }
+    assert evaluate(s.patch,0.0).count == 77
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.active == 8 && s.patch.nodes.len() == 13
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert s.patch.active == 21 && s.patch.nodes.len() == 26
+    assert extra(s.patch,21) == extra(s.patch,8)
+}
+
+test "selection cut is one undo operation and the clipboard remains intact after edits" {
+    let s = State { patch: selection_fixture() }
+    for id in [0u64,3,11] { s.patch.nodes[id] = Node { selected: true, ..s.patch.nodes[id] } }
+    let old = encode_patch(s.patch)
+    copy_nodes(mut s,true)
+    assert s.revision == 1 && s.undo.len() == 1
+    assert s.patch.nodes[6].src == NONE && s.patch.nodes[6].rotation == 0 && s.patch.nodes[6].selection == 0
+    assert s.patch.nodes[4].field == NONE
+    copy_nodes(mut s,true)
+    assert s.revision == 1 && s.undo.len() == 1
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == old
+    let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+    paste_nodes(mut s,point(500.0,400.0))
+    assert s.patch.nodes.len() == 3 && s.patch.nodes[0].kind == MESH_GRID && s.patch.nodes[1].kind == CLOCK
+    assert s.patch.nodes[2].kind == LESS && s.patch.nodes[2].src == NONE && s.patch.active == NONE
+}
+
+test "selection groups merge, expand and ungroup without changing graph evaluation" {
+    let s = State {}
+    s.patch.nodes[0] = Node { selected: true, ..s.patch.nodes[0] }
+    group_nodes(mut s,false)
+    assert s.revision == 0
+    s.patch.nodes[1] = Node { selected: true, ..s.patch.nodes[1] }
+    s.patch.nodes[4] = Node { group: 65535, ..s.patch.nodes[4] }
+    s.patch.nodes[5] = Node { group: 65535, ..s.patch.nodes[5] }
+    group_nodes(mut s,false)
+    group_nodes(mut s,false)
+    assert s.revision == 1 && s.patch.nodes[0].group == 1 && s.patch.nodes[1].group == 1
+    s.patch.nodes[0] = Node { selected: false, ..s.patch.nodes[0] }
+    expand_selection(mut s.patch,0)
+    assert !s.patch.nodes[1].selected
+    s.patch.nodes[1] = Node { selected: true, ..s.patch.nodes[1] }
+    expand_selection(mut s.patch,1)
+    assert s.patch.nodes[0].selected && !s.patch.nodes[2].selected
+    s.patch.nodes[4] = Node { selected: true, ..s.patch.nodes[4] }
+    expand_box_selection(mut s.patch)
+    assert s.patch.nodes[5].selected && !s.patch.nodes[3].selected
+    group_nodes(mut s,false)
+    assert s.patch.nodes[0].group == 2 && s.patch.nodes[5].group == 2
+    assert evaluate(s.patch,0.0).count == 50000
+    let .Some(decoded) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert decoded.nodes[0].group == 2 && decoded.nodes[5].group == 2
+    group_nodes(mut s,true)
+    group_nodes(mut s,true)
+    assert s.revision == 3 && s.patch.nodes[0].group == 0 && s.patch.nodes[5].group == 0
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[5].group == 2 && evaluate(s.patch,0.0).count == 50000
+}
+
+test "selection duplicate and repeated paste create independent groups and preserve the clipboard" {
+    let s = State { patch: selection_fixture() }
+    for id in [3u64,4,5,6] {
+        s.patch.nodes[id] = Node { selected: true, group: if id < 5 { 1 } else { 2 }, ..s.patch.nodes[id] }
+    }
+    copy_nodes(mut s,false)
+    duplicate_nodes(mut s)
+    assert s.revision == 1 && s.patch.active == 8 && s.patch.nodes[12].x == s.patch.nodes[3].x+32.0
+    assert s.patch.nodes[12].group == 3 && s.patch.nodes[13].group == 3 && s.patch.nodes[14].group == 4
+    assert s.patch.nodes[15].src == 0 && s.patch.nodes[15].signal == 14
+    assert s.patch.nodes[15].rotation == packed(12) && s.patch.nodes[15].selection == packed(11)
+    assert s.patch.nodes[13].src == 2 && s.patch.nodes[13].field == 12
+    assert !s.patch.nodes[3].selected && s.patch.nodes[12].selected
+    paste_nodes(mut s,point(600.0,400.0))
+    paste_nodes(mut s,point(900.0,300.0))
+    assert s.patch.nodes[16].group == 5 && s.patch.nodes[17].group == 5 && s.patch.nodes[18].group == 6
+    assert s.patch.nodes[20].group == 7 && s.patch.nodes[23].group == 8 && s.patch.nodes[23].rotation == packed(20)
+    assert s.patch.nodes[23].src == NONE && s.patch.nodes[23].selection == 0
+    assert s.patch.nodes[23].field == NONE && s.patch.nodes[23].signal == 22
+    assert s.revision == 3 && s.patch.active == 8
+}
+
+test "selection capacity and coordinate failures never partially apply a paste" {
+    let s = State {}
+    paste_nodes(mut s,point(100.0,100.0))
+    assert s.revision == 0 && s.undo.len() == 0
+    s.patch.nodes[0] = Node { selected: true, ..s.patch.nodes[0] }
+    s.patch.nodes[1] = Node { selected: true, ..s.patch.nodes[1] }
+    copy_nodes(mut s,false)
+    paste_nodes(mut s,point(100000000.0,0.0))
+    assert s.revision == 0 && s.undo.len() == 0
+    s.patch = Patch { nodes: std.Vec.filled<Node>(4095,node(CUBE,0.0,0.0)) }
+    paste_nodes(mut s,point(40.0,50.0))
+    assert s.revision == 0 && s.patch.nodes.len() == 4095 && !s.note.is_empty()
+    s.patch.nodes[240] = node(NONE,0.0,0.0)
+    paste_nodes(mut s,point(40.0,50.0))
+    assert s.revision == 1 && s.patch.nodes.len() == 4096 && s.patch.nodes[240].kind == SPIRAL
+    duplicate_nodes(mut s)
+    assert s.revision == 1 && s.undo.len() == 1
+}
+
+test "selection backdrops follow resized output bounds with one frame per group" {
+    let p = starter()
+    p.nodes[0] = Node { group: 42, ..p.nodes[0] }
+    p.nodes[5] = Node { group: 42, selected: true, preview: 960, ..p.nodes[5] }
+    let boxes = group_boxes(p)
+    assert boxes.len() == 1 && boxes[0].selected && boxes[0].count == 2
+    assert boxes[0].left == p.nodes[0].x && boxes[0].right == p.nodes[5].x+wide(p.nodes[5])
+    assert boxes[0].top == p.nodes[0].y && boxes[0].bottom == p.nodes[5].y+tall(p.nodes[5])
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,2048.0,1024.0),0)
+    group_frame(boxes[0],mut c)
+    assert c.len() == 4 && c.tri_len() == 2 && c.dropped() == 0
+}
+
+test "selection keyboard commands route through the editor and frame the moving group" {
+    let scene = ui.Scene.open<Msg>(64,1280.0,800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let s = State { patch: Patch { nodes: [node(CUBE,200.0,200.0),Node { src: 0, ..node(RENDER,500.0,220.0) }] } }
+    let cmd = ui.Mods { cmd: true }
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key: .Char { ch: 97 }, mods: cmd },draw,on)
+    scene.input_with(mut s,.Key { key: .Char { ch: 103 }, mods: cmd },draw,on)
+    assert s.patch.nodes[0].group == 1 && s.patch.nodes[1].group == 1
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let name = ui.key("root").child("canvas").child("group-label1").child("name")
+    let .Some(rect) = scene.rect_of(name) else { assert false; return }
+    assert rect.x == 200.0 && rect.y+rect.h < 200.0
+    let _ = start(mut s,point(220.0,214.0),true,1)
+    assert !s.patch.nodes[0].selected && !s.patch.nodes[1].selected
+    let _ = start(mut s,point(176.0,178.0),true,1)
+    motion(mut s,point(211.0,209.0),true)
+    assert s.patch.nodes[0].selected && s.patch.nodes[1].selected
+    let _ = start(mut s,point(220.0,214.0),false,1)
+    motion(mut s,point(255.0,240.0),true)
+    assert s.patch.nodes[0].x == 235.0 && s.patch.nodes[1].x == 535.0 && s.undo.len() == 2
+    scene.invalidate()
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let .Some(moved) = scene.rect_of(name) else { assert false; return }
+    assert moved.x == rect.x+35.0 && moved.y == rect.y+26.0
+    scene.input_with(mut s,.Key { key: .Char { ch: 99 }, mods: cmd },draw,on)
+    assert s.clipboard is .Some && s.undo.len() == 2
+    s.pointer = point(800.0,540.0)
+    scene.input_with(mut s,.Key { key: .Char { ch: 118 }, mods: cmd },draw,on)
+    assert s.patch.nodes.len() == 4 && s.patch.nodes[3].src == 2 && s.patch.nodes[3].group == 2
+    scene.input_with(mut s,.Key { key: .Char { ch: 103 }, mods: ui.Mods { cmd: true, shift: true } },draw,on)
+    assert s.patch.nodes[2].group == 0 && s.patch.nodes[0].group == 1
+    scene.input_with(mut s,.Key { key: .Char { ch: 120 }, mods: cmd },draw,on)
+    assert s.patch.nodes[2].kind == NONE && s.patch.nodes[3].kind == NONE && s.patch.nodes[1].src == 0
+}

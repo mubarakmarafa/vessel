@@ -1,0 +1,168 @@
+namespace vessel
+
+// These timings belong only to the editor. A source fires on rising input.
+// The reaction arrives at the far socket first, then crosses the node header.
+// A separate, slower cadence keeps generative patches legible between beats.
+priv const TRAVEL: f32 = 0.39
+priv const CROSS: f32 = 0.17
+priv const TAIL: f32 = 0.34
+
+@derive(Copy)
+priv struct Pulse {
+    age: f32 = 10.0
+    peak: f32 = 0.0
+    baseline: f32 = 0.0
+    active: bool = false
+}
+
+priv struct Circulation {
+    revision: u64 = NONE
+    output: u64 = NONE
+    sequence: Vec<u64> = []
+    nodes: Vec<Pulse> = []
+    warm: f32 = 0.0
+}
+
+priv fn flow_map(p: Patch, revision: u64) -> Circulation {
+    let map = Circulation { revision,output: p.active,nodes: std.Vec.filled<Pulse>(p.nodes.len(),Pulse {}) }
+    if p.active >= p.nodes.len() { return move map }
+    let order = ordered(p)
+    map.nodes[p.active] = Pulse { active: true }
+    let at = order.ids.len()
+    while at > 0 {
+        at -= 1
+        let id = order.ids[at]
+        if !map.nodes[id].active { continue }
+        for lane in 0..5 {
+            let from = link(p.nodes[id],lane)
+            if from < map.nodes.len() { map.nodes[from] = Pulse { active: true } }
+        }
+    }
+    for id in order.ids {
+        if map.nodes[id].active { map.sequence.push(id) }
+    }
+    move map
+}
+
+priv fn flow_tick(mut s: State, dt: f32) {
+    if s.paused || s.full || !s.flow_on || s.patch.active == NONE || s.sites == 0 { return }
+    if s.stream.revision != s.revision || s.stream.output != s.patch.active || s.stream.nodes.len() != s.patch.nodes.len() {
+        s.stream = flow_map(s.patch,s.revision)
+    }
+    let delta = clamp(dt,0.0,0.1)
+    s.stream.warm += delta
+    for id in s.stream.sequence {
+        let n = s.patch.nodes[id]
+        let cell = s.stream.nodes[id]
+        cell.age += delta
+        let peak: f32 = 0.0
+        let leaf = true
+        for lane in 0..5 {
+            let from = link(n,lane)
+            if from >= s.stream.nodes.len() { continue }
+            leaf = false
+            let input = s.stream.nodes[from]
+            if input.age >= CROSS+TRAVEL && input.age-delta < CROSS+TRAVEL && input.peak > peak {
+                peak = input.peak*0.97
+            }
+        }
+        if source_kind(n.kind) {
+            let level = if signal_available(n.kind,s.live) { reading(n.kind,s.live) } else { 0.0 }
+            let rising = level-cell.baseline
+            cell.baseline = smooth(cell.baseline,level,delta,0.13)
+            if level > 0.003 && (rising > 0.024 || cell.age > 1.55-0.80*level) {
+                peak = 0.43+0.53*ease(clamp(level*1.65+rising,0.0,1.0))
+            }
+        } else if leaf && cell.age > 2.9 && s.stream.warm >= (id%5).to_f32()*0.13 {
+            peak = if n.kind == CLOCK || n.kind == HISTORY || n.kind == RAM_HISTORY { 0.50 } else { 0.34 }
+        }
+        if peak > 0.0 && cell.age > CROSS+TRAVEL {
+            cell.age = 0.0
+            cell.peak = peak
+        } else if peak > cell.peak && cell.age < 0.1 { cell.peak = peak }
+        s.stream.nodes[id] = cell
+    }
+}
+
+priv fn stream_at(s: State, id: u64) -> Pulse {
+    if s.paused || !s.flow_on || s.sites == 0 || s.stream.revision != s.revision ||
+        s.stream.output != s.patch.active || id >= s.stream.nodes.len() || s.pulse_age < s.pulse_end { return Pulse {} }
+    s.stream.nodes[id]
+}
+
+priv fn undercurrent(mut c: ui.canvas.Ctx, path: Cable, p: Pulse, zoom: f32) {
+    let age = p.age-CROSS
+    if age < 0.0 || age >= TRAVEL+TAIL || p.peak <= 0.0 { return }
+    let head = ease(age/TRAVEL)
+    let fade = 1.0-ease((age-TRAVEL)/TAIL)
+    let tail = cable_ink().mix_srgb(rgb(115,25,43),fade*std.f32.sqrt(p.peak))
+    let red = cable_ink().mix_srgb(rgb(205,43,55),fade*clamp(p.peak+0.29,0.0,1.0))
+    let a = path.a
+    for j in 1..=24 {
+        let t = j.to_f32()/24.0
+        let b = along(path,head*t)
+        let tip = ease((t-0.59)/0.41)
+        let color = tail.mix_srgb(red,0.34+0.66*tip)
+        c.line(ui.canvas.Pt.new(a.x,a.y),ui.canvas.Pt.new(b.x,b.y),ui.canvas.StrokeStyle {
+            ink: color, width: cable_width(zoom)+fade*p.peak*(0.24+0.84*tip),caps: ui.CAP_ROUND
+        })
+        a = b
+    }
+}
+
+priv fn spill(s: State,w: f32,h: f32,reflection: bool,mut v: ui.View<Msg>) {
+    if !s.flow_on || s.paused || s.pulse_age < s.pulse_end || s.stream.revision != s.revision { return }
+    for i in s.stream.sequence {
+        if i >= s.patch.nodes.len() { continue }
+        let n = s.patch.nodes[i]
+        if reflection {
+            let pulse = stream_at(s,i)
+            if pulse.age < 0.34 {
+                let light = ease(pulse.age/0.04)*(1.0-ease((pulse.age-0.06)/0.28))
+                let p = screen(s,n.x+wide(n)*ease(pulse.age/CROSS),n.y+34.0)
+                glow_image(mut v,"node$i",p,124.0*s.scale,76.0*s.scale,pulse.peak*light*0.33,w,h)
+            }
+        }
+        for lane in 0..5 {
+            let from = link(n,lane)
+            if from == NONE || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
+            let pulse = stream_at(s,from)
+            let age = pulse.age-CROSS
+            if age < 0.0 || age > TRAVEL+TAIL || pulse.peak <= 0.0 { continue }
+            let power = std.f32.sqrt(pulse.peak)
+            if reflection {
+                let glow = ease((age-TRAVEL+0.1)/0.1)*(1.0-ease((age-TRAVEL)/0.24))
+                glow_image(mut v,"reflect$i.$lane",input_at(s,i,lane),72.0,84.0,power*glow*0.43,w,h)
+            } else {
+                let tip = along(route(s,from,i,lane),ease(age/TRAVEL))
+                let light = ease(age/0.07)*(1.0-ease((age-TRAVEL+0.04)/0.16))
+                glow_image(mut v,"spark$i.$lane",tip,48.0,48.0,power*light*0.76,w,h)
+            }
+        }
+    }
+}
+
+test "a live cable carries the sound to Output and leaves disconnected sources dark" {
+    let s = State { patch: spectrum(),sites: 768 }
+    s.live.listening = true
+    s.patch.nodes.push(node(BASS,0.0,0.0))
+    let spare = s.patch.nodes.len()-1
+    flow_tick(mut s,0.01)
+    assert stream_at(s,12).active && !stream_at(s,spare).active
+    assert stream_at(s,12).peak == 0.0
+    s.live.bass = 0.92
+    flow_tick(mut s,0.01)
+    assert stream_at(s,12).peak > 0.8 && stream_at(s,spare).peak == 0.0
+    s.live.bass = 0.0
+    let seen = false
+    for _ in 0..430 {
+        flow_tick(mut s,0.02)
+        if stream_at(s,s.patch.active).peak > 0.0 { seen = true }
+    }
+    assert seen
+    s.paused = true
+    assert stream_at(s,12).peak == 0.0
+    s.paused = false
+    s.flow_on = false
+    assert stream_at(s,s.patch.active).peak == 0.0
+}

@@ -1,0 +1,47 @@
+namespace vessel
+
+test "sampled paths include both endpoints and render as narrow strips" {
+    let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+    for kind in HELIX..=SPLINE {
+        let n = Node { value: 128, detail: 0, ..node(kind,0.0,0.0) }
+        assert curve_path(kind) && !curve_sweep(kind)
+        assert site_count(n,128) == 129
+        assert curve_mesh(Patch {},n,Signals {},mut data) == draw_vertices(n,128)
+        assert std.buf.get(data,11) == 128.0 && std.buf.get(data,302) == kind.to_f32()
+        assert std.buf.get(data,2) == (if kind == HELIX { 30.0 } else { 0.0 })
+        assert std.buf.get(data,303) == 0.018 && std.buf.get(data,305) == 1.0
+    }
+}
+
+test "sweeps keep the source resolution independent from width, twist and sides" {
+    let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+    let path = Node { value: 160, detail: 35, ..node(HELIX,0.0,0.0) }
+    let p = Patch { nodes: [path] }
+    let ribbon = Node { src: 0, value: 16, detail: 270, ..node(RIBBON,0.0,0.0) }
+    assert curve_mesh(p,ribbon,Signals {},mut data) == 160*4*6
+    assert std.buf.get(data,0) == RIBBON.to_f32() && std.buf.get(data,302) == HELIX.to_f32()
+    assert std.buf.get(data,11) == 160.0 && std.buf.get(data,2) == 35.0
+    assert std.buf.get(data,303) == 0.16 && std.buf.get(data,305) == 4.0
+    assert std.buf.get(data,304) > 4.71 && std.buf.get(data,304) < 4.72
+    let flat = Node { detail: 0, ..ribbon }
+    assert curve_mesh(p,flat,Signals {},mut data) == 160*4*6 && std.buf.get(data,304) == 0.0
+    let tube = Node { src: 0, value: 5, detail: 0, ..node(CURVE_TUBE,0.0,0.0) }
+    assert curve_mesh(p,tube,Signals {},mut data) == 160*12*6+2*12*3
+    assert std.buf.get(data,304) == 12.0
+    p.nodes[0] = Node { value: 512, detail: 140, ..node(SPLINE,0.0,0.0) }
+    assert curve_mesh(p,Node { detail: 32, ..tube },Signals {},mut data) == 98496
+    assert std.buf.get(data,302) == SPLINE.to_f32() && std.buf.get(data,11) == 512.0
+}
+
+test "a sweep refuses missing or incompatible paths and unsafe tessellation" {
+    let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+    let p = Patch { nodes: [node(CUBE,0.0,0.0)] }
+    let tube = Node { src: 0, value: 5, detail: 12, ..node(CURVE_TUBE,0.0,0.0) }
+    assert curve_mesh(p,node(RIBBON,0.0,0.0),Signals {},mut data) == 0
+    assert curve_mesh(p,tube,Signals {},mut data) == 0
+    p.nodes[0] = Node { value: 513, ..node(HELIX,0.0,0.0) }
+    assert curve_mesh(p,tube,Signals {},mut data) == 0
+    p.nodes[0] = Node { value: 32, ..node(HELIX,0.0,0.0) }
+    assert curve_mesh(p,Node { detail: 33, ..tube },Signals {},mut data) == 0
+    assert curve_mesh(p,Node { detail: 2, ..tube },Signals {},mut data) == 0
+}

@@ -183,6 +183,8 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 @derive(Copy, Eq)
 priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
 priv struct State {
+    projects: Projects = Projects {}
+    clipboard: Option<Patch> = .None
     icons: Vec<ui.ImageId> = []
     zoom_id: u64 = NONE
     zoom_time: f32 = 0.0
@@ -203,6 +205,8 @@ priv struct State {
     io: u64 = 0
     audio: AudioMonitor = AudioMonitor {}
     lane: u64 = 0
+    stream: Circulation = Circulation {}
+    flow_on: bool = true
     pulse_dst: u64 = NONE
     pulse_lane: u64 = 0
     pulse_age: f32 = 1.0
@@ -235,6 +239,8 @@ priv struct State {
     page: u64 = 0
     rate: str = "Warming up"
     note: str = ""
+    warning: str = ""
+    sites: u64 = 0
     palette: bool = false
     query: str = ""
     cursor: u64 = 0
@@ -242,7 +248,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Menu(u8), Access(u8), Purpose(bool), CopyPrompt(u8), Halo(f32,f32), Transit(f32,f32), Spectrum(f32,f32), Home(u64), Hex(str), ApplyHex, Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Menu(u8), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Halo(f32,f32), Transit(f32,f32), Spectrum(f32,f32), Home(u64), Hex(str), ApplyHex, Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, Spheres(f32,f32), File(u64,f32,f32), AudioMode(AudioSource), Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -335,51 +341,25 @@ priv fn add(mut s: State, option: u64) {
     s.pending = NONE
 }
 priv fn edit_selection(mut s: State, duplicate: bool) {
+    if duplicate { duplicate_nodes(mut s); return }
     let selected: u64 = 0
     for n in s.patch.nodes { if n.selected { selected += 1 } }
-    if selected == 0 || (duplicate && !room(mut s,selected)) { return }
+    if selected == 0 { return }
     checkpoint(mut s)
     let old = s.patch.nodes.clone()
     select_all(mut s.patch, false)
-    if duplicate {
-        let ids: Vec<u64> = []
-        for i in 0..old.len() {
-            let n = old[i]
-            if n.selected {
-                let id = put(mut s.patch, Node { x: n.x + 32.0, y: n.y + 48.0, ..n })
-                let settings = extra(s.patch,i)
-                set_extra(mut s.patch,id,settings)
-                ids.push(id)
-                if n.kind == OUTPUT { s.patch.active = id }
-            } else { ids.push(i) }
-        }
-        for i in 0..old.len() {
-            let n = old[i]
-            if !n.selected { continue }
-            let copy = s.patch.nodes[ids[i]]
-            s.patch.nodes[ids[i]] = Node {
-                src: if n.src == NONE { NONE } else { ids[n.src] }
-                signal: if n.signal == NONE { NONE } else { ids[n.signal] }
-                field: if n.field == NONE { NONE } else { ids[n.field] }
-                rotation: remap(n.rotation,ids)
-                selection: remap(n.selection,ids)
-                ..copy
-            }
-        }
-    } else {
-        if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
-        for i in 0..old.len() {
-            let n = old[i]
-            if n.selected { s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
-            if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
-            s.patch.nodes[i] = Node {
-                rotation: surviving(n.rotation,old)
-                selection: surviving(n.selection,old)
-                src: if n.src != NONE && old[n.src].selected { NONE } else { n.src }
-                signal: if n.signal != NONE && old[n.signal].selected { NONE } else { n.signal }
-                field: if n.field != NONE && old[n.field].selected { NONE } else { n.field }
-                ..n
-            }
+    if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
+    for i in 0..old.len() {
+        let n = old[i]
+        if n.selected { s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
+        if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
+        s.patch.nodes[i] = Node {
+            rotation: surviving(n.rotation,old)
+            selection: surviving(n.selection,old)
+            src: if n.src != NONE && old[n.src].selected { NONE } else { n.src }
+            signal: if n.signal != NONE && old[n.signal].selected { NONE } else { n.signal }
+            field: if n.field != NONE && old[n.field].selected { NONE } else { n.field }
+            ..n
         }
     }
 }
@@ -474,6 +454,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         }
         if !shift && !n.selected { select_all(mut s.patch, false) }
         s.patch.nodes[id] = Node { selected: !shift || !n.selected, ..n }
+        expand_selection(mut s.patch,id)
         if shift { return false }
         let pos = world(s, p)
         if n.kind == OUTPUT {
@@ -620,6 +601,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             if (a.y < n.y && b.y < n.y) || (a.y > n.y+tall(n) && b.y > n.y+tall(n)) { continue }
             s.patch.nodes[i] = Node { selected: true, ..n }
         }
+        expand_box_selection(mut s.patch)
     } else if s.before is .Some(old) {
         if s.action == .Orbit || s.action == .Track {
             let t = extra(old,s.pin)
@@ -657,7 +639,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             let ramp_bar = n.kind == RAMP && world(s,s.origin).y-n.y < 111.0
             let step = if ramp_bar { 1.0 } else { (hi-lo)/200.0 }
             let val = clamp(n.value.to_f32() + dx*step, lo, hi)
-            s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u64(), ..n }
+            s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u32(), ..n }
             s.dirty = true
         }
     } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
@@ -682,13 +664,14 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
         s.pending = NONE
     }
     match move msg {
+        .Flow => s.flow_on = !s.flow_on
         .Menu(id) => {
             s.menu = if s.menu == id { 0 } else { id }
             if s.menu != 0 { s.controls = false }
@@ -700,9 +683,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             s.note = match mode { 1 => "MCP can read this session", 2 => "MCP can edit this session  ·  ⌘Z to undo", _ => "MCP off" }
         }
         .Home(id) => home_view(mut s,id)
-        .Spectrum(w,h) => { s.controls = false; checkpoint(mut s); s.patch = spectrum(); fit(mut s,w,h) }
-        .Transit(w,h) => { s.controls = false; checkpoint(mut s); s.patch = transit(); fit(mut s,w,h) }
-        .Halo(w,h) => { s.controls = false; checkpoint(mut s); s.patch = halo_patch(); fit(mut s,w,h) }
+        .Spectrum(w,h) => { s.controls = false; checkpoint(mut s); s.patch = spectrum(); projects_baseline(mut s); fit(mut s,w,h) }
+        .Transit(w,h) => { s.controls = false; checkpoint(mut s); s.patch = transit(); projects_baseline(mut s); fit(mut s,w,h) }
+        .Halo(w,h) => { s.controls = false; checkpoint(mut s); s.patch = halo_patch(); projects_baseline(mut s); fit(mut s,w,h) }
         .Pin(id) => {
             if id < s.patch.nodes.len() && has_value(s.patch.nodes[id].kind) {
                 let n = s.patch.nodes[id]
@@ -751,7 +734,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                     let n = s.patch.nodes[id]
                     let (lo,hi) = bounds(n.kind)
                     let fraction = clamp((ev.x - ev.rect.x - 7.0)/(ev.rect.w - 14.0),0.0,1.0)
-                    let value = (lo + fraction*(hi-lo) + 0.5).to_u64()
+                    let value = (lo + fraction*(hi-lo) + 0.5).to_u32()
                     s.patch.nodes[id] = Node { value, ..n }
                     s.dirty = true
                     if ev.kind is .End {
@@ -803,22 +786,25 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         }
         .Trace => trace(mut s,NONE,NONE)
         .Arrange(w,h) => arrange(mut s,w,h)
-        .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; s.scale = 1.0; s.pan = point(0.0,0.0) }
+        .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; projects_baseline(mut s); s.scale = 1.0; s.pan = point(0.0,0.0) }
         .Screen => { s.full = !s.full; s.controls = false; cmds.fullscreen() }
         .Fit(w,h) => fit(mut s, w, h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
         .AudioMode(mode) => choose_audio(mut s,mode)
         .File(action,w,h) => { s.io = action; s.viewport = point(w,h) }
-        .Spheres(w,h) => { s.controls = false; checkpoint(mut s); s.patch = spheres(); fit(mut s,w,h) }
-        .Pulse(w,h) => { s.controls = false; checkpoint(mut s); s.patch = pulse(); fit(mut s,w,h) }
-        .Reset(w,h) => { s.controls = false; checkpoint(mut s); s.patch = starter(); fit(mut s,w,h); s.note = "" }
+        .Spheres(w,h) => { s.controls = false; checkpoint(mut s); s.patch = spheres(); projects_baseline(mut s); fit(mut s,w,h) }
+        .Pulse(w,h) => { s.controls = false; checkpoint(mut s); s.patch = pulse(); projects_baseline(mut s); fit(mut s,w,h) }
+        .Reset(w,h) => { s.controls = false; checkpoint(mut s); s.patch = starter(); projects_baseline(mut s); fit(mut s,w,h); s.note = "" }
         .Undo => {
             if s.undo.try_pop() is .Some(p) { s.revision += 1; s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
         }
         .Redo => {
             if s.redo.try_pop() is .Some(p) { s.revision += 1; s.undo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
         }
+        .Clipboard(cut) => copy_nodes(mut s,cut)
+        .Paste => { let at = s.pointer; paste_nodes(mut s,at) }
+        .Group(ungroup) => group_nodes(mut s,ungroup)
         .All => select_all(mut s.patch, true)
         .Duplicate => edit_selection(mut s, true)
         .Delete => edit_selection(mut s, false)

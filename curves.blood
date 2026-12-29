@@ -1,0 +1,32 @@
+namespace vessel
+
+priv fn curve_path(k: u64) -> bool { k == HELIX || k == SPLINE }
+priv fn curve_sweep(k: u64) -> bool { k == RIBBON || k == CURVE_TUBE }
+
+// Paths are open. N spans share N+1 samples, including both endpoints.
+// Subdivide wide ribbons laterally so twisted highlights stay smooth. Tubes
+// wrap a ring around the tangent at each sample and add two flat end caps.
+priv fn curve_mesh(p: Patch, proto: Node, live: Signals, mut data: buf<f32>) -> u64 {
+    let sweep = curve_sweep(proto.kind)
+    if sweep && proto.src >= p.nodes.len() { return 0 }
+    let path = if sweep { p.nodes[proto.src] } else { proto }
+    if !curve_path(path.kind) { return 0 }
+    let segments = driven(p,path,live).to_u64()
+    if segments < 32 || segments > 512 { return 0 }
+    let detail = primitive_detail(path)
+    let tube = proto.kind == CURVE_TUBE
+    let sides = primitive_detail(proto).to_u64()
+    if tube && (sides < 3 || sides > 32) { return 0 }
+    let width = if sweep { driven(p,proto,live)*0.01 } else { 0.018 }
+    let twist = if proto.kind == RIBBON { proto.detail.to_f32()*RAD } else { 0.0 }
+    let strips: u64 = if proto.kind == RIBBON { 4 } else { 1 }
+    std.buf.set(mut data,0,proto.kind.to_f32())
+    std.buf.set(mut data,1,1.0)
+    std.buf.set(mut data,2,detail.to_f32())
+    std.buf.set(mut data,11,segments.to_f32())
+    std.buf.set(mut data,302,path.kind.to_f32())
+    std.buf.set(mut data,303,width)
+    std.buf.set(mut data,304,if tube { sides.to_f32() } else { twist })
+    std.buf.set(mut data,305,strips.to_f32())
+    if tube { (segments+1)*sides*6 } else { segments*strips*6 }
+}

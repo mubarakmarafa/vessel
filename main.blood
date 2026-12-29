@@ -31,6 +31,8 @@ pub fn main() -> u8 {
         let tap = Tap {}
         defer stop_audio(mut tap)
         let app = State { icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
+        projects_start(mut app)
+        defer projects_finish(mut app)
         fit(mut app,1360.0,790.0)
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
@@ -69,6 +71,7 @@ pub fn main() -> u8 {
                 frames = 0
             }
             let now = std.perf.now_ns()
+            if projects_tick(mut app,now) { scene.invalidate() }
             app.zoom_time += (now-last).to_f32()*0.000000001
             feed_tick(mut feeds,mut app,now,(now-last).to_f32()*0.000000001)
             let phase = app.audio.phase
@@ -80,11 +83,12 @@ pub fn main() -> u8 {
                 if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu); record_ram(mut ram_history,metrics.target.ram) }
                 advance(mut app,now-last)
             }
-            if app.audio.source == .Test { test_bands(mut app.live,app.elapsed.to_f32()*0.000000001) }
+            if app.audio.source == .Test { test_bands_response(mut app.live,app.elapsed.to_f32()*0.000000001,app.audio.attack_ms,app.audio.release_ms) }
             if app.pulse_age < app.pulse_end {
                 app.pulse_age += (now-last).to_f32()*0.000000001
                 scene.invalidate()
             }
+            flow_tick(mut app,(now-last).to_f32()*0.000000001)
             last = now
             if app.dirty || !app.paused {
                 if app.dirty {
@@ -94,6 +98,8 @@ pub fn main() -> u8 {
                 }
                 let plan = live_plan(app.patch, app.elapsed.to_f32() * 0.000000001,app.live)
                 count = plan.count
+                app.sites = count
+                if app.warning != plan.warning { app.warning = plan.warning.clone() }
                 let tex = frame(mut gpu, plan, history, ram_history, app.dirty)
                 app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }

@@ -101,7 +101,10 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
             }
             let age = if input { wire_age(s,i,lane)-0.24 } else { s.pulse_age-arrival(s,i)-0.10 }
             let lit = age >= 0.0 && age < 0.31
-            let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink() }
+            let pulse = stream_at(s,if input { link(n,lane) } else { i })
+            let pass = pulse.age-CROSS-(if input { TRAVEL } else { 0.0 })
+            let catch = ease((pass+0.09)/0.09)*(1.0-ease(pass/0.25))
+            let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink().mix_srgb(blood_red(),catch*std.f32.sqrt(pulse.peak)) }
             let field = if input {
                 (n.kind == SCATTER && lane >= 2) || (n.kind == POSITION && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane != 2)
             } else { output_type(n.kind) == .Field }
@@ -149,8 +152,10 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     let p = screen(s,n.x,n.y)
     if p.x > w || p.y > h || p.x + wide(n)*z < 0.0 || p.y + tall(n)*z < 0.0 { return }
     let color = tone(k)
-    let age = s.pulse_age-arrival(s,i)
-    let beat = if age >= 0.0 && age < 0.40 { ease(age/0.075)*(1.0-ease((age-0.075)/0.325)) } else { 0.0 }
+    let pulse = stream_at(s,i)
+    let age = if pulse.peak > 0.0 { pulse.age } else { s.pulse_age-arrival(s,i) }
+    let weight = if pulse.peak > 0.0 { pulse.peak*0.74 } else { 1.0 }
+    let beat = if age >= 0.0 && age < 0.40 { weight*ease(age/0.075)*(1.0-ease((age-0.075)/0.325)) } else { 0.0 }
     let border = if n.selected { accent(.Texture) } else if hovered == i { rgb(121,126,139) } else { rgb(64,65,73) }
     let edge = border.mix_srgb(blood_red(),beat*0.24)
     // Centre an oversized placement box to allow partially visible nodes on all four edges.
@@ -179,7 +184,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         let tail = span*ease((age-0.065)/0.18)
                         let head = span*ease(age/0.12)
                         if head > tail {
-                            c.line(ui.canvas.Pt.new(tail,z*0.5),ui.canvas.Pt.new(head,z*0.5),ui.canvas.StrokeStyle { width: z*2.0,caps: ui.CAP_ROUND,ink: blood_red() })
+                            c.line(ui.canvas.Pt.new(tail,z*0.5),ui.canvas.Pt.new(head,z*0.5),ui.canvas.StrokeStyle { width: z*2.0,caps: ui.CAP_ROUND,ink: blood_red().with_alpha(clamp(beat*2.0,0.0,1.0)) })
                         }
                     }
                 }
@@ -286,6 +291,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 }
             }
         }
+        group_backdrops(s,w,h,mut v)
         // Keep each draw below pkg/ui's per-canvas stroke budget.
         let count = s.patch.nodes.len()
         let batches = (count + 7) / 8
@@ -295,8 +301,27 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,mut c) }
         }
         illumination(s,w,h,false,mut v)
+        spill(s,w,h,false,mut v)
         // Independent canvas per active node. Even five simultaneous inputs
         // fit the 256-stroke limit (36 strokes each).
+        if s.flow_on && !s.paused && s.pulse_age >= s.pulse_end && s.stream.revision == s.revision {
+            for i in s.stream.sequence {
+                if i >= count { continue }
+                let n = s.patch.nodes[i]
+                let visible = for lane in 0..5 {
+                    let pulse = stream_at(s,link(n,lane))
+                    if pulse.age >= CROSS && pulse.age < CROSS+TRAVEL+TAIL { break true }
+                } else { false }
+                if !visible { continue }
+                v.canvas("current$i",size) { mut c,_ =>
+                    for lane in 0..5 {
+                        let from = link(n,lane)
+                        if from == NONE || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
+                        undercurrent(mut c,route(s,from,i,lane),stream_at(s,from),s.scale)
+                    }
+                }
+            }
+        }
         if s.pulse_age < s.pulse_end {
             for i in 0..count {
                 let visible = for lane in 0..5 {
@@ -317,6 +342,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         let hovered = hit(s,s.pointer)
         for i in 0..count { card(s,i,hovered,w,h,mut v) }
         illumination(s,w,h,true,mut v)
+        spill(s,w,h,true,mut v)
         for batch in 0..batches {
             let first = batch * 8
             let last = if first + 8 < count { first + 8 } else { count }
@@ -362,6 +388,11 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Backspace, ui.Mods {}, .Delete)
                 v.key(.Delete, ui.Mods {}, .Delete)
                 v.key(.Char { ch: 97 }, ui.Mods { cmd: true }, .All)
+                v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Clipboard(false))
+                v.key(.Char { ch: 120 }, ui.Mods { cmd: true }, .Clipboard(true))
+                v.key(.Char { ch: 118 }, ui.Mods { cmd: true }, .Paste)
+                v.key(.Char { ch: 103 }, ui.Mods { cmd: true }, .Group(false))
+                v.key(.Char { ch: 103 }, ui.Mods { cmd: true,shift: true }, .Group(true))
                 v.key(.Char { ch: 100 }, ui.Mods { cmd: true }, .Duplicate)
                 v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
                 v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Redo)
@@ -370,8 +401,6 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Char { ch: 45 }, ui.Mods { cmd: true }, .Scale(0.83333))
             }
             canvas(s,w,h,mut v)
-            let bar = v.style(ui.Style { bg: .Some(rgb(35,35,36)),border: .Some(rgb(69,71,79)),border_w: 1.0,radius: 0.0 })
-            let group = ui.Box { w: .Hug,h: .Fixed(46.0),pad: ui.Insets.xy(if w < 1010.0 { 6.0 } else { 8.0 },0.0),gap: if w < 1010.0 { 2.0 } else { 4.0 },align: .Center,style: bar }
             if !s.palette && s.patch.active == NONE && empty_patch(s.patch) {
                 v.col("empty",ui.Box { h: .Fill,align: .Center,justify: .Center,gap: 9.0 }) { v =>
                     heading(mut v,"title","Start a patch",20.0)
@@ -381,72 +410,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     button(mut v,"agent","Build with an agent  ↗",182.0,.Purpose(true),true)
                 }
             }
-            v.col("hud",ui.Box { h: .Fill,pad: ui.Insets { top: 36.0,left: 18.0,right: 18.0,bottom: 18.0 },justify: .SpaceBetween }) { v =>
-                v.row("top",ui.Box { justify: .SpaceBetween }) { v =>
-                    v.row("project",group) { v =>
-                        button(mut v,"new","New",46.0,.New,false)
-                        button(mut v,"open","Open",54.0,.File(2,w,h),false)
-                        button(mut v,"save","Save",50.0,.File(1,w,h),false)
-                        button(mut v,"examples","Examples  ▾",92.0,.Menu(1),s.menu == 1)
-                        button(mut v,"pins","Pins",44.0,.Controls,s.controls)
-                    }
-                    v.row("edit",group) { v =>
-                        button(mut v,"undo","Undo",54.0,.Undo,false)
-                        button(mut v,"redo","Redo",54.0,.Redo,false)
-                        button(mut v,"add",if w < 1010.0 { "+  Node" } else { "+  Node   ⇥" },if w < 1010.0 { 72.0 } else { 94.0 },.Add,true)
-                    }
-                    v.row("transport",group) { v =>
-                        let access = match s.mcp_mode { 1 => "MCP read", 2 => "MCP edit", _ => "MCP off" }
-                        button(mut v,"access","$access  ▾",92.0,.Menu(2),s.menu == 2 || s.mcp_mode > 0)
-                        let sound = audio_badge(s.audio)
-                        button(mut v,"audio","$sound  ▾",96.0,.Menu(3),s.audio.source != .Off || s.menu == 3)
-                        button(mut v,"play",if s.paused { "Resume" } else { "Pause" },70.0,.Toggle,false)
-                        button(mut v,"screen","Present  ↗",92.0,.Screen,true)
-                    }
-                }
-                v.row("bottom",ui.Box { justify: .SpaceBetween,align: .Center }) { v =>
-                    v.row("zoom",group) { v =>
-                        button(mut v,"minus","−",30.0,.Scale(0.83333),false)
-                        label(mut v,"scale","${(s.scale*100.0+0.5).to_u64()}%",ink(),12.0)
-                        button(mut v,"plus","+",30.0,.Scale(1.2),false)
-                        button(mut v,"fit","Fit",32.0,.Fit(w,h),false)
-                        button(mut v,"layout","Arrange",70.0,.Arrange(w,h),false)
-                    }
-                    let id = NONE
-                    let selected: u64 = 0
-                    for i in 0..s.patch.nodes.len() {
-                        if s.patch.nodes[i].selected && s.patch.nodes[i].kind != NONE { id = i; selected += 1 }
-                    }
-                    let plan = live_plan(s.patch,0.0,s.live)
-                    if s.note != "" {
-                        label(mut v,"notice",s.note,ink(),12.0)
-                    } else if plan.warning != "" {
-                        label(mut v,"warning",plan.warning,ink(),12.0)
-                    } else if selected > 0 {
-                        v.row("selection",group) { v =>
-                            if selected == 1 && s.patch.nodes[id].kind == OUTPUT {
-                                button(mut v,"home","Reset view",88.0,.Home(id),false)
-                                button(mut v,"present","Present  ↗",94.0,.Screen,false)
-                            } else if selected == 1 && has_value(s.patch.nodes[id].kind) {
-                                let n = s.patch.nodes[id]
-                                label(mut v,"property",parameter(n.kind),ink(),13.0)
-                                control_slider(s,id,if w < 1100.0 { 98.0 } else { 158.0 },mut v)
-                                button(mut v,"pin",if n.pinned { "Unpin" } else { "Pin" },54.0,.Pin(id),n.pinned)
-                            } else { label(mut v,"total","$selected selected",ink(),13.0) }
-                            button(mut v,"copy","Duplicate",80.0,.Duplicate,false)
-                            button(mut v,"remove","Delete",58.0,.Delete,false)
-                        }
-                    } else {
-                        transport(s,group,mut v)
-                    }
-                    v.row("stats",group) { v =>
-                        button(mut v,"trace","Trace",52.0,.Trace,s.pulse_age < s.pulse_end)
-                        let count = plan.count
-                        label(mut v,"count",if plan.layers.len() > 0 { "${plan.layers.len()} draws  " } else if plan.mesh.vertices > 0 && count == 1 { "1 mesh  " } else if plan.mesh.vertices > 0 { "$count sites  " } else if count > 0 { "$count points  " } else { "No signal  " },muted(),12.0)
-                        label(mut v,"fps",if s.paused { "Paused" } else { s.rate },accent(.Texture),12.0)
-                    }
-                }
-            }
+            board_tools(s,w,h,mut v)
             if s.menu != 0 { top_menu(s,w,h,mut v) }
             if s.palette {
                 v.key(.Enter,ui.Mods {},.Choose(w,h))

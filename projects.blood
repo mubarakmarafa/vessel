@@ -1,0 +1,231 @@
+namespace vessel
+
+// All paths and revisions are local to this editor. Recovery stores only the
+// normal graph document, never a window, live measurements or permissions.
+priv struct Projects {
+    root: str = ""
+    recent: Vec<str> = []
+    recovery: str = ""
+    slot: str = ""
+    saved: u64 = 0
+    due: u64 = 0
+    outgoing: Option<Patch> = .None
+    warned: bool = false
+}
+
+priv const PROJECT_LIMIT: u64 = 4194304
+priv const PROJECT_INTERVAL: u64 = 2000000000
+priv const PROJECT_WARNING: str = "Recovery unavailable  ·  Save your board with ⌘S"
+
+priv fn project_name(path: str) -> str {
+    let leaf = std.path.file_name(path) ?? path.clone()
+    let label = leaf.replace("\n"," ").replace("\r"," ").replace("\t"," ")
+    if std.text.str_width(label) <= 24 { return move label }
+    let end: u64 = 0
+    let width: u64 = 0
+    while end < label.len && width < 22 {
+        let cell = std.text.cluster_in(label,end,label.len)
+        end = cell.end
+        width += cell.width
+    }
+    "${label[0..end]}…"
+}
+
+priv fn project_read(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path,limit) ?? return .None
+    .Some(data.into_str() ?? return .None)
+}
+
+priv fn project_write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let temp = std.sys.AtomicFile.create(path,0o600) ?? return false
+    temp.write_all(text) ?? { temp.abort(); return false }
+    temp.commit() ?? return false
+    true
+}
+
+priv fn project_directory(root: str) -> bool needs { std.sys.Fs } {
+    if root == "" { return false }
+    if (try std.sys.Fs.lstat(root)) is .Ok(st) { return st.kind == .Dir }
+    let parent = std.path.parent(root) ?? return false
+    std.sys.Fs.make_dir_all(parent) ?? return false
+    if (try std.sys.Fs.create_dir_mode(root,0o700)) is .Ok { return true }
+    let st = std.sys.Fs.lstat(root) ?? return false
+    st.kind == .Dir
+}
+
+priv fn recent_paths(root: str, first: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    if first != "" { paths.push(first.clone()) }
+    let .Some(text) = project_read("$root/Recent.json",65536) else { return move paths }
+    let prior = std.json.decode<Vec<str>>(text) ?? return move paths
+    for path in prior {
+        if paths.len() == 5 { break }
+        if path.starts_with("/") && path.len <= 4096 && !paths.contains(path) { paths.push(path.clone()) }
+    }
+    move paths
+}
+
+// Reload under a short advisory lock so two editors can both add to recents.
+// Only a successful, explicit save or open calls this path.
+priv fn remember_project(mut docs: Projects, path: str) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/") || path.len > 4096 || !project_directory(docs.root) { return false }
+    let lock = std.sys.Fs.open("${docs.root}/Recent.lock",.ReadWriteCreateNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking) ?? return false
+    docs.recent = recent_paths(docs.root,path)
+    project_write("${docs.root}/Recent.json",std.json.encode(docs.recent))
+}
+
+priv struct Recovery { path: str, modified: i64, closed: bool }
+
+// An editor writes one private slot. On exit it retires that slot. Only retired
+// snapshots participate in pruning, so open windows never reclaim one another.
+priv fn recoveries(root: str) -> Vec<Recovery> needs { std.sys.Fs } {
+    let out: Vec<Recovery> = []
+    let folder = std.sys.Fs.lstat(root) ?? return move out
+    if folder.kind != .Dir { return move out }
+    let names = std.sys.Fs.list(root) ?? return move out
+    for item in names {
+        if item.kind != .File || !item.name.ends_with(".recovery") { continue }
+        let parts = std.text.split(item.name[0..item.name.len-9].clone(),"-")
+        if parts.len() != 3 { continue }
+        let closed = parts[0] == "Saved"
+        if !closed && parts[0] != "Open" { continue }
+        let _ = std.num.parse_u64(parts[1]) ?? continue
+        let _ = std.num.parse_u64(parts[2]) ?? continue
+        let path = std.path.join(root,item.name)
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if st.kind == .File && st.len > 0 && st.len <= PROJECT_LIMIT {
+            out.push(Recovery { path: move path, modified: st.modified.ns, closed })
+        }
+    }
+    out.sort_by(|a: Recovery,b: Recovery| -> std.Ordering { b.modified.cmp(a.modified) })
+    move out
+}
+
+priv fn projects_at(move root: str, saved: u64) -> Projects needs { std.sys.Fs } {
+    let docs = Projects { root: move root, saved }
+    let st = std.sys.Fs.lstat(docs.root) ?? return move docs
+    if st.kind != .Dir { return move docs }
+    docs.recent = recent_paths(docs.root,"")
+    let drafts = recoveries(docs.root)
+    if drafts.len() != 0 { docs.recovery = drafts[0].path.clone() }
+    move docs
+}
+
+priv fn projects_start(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = std.sys.home_dir() else { s.note = PROJECT_WARNING; return }
+    if !home.starts_with("/") { s.note = PROJECT_WARNING; return }
+    s.projects = projects_at(std.path.join(home,"Library/Application Support/Vessel"),s.revision)
+}
+
+// Called just after switching boards. checkpoint put the previous graph at
+// the end of undo. Preserve unsaved edits even inside the two-second interval.
+priv fn projects_baseline(mut s: State) {
+    if s.projects.root != "" && s.revision > s.projects.saved+1 && s.undo.len() > 0 {
+        let previous = s.undo[s.undo.len()-1]
+        if !empty_patch(previous) { s.projects.outgoing = .Some(previous.clone()) }
+    }
+    s.projects.saved = s.revision
+    s.projects.due = 0
+}
+
+priv fn project_snapshot(mut docs: Projects, p: Patch) -> bool needs { std.sys.Fs } {
+    let text = std.json.encode(patch_document(p))
+    if text.is_empty() || text.len > PROJECT_LIMIT || !project_directory(docs.root) { return false }
+    if docs.slot == "" {
+        let (pid,seed) = std.sys.Fs.temp_seed("Vessel")
+        let slot = "$pid-$seed.recovery"
+        let start = std.sys.Fs.open("${docs.root}/Open-$slot",.CreateNew) ?? return false
+        std.sys.Fs.close_quiet(move start)
+        docs.slot = move slot
+    }
+    let path = "${docs.root}/Open-${docs.slot}"
+    if !project_write(path,text) { return false }
+    docs.recovery = move path
+    true
+}
+
+priv fn projects_flush(mut s: State) -> bool needs { std.sys.Fs } {
+    let ok = true
+    let current = if s.before is .Some(before) { before } else { s.patch }
+    if s.revision != s.projects.saved && !empty_patch(current) {
+        ok = project_snapshot(mut s.projects,current)
+        if ok { s.projects.outgoing = .None }
+    } else if s.projects.outgoing.take() is .Some(old) {
+        ok = project_snapshot(mut s.projects,old)
+        if !ok { s.projects.outgoing = .Some(move old) }
+    }
+    if ok { s.projects.saved = s.revision }
+    if !ok && !s.projects.warned { s.note = PROJECT_WARNING }
+    if ok && s.projects.warned && s.note == PROJECT_WARNING { s.note = "" }
+    s.projects.warned = !ok
+    ok
+}
+
+priv fn projects_tick(mut s: State, now: u64) -> bool needs { std.sys.Fs } {
+    if s.projects.root == "" || s.action != .Idle { return false }
+    if s.revision == s.projects.saved && s.projects.outgoing.is_none() { return false }
+    if s.projects.due == 0 && s.projects.outgoing.is_none() { s.projects.due = now+PROJECT_INTERVAL }
+    if now < s.projects.due { return false }
+    let ok = projects_flush(mut s)
+    s.projects.due = if ok { 0 } else { now+PROJECT_INTERVAL*5 }
+    true
+}
+
+priv fn projects_finish(mut s: State) needs { std.sys.Fs } {
+    if s.projects.root == "" { return }
+    let _ = projects_flush(mut s)
+    if s.projects.slot == "" || !project_directory(s.projects.root) { return }
+    let path = "${s.projects.root}/Saved-${s.projects.slot}"
+    std.sys.Fs.rename("${s.projects.root}/Open-${s.projects.slot}",path) ?? return
+    s.projects.recovery = move path
+    s.projects.slot = ""
+    let kept: u64 = 0
+    for draft in recoveries(s.projects.root) {
+        if !draft.closed { continue }
+        kept += 1
+        if kept > 5 { std.sys.Fs.remove(draft.path) ?? () }
+    }
+}
+
+priv fn install_project(mut s: State, move p: Patch) {
+    checkpoint(mut s)
+    s.patch = move p
+    projects_baseline(mut s)
+    s.controls = false
+    stop_flow(mut s)
+    fit(mut s,s.viewport.x,s.viewport.y)
+    s.note = "Patch opened"
+}
+
+priv fn read_project(path: str) -> Option<Patch> needs { std.sys.Fs } {
+    let .Some(text) = project_read(path,PROJECT_LIMIT) else { return .None }
+    decode_patch(text)
+}
+
+priv fn open_project(mut s: State, path: str) needs { std.sys.Fs } {
+    let .Some(p) = read_project(path) else { s.note = "Could not open this Vessel project"; return }
+    install_project(mut s,move p)
+    if !remember_project(mut s.projects,path) { s.note.push("  ·  Could not update recent files") }
+}
+
+priv fn reopen_project(mut s: State, action: u64) needs { std.sys.Fs } {
+    if action == 5 {
+        s.note = "Could not restore a recovery copy"
+        if s.projects.root == "" { return }
+        // A different process may have retired its slot since our launch.
+        // Skip a damaged or incomplete snapshot and try the next newest.
+        for draft in recoveries(s.projects.root) {
+            if read_project(draft.path) is .Some(p) {
+                install_project(mut s,move p)
+                s.note = "Recovered board  ·  Save a copy with ⌘S"
+                return
+            }
+        }
+        return
+    }
+    if action < 10 || action-10 >= s.projects.recent.len() { return }
+    let path = s.projects.recent[action-10].clone()
+    open_project(mut s,path)
+}

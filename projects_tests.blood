@@ -1,0 +1,165 @@
+namespace vessel
+
+test "Recovery is opt-in to restore, graph only, undoable and throttled" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0), mcp_mode: 2, live: Signals { listening: true, data: 0.387, data_ready: true } }
+        let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+        let _ = on(mut s,.Spheres(1200.0,800.0),ui.Cmds.new<Msg>())
+        assert !projects_tick(mut s,20)
+        assert (try std.sys.Fs.lstat(root)) is .Err
+        add(mut s,CUBE)
+        assert !projects_tick(mut s,25)
+        add(mut s,CONE)
+        assert !projects_tick(mut s,PROJECT_INTERVAL+24)
+        assert projects_tick(mut s,PROJECT_INTERVAL+25)
+        assert !projects_tick(mut s,PROJECT_INTERVAL*2+25)
+        let path = s.projects.recovery.clone()
+        assert std.sys.Fs.lstat(path)?.mode == 0o100600
+        let .Some(text) = project_read(path,PROJECT_LIMIT) else { assert false; return }
+        assert text == std.json.encode(patch_document(s.patch))
+        projects_finish(mut s)
+        let reopened = State { projects: projects_at(root.clone(),0) }
+        let original = encode_patch(starter())
+        assert encode_patch(reopened.patch) == original
+        assert reopened.projects.recovery.ends_with(".recovery") && reopened.projects.recent.len() == 0
+        reopen_project(mut reopened,5)
+        assert encode_patch(reopened.patch) == encode_patch(s.patch)
+        assert reopened.mcp_mode == 0 && !reopened.live.listening && !reopened.live.data_ready
+        assert reopened.undo.len() == 1 && reopened.revision == 1
+        let _ = on(mut reopened,.Undo,ui.Cmds.new<Msg>())
+        assert encode_patch(reopened.patch) == original
+    }
+}
+
+test "Switching to a fresh board or closing before the timer preserves edits" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CUBE)
+        let edited = encode_patch(s.patch)
+        assert !projects_tick(mut s,50)
+        let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+        let _ = on(mut s,.Reset(1200.0,800.0),ui.Cmds.new<Msg>())
+        assert projects_tick(mut s,60)
+        let _ = on(mut s,.Pulse(1200.0,800.0),ui.Cmds.new<Msg>())
+        projects_finish(mut s)
+        let blank = State { projects: projects_at(root.clone(),0) }
+        let _ = on(mut blank,.New,ui.Cmds.new<Msg>())
+        projects_finish(mut blank)
+        assert recoveries(root).len() == 1
+        let s2 = State { projects: projects_at(root.clone(),0) }
+        reopen_project(mut s2,5)
+        assert encode_patch(s2.patch) == edited
+        add(mut s2,CUBE)
+        projects_finish(mut s2)
+        let s3 = State { projects: projects_at(root.clone(),0) }
+        reopen_project(mut s3,5)
+        assert encode_patch(s3.patch) == encode_patch(s2.patch)
+    }
+}
+
+test "Recovery distinguishes windows and ignores invalid, linked or unrelated files" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let a = State { projects: projects_at(root.clone(),0) }
+        let b = State { projects: projects_at(root.clone(),0) }
+        add(mut a,CUBE)
+        add(mut b,CONE)
+        assert projects_flush(mut a) && projects_flush(mut b)
+        assert a.projects.recovery != b.projects.recovery
+        assert recoveries(root).len() == 2
+        let link = "$root/Saved-1-2.recovery"
+        std.sys.Fs.symlink(a.projects.recovery,link)?
+        assert project_write("$root/Saved-other.recovery",encode_patch(starter()))
+        assert recoveries(root).len() == 2
+        let observer = State { projects: projects_at(root.clone(),0) }
+        projects_finish(mut b)
+        assert project_write(b.projects.recovery,"{")
+        assert recoveries(root).len() == 2
+        reopen_project(mut observer,5)
+        assert encode_patch(observer.patch) == encode_patch(a.patch)
+        for i in 0..7 {
+            let another = State { projects: projects_at(root.clone(),0) }
+            add(mut another,CUBE)
+            projects_finish(mut another)
+        }
+        assert recoveries(root).len() == 6
+        assert read_project(a.projects.recovery).is_some()
+        assert read_project("$root/Saved-other.recovery").is_some()
+    }
+}
+
+test "Recents merge editors, cap at five, and never become autosave destinations" {
+    provide { std.sys.Host, Files, DataHost, Metal } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let a = projects_at(root.clone(),0)
+        let b = projects_at(root.clone(),0)
+        let file = dir.join("Field study 一.vessel")?
+        let original = encode_patch(spheres())
+        std.sys.Fs.write_atomic(file,original)?
+        for i in 0..6 { assert remember_project(mut a,dir.join("$i.vessel")?) }
+        assert remember_project(mut b,file)
+        assert remember_project(mut a,dir.join("5.vessel")?)
+        assert std.sys.Fs.lstat("$root/Recent.json")?.mode == 0o100600
+        let s = State { projects: projects_at(root.clone(),0) }
+        assert s.projects.recent.len() == 5 && s.projects.recent[1] == file
+        s.io = 10
+        file_dialog(mut s)
+        assert s.io == 0 && s.revision == 0 && s.undo.len() == 0
+        s.io = 11
+        file_dialog(mut s)
+        assert s.io == 0 && s.revision == 1 && encode_patch(s.patch) == original
+        assert s.projects.recent.len() == 5 && s.projects.recent[0] == file
+        add(mut s,CUBE)
+        projects_finish(mut s)
+        assert project_read(file,PROJECT_LIMIT) == .Some(original.clone())
+        assert read_project(s.projects.recovery).is_some()
+        assert projects_at(root.clone(),0).recent[0] == file
+    }
+}
+
+test "Panel path decoding and menu labels safely handle local Unicode filenames" {
+    provide { Files, DataHost, Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let encoded = Metal.string(Metal.stringClass(),c"file:///tmp/Studio%20%E2%99%A5.vessel")
+        let .Some(url) = DataHost.url(DataHost.urlClass(),encoded) else { assert false; return }
+        assert project_path(url) == .Some("/tmp/Studio ♥.vessel")
+        assert project_name("/tmp/Studio ♥.vessel") == "Studio ♥.vessel"
+        assert project_name("/tmp/Scene\n3.vessel") == "Scene 3.vessel"
+        assert project_name("/tmp/abcdefghijklmnopqrstu👩‍💻12345.vessel") == "abcdefghijklmnopqrstu👩‍💻…"
+    }
+}
+
+test "A failed recovery retries later without writing through a linked directory" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let unrelated = dir.join("Other")?
+        std.sys.Fs.make_dir_all(unrelated)?
+        std.sys.Fs.symlink(unrelated,root)?
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,ICO)
+        let edited = encode_patch(s.patch)
+        let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+        assert projects_tick(mut s,20)
+        assert s.projects.warned && s.note == PROJECT_WARNING
+        assert std.sys.Fs.list(unrelated)?.len() == 0
+        std.sys.Fs.remove(root)?
+        assert !projects_tick(mut s,21)
+        assert projects_tick(mut s,20+PROJECT_INTERVAL*5)
+        assert !s.projects.warned && s.note == ""
+        reopen_project(mut s,5)
+        assert encode_patch(s.patch) == edited
+    }
+}

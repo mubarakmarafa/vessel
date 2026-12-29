@@ -1,0 +1,251 @@
+namespace vessel
+
+// Groups are editor metadata. A click follows the clicked member's new state,
+// whereas a marquee extends the selection to every group it touched.
+priv fn expand_selection(mut p: Patch, id: u64) {
+    if id >= p.nodes.len() { return }
+    let hit = p.nodes[id]
+    if hit.kind == NONE || hit.group == 0 { return }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind != NONE && n.group == hit.group { p.nodes[i] = Node { selected: hit.selected, ..n } }
+    }
+}
+
+priv fn selected_groups(p: Patch) -> std.Set<u16> {
+    let groups = std.Set.new<u16>()
+    for n in p.nodes {
+        if n.kind != NONE && n.selected && n.group != 0 { let _ = groups.insert(n.group) }
+    }
+    move groups
+}
+
+priv fn expand_box_selection(mut p: Patch) {
+    let groups = selected_groups(p)
+    if groups.len() == 0 { return }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind != NONE && groups.contains(n.group) { p.nodes[i] = Node { selected: true, ..n } }
+    }
+}
+
+priv fn used_groups(p: Patch) -> std.Set<u16> {
+    let groups = std.Set.new<u16>()
+    for n in p.nodes { if n.kind != NONE && n.group != 0 { let _ = groups.insert(n.group) } }
+    move groups
+}
+
+// At most 4,096 nodes can reserve IDs in either patch. Scan for holes so a
+// file containing group 65535 is just as editable as one containing group 1.
+priv fn fresh_group(used: std.Set<u16>, mut next: u16) -> u16 {
+    while used.contains(next) { next += 1 }
+    next += 1
+    next-1
+}
+
+priv fn group_nodes(mut s: State, ungroup: bool) {
+    let groups = selected_groups(s.patch)
+    let singles: u64 = 0
+    for n in s.patch.nodes {
+        if n.kind != NONE && n.selected && n.group == 0 { singles += 1 }
+    }
+    if ungroup {
+        if groups.len() == 0 { s.note = "Select a group to ungroup."; return }
+    } else if singles+groups.len() < 2 {
+        if groups.len() == 0 { s.note = "Select at least two nodes to group." }
+        return
+    }
+    let next: u16 = 1
+    let group = if ungroup { 0 } else { fresh_group(used_groups(s.patch),mut next) }
+    checkpoint(mut s)
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if n.kind != NONE && (groups.contains(n.group) || (n.selected && !ungroup)) {
+            s.patch.nodes[i] = Node { group, selected: true, ..n }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct SelectionBox {
+    left: f32 = 1.0e20, top: f32 = 1.0e20, right: f32 = -1.0e20, bottom: f32 = -1.0e20
+    group: u16 = 0
+    selected: bool = false
+    count: u64 = 0
+}
+
+priv fn include_card(mut box: SelectionBox, n: Node) {
+    if n.x < box.left { box.left = n.x }
+    if n.y < box.top { box.top = n.y }
+    if n.x+wide(n) > box.right { box.right = n.x+wide(n) }
+    if n.y+tall(n) > box.bottom { box.bottom = n.y+tall(n) }
+    box.selected = box.selected || n.selected
+    box.count += 1
+}
+
+priv fn selection_box(p: Patch) -> SelectionBox {
+    let box = SelectionBox {}
+    for n in p.nodes { if n.selected && n.kind != NONE { include_card(mut box,n) } }
+    box
+}
+
+priv fn mapped_socket(ids: Vec<u64>, source: u64) -> u64 {
+    if source < ids.len() { ids[source] } else { NONE }
+}
+
+@derive(Copy, Eq)
+priv enum Transfer { Copy, Paste, Duplicate }
+
+// Build the complete ID table before wiring any input. Destinations may reuse
+// holes before or after a source. Only an in-place duplicate can refer to
+// unselected nodes in the original patch.
+priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Transfer) {
+    let ids = std.Vec.filled<u64>(source.nodes.len(),NONE)
+    let used = used_groups(dest)
+    let groups = std.Map.new<u16,u16>()
+    let next: u16 = 1
+    if mode == .Paste {
+        for n in source.nodes { if n.group != 0 { let _ = used.insert(n.group) } }
+    }
+    let slot: u64 = 0
+    let active = NONE
+    for i in 0..source.nodes.len() {
+        let n = source.nodes[i]
+        if n.kind == NONE { continue }
+        if !n.selected {
+            if mode == .Duplicate { ids[i] = i }
+            continue
+        }
+        let group = n.group
+        if group != 0 && mode != .Copy {
+            if groups.get_cloned(group) is .Some(id) { group = id } else {
+                group = fresh_group(used,mut next)
+                groups.insert(n.group,group)
+            }
+        }
+        while slot < dest.nodes.len() && dest.nodes[slot].kind != NONE { slot += 1 }
+        let card = Node { x: n.x+offset.x, y: n.y+offset.y, group, ..n }
+        if slot == dest.nodes.len() { dest.nodes.push(card) } else { dest.nodes[slot] = card }
+        set_extra(mut dest,slot,extra(source,i))
+        ids[i] = slot
+        if n.kind == OUTPUT && (active == NONE || source.active == i) { active = slot }
+        slot += 1
+    }
+    for i in 0..source.nodes.len() {
+        let n = source.nodes[i]
+        if !n.selected || n.kind == NONE { continue }
+        let id = ids[i]
+        dest.nodes[id] = Node {
+            src: mapped_socket(ids,n.src), field: mapped_socket(ids,n.field), signal: mapped_socket(ids,n.signal)
+            rotation: packed(mapped_socket(ids,unpack(n.rotation)))
+            selection: packed(mapped_socket(ids,unpack(n.selection)))
+            ..dest.nodes[id]
+        }
+    }
+    if active != NONE { dest.active = active }
+}
+
+priv fn copy_nodes(mut s: State, cut: bool) {
+    let clip = Patch {}
+    transfer_nodes(s.patch,mut clip,point(0.0,0.0),.Copy)
+    if clip.nodes.len() == 0 { s.note = "Select nodes first."; return }
+    s.clipboard = .Some(move clip)
+    if cut { edit_selection(mut s,false) }
+}
+
+// Reject the entire edit if any pasted origin falls outside the file format.
+priv fn can_place(p: Patch, offset: Point) -> bool {
+    for n in p.nodes {
+        if n.kind == NONE || !n.selected { continue }
+        let x = n.x+offset.x
+        let y = n.y+offset.y
+        if !(x >= -10000000.0 && x <= 10000000.0 && y >= -10000000.0 && y <= 10000000.0) { return false }
+    }
+    true
+}
+
+priv fn paste_nodes(mut s: State, at: Point) {
+    let .Some(clip) = s.clipboard else { s.note = "Copy nodes in Vessel first."; return }
+    let box = selection_box(clip)
+    let anchor = world(s,at)
+    let offset = point(anchor.x-0.5*(box.right+box.left),anchor.y-0.5*(box.bottom+box.top))
+    if !can_place(clip,offset) { s.note = "Paste nearer the centre of the board."; return }
+    if box.count == 0 || !room(mut s,box.count) { return }
+    checkpoint(mut s)
+    select_all(mut s.patch,false)
+    if s.clipboard is .Some(source) { transfer_nodes(source,mut s.patch,offset,.Paste) }
+}
+
+priv fn duplicate_nodes(mut s: State) {
+    let box = selection_box(s.patch)
+    if box.count == 0 || !room(mut s,box.count) { return }
+    let offset = point(32.0,48.0)
+    if !can_place(s.patch,offset) { s.note = "Move the selection nearer the centre of the board."; return }
+    checkpoint(mut s)
+    select_all(mut s.patch,false)
+    transfer_nodes(s.undo[s.undo.len()-1],mut s.patch,offset,.Duplicate)
+}
+
+priv fn group_boxes(p: Patch) -> Vec<SelectionBox> {
+    let positions = std.Map.new<u16,u64>()
+    let boxes: Vec<SelectionBox> = []
+    for n in p.nodes {
+        if n.kind == NONE || n.group == 0 { continue }
+        let index = if positions.get_cloned(n.group) is .Some(i) { i } else {
+            let i = boxes.len()
+            positions.insert(n.group,i)
+            boxes.push(SelectionBox { group: n.group })
+            i
+        }
+        let box = boxes[index]
+        include_card(mut box,n)
+        boxes[index] = box
+    }
+    move boxes
+}
+
+priv fn group_frame(box: SelectionBox, mut c: ui.canvas.Ctx) {
+    let a = ui.canvas.Pt.new(box.left,box.top)
+    let b = ui.canvas.Pt.new(box.right,box.top)
+    let d = ui.canvas.Pt.new(box.right,box.bottom)
+    let e = ui.canvas.Pt.new(box.left,box.bottom)
+    let fill = rgb(72,72,76).with_alpha(if box.selected { 0.16 } else { 0.09 })
+    let edge = ui.canvas.StrokeStyle { ink: if box.selected { rgb(110,110,115) } else { rgb(55,55,59) }, width: 1.0 }
+    c.tri_solid(a,b,d,fill,0)
+    c.tri_solid(a,d,e,fill,0)
+    c.line(a,b,edge)
+    c.line(b,d,edge)
+    c.line(d,e,edge)
+    c.line(e,a,edge)
+}
+
+priv fn group_backdrops(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let frames: Vec<SelectionBox> = []
+    let z = s.scale
+    for box in group_boxes(s.patch) {
+        let a = screen(s,box.left-16.0,box.top-36.0)
+        let b = screen(s,box.right+16.0,box.bottom+16.0)
+        if b.x < 0.0 || b.y < 0.0 || a.x > w || a.y > h { continue }
+        frames.push(SelectionBox { left: clamp(a.x,-2.0,w), top: clamp(a.y,-2.0,h),
+            right: clamp(b.x,0.0,w+2.0), bottom: clamp(b.y,0.0,h+2.0), ..box })
+    }
+    // Respect the package's per-canvas budgets of 256 strokes and 128 triangles.
+    for batch in 0..((frames.len()+63)/64) {
+        v.canvas("group-frames$batch",ui.Size { w,h }) { mut c,_ =>
+            for j in 0..64 {
+                let i = batch*64+j
+                if i >= frames.len() { break }
+                group_frame(frames[i],mut c)
+            }
+        }
+    }
+    if z < 0.48 { return }
+    for frame in frames {
+        if frame.left < 0.0 || frame.top < 0.0 || frame.left+80.0*z >= w || frame.top+32.0*z >= h { continue }
+        let pad = ui.Insets { left: frame.left+16.0*z, top: frame.top+9.0*z, right: 0.0, bottom: 0.0 }
+        let group = frame.group
+        v.col("group-label$group",ui.Box { w: .Fixed(w),h: .Fixed(h),pad,snap: true }) { v =>
+            label(mut v,"name","Group $group",if frame.selected { ink() } else { muted() },clamp(12.0*z,9.0,16.0))
+        }
+    }
+}
