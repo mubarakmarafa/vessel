@@ -1,0 +1,174 @@
+namespace vessel
+
+// A private mono process tap. Only a level crosses from the audio thread to
+// the UI. The callback neither retains audio buffers nor writes to disk.
+priv extern service Sound {
+    @objc_class("CATapDescription") fn tapClass() -> Obj
+    @objc_class("NSArray") fn arrayClass() -> Obj
+    @objc("array") fn empty(cls: Obj) -> Obj
+    @objc("arrayWithObject:") fn list(cls: Obj, item: Obj) -> Obj
+    @objc("initMonoGlobalTapButExcludeProcesses:") fn mono(obj: Obj, exclude: Obj) -> Obj
+    @objc("setPrivate:") fn hidden(tap: Obj, hide: bool)
+    @objc("UUID") fn uuid(tap: Obj) -> Obj
+    @objc("UUIDString") fn idString(uuid: Obj) -> Obj
+    @objc_class("NSMutableDictionary") fn dictClass() -> Obj
+    @objc("dictionary") fn dict(cls: Obj) -> Obj
+    @objc("setObject:forKey:") fn set(dict: Obj, value: Obj, key: Obj)
+    @objc_class("NSNumber") fn numberClass() -> Obj
+    @objc("numberWithBool:") fn boolean(cls: Obj, value: bool) -> Obj
+    @objc_class("NSBundle") fn bundleClass() -> Obj
+    @objc("mainBundle") fn bundle(cls: Obj) -> Obj
+    @objc("objectForInfoDictionaryKey:") fn info(bundle: Obj, key: Obj) -> Option<Obj>
+    fn tap(desc: Obj, mut id: u32) -> i32 = "AudioHardwareCreateProcessTap"
+    fn untap(id: u32) -> i32 = "AudioHardwareDestroyProcessTap"
+    fn aggregate(desc: Obj, mut id: u32) -> i32 = "AudioHardwareCreateAggregateDevice"
+    fn destroy(id: u32) -> i32 = "AudioHardwareDestroyAggregateDevice"
+    @c_symbol("vessel_meter")
+    fn callback() -> std.ffi.CFn<fn(u32,u64,u64,u64,u64,u64,u64) -> i32>
+    fn install(device: u32, cb: std.ffi.CFn<fn(u32,u64,u64,u64,u64,u64,u64) -> i32>, context: u64, mut proc: u64) -> i32 = "AudioDeviceCreateIOProcID"
+    fn uninstall(device: u32, proc: u64) -> i32 = "AudioDeviceDestroyIOProcID"
+    fn start(device: u32, proc: u64) -> i32 = "AudioDeviceStart"
+    fn stop(device: u32, proc: u64) -> i32 = "AudioDeviceStop"
+    fn alloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(ptr: u64) = "free"
+    fn load(mask: u32, ptr: u64) -> i32 = "OSAtomicOr32Barrier"
+    fn swap(old: i32, value: i32, ptr: u64) -> bool = "OSAtomicCompareAndSwap32Barrier"
+    fn rms(samples: u64, stride: i64, mut result: f32, n: u64) = "vDSP_rmsqv"
+}
+
+@c_fn("vessel_meter")
+pub fn meter(_device: u32, _now: u64, input: u64, _time: u64, _out: u64, _end: u64, context: u64) -> i32 {
+    provide { std.Unsafe, Sound } {
+        if input == 0 || context == 0 { return 0 }
+        // AudioBufferList has an 8-byte header on arm64. A mono mixdown
+        // supplies one Float32 buffer (channel count, byte count, data).
+        let list = std.ffi.Ptr.from_raw<u32>(input)
+        if list.read() == 0 || list.read_at(2) != 1 { return 0 }
+        let n = list.read_at(3).to_u64()/4
+        let data = std.ffi.Ptr.from_raw<u64>(input).read_at(2)
+        if data == 0 || n == 0 { return 0 }
+        let level: f32 = 0.0
+        Sound.rms(data,1,mut level,n)
+        if std.f32.is_finite(level) {
+            let next = (clamp(level*5.0,0.0,1.0)*10000.0).to_i32()+1
+            let _ = Sound.swap(Sound.load(0,context),next,context)
+        }
+        0
+    }
+}
+
+priv struct Tap {
+    tap: u32 = 0
+    device: u32 = 0
+    proc: u64 = 0
+    cell: u64 = 0
+    last: u64 = 0
+    target: f32 = 0.0
+}
+
+priv fn stop_audio(mut t: Tap) needs { Sound } {
+    // Never free a callback context while Core Audio could still use it.
+    let detached = t.proc == 0
+    if t.proc != 0 {
+        let _ = Sound.stop(t.device,t.proc)
+        detached = Sound.uninstall(t.device,t.proc) == 0
+    }
+    if t.device != 0 {
+        let destroyed = Sound.destroy(t.device)
+        if destroyed == 0 { detached = true }
+    }
+    if t.tap != 0 { let _ = Sound.untap(t.tap) }
+    if detached && t.cell != 0 { Sound.free(t.cell) }
+    t = Tap {}
+}
+
+priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let strings = Metal.stringClass()
+    if Sound.info(Sound.bundle(Sound.bundleClass()),Metal.string(strings,c"NSAudioCaptureUsageDescription")) is .None {
+        return "Launch Vessel.app to enable system audio."
+    }
+    let desc = Sound.mono(Gestures.alloc(Sound.tapClass()),Sound.empty(Sound.arrayClass()))
+    defer Metal.release(desc)
+    Sound.hidden(desc,true)
+    let status = Sound.tap(desc,mut t.tap)
+    if status != 0 { return "Audio tap failed ($status). Check macOS audio capture access." }
+    let uid = Sound.idString(Sound.uuid(desc))
+    let item = Sound.dict(Sound.dictClass())
+    Sound.set(item,uid,Metal.string(strings,c"uid"))
+    let device = Sound.dict(Sound.dictClass())
+    let yes = Sound.boolean(Sound.numberClass(),true)
+    Sound.set(device,Metal.string(strings,c"Vessel meter"),Metal.string(strings,c"name"))
+    Sound.set(device,Metal.string(strings,c"com.vessel.pulse.monitor"),Metal.string(strings,c"uid"))
+    Sound.set(device,yes,Metal.string(strings,c"private"))
+    Sound.set(device,yes,Metal.string(strings,c"tapautostart"))
+    Sound.set(device,Sound.list(Sound.arrayClass(),item),Metal.string(strings,c"taps"))
+    let result = Sound.aggregate(device,mut t.device)
+    if result != 0 { return "Could not open system mix ($result)." }
+    t.cell = Sound.alloc(1,4)
+    if t.cell == 0 { return "Could not allocate meter." }
+    let installed = Sound.install(t.device,Sound.callback(),t.cell,mut t.proc)
+    if installed != 0 { return "Could not install audio meter ($installed)." }
+    let started = Sound.start(t.device,t.proc)
+    if started != 0 { return "Could not start audio meter ($started)." }
+    ""
+}
+
+priv fn audio_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound, Metal, Gestures } {
+    if !s.listen {
+        if t.cell != 0 { stop_audio(mut t) }
+        s.live.listening = false
+        s.live.audio = 0.0
+        return
+    }
+    if t.cell == 0 {
+        let error = start_audio(mut t)
+        if !error.is_empty() {
+            s.note = move error
+            stop_audio(mut t)
+            s.listen = false
+            return
+        }
+        t.last = now
+    }
+    let level = Sound.load(0,t.cell)
+    if level > 0 {
+        let _ = Sound.swap(level,0,t.cell)
+        t.last = now
+        t.target = (level-1).to_f32()/10000.0
+        s.live.listening = true
+    }
+    if now-t.last > 200000000 { t.target = 0.0 }
+    if now-t.last > 4000000000 {
+        s.note = "No audio buffers. Check System Audio Recording access."
+        s.listen = false
+        s.live.listening = false
+        stop_audio(mut t)
+        return
+    }
+    if !s.paused { s.live.audio = smooth(s.live.audio,t.target,dt,if t.target > s.live.audio { 0.025 } else { 0.18 }) }
+}
+
+test "Core Audio meter converts a synthetic mono buffer to a level and ignores empty lists" {
+    provide { std.Unsafe, Sound } {
+        let cell = Sound.alloc(1,4)
+        let list = Sound.alloc(1,24)
+        let data = Sound.alloc(4,4)
+        assert cell != 0 && list != 0 && data != 0
+        defer Sound.free(cell)
+        defer Sound.free(list)
+        defer Sound.free(data)
+        let _ = meter(0,0,list,0,0,0,cell)
+        assert Sound.load(0,cell) == 0
+        let header = std.ffi.MutPtr.from_raw<u32>(list)
+        header.write_at(0,1)
+        header.write_at(2,1)
+        header.write_at(3,16)
+        std.ffi.MutPtr.from_raw<u64>(list).write_at(2,data)
+        let pcm = std.ffi.MutPtr.from_raw<f32>(data)
+        for i in 0..4 { pcm.write_at(i,0.125) }
+        let _ = meter(0,0,list,0,0,0,cell)
+        assert Sound.load(0,cell) == 6251
+    }
+}

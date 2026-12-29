@@ -4,7 +4,7 @@ priv fn shader() -> str {
     """
 #include <metal_stdlib>
 using namespace metal;
-struct Params { float time, strands, frequency, amount, size, glow, gain, feedback, instanced; };
+struct Params { float time, strands, frequency, amount, size, shape, exposure, gain, operation, strength, instanced; };
 struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; };
 
 // Fixed-seed value noise. Interpolate adjacent lattice values with zero slope at the knots.
@@ -20,12 +20,23 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
     float v = float(id / 500) / max(1.0, params.strands - 1.0);
     float a = u * 15.7 + 1.7 * v + t;
     float r = .09 + .84 * u + .15 * v;
+    if (params.shape == 14) {
+        a = u * 6.2831853 + t;
+        r = .38 + .53*v;
+    }
     float field = sample1(params.frequency * (u * 3.0 + .35*v) + 1.5*sin(t));
     float phase = params.frequency * (a-t) + 3*t + field;
     float z = sin(2*a - 3*t + 5*v);
     a += params.amount * (.22 * sin(9*u - 2*t + 4*v) + .24 * field);
     r += params.amount * .12 * sin(phase + t + 2*v);
     float2 p = r * float2(cos(a), sin(a)) + params.amount * .12 * float2(z, cos(3*a + 3*v + t));
+    if (params.shape == 13) {
+        p = float2(2*u-1,2*v-1) + .15*params.amount*float2(field, sin(phase + t));
+    } else if (params.shape == 15) {
+        float2 seed = fract(float2(id,id+1) * float2(.1031,.11369));
+        seed += dot(seed, seed.yx + 19.19);
+        p = fract(seed*seed.yx*float2(1,2.71))*2-1 + .17*params.amount*float2(field,z);
+    }
     p.y += params.amount * .09 * sin(6*p.x + t);
     p *= float2(.81, .83);
     float k = .5 + .5 * z;
@@ -39,24 +50,36 @@ fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
     return float4(d.ink * max(0.0, 1.0 - 2.0*length(xy-.5)), 1);
 }
 
-// One combined preview pass: radial distortion, short glare taps, feedback and grain.
+// One compute dispatch per connected effect. Operation IDs match graph.blood.
 kernel void finish(texture2d<float> src, texture2d<float> history,
                    texture2d<float, access::write> dst, constant Params &params [[buffer(0)]],
                    uint2 pixel [[thread_position_in_grid]]) {
     constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 p = float2(pixel) + .5;
     float2 q = p - float2(src.get_width(), src.get_height())*.5;
-    float2 lens = p + q * dot(q,q) * 0.00000012;
-    float3 light = src.sample(s,lens).rgb;
-    for (int i=0; i<12; i++) {
-        float a = i * 2.4;
-        float2 tap = lens + float2(cos(a),sin(a)) * (2+i);
-        light += params.glow * src.sample(s,tap).rgb;
+    float3 light = src.sample(s,p).rgb;
+    float amount = params.strength;
+    switch (int(params.operation)) {
+        case 9:
+            for (int i=0; i<12; i++) {
+                float a = i * 2.4;
+                float2 tap = p + float2(cos(a),sin(a)) * (2+i);
+                light += .1 * amount * src.sample(s,tap).rgb;
+            }
+            break;
+        case 10:
+            light = src.sample(s,p + q * dot(q,q) * 0.00000020 * amount).rgb;
+            break;
+        case 11:
+            light += .032 * amount * (fract(52.982 * fract(dot(p+params.time, float2(.06711,.00584))))-.5);
+            break;
+        case 12:
+            light = mix(light, history.sample(s,p-q*.001).rgb, amount);
+            break;
+        default:
+            light = float3(.003,.005,.009) + 1.0 - exp(-max(light,0.0)*params.gain*params.exposure);
     }
-    float grain = fract(52.982 * fract(dot(p+params.time, float2(.06711,.00584))));
-    float3 base = float3(.003,.005,.009) + .002 * grain;
-    float3 trail = history.sample(s,p-q*.001).rgb;
-    dst.write(float4(mix(base + 1.0 - exp(-light*params.gain), trail, params.feedback), 1),pixel);
+    dst.write(float4(light,1),pixel);
 }
 """
 }

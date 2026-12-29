@@ -72,6 +72,8 @@ priv linear struct Renderer {
     points: Obj
     post: Obj
     field: Obj
+    ping: Obj
+    pong: Obj
     previous: Option<Obj> = .None
 }
 
@@ -124,14 +126,21 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     }
     defer Metal.release(post)
     let .Some(field) = texture(device, SHADER_READ | RENDER_TARGET) else { return .None }
+    defer Metal.release(field)
+    let .Some(ping) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
+    defer Metal.release(ping)
+    let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     .Some(Renderer {
+        ping: Metal.retain(ping), pong,
         device: Metal.retain(device), queue: Metal.queue(device),
-        points: Metal.retain(points), post: Metal.retain(post), field
+        points: Metal.retain(points), post: Metal.retain(post), field: Metal.retain(field)
     })
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, points, post, field, previous } = gpu
+    let Renderer { device, queue, points, post, field, ping, pong, previous } = gpu
+    Metal.release(ping)
+    Metal.release(pong)
     if previous is .Some(image) { Metal.release(image) }
     Metal.release(field)
     Metal.release(post)
@@ -146,7 +155,7 @@ priv fn frame(mut gpu: Renderer, plan: Plan, reset: bool) -> u64 needs { Metal }
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
     let .Some(image) = texture(gpu.device, SHADER_READ | SHADER_WRITE) else { return 0 }
     let uniforms = plan.uniforms
-    if reset { uniforms.feedback = 0.0 }
+
     let cb = Metal.buffer(gpu.queue)
     let pass = Metal.pass(Metal.passClass())
     let color = Metal.item(Metal.colors(pass), 0)
@@ -155,18 +164,33 @@ priv fn frame(mut gpu: Renderer, plan: Plan, reset: bool) -> u64 needs { Metal }
     Metal.store(color, 1) // Store
     let r = Metal.render(cb, pass)
     Metal.setRender(r, gpu.points)
-    Metal.vertexParams(r, uniforms, 36, 0)
+    Metal.vertexParams(r, uniforms, 44, 0)
     if plan.count > 0 { Metal.draw(r, 0, 0, 1, plan.count) } // MTLPrimitiveTypePoint
     Metal.end(r)
 
-    let c = Metal.compute(cb)
-    Metal.setCompute(c, gpu.post)
-    Metal.bind(c, gpu.field, 0)
-    Metal.bind(c, if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
-    Metal.bind(c, image, 2)
-    Metal.computeParams(c, uniforms, 36, 0)
-    Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })
-    Metal.end(c)
+    // The evaluator walks backwards from Output. Encode forwards from Render,
+    // alternating private half-float targets, then tone-map into the UI texture.
+    let input = gpu.field
+    let total = plan.passes.len()
+    for i in 0..=total {
+        let target = if i == total { image } else if i%2 == 0 { gpu.ping } else { gpu.pong }
+        if i == total {
+            uniforms.operation = 0.0
+        } else {
+            let op = plan.passes[total-i-1]
+            uniforms.operation = op.kind.to_f32()
+            uniforms.strength = if op.kind == FEEDBACK && reset { 0.0 } else { op.value }
+        }
+        let c = Metal.compute(cb)
+        Metal.setCompute(c, gpu.post)
+        Metal.bind(c, input, 0)
+        Metal.bind(c, if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
+        Metal.bind(c, target, 2)
+        Metal.computeParams(c, uniforms, 44, 0)
+        Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })
+        Metal.end(c)
+        input = target
+    }
     Metal.commit(cb)
     Metal.wait(cb)
     if Metal.status(cb) != 4 {

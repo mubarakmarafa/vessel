@@ -79,3 +79,70 @@ test "scrub clamps and field input can be pulled off and reconnected" {
     motion(mut s,a,true)
     assert evaluate(s.patch,0.0).uniforms.amount == 1.0
 }
+
+test "Pulse round trips with positions, active output, signals and ordered effects" {
+    let orig = pulse()
+    let encoded = encode_patch(orig)
+    let .Some(p) = decode_patch(encoded) else { assert false; return }
+    assert encode_patch(p) == encoded
+    let plan = live_plan(p,2.0,Signals { cpu: 0.3, ram: 0.4, audio: 0.8, listening: true })
+    assert plan.count == 50000 && plan.passes.len() == 4
+    assert plan.passes[0].kind == FEEDBACK && plan.passes[3].kind == GLARE
+    assert plan.passes[3].value > 1.0
+    assert plan.uniforms.amount > 1.0 && plan.uniforms.size < 1.0
+    let dry = evaluate(p,2.0)
+    assert dry.passes[3].value == 0.95
+}
+
+test "reject malformed, cyclic, out-of-range and mistyped files" {
+    assert decode_patch("{}") is .None
+    let p = starter()
+    p.nodes[2] = Node { src: 3, ..p.nodes[2] }
+    assert decode_patch(encode_patch(p)) is .None
+    p.nodes[2] = Node { src: 1234, ..p.nodes[2] }
+    assert decode_patch(encode_patch(p)) is .None
+    p.nodes[2] = Node { src: 0, signal: 1, ..p.nodes[2] }
+    assert decode_patch(encode_patch(p)) is .None
+    p.nodes[2] = Node { src: 0, signal: NONE, value: 501, ..p.nodes[2] }
+    assert decode_patch(encode_patch(p)) is .None
+}
+
+test "signals clamp, smooth and leave manual settings intact when audio is disabled" {
+    let p = pulse()
+    assert driven(p,p.nodes[9],Signals { audio: 0.7 }) == 95.0
+    assert driven(p,p.nodes[2],Signals { cpu: 1.0 }) == 200.0
+    assert p.nodes[2].value == 100
+    let x = smooth(0.0,1.0,0.1,0.2)
+    assert x > 0.0 && x < 1.0
+}
+
+test "all gallery patches load, round trip and render their chosen point source" {
+    provide { std.sys.Host } {
+        for name in ["Pulse","Current","Orbit"] {
+            let text = std.sys.Fs.read_text("examples/$name.vessel") ?? ""
+            let .Some(p) = decode_patch(text) else { assert false; return }
+            let plan = evaluate(p,0.0)
+            assert plan.count > 0 && plan.passes.len() == 4
+            assert encode_patch(p) == text
+            if name == "Pulse" { assert text == encode_patch(pulse()) }
+            if name == "Orbit" { assert plan.uniforms.shape == CIRCLE.to_f32() }
+            if name == "Current" { assert plan.uniforms.shape == GRID_POINTS.to_f32() }
+        }
+    }
+}
+
+test "a signal can be rewired, duplicated and removed without losing its manual base" {
+    let s = State { patch: pulse() }
+    let a = jack_at(s,6,false,false)
+    let b = signal_at(s,9)
+    let _ = start(mut s,a,false,1)
+    motion(mut s,b,true)
+    assert s.patch.nodes[9].signal == 6 && s.patch.nodes[9].value == 95
+    select_all(mut s.patch,true)
+    edit_selection(mut s,true)
+    assert s.patch.nodes[22].signal == 19
+    let copy = signal_at(s,22)
+    let _ = start(mut s,copy,false,1)
+    motion(mut s,point(0.0,0.0),true)
+    assert s.patch.nodes[22].signal == NONE && s.patch.nodes[9].signal == 6
+}

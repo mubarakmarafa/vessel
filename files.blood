@@ -1,0 +1,116 @@
+namespace vessel
+
+@derive(std.Json)
+priv struct Record {
+    id: u64
+    kind: str
+    x: f32
+    y: f32
+    value: u64
+    source: Option<u64>
+    field: Option<u64>
+    signal: Option<u64>
+}
+
+@derive(std.Json)
+priv struct Document {
+    vessel_version: str
+    blood_version: str
+    active: Option<u64>
+    nodes: Vec<Record>
+}
+
+priv fn optional_id(id: u64) -> Option<u64> { if id == NONE { .None } else { .Some(id) } }
+priv fn encode_patch(p: Patch) -> str {
+    let nodes: Vec<Record> = []
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind == NONE { continue }
+        nodes.push(Record { id: i, kind: title(n.kind), x: n.x, y: n.y, value: n.value,
+            source: optional_id(n.src), field: optional_id(n.field), signal: optional_id(n.signal) })
+    }
+    let doc = Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes }
+    let json = std.json.encode(doc)
+    std.json.format_pretty(json) ?? json.clone()
+}
+
+priv fn resolve(id: Option<u64>) -> u64 { if id is .Some(i) { i } else { NONE } }
+
+priv fn decode_patch(text: str) -> Option<Patch> {
+    let doc = std.json.decode<Document>(text) ?? return .None
+    if doc.vessel_version != "0.1" || doc.blood_version != "0.0.26" { return .None }
+    let p = Patch {}
+    for r in doc.nodes {
+        if r.id >= 4096 || !(r.x >= -10000000.0 && r.x <= 10000000.0 && r.y >= -10000000.0 && r.y <= 10000000.0) { return .None }
+        while p.nodes.len() <= r.id { p.nodes.push(node(NONE,0.0,0.0)) }
+        if p.nodes[r.id].kind != NONE { return .None }
+        let kind = NONE
+        for k in 0..KINDS { if r.kind == title(k) { kind = k; break } }
+        if kind == NONE { return .None }
+        let (lo,hi) = bounds(kind)
+        if r.value < lo.to_u64() || r.value > hi.to_u64() { return .None }
+        p.nodes[r.id] = Node { kind, value: r.value, x: r.x, y: r.y }
+    }
+    // Install links only after validating all IDs. Incremental insertion keeps
+    // accepts()'s upstream walk acyclic even for adversarial file order.
+    for r in doc.nodes {
+        let src = resolve(r.source)
+        let field = resolve(r.field)
+        let signal = resolve(r.signal)
+        if src != NONE && !accepts(p,src,r.id,false) { return .None }
+        if field != NONE && !accepts(p,field,r.id,true) { return .None }
+        if signal != NONE && !accepts_signal(p,signal,r.id) { return .None }
+        p.nodes[r.id] = Node { src, field, signal, ..p.nodes[r.id] }
+    }
+    p.active = resolve(doc.active)
+    if p.active != NONE && (p.active >= p.nodes.len() || p.nodes[p.active].kind != OUTPUT) { return .None }
+    .Some(move p)
+}
+
+priv extern service Files {
+    @objc_class("NSSavePanel") fn saveClass() -> Obj
+    @objc_class("NSOpenPanel") fn openClass() -> Obj
+    @objc("savePanel") fn save(cls: Obj) -> Obj
+    @objc("openPanel") fn open(cls: Obj) -> Obj
+    @objc("setNameFieldStringValue:") fn name(panel: Obj, value: Obj)
+    @objc("runModal") fn run(panel: Obj) -> i64
+    @objc("URL") fn url(panel: Obj) -> Option<Obj>
+    @objc("writeToURL:atomically:encoding:error:") fn write(text: Obj, url: Obj, atomic: bool, encoding: u64, error: u64) -> bool
+    @objc_class("NSData") fn dataClass() -> Obj
+    @objc("dataWithContentsOfURL:options:error:") fn read(cls: Obj, url: Obj, options: u64, error: u64) -> Option<Obj>
+    @objc("length") fn length(data: Obj) -> u64
+    @objc("getBytes:length:") fn bytes(data: Obj, @ptr mut dst: [u8], length: u64)
+}
+
+priv fn file_dialog(mut s: State) needs { Files, Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let save = s.io == 1
+    s.io = 0
+    let panel = if save { Files.save(Files.saveClass()) } else { Files.open(Files.openClass()) }
+    if save { Files.name(panel,Metal.string(Metal.stringClass(),c"Patch.vessel")) }
+    if Files.run(panel) != 1 { return }
+    let .Some(url) = Files.url(panel) else { return }
+    if save {
+        let json = encode_patch(s.patch)
+        if json.is_empty() { s.note = "Could not encode patch"; return }
+        let text = provide { std.mem.Arena } {
+            Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(json) ?? c"")
+        }
+        s.note = if Files.write(text,url,true,4,0) { "Patch saved" } else { "Could not write patch" }
+    } else {
+        s.note = "Could not open this Vessel patch"
+        let .Some(data) = Files.read(Files.dataClass(),url,1,0) else { return }
+        let len = Files.length(data)
+        if len == 0 || len > 4194304 { return }
+        let bytes = std.buf.filled<u8>(len,0)
+        let dst = std.buf.slice_mut<u8>(mut bytes,0,len)
+        Files.bytes(data,mut dst,len)
+        let text = std.text.from_utf8_slice(dst) ?? ""
+        let .Some(p) = decode_patch(text) else { return }
+        checkpoint(mut s)
+        s.patch = move p
+        fit(mut s,s.viewport.x,s.viewport.y)
+        s.note = "Patch opened"
+    }
+}

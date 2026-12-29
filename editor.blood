@@ -17,34 +17,51 @@ priv fn title(id: u64) -> str {
         2 => "Set Position"
         3 => "Instance on Points"
         4 => "Render"
-        _ => "Output"
+        5 => "Output"
+        6 => "CPU Load"
+        7 => "RAM Load"
+        8 => "System Audio"
+        9 => "Glare"
+        10 => "Lens Distortion"
+        11 => "Grain"
+        12 => "Feedback"
+        13 => "Grid Points"
+        14 => "Circle"
+        _ => "Random Points"
     }
 }
 
 priv fn parameter(id: u64) -> str {
     match id {
-        0 => "Points"
+        k if point_kind(k) => "Points"
         1 => "Frequency"
         2 => "Offset"
         3 => "Dot size"
-        4 => "Glare"
+        4 => "Exposure"
+        9 => "Bloom"
+        10 => "Bend"
+        11 => "Grain"
+        12 => "Trail"
+        k if source_kind(k) => "Sensitivity"
         _ => "Gain"
     }
 }
 
 priv fn bounds(id: u64) -> (f32, f32) {
     match id {
-        0 => (2.0, 200.0)
+        k if point_kind(k) => (2.0, 200.0)
         1 => (1.0, 100.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
+        12 => (0.0, 95.0)
+        k if source_kind(k) => (0.0, 500.0)
         _ => (0.0, 250.0)
     }
 }
 
 priv fn display(id: u64, value: u64) -> str {
-    if id == SPIRAL { return "${value * 500}" }
+    if point_kind(id) { return "${value * 500}" }
     if id == NOISE { return "${value / 10}.${value % 10}" }
     "${value}%"
 }
@@ -55,6 +72,11 @@ priv fn tall(n: Node) -> f32 { if n.kind == OUTPUT { 338.0 } else { TALL } }
 @derive(Copy, Eq)
 priv enum Action { Idle, Move, Scrub, FromOutput, FromInput, Pan, Box }
 priv struct State {
+    live: Signals = Signals {}
+    viewport: Point = Point { x: 1220.0, y: 564.0 }
+    io: u64 = 0
+    listen: bool = false
+    signal_pin: bool = false
     patch: Patch = starter()
     undo: Vec<Patch> = []
     redo: Vec<Patch> = []
@@ -79,7 +101,7 @@ priv struct State {
 
 priv enum Msg {
     Pointer(ui.InputEvent), Reset, Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
-    Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64), Next, Prev, Choose
+    File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64), Next, Prev, Choose
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -135,8 +157,15 @@ priv fn put(mut p: Patch, n: Node) -> u64 {
     p.nodes.push(n)
     p.nodes.len() - 1
 }
+priv fn room(mut s: State, needed: u64) -> bool {
+    let used: u64 = 0
+    for n in s.patch.nodes { if n.kind != NONE { used += 1 } }
+    if used + needed <= 4096 { return true }
+    s.note = "A patch can hold 4,096 nodes."
+    false
+}
 priv fn add(mut s: State, kind: u64) {
-    if kind > OUTPUT { return }
+    if kind >= KINDS || !room(mut s,1) { return }
     let pos = world(s, s.insert_at)
     checkpoint(mut s)
     select_all(mut s.patch, false)
@@ -146,9 +175,9 @@ priv fn add(mut s: State, kind: u64) {
     s.palette = false
 }
 priv fn edit_selection(mut s: State, duplicate: bool) {
-    let any = false
-    for n in s.patch.nodes { if n.selected { any = true } }
-    if !any { return }
+    let selected: u64 = 0
+    for n in s.patch.nodes { if n.selected { selected += 1 } }
+    if selected == 0 || (duplicate && !room(mut s,selected)) { return }
     checkpoint(mut s)
     let old = s.patch.nodes.clone()
     select_all(mut s.patch, false)
@@ -168,6 +197,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
             let copy = s.patch.nodes[ids[i]]
             s.patch.nodes[ids[i]] = Node {
                 src: if n.src == NONE { NONE } else { ids[n.src] }
+                signal: if n.signal == NONE { NONE } else { ids[n.signal] }
                 field: if n.field == NONE { NONE } else { ids[n.field] }
                 ..copy
             }
@@ -180,6 +210,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
             if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
             s.patch.nodes[i] = Node {
                 src: if n.src != NONE && old[n.src].selected { NONE } else { n.src }
+                signal: if n.signal != NONE && old[n.signal].selected { NONE } else { n.signal }
                 field: if n.field != NONE && old[n.field].selected { NONE } else { n.field }
                 ..n
             }
@@ -196,11 +227,23 @@ priv fn near(a: Point, b: Point) -> bool {
     let y = a.y - b.y
     x*x + y*y <= 121.0
 }
+priv fn signal_at(s: State, id: u64) -> Point {
+    let n = s.patch.nodes[id]
+    screen(s,n.x,n.y+tall(n)-26.0)
+}
+priv fn signal_hit(s: State, p: Point) -> u64 {
+    for j in 0..s.patch.nodes.len() {
+        let i = s.patch.nodes.len()-j-1
+        let n = s.patch.nodes[i]
+        if n.kind != NONE && !source_kind(n.kind) && near(signal_at(s,i),p) { return i }
+    }
+    NONE
+}
 priv fn socket(s: State, p: Point, input: bool) -> (u64, bool) {
     for j in 0..s.patch.nodes.len() {
         let i = s.patch.nodes.len() - 1 - j
         let k = s.patch.nodes[i].kind
-        if k == NONE || (input && k < POSITION) || (!input && k == OUTPUT) { continue }
+        if k == NONE || (input && !has_input(k)) || (!input && k == OUTPUT) { continue }
         if input && k == POSITION && near(jack_at(s, i, true, true), p) { return (i, true) }
         if near(jack_at(s, i, input, false), p) { return (i, false) }
     }
@@ -219,6 +262,14 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
     s.origin = p
     s.note = ""
     s.action = .Idle
+    s.signal_pin = false
+    let signal = signal_hit(s,p)
+    if signal != NONE {
+        s.action = .FromInput
+        s.pin = signal
+        s.signal_pin = true
+        return false
+    }
     for k in 0..2 {
         let (id, field) = socket(s, p, k == 0)
         if id != NONE {
@@ -252,9 +303,10 @@ priv fn connect(mut s: State) {
     let reverse = s.action == .FromInput
     let (other, field) = socket(s, s.pointer, !reverse)
     let src = if reverse { other } else { s.pin }
-    let dst = if reverse { s.pin } else { other }
+    let sig = if reverse { s.signal_pin } else { signal_hit(s,s.pointer) != NONE }
+    let dst = if reverse { s.pin } else if sig { signal_hit(s,s.pointer) } else { other }
     let second = if reverse { s.field } else { field }
-    if !accepts(s.patch, src, dst, second) {
+    if !(if sig { accepts_signal(s.patch,src,dst) } else { accepts(s.patch, src, dst, second) }) {
         let (same, _) = socket(s, s.pointer, reverse)
         if !reverse || src != NONE || same != NONE || hit(s, s.pointer) != NONE {
             s.note = "Connect matching sockets without creating a cycle."
@@ -263,7 +315,7 @@ priv fn connect(mut s: State) {
     }
     let n = s.patch.nodes[dst]
     checkpoint(mut s)
-    s.patch.nodes[dst] = if second { Node { field: src, ..n } } else { Node { src, ..n } }
+    s.patch.nodes[dst] = if sig { Node { signal: src, ..n } } else if second { Node { field: src, ..n } } else { Node { src, ..n } }
 }
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
@@ -309,7 +361,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 priv fn matches(s: State) -> Vec<u64> {
     let found: Vec<u64> = []
     let q = std.text.ascii_lower_str(s.query.trim())
-    for i in 0..6 {
+    for i in 0..KINDS {
         if std.text.ascii_lower_str(title(i)).contains(q) { found.push(i) }
     }
     move found
@@ -351,6 +403,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Fit(w,h) => fit(mut s, w, h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
+        .Listen => { s.listen = !s.listen; s.dirty = true }
+        .File(action,w,h) => { s.io = action; s.viewport = point(w,h) }
+        .Pulse(w,h) => { checkpoint(mut s); s.patch = pulse(); fit(mut s,w,h) }
         .Reset => { checkpoint(mut s); s.patch = starter(); s.pan = point(0.0, 0.0); s.scale = 1.0; s.note = "" }
         .Undo => {
             if s.undo.try_pop() is .Some(p) { s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }

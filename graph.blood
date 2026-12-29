@@ -7,16 +7,33 @@ priv const POSITION: u64 = 2
 priv const INSTANCE: u64 = 3
 priv const RENDER: u64 = 4
 priv const OUTPUT: u64 = 5
+priv const CPU: u64 = 6
+priv const RAM: u64 = 7
+priv const AUDIO: u64 = 8
+priv const GLARE: u64 = 9
+priv const LENS: u64 = 10
+priv const GRAIN: u64 = 11
+priv const FEEDBACK: u64 = 12
+priv const GRID_POINTS: u64 = 13
+priv const CIRCLE: u64 = 14
+priv const RANDOM: u64 = 15
+priv const KINDS: u64 = 16
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
-priv enum Port { Geometry, Field, Texture }
+priv enum Port { Geometry, Field, Texture, Signal }
 
 priv fn output_type(id: u64) -> Port {
-    if id == NOISE { .Field } else if id == RENDER { .Texture } else { .Geometry }
+    if source_kind(id) { return .Signal }
+    if id == NOISE { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
 }
 
-// ABI shared with the vertex and compute stages. Nine 32-bit floats.
+priv fn point_kind(k: u64) -> bool { k == SPIRAL || (k >= GRID_POINTS && k <= RANDOM) }
+priv fn source_kind(k: u64) -> bool { k >= CPU && k <= AUDIO }
+priv fn effect(k: u64) -> bool { k >= GLARE && k <= FEEDBACK }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) }
+
+// ABI shared with the vertex and compute stages. Eleven 32-bit floats.
 @derive(Copy)
 @repr(C)
 priv struct Uniforms {
@@ -25,14 +42,19 @@ priv struct Uniforms {
     frequency: f32
     amount: f32
     size: f32
-    glow: f32
+    shape: f32 = 0.0
+    exposure: f32
     gain: f32
-    feedback: f32 = 0.68
+    operation: f32 = 0.0
+    strength: f32 = 0.0
     instanced: f32
 }
 
 @derive(Copy)
+priv struct Pass { kind: u64, value: f32 }
+
 priv struct Plan {
+    passes: Vec<Pass> = []
     count: u64
     uniforms: Uniforms
 }
@@ -45,6 +67,7 @@ priv struct Node {
     value: u64
     src: u64 = NONE
     field: u64 = NONE
+    signal: u64 = NONE
     selected: bool = false
 }
 
@@ -54,7 +77,7 @@ priv struct Patch {
 }
 
 priv fn node(kind: u64, x: f32, y: f32) -> Node {
-    let value: u64 = match kind { 1 => 30, 4 => 52, _ => 100 }
+    let value: u64 = match kind { 1 => 30, 4 => 100, 9 => 52, 10 => 60, 11 => 25, 12 => 68, _ => 100 }
     Node { kind, x, y, value }
 }
 
@@ -76,10 +99,10 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
-    if from >= OUTPUT || to < POSITION || to > OUTPUT { return false }
+    if from == OUTPUT || from == NONE || !has_input(to) { return false }
     if field { return to == POSITION && from == NOISE }
-    if to == OUTPUT { return from == RENDER }
-    if output_type(from) != .Geometry { return false }
+    let expected: Port = if to == OUTPUT || effect(to) { .Texture } else { .Geometry }
+    if output_type(from) != expected { return false }
     let cursor = src
     while cursor != NONE {
         if cursor == dst { return false }
@@ -88,24 +111,66 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     true
 }
 
+priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
+    src < p.nodes.len() && dst < p.nodes.len() && source_kind(p.nodes[src].kind) &&
+        p.nodes[dst].kind < KINDS && !source_kind(p.nodes[dst].kind)
+}
+
+priv fn reading(k: u64, live: Signals) -> f32 {
+    if k == CPU { live.cpu } else if k == RAM { live.ram } else { live.audio }
+}
+
+// A disconnected or disabled source leaves the manual value intact.
+priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
+    let base = n.value.to_f32()
+    if n.signal == NONE { return base }
+    let src = p.nodes[n.signal]
+    if src.kind == AUDIO && !live.listening { return base }
+    let level = reading(src.kind, live) * src.value.to_f32()/100.0
+    let (lo,hi) = bounds(n.kind)
+    clamp(base * (0.3 + 1.7*level),lo,hi)
+}
+
+priv fn pulse() -> Patch {
+    Patch { nodes: [
+        node(SPIRAL, 10.0, 25.0),
+        node(NOISE, 10.0, 206.0),
+        Node { src: 0, field: 1, signal: 6, ..node(POSITION,230.0,103.0) },
+        Node { src: 2, signal: 7, ..node(INSTANCE,454.0,30.0) },
+        Node { src: 3, ..node(RENDER,680.0,30.0) },
+        Node { src: 12, ..node(OUTPUT,1150.0,148.0) },
+        Node { value: 160, ..node(CPU,10.0,390.0) },
+        node(RAM,230.0,390.0),
+        Node { value: 200, ..node(AUDIO,454.0,390.0) },
+        Node { src: 4, signal: 8, value: 95, ..node(GLARE,680.0,390.0) },
+        Node { src: 9, ..node(LENS,910.0,390.0) },
+        Node { src: 10, ..node(GRAIN,910.0,208.0) },
+        Node { src: 11, ..node(FEEDBACK,910.0,26.0) }
+    ], active: 5 }
+}
+
+priv fn evaluate(p: Patch, time: f32) -> Plan { live_plan(p, time, Signals {}) }
+
 // Pull the active output. Fold repeated operations into the same GPU uniforms.
-priv fn evaluate(p: Patch, time: f32) -> Plan {
+priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
+    let passes: Vec<Pass> = []
     let u = Uniforms { time, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
-                       glow: 0.0, gain: 1.0, instanced: 0.0 }
+                       exposure: 0.0, gain: 1.0, instanced: 0.0 }
     let cursor = p.active
     while cursor != NONE {
         let n = p.nodes[cursor]
-        let value = n.value.to_f32()
+        let value = driven(p,n,live)
         match n.kind {
-            0 => {
-                u.strands = value
-                return Plan { count: n.value * 500, uniforms: u }
+            k if point_kind(k) => {
+                u.shape = k.to_f32()
+                u.strands = std.f32.floor(value)
+                return Plan { count: u.strands.to_u64() * 500, uniforms: u, passes: move passes }
             }
             2 => {
                 if n.field != NONE {
                     let weight = value / 100.0
                     if weight > 0.0 {
-                        let frequency = p.nodes[n.field].value.to_f32() / 10.0
+                        let frequency = driven(p,p.nodes[n.field],live) / 10.0
                         u.frequency = (u.frequency*u.amount + frequency*weight) / (u.amount + weight)
                         u.amount += weight
                     }
@@ -115,8 +180,9 @@ priv fn evaluate(p: Patch, time: f32) -> Plan {
                 u.size = clamp(u.size * value / 100.0, 0.1, 8.0)
                 u.instanced = 1.0
             }
-            4 => u.glow = value / 1000.0
+            4 => u.exposure = value / 100.0
             5 => u.gain = value / 100.0
+            k if effect(k) => passes.push(Pass { kind: k, value: value/100.0 })
             _ => break
         }
         cursor = n.src

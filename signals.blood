@@ -1,0 +1,57 @@
+namespace vessel
+
+@derive(Copy)
+priv struct Signals { cpu: f32 = 0.0, ram: f32 = 0.0, audio: f32 = 0.0, listening: bool = false }
+
+priv extern service Metrics {
+    fn host() -> u32 = "mach_host_self"
+    fn stats(host: u32, flavor: i32, @ptr mut data: [u32], mut count: u32) -> i32 = "host_statistics64"
+    fn page_size() -> i32 = "getpagesize"
+    fn sysctl(name: std.ffi.CStr, mut value: u64, mut len: u64, data: u64, size: u64) -> i32 = "sysctlbyname"
+}
+
+priv struct Sampler {
+    host: u32
+    total_pages: f32
+    last: u64 = 0
+    ticks: Vec<u32> = [0,0,0,0]
+    data: buf<u32>
+    target: Signals = Signals {}
+}
+
+priv fn sampler() -> Sampler needs { Metrics } {
+    let bytes: u64 = 0
+    let size: u64 = 8
+    let _ = Metrics.sysctl(c"hw.memsize", mut bytes, mut size, 0, 0)
+    Sampler { host: Metrics.host(), total_pages: bytes.to_f32()/Metrics.page_size().to_f32(), data: std.buf.filled<u32>(128,0) }
+}
+
+priv fn smooth(value: f32, target: f32, dt: f32, seconds: f32) -> f32 {
+    value + (target - value) * (1.0 - std.f32.exp(-dt/seconds))
+}
+
+priv fn sample(mut m: Sampler, mut live: Signals, now: u64, dt: f32) needs { Metrics } {
+    if m.last == 0 || now - m.last >= 250000000 {
+        let count: u32 = 4
+        let data = std.buf.slice_mut<u32>(mut m.data,0,128)
+        if Metrics.stats(m.host,3,mut data,mut count) == 0 {
+            let total: u64 = 0
+            let busy: u64 = 0
+            for i in 0..4 {
+                let diff = (data[i].to_u64() + 4294967296 - m.ticks[i].to_u64()) % 4294967296
+                m.ticks[i] = data[i]
+                total += diff
+                if i != 2 { busy += diff }
+            }
+            if total > 0 && m.last != 0 { m.target.cpu = busy.to_f32()/total.to_f32() }
+        }
+        count = 128
+        // vm_statistics64 on Darwin: active, wired and compressor-resident pages.
+        if m.total_pages > 0.0 && Metrics.stats(m.host,4,mut data,mut count) == 0 && count >= 33 {
+            m.target.ram = clamp((data[1].to_f32()+data[3].to_f32()+data[32].to_f32())/m.total_pages,0.0,1.0)
+        }
+        m.last = now
+    }
+    live.cpu = smooth(live.cpu,m.target.cpu,dt,0.18)
+    live.ram = smooth(live.ram,m.target.ram,dt,0.35)
+}
