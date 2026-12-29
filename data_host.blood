@@ -1,0 +1,283 @@
+namespace vessel
+
+// Session handles never enter a Patch. Each feed owns its selected URL or
+// request, and at most one read is in flight. No UI work runs on the worker.
+@derive(Copy)
+@repr(C)
+priv struct EntrySize { width: f64, height: f64 }
+
+priv extern service DataHost {
+    @objc("executablePath") fn executable(bundle: Obj) -> Option<Obj>
+    @objc_class("NSAlert") fn alertClass() -> Obj
+    @objc_class("NSTextField") fn fieldClass() -> Obj
+    @objc("setMessageText:") fn title(alert: Obj, text: Obj)
+    @objc("setInformativeText:") fn info(alert: Obj, text: Obj)
+    @objc("addButtonWithTitle:") fn button(alert: Obj, text: Obj) -> Obj
+    @objc("setAccessoryView:") fn accessory(alert: Obj, view: Obj)
+    @objc("textFieldWithString:") fn field(cls: Obj, text: Obj) -> Obj
+    @objc("setFrameSize:") fn size(field: Obj, move dimensions: EntrySize)
+    @objc("stringValue") fn text(field: Obj) -> Obj
+    @objc("dataUsingEncoding:") fn utf8(str_obj: Obj, encoding: u64) -> Option<Obj>
+    @objc("window") fn window(alert: Obj) -> Obj
+    @objc("setInitialFirstResponder:") fn focus(window: Obj, field: Obj)
+    @objc("isFileURL") fn local(url: Obj) -> bool
+    @objc_class("NSFileHandle") fn fileClass() -> Obj
+    @objc("fileHandleForReadingFromURL:error:") fn open(cls: Obj, url: Obj, error: u64) -> Option<Obj>
+    @objc("readDataUpToLength:error:") fn read(file: Obj, limit: u64, error: u64) -> Option<Obj>
+    @objc("closeAndReturnError:") fn close(file: Obj, error: u64) -> bool
+    @objc_class("NSURL") fn urlClass() -> Obj
+    @objc("URLWithString:") fn url(cls: Obj, text: Obj) -> Option<Obj>
+    @objc_class("NSMutableURLRequest") fn requestClass() -> Obj
+    @objc("requestWithURL:cachePolicy:timeoutInterval:") fn request(cls: Obj, url: Obj, policy: u64, timeout: f64) -> Obj
+    @objc("setValue:forHTTPHeaderField:") fn header(request: Obj, value: Obj, key: Obj)
+    @objc("setHTTPShouldHandleCookies:") fn cookies(request: Obj, allow: bool)
+    @objc_class("NSURLConnection") fn connectionClass() -> Obj
+    @objc("sendSynchronousRequest:returningResponse:error:") fn fetch(cls: Obj, request: Obj, mut response: u64, error: u64) -> Option<Obj>
+    @objc("statusCode") fn status(response: Obj) -> i64
+    fn queue(priority: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    @c_symbol("vessel_fetch") fn callback() -> std.ffi.CFn<fn(u64) -> ()>
+    fn dispatch(queue: u64, context: u64, callback: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+}
+
+priv const FEED_LIMIT: u64 = 262144
+
+priv struct Feed {
+    endpoint: Option<Obj> = .None
+    job: u64 = 0
+    next: u64 = 0
+    keys: Vec<str> = []
+    head: str = ""
+    target: f32 = 0.0
+    warned: bool = false
+}
+priv struct Feeds { local: Feed = Feed {}, remote: Feed = Feed {} }
+
+priv fn data_string(bytes: Obj, limit: u64) -> Option<str> needs { Files } {
+    let count = Files.length(bytes)
+    if count > limit { return .None }
+    if count == 0 { return .Some("") }
+    let storage = std.buf.filled<u8>(count,0)
+    let out = std.buf.slice_mut<u8>(mut storage,0,count)
+    Files.bytes(bytes,mut out,count)
+    .Some(std.text.from_utf8_slice(out) ?? return .None)
+}
+
+// The worker only borrows retained Objective-C objects, never a Blood
+// string, graph or view. The first 32 bits are the atomic completion flag.
+// The remaining words hold the retained endpoint, remote flag and response.
+priv fn free_job(job: u64) needs { std.Unsafe, Sound, Metal } {
+    let payload = std.ffi.Ptr.from_raw<u64>(job)
+    Metal.release(Obj { raw: payload.read_at(1) })
+    let data = payload.read_at(3)
+    if data != 0 { Metal.release(Obj { raw: data }) }
+    Sound.free(job)
+}
+
+priv fn fetch_feed(source: Obj, remote: bool) -> Option<Obj> needs { DataHost, Files } {
+    if !remote {
+        let .Some(file) = DataHost.open(DataHost.fileClass(),source,0) else { return .None }
+        let result = DataHost.read(file,FEED_LIMIT+1,0)
+        let _ = DataHost.close(file,0)
+        return result
+    }
+    let response: u64 = 0
+    let result = DataHost.fetch(DataHost.connectionClass(),source,mut response,0)
+    if response == 0 || DataHost.status(Obj { raw: response }) != 200 { return .None }
+    result
+}
+
+@c_fn("vessel_fetch")
+pub fn fetch_worker(context: u64) {
+    provide { std.Unsafe, DataHost, Files, Metal, Sound } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let payload = std.ffi.MutPtr.from_raw<u64>(context)
+        let source = Obj { raw: payload.read_at(1) }
+        if Sound.load(0,context) == 0 {
+            if fetch_feed(source,payload.read_at(2) != 0) is .Some(data) && Files.length(data) <= FEED_LIMIT {
+                payload.write_at(3,Metal.retain(data).raw)
+            }
+        }
+        // Disconnect can race a read. Whoever sees the other's state frees
+        // the shared context. Never wait for filesystem or HTTP on the UI.
+        if !Sound.swap(0,1,context) { free_job(context) }
+    }
+}
+
+priv fn prepare_read(mut feed: Feed, remote: bool) -> bool needs { std.Unsafe, Sound, Metal } {
+    let .Some(endpoint) = feed.endpoint else { return false }
+    if feed.job != 0 { return false }
+    let job = Sound.alloc(4,8)
+    if job == 0 { return false }
+    let payload = std.ffi.MutPtr.from_raw<u64>(job)
+    payload.write_at(1,Metal.retain(endpoint).raw)
+    payload.write_at(2,if remote { 1 } else { 0 })
+    feed.job = job
+    true
+}
+
+priv fn schedule_read(mut feed: Feed, remote: bool) -> bool needs { std.Unsafe, Sound, Metal, DataHost } {
+    if !prepare_read(mut feed,remote) { return false }
+    DataHost.dispatch(DataHost.queue(0,0),feed.job,DataHost.callback())
+    true
+}
+
+priv fn release_feed(mut feed: Feed) needs { std.Unsafe, Sound, Metal } {
+    if feed.job != 0 && !Sound.swap(0,-1,feed.job) { free_job(feed.job) }
+    if feed.endpoint is .Some(source) { Metal.release(source) }
+    feed = Feed {}
+}
+
+priv fn stop_feeds(mut feeds: Feeds) needs { std.Unsafe, Sound, Metal } {
+    release_feed(mut feeds.local)
+    release_feed(mut feeds.remote)
+}
+
+priv fn feed_prompt(remote: bool) -> Option<str> needs { Metal, Files, DataHost } {
+    let alert = Metal.newObject(DataHost.alertClass())
+    defer Metal.release(alert)
+    let strings = Metal.stringClass()
+    if remote {
+        DataHost.title(alert,Metal.string(strings,c"Watch a public GitHub repository"))
+        DataHost.info(alert,Metal.string(strings,c"Enter owner/repo. Vessel checks the latest commit every two minutes until you disconnect. No sign-in or token."))
+    } else {
+        DataHost.title(alert,Metal.string(strings,c"Watch a local JSON value"))
+        DataHost.info(alert,Metal.string(strings,c"Enter a JSON Pointer such as /stats/level or leave blank for a number or {value, min, max}. Vessel reads this file four times a second."))
+    }
+    let field = DataHost.field(DataHost.fieldClass(),Metal.string(strings,c""))
+    DataHost.size(field,EntrySize { width: 310.0, height: 25.0 })
+    DataHost.accessory(alert,field)
+    let _ = DataHost.button(alert,Metal.string(strings,c"Connect"))
+    let _ = DataHost.button(alert,Metal.string(strings,c"Cancel"))
+    DataHost.focus(DataHost.window(alert),field)
+    if Files.run(alert) != 1000 { return .None }
+    let .Some(bytes) = DataHost.utf8(DataHost.text(field),4) else { return .None }
+    data_string(bytes,512)
+}
+
+priv fn github_request(repo: str) -> Option<Obj> needs { DataHost, Metal } {
+    if !public_repo(repo) { return .None }
+    let strings = Metal.stringClass()
+    let text = provide { std.mem.Arena } {
+        Metal.string(strings,std.ffi.CStr.from_str("https://api.github.com/repos/$repo/commits?per_page=1") ?? c"")
+    }
+    let .Some(url) = DataHost.url(DataHost.urlClass(),text) else { return .None }
+    let req = DataHost.request(DataHost.requestClass(),url,1,10.0)
+    DataHost.cookies(req,false)
+    DataHost.header(req,Metal.string(strings,c"Vessel-macOS"),Metal.string(strings,c"User-Agent"))
+    .Some(req)
+}
+
+priv fn disconnect(mut feed: Feed, mut live: Signals, remote: bool) needs { std.Unsafe, Sound, Metal } {
+    release_feed(mut feed)
+    if remote {
+        live.has_github = false
+        live.github_ready = false
+        live.github = 0.0
+    } else {
+        live.has_data = false
+        live.data_ready = false
+        live.data = 0.0
+    }
+}
+
+priv fn feed_dialog(mut feeds: Feeds, mut app: State) needs { std.Unsafe, Sound, Metal, DataHost, Files } {
+    let remote = app.io == 4
+    app.io = 0
+    if remote && app.live.has_github {
+        disconnect(mut feeds.remote,mut app.live,true)
+        app.note = "GitHub disconnected"
+        app.dirty = true
+        return
+    }
+    if !remote && app.live.has_data {
+        disconnect(mut feeds.local,mut app.live,false)
+        app.note = "JSON disconnected"
+        app.dirty = true
+        return
+    }
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    if remote {
+        let .Some(repo) = feed_prompt(true) else { return }
+        let .Some(request) = github_request(repo.trim()) else { app.note = "Use a public owner/repo, e.g. mubarakmarafa/vessel"; return }
+        feeds.remote.endpoint = .Some(Metal.retain(request))
+        app.live.has_github = true
+        app.note = "Checking the latest public commit…"
+    } else {
+        let panel = Files.open(Files.openClass())
+        if Files.run(panel) != 1 { return }
+        let .Some(url) = Files.url(panel) else { return }
+        if !DataHost.local(url) { app.note = "Choose a local JSON file"; return }
+        let .Some(pointer) = feed_prompt(false) else { return }
+        let .Some(keys) = data_path(pointer) else { app.note = "Use a JSON Pointer such as /stats/level"; return }
+        feeds.local.keys = move keys
+        feeds.local.endpoint = .Some(Metal.retain(url))
+        app.live.has_data = true
+        app.note = "Reading JSON…"
+    }
+    app.dirty = true
+}
+
+priv fn ingest(mut feed: Feed, text: str, remote: bool) -> bool {
+    if remote {
+        let .Some(head) = github_head(text) else { return false }
+        if feed.head != head {
+            feed.head = move head
+            feed.target = 1.0
+        }
+    } else {
+        let .Some(level) = data_level(text,feed.keys) else { return false }
+        feed.target = level
+    }
+    true
+}
+
+priv fn read_result(mut feed: Feed, remote: bool) -> bool needs { std.Unsafe, Sound, Metal, Files } {
+    let job = feed.job
+    feed.job = 0
+    defer free_job(job)
+    let bytes = std.ffi.Ptr.from_raw<u64>(job).read_at(3)
+    if bytes == 0 { return false }
+    let .Some(text) = data_string(Obj { raw: bytes },FEED_LIMIT) else { return false }
+    ingest(mut feed,text,remote)
+}
+
+priv fn watch(mut feed: Feed, mut app: State, remote: bool, now: u64, dt: f32) needs { std.Unsafe, Sound, Metal, DataHost, Files } {
+    if feed.endpoint is .None { return }
+    let kind = if remote { GITHUB } else { DATA }
+    let keep = for n in app.patch.nodes { if n.kind == kind { break true } } else { false }
+    if !keep {
+        disconnect(mut feed,mut app.live,remote)
+        return
+    }
+    if app.paused { return }
+    if feed.job != 0 && Sound.load(0,feed.job) == 1 {
+        if read_result(mut feed,remote) {
+            if !signal_available(kind,app.live) || feed.warned {
+                app.note = if remote { "GitHub connected" } else { "JSON connected" }
+            }
+            if remote { app.live.github_ready = true } else { app.live.data_ready = true }
+            feed.warned = false
+        } else if !feed.warned {
+            app.note = if remote { "GitHub unavailable. Check the public repository and network." }
+                       else { "No JSON reading. Check the selected value and 256 KiB limit." }
+            feed.warned = true
+        }
+    }
+    if feed.job == 0 && now >= feed.next {
+        feed.next = now + if remote { 120000000000 } else { 250000000 }
+        if !schedule_read(mut feed,remote) { app.note = "Could not schedule a data read" }
+    }
+    if remote {
+        app.live.github = smooth(app.live.github,feed.target,dt,0.06)
+        feed.target = smooth(feed.target,0.0,dt,2.0)
+    } else {
+        app.live.data = smooth(app.live.data,feed.target,dt,0.12)
+    }
+}
+
+priv fn feed_tick(mut feeds: Feeds, mut app: State, now: u64, dt: f32) needs { std.Unsafe, Sound, Metal, DataHost, Files } {
+    watch(mut feeds.local,mut app,false,now,dt)
+    watch(mut feeds.remote,mut app,true,now,dt)
+}

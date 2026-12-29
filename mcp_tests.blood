@@ -1,0 +1,254 @@
+namespace vessel
+
+test "MCP protocol negotiates and exposes the live node catalogue" {
+    let session = mcp.Session.new(mcp.Session.Config.new("vessel","0.0.1"),mcp_catalog()?)?
+    assert session.feed(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#) is .None
+    assert session.take_outbound().len() == 1
+    assert session.feed(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) is .Some(.Initialized)
+    let event = session.feed(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vessel_list_nodes","arguments":{}}}"#)
+    assert event is .Some(.CallTool)
+    for k in 0..KINDS {
+        let doc = mcp_describe(k,true)
+        assert mcp_kind(doc.kind) == k
+        assert doc.value.is_some() == has_value(k)
+        assert doc.output.is_none() == (k == OUTPUT)
+        let .Some(settings) = doc.settings else { assert false; return }
+        for control in settings {
+            if control.input != "value" { continue }
+            let .Some(value) = control.initial else { assert false; return }
+            assert control.minimum is .Some(lo) && value >= lo
+            assert control.maximum is .Some(hi) && value <= hi
+        }
+        let .Some(inputs) = doc.inputs else { assert false; return }
+        for input in inputs {
+            assert inlet(k,input.lane) && input.accepts.len() > 0
+        }
+    }
+}
+
+test "MCP graph IDs, wires, display names and snapshots match the visible patch" {
+    let s = State { patch: pulse(), revision: 25, elapsed: 3000000000, live: Signals {
+        cpu: 0.75, ram: 0.5, listening: true, audio: 0.25, bass: 0.35,
+        data_ready: true, data: 0.99, github_ready: true, github: 0.2
+    } }
+    let request = McpRequest { name: "vessel_render_frame", arguments: "{}" }
+    assert mcp_dispatch(mut s,request).failed
+    s.mcp_mode = 1
+    let graph = mcp_graph(s)
+    assert graph.revision == 25 && !graph.can_patch
+    assert graph.graph.nodes[3].kind == "Point Sprites"
+    for wire in graph.wires {
+        assert wire.source == link(s.patch.nodes[wire.id],wire.lane)
+    }
+    let reply = mcp_dispatch(mut s,request)
+    let frame = std.json.decode<McpFrame>(reply.text)?
+    assert reply.frame && frame.time == 3.0 && frame.live.cpu == 0.75 && frame.live.ram == 0.5
+    assert frame.live.audio == 0.25 && frame.live.listening && frame.live.bass == 0.0
+    assert !frame.live.data_ready && !frame.live.github_ready && frame.live.data == 0.0
+    assert mcp_dispatch(mut s,McpRequest { name: "vessel_render_frame", arguments: r#"{"time":-1}"# }).failed
+}
+
+test "MCP preset and subsequent edits share one undo and preserve the active output" {
+    let s = State { mcp_mode: 2 }
+    let reply = mcp_apply(mut s,r#"{"base_revision":0,"ops":[
+        {"op":"preset","kind":"Halo"},
+        {"op":"set_param","id":6,"parameter":"colour","hex":"EBAAF3"},
+        {"op":"set_param","id":6,"parameter":"end_colour","hex":"00CC99"}
+    ]}"#)
+    assert !reply.failed && s.undo.len() == 1
+    let graph = mcp_graph(s)
+    assert graph.graph.active == .Some(s.patch.active)
+    assert graph.colours[0].id == 6 && graph.colours[0].colour == "#EBAAF3"
+    assert graph.colours[0].end_colour == .Some("#00CC99")
+    assert evaluate(s.patch,0.0).count > 0
+}
+
+test "MCP edits obey permission, gesture, revision and one undo boundaries" {
+    let s = State { mcp_mode: 1 }
+    s.patch.nodes[3] = Node { selected: true, ..s.patch.nodes[3] }
+    let prior = encode_patch(s.patch)
+    let batch = r#"{"base_revision":0,"ops":[{"op":"set_param","id":0,"value":32},{"op":"set_param","id":6,"parameter":"colour","hex":"47DDAF"},{"op":"set_param","id":6,"parameter":"pinned","enabled":true}]}"#
+    assert mcp_apply(mut s,batch).failed
+    let dry = mcp_apply(mut s,r#"{"base_revision":0,"dry_run":true,"ops":[{"op":"clear"}]}"#)
+    assert !dry.failed && s.revision == 0 && s.undo.len() == 0 && encode_patch(s.patch) == prior
+    s.mcp_mode = 2
+    s.action = .Move
+    assert mcp_apply(mut s,batch).failed
+    s.action = .Idle
+    assert !mcp_apply(mut s,batch).failed
+    assert s.revision == 1 && s.undo.len() == 1 && encode_patch(s.undo[0]) == prior
+    assert s.patch.nodes[0].value == 32 && s.patch.nodes[6].pinned
+    assert s.patch.nodes[3].selected
+    assert hex_colour(colour_of(s.patch.nodes[6])) == "#47DDAF"
+    assert mcp_apply(mut s,batch).failed && s.undo.len() == 1
+    let wire = r#"{"base_revision":1,"ops":[{"op":"connect","source":4,"id":5}]}"#
+    assert !mcp_apply(mut s,wire).failed && s.revision == 2
+    assert s.pulse_dst == 5 && s.pulse_lane == 0 && s.pulse_age == 0.0
+}
+
+test "MCP batches reject bad IDs, port types, secondary cycles and malformed parameters atomically" {
+    let s = State { mcp_mode: 2 }
+    let original = encode_patch(s.patch)
+    for text in [
+        r#"{"ops":[{"op":"clear"}]}"#,
+        r#"{"base_revision":0,"ops":[]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"clear","ignored":true}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"add_node","id":4096,"kind":"Cube"}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"add_node","id":0,"kind":"Cube"}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"set_param","id":0,"value":40},{"op":"connect","source":1,"id":5}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"add_node","id":7,"kind":"Join Geometry"},{"op":"add_node","id":8,"kind":"Transform Geometry"},{"op":"connect","source":7,"id":8},{"op":"connect","source":8,"id":7,"lane":1}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"connect","source":1,"id":0,"lane":999}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"set_param","id":0,"value":2.25}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"set_param","id":5,"parameter":"z","value":200}]}"#,
+        r#"{"base_revision":0,"ops":[{"op":"set_param","id":5,"parameter":"colour","hex":"FF0000"}]}"#
+    ] {
+        assert mcp_apply(mut s,text).failed
+        assert s.revision == 0 && s.undo.len() == 0 && encode_patch(s.patch) == original
+    }
+}
+
+test "MCP applies a material, ramp, transform, camera and light in one transaction" {
+    let s = State { mcp_mode: 2 }
+    let reply = mcp_apply(mut s,r#"{"base_revision":0,"ops":[
+        {"op":"clear"},
+        {"op":"add_node","id":0,"kind":"Torus"},
+        {"op":"set_param","id":0,"parameter":"tube","value":0.25},
+        {"op":"add_node","id":1,"kind":"Set Material"},
+        {"op":"set_param","id":1,"parameter":"metallic","value":0.8},
+        {"op":"add_node","id":2,"kind":"Transform Geometry"},
+        {"op":"set_param","id":2,"parameter":"spin","value":2},
+        {"op":"add_node","id":3,"kind":"Render"},
+        {"op":"set_param","id":3,"parameter":"light","value":0.75},
+        {"op":"add_node","id":4,"kind":"Output"},
+        {"op":"set_param","id":4,"parameter":"rx","value":-15},
+        {"op":"add_node","id":5,"kind":"Index"},
+        {"op":"add_node","id":6,"kind":"Colour Ramp"},
+        {"op":"set_param","id":6,"parameter":"end_colour","hex":"ABCDEF"},
+        {"op":"connect","id":6,"source":5},
+        {"op":"connect","id":1,"source":6,"lane":1},
+        {"op":"connect","id":1,"source":0},
+        {"op":"connect","id":2,"source":1},
+        {"op":"connect","id":3,"source":2},
+        {"op":"connect","id":4,"source":3}
+    ]}"#)
+    assert !reply.failed
+    assert s.revision == 1 && s.patch.active == 4 && s.undo.len() == 1
+    assert extra(s.patch,0).tube == 0.25 && extra(s.patch,1).metallic == 0.8
+    assert extra(s.patch,2).spin == 2.0 && extra(s.patch,3).light == 0.75
+    assert extra(s.patch,4).rx == -15.0 && extra(s.patch,6).end_colour == 0xABCDEF
+    assert s.patch.nodes[1].field == 6 && s.patch.nodes[0].x != s.patch.nodes[4].x
+}
+
+test "MCP file mode preserves a concurrent edit and honours read-only sessions" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("patch.vessel")?
+        let data = std.bytes.Bytes.new()
+        data.push_str(encode_patch(spheres()))
+        std.sys.Fs.write(path,data.into_vec())?
+        let first = McpFile { path: path.clone(), writable: true }
+        let other = McpFile { path: path.clone(), writable: true }
+        let read = McpFile { path: path.clone() }
+        let get = McpRequest { name: "vessel_get_graph", arguments: "{}" }
+        let edit = McpRequest { name: "vessel_apply_patch", arguments: r#"{"base_revision":1,"ops":[{"op":"set_param","id":0,"value":9}]}"# }
+        assert !mcp_file_call(mut first,get).failed
+        assert !mcp_file_call(mut other,get).failed
+        assert mcp_file_call(mut read,edit).failed
+        assert !mcp_file_call(mut other,edit).failed
+        assert mcp_file_call(mut first,edit).failed
+        let .Some(text) = mcp_read_file(path) else { assert false; return }
+        let .Some(p) = decode_patch(text) else { assert false; return }
+        assert p.nodes[0].value == 9 && first.revision == 2
+    }
+}
+
+@timeout(ms: 3000)
+test "MCP local socket is private, nonblocking, exclusive and revocable" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new_in("/tmp","vessel")?
+        defer dir.close_quiet()
+        let path = dir.join("app.sock")?
+        let bridge = McpBridge {}
+        defer mcp_close(move bridge)
+        assert mcp_bind(mut bridge,path)
+        let st = std.sys.Fs.lstat(path)?
+        assert st.mode == 0o140600
+        let other = McpBridge {}
+        defer mcp_close(move other)
+        assert !mcp_bind(mut other,path)
+        let app = State { mcp_mode: 2 }
+        assert !mcp_tick(mut bridge,mut app)
+        let client = std.sys.Unix.connect(path)?
+        defer std.sys.Net.close_quiet(move client)
+        assert mcp_peer_allowed(client)
+        let req = McpRequest { name: "vessel_apply_patch", arguments: r#"{"base_revision":0,"ops":[{"op":"set_param","id":0,"value":24}]}"# }
+        std.sys.Net.send(client,std.json.encode(req))?
+        assert !mcp_tick(mut bridge,mut app)
+        assert !mcp_tick(mut bridge,mut app)
+        assert app.revision == 0
+        std.sys.Net.send(client,b"\n")?
+        assert mcp_tick(mut bridge,mut app)
+        let rx = std.bytes.Bytes.new()
+        while std.sys.Net.recv_upto(client,mut rx,4096)? != 0 {}
+        let reply = std.json.decode_bytes<McpAnswer>(rx.view_of())?
+        assert !reply.failed && app.revision == 1 && app.patch.nodes[0].value == 24
+        app.mcp_mode = 0
+        assert mcp_tick(mut bridge,mut app)
+        assert (try std.sys.Fs.lstat(path)) is .Err
+    }
+}
+
+@timeout(ms: 3000)
+test "MCP startup preserves other listeners and regular files but recovers a stale socket" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new_in("/tmp","vessel")?
+        defer dir.close_quiet()
+        let path = dir.join("app.sock")?
+        let collision = dir.join("file.sock")?
+        let bridge = McpBridge {}
+        defer mcp_close(move bridge)
+        std.sys.Fs.write(collision,[42])?
+        assert !mcp_bind(mut bridge,collision)
+        assert std.sys.Fs.lstat(collision)?.len == 1
+        let owner = std.sys.Unix.listen_with_mode(path,2,0o600)?
+        let status = try std.sys.Fs.lstat(path)
+        assert !mcp_bind(mut bridge,path)
+        std.sys.Net.close_quiet(move owner)
+        let .Ok(previous) = status else { assert false; return }
+        assert std.sys.Fs.lstat(path)?.file_id() == previous.file_id()
+        assert mcp_bind(mut bridge,path)
+    }
+}
+
+@timeout(ms: 15000)
+test "MCP renders distinct, nonempty Halo PNGs without changing the editor when Metal is available" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let app = State { mcp_mode: 1, patch: halo_patch(), revision: 42, elapsed: 500000000 }
+        let original = encode_patch(app.patch)
+        let first: Vec<u8> = []
+        for i in 0..2 {
+            let reply = mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame", arguments: "{\"time\":$i}" })
+            let result = mcp_result(move reply)
+            assert !result.is_error() && result.content.len() == 1
+            let .Image { data_base64, mime_type } = result.content[0] else { assert false; return }
+            assert mime_type == "image/png"
+            let bytes = std.enc.base64_decode_vec(data_base64,.Standard)?
+            let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+            assert img.w == 864 && img.h == 540 && img.pixels.len() == 864*540*4
+            let lit: u64 = 0
+            for pixel in 0..466560 {
+                if img.pixels[pixel*4] > 75 { lit += 1 }
+            }
+            assert lit > 1000 && lit < 400000
+            if i == 0 { first = move img.pixels }
+            else { assert !std.bytes.eq(first,img.pixels) }
+        }
+        assert app.elapsed == 500000000 && app.revision == 42 && encode_patch(app.patch) == original
+    }
+}

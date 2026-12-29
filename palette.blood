@@ -11,6 +11,11 @@ priv fn palette(mut s: State, pending: u64, upstream: bool) {
 
 priv fn port_name(k: u64, lane: u64) -> str {
     if lane == 2 { return parameter(k) }
+    if k == JOIN { return if lane == 0 { "Geometry A" } else { "Geometry B" } }
+    if k == MATERIAL && lane == 1 { return "Colour" }
+    if k == RAMP { return "Factor" }
+    if k == RANDOM_VALUE { return "ID" }
+    if k == NOISE_TEXTURE { return "Phase" }
     if k == SCATTER {
         return match lane { 0 => "Points", 1 => "Instance", 3 => "Rotation", _ => "Selection" }
     }
@@ -47,6 +52,7 @@ priv fn rank(name: str, query: str) -> u64 {
 // Encode a candidate as node kind + target lane. A mesh, for example,
 // can supply either Points or Instance on a new Instance on Points node.
 priv fn matches(s: State) -> Vec<u64> {
+    if library(s) { return catalogue() }
     let found: Vec<u64> = []
     let scores: Vec<u64> = []
     let q = std.text.ascii_lower_str(s.query.trim())
@@ -90,5 +96,30 @@ priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
         let y = clamp(corner.y,94.0,clamp(h-80.0-tall(n)*s.scale,94.0,h))
         s.pan = point(s.pan.x+x-corner.x,s.pan.y+y-corner.y)
         break
+    }
+}
+
+// Column-major navigation follows the visible groups. Search and a cable
+// dropped onto the board continue to use the ranked, type-filtered list.
+priv fn library(s: State) -> bool { s.pending == NONE && s.query.is_empty() }
+priv fn shelf(column: u64) -> str {
+    match column { 0 => "Geometry", 1 => "Fields & operations", 2 => "Inputs", _ => "Render & effects" }
+}
+priv fn catalogue() -> Vec<u64> {
+    [
+        SPIRAL, GRID_POINTS, RANDOM, CIRCLE, MESH_LINE, MESH_CIRCLE, MESH_GRID, CUBE, ICO, CYLINDER, CONE, TORUS,
+        POSITION, SCATTER, TRANSFORM, JOIN, MATERIAL, RAMP, NOISE, NOISE_TEXTURE, RANDOM_VALUE, SINE, MAP_RANGE, LESS,
+        INDEX, CLOCK, CPU, RAM, HISTORY, RAM_HISTORY, AUDIO, BASS, MID, TREBLE, DATA, GITHUB,
+        INSTANCE, RENDER, COLOUR, EXPOSURE, GLARE, BLUR, LENS, CHROMATIC, VIGNETTE, GRAIN, FEEDBACK, OUTPUT
+    ]
+}
+
+test "the four shelves include every node exactly once" {
+    let ids = catalogue()
+    assert ids.len() == KINDS
+    let visited = std.Vec.filled<bool>(KINDS,false)
+    for k in ids {
+        assert k < KINDS && !visited[k]
+        visited[k] = true
     }
 }

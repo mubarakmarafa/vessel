@@ -1,0 +1,303 @@
+namespace vessel
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct McpOp {
+    op: str
+    id: Option<u64>
+    kind: Option<str>
+    source: Option<u64>
+    lane: Option<u64>
+    x: Option<f32>
+    y: Option<f32>
+    parameter: Option<str>
+    value: Option<f32>
+    hex: Option<str>
+    enabled: Option<bool>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct McpBatch {
+    base_revision: u64
+    dry_run: Option<bool>
+    arrange: Option<bool>
+    ops: Vec<McpOp>
+}
+
+@derive(Copy, std.Json)
+priv struct McpChange {
+    revision: u64
+    dry_run: bool
+    changes: u64
+    nodes: u64
+    active: Option<u64>
+    candidates: u64
+}
+
+priv fn mcp_settings(k: u64) -> Vec<str> {
+    let keys: Vec<str> = []
+    if has_value(k) { keys.push("value"); keys.push("pinned") }
+    let (_,hi) = detail_bounds(k)
+    if hi > 0 { keys.push("detail") }
+    if colour_control(k) { keys.push("colour") }
+    if k == RAMP { keys.push("end_colour") }
+    if k == TORUS { keys.push("tube") }
+    if k == MATERIAL { keys.push("metallic") }
+    if k == OUTPUT { keys.push("preview") }
+    if k == TRANSFORM || k == OUTPUT { keys.push("x"); keys.push("y"); keys.push("z") }
+    if k == TRANSFORM || k == OUTPUT || k == RENDER { keys.push("rx"); keys.push("ry") }
+    if k == TRANSFORM { keys.push("rz"); keys.push("spin") }
+    if k == RENDER { keys.push("light"); keys.push("shadow") }
+    move keys
+}
+
+@derive(std.Json)
+priv struct McpSetting {
+    parameter: str
+    input: str
+    label: str
+    @std.Json(omit_empty: true) minimum: Option<f32> = .None
+    @std.Json(omit_empty: true) maximum: Option<f32> = .None
+    @std.Json(omit_empty: true) initial: Option<f32> = .None
+}
+
+priv fn mcp_dial(key: str) -> Option<Dial> {
+    if key == "x" { return .Some(.X) }
+    if key == "y" { return .Some(.Y) }
+    if key == "z" { return .Some(.Z) }
+    if key == "rx" { return .Some(.RX) }
+    if key == "ry" { return .Some(.RY) }
+    if key == "rz" { return .Some(.RZ) }
+    if key == "spin" { return .Some(.Spin) }
+    if key == "tube" { return .Some(.Tube) }
+    if key == "metallic" { return .Some(.Metalness) }
+    if key == "light" { return .Some(.Intensity) }
+    if key == "shadow" { return .Some(.Shadows) }
+    .None
+}
+
+priv fn mcp_integer_bounds(k: u64, key: str) -> (f32,f32) {
+    if key == "detail" {
+        let (lo,hi) = detail_bounds(k)
+        return (lo.to_f32(),hi.to_f32())
+    }
+    if key == "preview" { return (288.0,1080.0) }
+    bounds(k)
+}
+
+priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
+    let entries: Vec<McpSetting> = []
+    let n = node(k,0.0,0.0)
+    for key in mcp_settings(k) {
+        let row = McpSetting { parameter: key.clone(), input: "value", label: key.clone() }
+        if key == "pinned" { row.input = "enabled" }
+        else if key == "colour" || key == "end_colour" { row.input = "hex" }
+        else if mcp_dial(key) is .Some(d) {
+            let (lo,hi): (f32,f32) = if k == OUTPUT && d == .Z { (-4.0,4.0) } else { dial_limits(d) }
+            row.minimum = .Some(lo)
+            row.maximum = .Some(hi)
+            row.initial = .Some(dial_value(Settings {},d))
+            row.label = if k == OUTPUT && d == .Z { "Zoom (log2)" } else if d == .Spin { "Turns per 8 seconds" }
+                else if d == .RX || d == .RY || d == .RZ { "Rotation (degrees)" } else { dial_label(d) }
+        } else {
+            let (lo,hi) = mcp_integer_bounds(k,key)
+            row.minimum = .Some(lo)
+            row.maximum = .Some(hi)
+            row.initial = .Some(if key == "detail" { n.detail.to_f32() } else if key == "preview" { n.preview.to_f32() } else { n.value.to_f32() })
+            if key == "value" { row.label = parameter(k) }
+            else if key == "preview" { row.label = "Preview width" }
+            else { row.label = match k {
+                16 => "Vertices Y", 18 => "Subdivisions", 23 => "Scale at −1 (%)", 27 => "Length (%)", 28 => "Radius (%)",
+                29 | 30 => "Height (%)", 31 => "Minor segments", 45 => "Gamma (100 = 1.0)", _ => "Seed"
+            } }
+        }
+        entries.push(move row)
+    }
+    move entries
+}
+
+priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
+    let n = p.nodes[id]
+    let key = if op.parameter is .Some(name) { name.clone() } else { "value" }
+    if !mcp_settings(n.kind).contains(key) { return "Unsupported parameter. Inspect vessel_describe_node." }
+    if key == "pinned" {
+        let .Some(pin) = op.enabled else { return "pinned requires enabled." }
+        if op.value is .Some || op.hex is .Some { return "Use enabled only for pinned." }
+        p.nodes[id] = Node { pinned: pin, ..n }
+        return ""
+    }
+    let t = extra(p,id)
+    if key == "colour" || key == "end_colour" {
+        let .Some(hex) = op.hex else { return "Colour requires a hex string." }
+        if op.value is .Some || op.enabled is .Some { return "Use hex only for colours." }
+        let .Some(h) = parse_hex(hex,colour_of(n)) else { return "Expected six hex digits." }
+        if key == "colour" { p.nodes[id] = painted(n,h) }
+        else {
+            let rgb = channel(h,0.0).to_u32()*65536 + channel(h,4.0).to_u32()*256 + channel(h,2.0).to_u32()
+            set_extra(mut p,id,Settings { end_colour: rgb, ..t })
+        }
+        return ""
+    }
+    if op.hex is .Some || op.enabled is .Some { return "Numeric control requires value only." }
+    let .Some(v) = op.value else { return "Numeric value missing." }
+    if key == "value" || key == "detail" || key == "preview" {
+        let (min,max) = mcp_integer_bounds(n.kind,key)
+        if !(v >= min && v <= max && std.f32.floor(v) == v) { return "Expected a whole number in $min to $max." }
+        p.nodes[id] = if key == "value" { Node { value: v.to_u64(), ..n } }
+            else if key == "detail" { Node { detail: v.to_u16(), ..n } }
+            else { Node { preview: v.to_u16(), ..n } }
+        return ""
+    }
+    let .Some(dial) = mcp_dial(key) else { return "Unsupported parameter." }
+    let next = set_dial(t,dial,v)
+    if !valid_extra(n.kind,next) { return "Setting outside its allowed range." }
+    set_extra(mut p,id,next)
+    ""
+}
+
+priv fn mcp_node_count(p: Patch) -> u64 {
+    let count: u64 = 0
+    for n in p.nodes { if n.kind != NONE { count += 1 } }
+    count
+}
+
+// All operations run on a private copy. Never call the evaluator, trace or
+// layout on a cyclic graph, even temporarily between two operations.
+priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
+    let key = op.op
+    let reset = key == "clear" || key == "preset"
+    if reset && (!first || op.id is .Some) { return "clear or preset must come first with no node ID." }
+    if key != "add_node" && key != "preset" && op.kind is .Some { return "Unexpected kind." }
+    if key != "connect" && op.source is .Some { return "Unexpected source." }
+    if key != "connect" && key != "disconnect" && op.lane is .Some { return "Unexpected lane." }
+    if key != "set_param" && (op.parameter is .Some || op.value is .Some || op.hex is .Some || op.enabled is .Some) {
+        return "Use a set_param operation to edit controls."
+    }
+    if key != "set_layout" && key != "add_node" && (op.x is .Some || op.y is .Some) { return "Unexpected canvas position." }
+    if key == "clear" { stage.patch = Patch {}; return "" }
+    if key == "preset" {
+        let .Some(name) = op.kind else { return "Preset name missing." }
+        if name == "Starter" { stage.patch = starter() }
+        else if name == "Spheres" { stage.patch = spheres() }
+        else if name == "Pulse" { stage.patch = pulse() }
+        else if name == "Spectrum" { stage.patch = spectrum() }
+        else if name == "Transit" { stage.patch = transit() }
+        else if name == "Halo" { stage.patch = halo_patch() }
+        else { return "Unknown preset. Use vessel_list_presets." }
+        return ""
+    }
+    let .Some(id) = op.id else { return "Node ID required." }
+    if id >= 4096 { return "Node ID must be between 0 and 4095." }
+    if op.x.is_some() != op.y.is_some() { return "Supply both x and y." }
+    let x = op.x.unwrap_or(0.0)
+    let y = op.y.unwrap_or(0.0)
+    if !(x >= -10000000.0 && x <= 10000000.0 && y >= -10000000.0 && y <= 10000000.0) { return "Invalid canvas position." }
+    if key == "add_node" {
+        let .Some(name) = op.kind else { return "Node kind required." }
+        let k = mcp_kind(name)
+        if k == NONE { return "Unknown node kind. Use vessel_list_nodes." }
+        while stage.patch.nodes.len() <= id { stage.patch.nodes.push(node(NONE,0.0,0.0)) }
+        if stage.patch.nodes[id].kind != NONE { return "ID $id is in use." }
+        stage.patch.nodes[id] = node(k,x,y)
+        set_extra(mut stage.patch,id,Settings {})
+        if k == OUTPUT { stage.patch.active = id }
+        return ""
+    }
+    if id >= stage.patch.nodes.len() || stage.patch.nodes[id].kind == NONE { return "Unknown node ID $id." }
+    let n = stage.patch.nodes[id]
+    if key == "remove_node" {
+        select_all(mut stage.patch,false)
+        stage.patch.nodes[id] = Node { selected: true, ..n }
+        edit_selection(mut stage,false)
+        stage.undo.clear()
+        return ""
+    }
+    if key == "set_param" { return mcp_param(mut stage.patch,id,op) }
+    if key == "set_layout" {
+        if op.x is .None { return "Supply x and y for set_layout." }
+        stage.patch.nodes[id] = Node { x, y, ..n }
+        return ""
+    }
+    if key == "set_output" {
+        if n.kind != OUTPUT { return "Select an Output node." }
+        stage.patch.active = id
+        return ""
+    }
+    if key != "connect" && key != "disconnect" { return "Unknown operation." }
+    let lane = op.lane.unwrap_or(0)
+    if lane >= 5 || !inlet(n.kind,lane) { return "No input at this lane. Use vessel_describe_node." }
+    let src = resolve(op.source)
+    if key == "connect" {
+        if src >= stage.patch.nodes.len() || stage.patch.nodes[src].kind == NONE { return "Unknown source ID." }
+        if !compatible(stage.patch,src,id,lane) { return "Incompatible sockets or cycle." }
+    }
+    stage.patch.nodes[id] = match lane {
+        0 => Node { src, ..n }
+        1 => Node { field: src, ..n }
+        2 => Node { signal: src, ..n }
+        3 => Node { rotation: packed(src), ..n }
+        _ => Node { selection: packed(src), ..n }
+    }
+    if src != NONE && ordered(stage.patch).ids.len() != mcp_node_count(stage.patch) { return "Connection would create a cycle." }
+    ""
+}
+
+priv fn mcp_apply(mut app: State, text: str) -> McpAnswer {
+    let edit = std.json.decode<McpBatch>(text) ?? return mcp_error("Expected base_revision, ops and optional dry_run or arrange.")
+    let dry = edit.dry_run.unwrap_or(false)
+    if app.mcp_mode != 2 && !dry { return mcp_error("Observe only. Enable Patch in Vessel or start the file server with --allow-patch.") }
+    if edit.base_revision != app.revision {
+        return mcp_error("Revision conflict. Current revision ${app.revision}, ${mcp_node_count(app.patch)} nodes. Read vessel_get_graph and rebase your edit.")
+    }
+    if edit.ops.len() == 0 || edit.ops.len() > 64 { return mcp_error("Use 1 to 64 operations per patch.") }
+    if app.action != .Idle || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
+        return mcp_error("Editor busy. Finish the current gesture before patching.")
+    }
+    let stage = State { patch: app.patch.clone() }
+    let reposition = false
+    let replaced = false
+    let moved = false
+    for i in 0..edit.ops.len() {
+        let op = edit.ops[i]
+        let problem = mcp_edit(mut stage,op,i == 0)
+        if problem != "" { return mcp_error("Operation ${i+1} failed. $problem") }
+        if op.op == "add_node" && op.x is .None { reposition = true }
+        if op.op == "clear" || op.op == "preset" { replaced = true }
+        if op.op == "add_node" || op.op == "set_layout" || op.parameter == .Some("preview") { moved = true }
+    }
+    let arrange_all = edit.arrange.unwrap_or(reposition)
+    let count = mcp_node_count(stage.patch)
+    if count > 512 { return mcp_error("Agent patches are limited to 512 nodes.") }
+    if arrange_all { arrange(mut stage,app.viewport.x,app.viewport.y) }
+    let candidate = encode_patch(stage.patch)
+    let .Some(checked) = decode_patch(candidate) else { return mcp_error("Graph failed validation. No changes applied.") }
+    let plan = evaluate(checked,0.0)
+    if plan.warning != "" { return mcp_error(plan.warning.clone()) }
+    if plan.passes.len() > 12 { return mcp_error("Use at most 12 compositing passes.") }
+    if !dry && candidate != encode_patch(app.patch) {
+        // File validation leaves editor-only selection out of the document.
+        // A remote parameter adjustment should not deselect the human's work.
+        for i in 0..checked.nodes.len() {
+            if i < stage.patch.nodes.len() && stage.patch.nodes[i].selected {
+                checked.nodes[i] = Node { selected: true, ..checked.nodes[i] }
+            }
+        }
+        checkpoint(mut app)
+        app.patch = move checked
+        app.zoom_id = NONE
+        if arrange_all || replaced || (moved && !on_board(app)) { fit(mut app,app.viewport.x,app.viewport.y) }
+        // Use the editor's normal socket landing and downstream pulse for a
+        // single connection, and the active graph trace for a whole batch.
+        let op = edit.ops[0]
+        if edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
+            trace(mut app,id,if op.op == "connect" { op.lane.unwrap_or(0) } else { NONE })
+        } else if app.patch.active != NONE { trace(mut app,NONE,NONE) }
+        else { stop_flow(mut app) }
+        let changes = if edit.ops.len() == 1 { "1 operation" } else { "${edit.ops.len()} operations" }
+        app.note = "Patched by MCP  ·  $changes  ·  ⌘Z to undo"
+    }
+    let change = McpChange { revision: app.revision, dry_run: dry, changes: edit.ops.len(),
+        nodes: count, active: optional_id(stage.patch.active), candidates: plan.count }
+    McpAnswer { text: std.json.encode(change) }
+}

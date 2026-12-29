@@ -1,7 +1,7 @@
 namespace vessel
 
-// A private mono process tap. Only a level crosses from the audio thread to
-// the UI. The callback neither retains audio buffers nor writes to disk.
+// A private mono process tap. Only four RMS levels cross from the audio
+// thread to the UI. The callback neither retains audio buffers nor writes to disk.
 priv extern service Sound {
     @objc_class("CATapDescription") fn tapClass() -> Obj
     @objc_class("NSArray") fn arrayClass() -> Obj
@@ -22,6 +22,7 @@ priv extern service Sound {
     fn tap(desc: Obj, mut id: u32) -> i32 = "AudioHardwareCreateProcessTap"
     fn untap(id: u32) -> i32 = "AudioHardwareDestroyProcessTap"
     fn aggregate(desc: Obj, mut id: u32) -> i32 = "AudioHardwareCreateAggregateDevice"
+    fn property(device: u32, @ptr address: [u32], qualifier_size: u32, qualifier: u64, mut size: u32, mut value: f64) -> i32 = "AudioObjectGetPropertyData"
     fn destroy(id: u32) -> i32 = "AudioHardwareDestroyAggregateDevice"
     @c_symbol("vessel_meter")
     fn callback() -> std.ffi.CFn<fn(u32,u64,u64,u64,u64,u64,u64) -> i32>
@@ -36,25 +37,110 @@ priv extern service Sound {
     fn rms(samples: u64, stride: i64, mut result: f32, n: u64) = "vDSP_rmsqv"
 }
 
+// A state-variable Butterworth crossover produces complementary low and
+// high bands. Its integrators persist across blocks, even tiny loopback buffers.
+@derive(Copy)
+@repr(C)
+priv struct Crossover { a1: f32, a2: f32, a3: f32, x: f32 = 0.0, y: f32 = 0.0 }
+
+@derive(Copy)
+@repr(C)
+priv struct FilterBank { dc: Crossover, low: Crossover, high: Crossover }
+
+priv fn crossover(cut: f32, rate: f32) -> Crossover {
+    let g = std.f32.tan(3.14159265*cut/rate)
+    let a1 = 1.0/(1.0+g*(g+1.41421356))
+    Crossover { a1, a2: g*a1, a3: g*g*a1 }
+}
+
+@inline
+priv fn split_band(mut filter: Crossover, sample: f32) -> (f32, f32) {
+    let v = sample-filter.y
+    let band = filter.a1*filter.x+filter.a2*v
+    let low = filter.y+filter.a2*filter.x+filter.a3*v
+    filter.x = 2.0*band-filter.x
+    filter.y = 2.0*low-filter.y
+    (low,sample-1.41421356*band-low)
+}
+
+priv fn device_rate(device: u32) -> f32 needs { Sound } {
+    // AudioObjectPropertyAddress { 'nsrt', 'glob', main } on the aggregate.
+    let address = std.buf.filled<u32>(3,0)
+    std.buf.set(mut address,0,0x6e737274)
+    std.buf.set(mut address,1,0x676c6f62)
+    let size: u32 = 8
+    let hz: f64 = 0.0
+    let code = Sound.property(device,std.buf.slice<u32>(address,0,3),0,0,mut size,mut hz)
+    if code == 0 && size == 8 && hz >= 8000.0 && hz <= 768000.0 { hz.to_f32() } else { 48000.0 }
+}
+
+// Four independent atomic mailboxes precede the audio-thread-only filter state.
+priv fn meter_cell(rate: f32) -> u64 needs { Sound, std.Unsafe } {
+    let cell = Sound.alloc(1,16+std.mem.size_of<FilterBank>())
+    if cell != 0 {
+        let bank = FilterBank {
+            dc: crossover(25.0,rate), low: crossover(250.0,rate),
+            high: crossover(clamp(4000.0,0.0,rate*0.45),rate)
+        }
+        std.ffi.MutPtr.from_raw<FilterBank>(cell+16).write(bank)
+    }
+    cell
+}
+
+priv fn publish_level(cell: u64, level: f32) needs { Sound } {
+    // Zero marks an empty mailbox, so a silent input still counts as live.
+    let next = (clamp(level*5.0,0.0,1.0)*10000.0).to_i32()+1
+    // Hold the strongest block between UI frames. In particular, a short
+    // treble transient should survive a quieter block before the next draw.
+    let old = Sound.load(0,cell)
+    if next > old && !Sound.swap(old,next,cell) { let _ = Sound.swap(0,next,cell) }
+}
+
+priv fn drain_level(cell: u64) -> f32 needs { Sound } {
+    let value = Sound.load(0,cell)
+    if value <= 0 { return 0.0 }
+    let _ = Sound.swap(value,0,cell)
+    (value-1).to_f32()/10000.0
+}
+
 @c_fn("vessel_meter")
 pub fn meter(_device: u32, _now: u64, input: u64, _time: u64, _out: u64, _end: u64, context: u64) -> i32 {
-    provide { std.Unsafe, Sound } {
-        if input == 0 || context == 0 { return 0 }
-        // AudioBufferList has an 8-byte header on arm64. A mono mixdown
-        // supplies one Float32 buffer (channel count, byte count, data).
-        let list = std.ffi.Ptr.from_raw<u32>(input)
-        if list.read() == 0 || list.read_at(2) != 1 { return 0 }
-        let n = list.read_at(3).to_u64()/4
-        let data = std.ffi.Ptr.from_raw<u64>(input).read_at(2)
-        if data == 0 || n == 0 { return 0 }
-        let level: f32 = 0.0
-        Sound.rms(data,1,mut level,n)
-        if std.f32.is_finite(level) {
-            let next = (clamp(level*5.0,0.0,1.0)*10000.0).to_i32()+1
-            let _ = Sound.swap(Sound.load(0,context),next,context)
-        }
-        0
+    provide { std.Unsafe, Sound } { process_meter(input,context) }
+}
+
+priv fn process_meter(input: u64, context: u64) -> i32 needs { Sound, std.Unsafe } {
+    if input == 0 || context == 0 { return 0 }
+    // AudioBufferList has an 8-byte header on arm64. A mono mixdown
+    // supplies one Float32 buffer (channel count, byte count, data).
+    let list = std.ffi.Ptr.from_raw<u32>(input)
+    if list.read() == 0 || list.read_at(2) != 1 { return 0 }
+    let n = list.read_at(3).to_u64()/4
+    let data = std.ffi.Ptr.from_raw<u64>(input).read_at(2)
+    if data == 0 || n == 0 { return 0 }
+    let level: f32 = 0.0
+    Sound.rms(data,1,mut level,n)
+    if !std.f32.is_finite(level) { return 0 }
+    let samples = std.ffi.Ptr.from_raw<f32>(data)
+    let filters = std.ffi.MutPtr.from_raw<FilterBank>(context+16)
+    let bank = filters.read()
+    let bass: f32 = 0.0
+    let mids: f32 = 0.0
+    let treble: f32 = 0.0
+    for i in 0..n {
+        let (_,ac) = split_band(mut bank.dc,samples.read_at(i))
+        let (lo,rest) = split_band(mut bank.low,ac)
+        let (mid,hi) = split_band(mut bank.high,rest)
+        bass += lo*lo
+        mids += mid*mid
+        treble += hi*hi
     }
+    filters.write(bank)
+    let scale = 1.0/n.to_f32()
+    publish_level(context+4,std.f32.sqrt(bass*scale))
+    publish_level(context+8,std.f32.sqrt(mids*scale))
+    publish_level(context+12,std.f32.sqrt(treble*scale))
+    publish_level(context,level)
+    0
 }
 
 priv struct Tap {
@@ -64,6 +150,9 @@ priv struct Tap {
     cell: u64 = 0
     last: u64 = 0
     target: f32 = 0.0
+    bass: f32 = 0.0
+    mid: f32 = 0.0
+    treble: f32 = 0.0
 }
 
 priv fn stop_audio(mut t: Tap) needs { Sound } {
@@ -82,7 +171,7 @@ priv fn stop_audio(mut t: Tap) needs { Sound } {
     t = Tap {}
 }
 
-priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures } {
+priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures, std.Unsafe } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let strings = Metal.stringClass()
@@ -106,7 +195,7 @@ priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures } {
     Sound.set(device,Sound.list(Sound.arrayClass(),item),Metal.string(strings,c"taps"))
     let result = Sound.aggregate(device,mut t.device)
     if result != 0 { return "Could not open system mix ($result)." }
-    t.cell = Sound.alloc(1,4)
+    t.cell = meter_cell(device_rate(t.device))
     if t.cell == 0 { return "Could not allocate meter." }
     let installed = Sound.install(t.device,Sound.callback(),t.cell,mut t.proc)
     if installed != 0 { return "Could not install audio meter ($installed)." }
@@ -115,11 +204,22 @@ priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures } {
     ""
 }
 
-priv fn audio_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound, Metal, Gestures } {
-    if !s.listen {
+priv fn envelope(level: f32, target: f32, dt: f32) -> f32 {
+    smooth(level,target,dt,if target > level { 0.025 } else { 0.18 })
+}
+
+priv fn clear_audio(mut live: Signals) {
+    live.listening = false
+    live.audio = 0.0
+    live.bass = 0.0
+    live.mid = 0.0
+    live.treble = 0.0
+}
+
+priv fn audio_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound, Metal, Gestures, std.Unsafe } {
+    if s.audio_mode != 2 {
         if t.cell != 0 { stop_audio(mut t) }
-        s.live.listening = false
-        s.live.audio = 0.0
+        clear_audio(mut s.live)
         return
     }
     if t.cell == 0 {
@@ -127,32 +227,39 @@ priv fn audio_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound, M
         if !error.is_empty() {
             s.note = move error
             stop_audio(mut t)
-            s.listen = false
+            s.audio_mode = 0
             return
         }
         t.last = now
     }
     let level = Sound.load(0,t.cell)
     if level > 0 {
-        let _ = Sound.swap(level,0,t.cell)
         t.last = now
-        t.target = (level-1).to_f32()/10000.0
+        t.target = drain_level(t.cell)
+        t.bass = drain_level(t.cell+4)
+        t.mid = drain_level(t.cell+8)
+        t.treble = drain_level(t.cell+12)
         s.live.listening = true
     }
-    if now-t.last > 200000000 { t.target = 0.0 }
+    if now-t.last > 200000000 { t.target = 0.0; t.bass = 0.0; t.mid = 0.0; t.treble = 0.0 }
     if now-t.last > 4000000000 {
         s.note = "No audio buffers. Check System Audio Recording access."
-        s.listen = false
-        s.live.listening = false
+        s.audio_mode = 0
+        clear_audio(mut s.live)
         stop_audio(mut t)
         return
     }
-    if !s.paused { s.live.audio = smooth(s.live.audio,t.target,dt,if t.target > s.live.audio { 0.025 } else { 0.18 }) }
+    if !s.paused {
+        s.live.audio = envelope(s.live.audio,t.target,dt)
+        s.live.bass = envelope(s.live.bass,t.bass,dt)
+        s.live.mid = envelope(s.live.mid,t.mid,dt)
+        s.live.treble = envelope(s.live.treble,t.treble,dt)
+    }
 }
 
 test "Core Audio meter converts a synthetic mono buffer to a level and ignores empty lists" {
     provide { std.Unsafe, Sound } {
-        let cell = Sound.alloc(1,4)
+        let cell = meter_cell(48000.0)
         let list = Sound.alloc(1,24)
         let data = Sound.alloc(4,4)
         assert cell != 0 && list != 0 && data != 0
@@ -171,4 +278,23 @@ test "Core Audio meter converts a synthetic mono buffer to a level and ignores e
         let _ = meter(0,0,list,0,0,0,cell)
         assert Sound.load(0,cell) == 6251
     }
+}
+
+// This mode generates silent control values. It never creates a tap or
+// plays a sound. Each band takes two seconds, then all three move together.
+priv fn test_pulse(seconds: f32, rate: f32) -> f32 {
+    if seconds < 0.0 || seconds >= 2.0 { return 0.0 }
+    let phase = seconds*rate
+    let x = phase-std.f32.floor(phase)
+    ease(x*6.0)*(1.0-ease((x-0.16667)*1.2))
+}
+
+priv fn test_bands(mut live: Signals, seconds: f32) {
+    let t = seconds-8.0*std.f32.floor(seconds/8.0)
+    let all = t-6.0
+    live.listening = true
+    live.bass = 0.58*(test_pulse(t,1.0)+test_pulse(all,1.0))
+    live.mid = 0.40*(test_pulse(t-2.0,1.5)+test_pulse(all,1.5))
+    live.treble = 0.38*(test_pulse(t-4.0,2.0)+test_pulse(all,2.0))
+    live.audio = clamp(live.bass+live.mid+live.treble,0.0,1.0)
 }

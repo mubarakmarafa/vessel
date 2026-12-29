@@ -38,7 +38,29 @@ priv fn title(id: u64) -> str {
         23 => "Map Range"
         24 => "CPU History"
         25 => "Less Than"
-        _ => "Colour"
+        26 => "Colour"
+        27 => "Mesh Line"
+        28 => "Mesh Circle"
+        29 => "Cylinder"
+        30 => "Cone"
+        31 => "Torus"
+        32 => "Random Value"
+        33 => "Noise Texture"
+        34 => "Transform Geometry"
+        35 => "Join Geometry"
+        36 => "Set Material"
+        37 => "Colour Ramp"
+        38 => "Bass"
+        39 => "Midrange"
+        40 => "Treble"
+        41 => "RAM History"
+        42 => "JSON Data"
+        43 => "GitHub Activity"
+        44 => "Blur"
+        45 => "Exposure + Gamma"
+        46 => "Vignette"
+        47 => "Chromatic Aberration"
+        _ => "Unknown"
     }
 }
 
@@ -61,8 +83,21 @@ priv fn parameter(id: u64) -> str {
         20 => "Step"
         21 => "Speed"
         22 => "Amplitude"
-        23 => "Max scale"
-        24 => "Sensitivity"
+        23 => "Scale at +1"
+        24 | 41 => "Sensitivity"
+        27 | 28 => "Vertices"
+        29 | 30 => "Segments"
+        31 => "Major segments"
+        32 => "Amplitude"
+        33 => "Frequency"
+        34 => "Scale"
+        35 => ""
+        36 => "Roughness"
+        37 => "Midpoint"
+        44 => "Radius"
+        45 => "Exposure"
+        46 => "Strength"
+        47 => "Spread"
         25 => "Threshold"
         _ => "Gain"
     }
@@ -76,6 +111,19 @@ priv fn bounds(id: u64) -> (f32, f32) {
         23 => (7.0,250.0)
         25 => (0.0,1024.0)
         1 => (1.0, 100.0)
+        27 => (2.0,256.0)
+        28 => (3.0,256.0)
+        29 | 30 | 31 => (3.0,128.0)
+        32 => (0.0,300.0)
+        33 => (1.0,200.0)
+        34 => (1.0,500.0)
+        35 => (0.0,0.0)
+        36 => (0.0,100.0)
+        37 => (1.0,99.0)
+        44 => (0.0,40.0)
+        45 => (0.0,800.0)
+        46 => (0.0,100.0)
+        47 => (0.0,64.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -86,24 +134,30 @@ priv fn bounds(id: u64) -> (f32, f32) {
 }
 
 priv fn display(id: u64, value: u64) -> str {
+    if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
+    if id == BLUR || id == CHROMATIC { return "$value px" }
     if point_kind(id) { return "${value * 500}" }
-    if id == MESH_GRID || id == LESS { return "$value" }
-    if id == NOISE { return "${value / 10}.${value % 10}" }
+    if id == MESH_GRID || id == LESS || (id >= MESH_LINE && id <= TORUS) { return "$value" }
+    if id == NOISE || id == NOISE_TEXTURE { return "${value / 10}.${value % 10}" }
     "${value}%"
 }
 
 priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 24.0 } else { CARD } }
 // Shared node anatomy. Layout, sockets, hit testing and drag placement use the same rows.
 @derive(Copy, Eq)
-priv enum Body { Plain, Meter, Detail, Secondary, Instances, Mapping, Colour, Viewer }
+priv enum Body { Join, Transform, Surface, Ramp, Feed, Plain, Meter, Detail, Secondary, Instances, Colour, Viewer }
 priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
-        16 | 18 => .Detail
+        16 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         19 => .Instances
         2 | 22 => .Secondary
-        23 => .Mapping
         26 => .Colour
+        34 => .Transform
+        35 => .Join
+        36 => .Surface
+        37 => .Ramp
+        42 | 43 => .Feed
         id if source_kind(id) => .Meter
         _ => .Plain
     }
@@ -113,7 +167,12 @@ priv fn tall(n: Node) -> f32 {
         .Viewer => n.preview.to_f32()*0.625 + 107.0
         .Instances => TALL+56.0
         .Plain | .Colour => TALL-24.0
-        .Detail => TALL+12.0
+        .Detail => if n.kind == TORUS { TALL+48.0 } else { TALL+12.0 }
+        .Join => 112.0
+        .Transform => TALL+84.0
+        .Feed => TALL+30.0
+        .Surface => if n.field == NONE { TALL+72.0 } else { TALL+36.0 }
+        .Ramp => TALL+12.0
         _ => TALL
     }
 }
@@ -122,15 +181,27 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 }
 
 @derive(Copy, Eq)
-priv enum Action { Idle, Move, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
+priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
 priv struct State {
+    icons: Vec<ui.ImageId> = []
+    zoom_id: u64 = NONE
+    zoom_time: f32 = 0.0
+    studio: u64 = NONE
+    dial: Dial = .X
+    endpoint: bool = false
+    end_hsv: HSV = HSV { hue: 0.0, saturation: 0.0, brightness: 1.0 }
+    menu: u8 = 0
+    copy_prompt: u8 = 0
+    reference: bool = false
+    mcp_mode: u8 = 0
+    revision: u64 = 0
     picker: u64 = NONE
     hex: str = ""
     pop: Point = Point { x: 0.0, y: 0.0 }
     live: Signals = Signals {}
     viewport: Point = Point { x: 1220.0, y: 564.0 }
     io: u64 = 0
-    listen: bool = false
+    audio_mode: u8 = 0
     lane: u64 = 0
     pulse_dst: u64 = NONE
     pulse_lane: u64 = 0
@@ -158,6 +229,9 @@ priv struct State {
     seek_base: u64 = 0
     period: u64 = 8
     controls: bool = false
+    deck: Option<Point> = .None
+    full_deck: Option<Point> = .None
+    drag_anchor: Point = Point { x: 0.0, y: 0.0 }
     page: u64 = 0
     rate: str = "Warming up"
     note: str = ""
@@ -168,8 +242,8 @@ priv struct State {
 }
 
 priv enum Msg {
-    Hex(str), ApplyHex, Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
-    Pin(u64), Controls, Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, Spheres(f32,f32), File(u64,f32,f32), Listen, Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Choose(f32,f32)
+    Menu(u8), Access(u8), Purpose(bool), CopyPrompt(u8), Halo(f32,f32), Transit(f32,f32), Spectrum(f32,f32), Home(u64), Hex(str), ApplyHex, Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Reset(f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, Spheres(f32,f32), File(u64,f32,f32), AudioMode(u8), Pulse(f32,f32), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -209,6 +283,7 @@ priv fn select_all(mut p: Patch, selected: bool) {
     }
 }
 priv fn save(mut s: State, move prior: Patch) {
+    s.revision += 1
     if s.undo.len() >= 80 { let _ = s.undo.remove(0) ?? Patch {} }
     s.undo.push(move prior)
     s.redo.clear()
@@ -220,7 +295,7 @@ priv fn checkpoint(mut s: State) {
 }
 priv fn put(mut p: Patch, n: Node) -> u64 {
     for i in 0..p.nodes.len() {
-        if p.nodes[i].kind == NONE { p.nodes[i] = n; return i }
+        if p.nodes[i].kind == NONE { p.nodes[i] = n; set_extra(mut p,i,Settings {}); return i }
     }
     p.nodes.push(n)
     p.nodes.len() - 1
@@ -272,6 +347,8 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
             let n = old[i]
             if n.selected {
                 let id = put(mut s.patch, Node { x: n.x + 32.0, y: n.y + 48.0, ..n })
+                let settings = extra(s.patch,i)
+                set_extra(mut s.patch,id,settings)
                 ids.push(id)
                 if n.kind == OUTPUT { s.patch.active = id }
             } else { ids.push(i) }
@@ -293,7 +370,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
         if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
         for i in 0..old.len() {
             let n = old[i]
-            if n.selected { s.patch.nodes[i] = node(NONE, 0.0, 0.0); continue }
+            if n.selected { s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
             if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
             s.patch.nodes[i] = Node {
                 rotation: surviving(n.rotation,old)
@@ -325,18 +402,32 @@ priv fn input_at(s: State, id: u64, lane: u64) -> Point {
     let n = s.patch.nodes[id]
     screen(s,n.x,n.y + port_y(n,lane))
 }
+// The hit area is larger than the drawn connector. At overview zoom a single
+// pointer can cover several adjacent inputs, so resolve by centre distance.
+priv fn socket_scale(zoom: f32) -> f32 { clamp(zoom*1.2,0.50,1.0) }
 priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
+    let radius = 11.0*socket_scale(s.scale)
+    let best = NONE
+    let lane: u64 = 0
+    let distance = radius*radius
     for j in 0..s.patch.nodes.len() {
         let i = s.patch.nodes.len()-1-j
         let k = s.patch.nodes[i].kind
-        if k == NONE { continue }
-        if input {
-            for lane in 0..5 {
-                if inlet(k,lane) && near(input_at(s,i,lane),p) { return (i,lane) }
-            }
-        } else if k != OUTPUT && near(jack_at(s,i,false,false),p) { return (i,0) }
+        if k == NONE || (!input && k == OUTPUT) { continue }
+        for slot in 0..5 {
+            if !input && slot != 0 { break }
+            if input && !inlet(k,slot) { continue }
+            let a = if input { input_at(s,i,slot) } else { jack_at(s,i,false,false) }
+            let dx = a.x-p.x
+            let dy = a.y-p.y
+            let d = dx*dx+dy*dy
+            if d > distance || (d == distance && best != NONE) { continue }
+            distance = d
+            lane = slot
+            best = i
+        }
     }
-    (NONE,0)
+    (best,lane)
 }
 priv fn hit(s: State, p: Point) -> u64 {
     let a = world(s, p)
@@ -352,6 +443,10 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
     s.origin = p
     s.note = ""
     s.action = .Idle
+    s.zoom_id = NONE
+    if s.menu != 0 { s.menu = 0; return false }
+    let open_studio = s.studio
+    if s.studio != NONE && studio_down(mut s,p,clicks) { return false }
     let open_picker = s.picker
     if s.picker != NONE && picker_down(mut s,p) { return false }
     for k in 0..2 {
@@ -370,12 +465,19 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         s.action = if shift { .Box } else { .Pan }
     } else {
         let n = s.patch.nodes[id]
+        let in_view = preview_at(s,p) == id
+        if in_view && shift && s.patch.active == id {
+            s.action = .Track
+            s.pin = id
+            s.before = .Some(s.patch.clone())
+            return false
+        }
         if !shift && !n.selected { select_all(mut s.patch, false) }
         s.patch.nodes[id] = Node { selected: !shift || !n.selected, ..n }
         if shift { return false }
         let pos = world(s, p)
         if n.kind == OUTPUT {
-            if s.patch.active != id { s.patch.active = id; s.dirty = true }
+            if s.patch.active != id { s.patch.active = id; s.revision += 1; s.dirty = true }
             let x = pos.x - n.x
             let bottom = tall(n) - (pos.y - n.y)
             if x >= wide(n)-30.0 && bottom <= 34.0 {
@@ -384,20 +486,58 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
                 s.before = .Some(s.patch.clone())
                 return false
             }
+            if pos.y < n.y+38.0 && x > wide(n)-172.0 && x <= wide(n)-108.0 { home_view(mut s,id); return false }
             if clicks >= 2 || (x > wide(n)-108.0 && pos.y < n.y+38.0) { return true }
+            if in_view {
+                s.pin = id
+                s.action = .Orbit
+                s.before = .Some(s.patch.clone())
+                return false
+            }
         }
-        if body(n.kind) == .Colour && pos.y >= n.y+42.0 && pos.y < n.y+74.0 && pos.x >= n.x+12.0 && pos.x < n.x+164.0 {
-            if open_picker == id { return false }
+        let x = pos.x-n.x
+        let y = pos.y-n.y
+        if n.kind == RENDER && x >= 100.0 && y < 39.0 {
+            if open_studio == id { return false }
+            s.studio = id
+            let at = screen(s,n.x+88.0,n.y)
+            s.pop = point(clamp(at.x-92.0,10.0,s.viewport.x-194.0),clamp(if at.y>285.0 { at.y-198.0 } else { at.y+42.0*s.scale },86.0,s.viewport.y-270.0))
+            return false
+        }
+        if body(n.kind) == .Feed && y >= 101.0 && y < 131.0 {
+            s.io = if n.kind == DATA { 3 } else { 4 }
+            return false
+        }
+        if n.kind == TRANSFORM && y >= 77.0 && y < 185.0 {
+            let dial: Dial = if y < 149.0 { axis_dial(x,y>=113.0) } else { .Spin }
+            begin_dial(mut s,id,dial,clicks)
+            return false
+        }
+        if n.kind == TORUS && y >= 113.0 && y < 143.0 { begin_dial(mut s,id,.Tube,clicks); return false }
+        let metal_y = if n.field == NONE { 137.0 } else { 101.0 }
+        if n.kind == MATERIAL && y >= metal_y && y < metal_y+30.0 { begin_dial(mut s,id,.Metalness,clicks); return false }
+        let chip = if n.kind == COLOUR { 58.0 } else if n.kind == MATERIAL { 119.0 } else { 95.0 }
+        if (n.kind != MATERIAL || n.field == NONE) && colour_control(n.kind) && y >= chip-16.0 && y < chip+16.0 && x >= 12.0 && x < 164.0 {
+            if n.kind == RAMP && x >= 38.0 && x < 138.0 {
+                s.pin = id
+                s.action = .Scrub
+                s.before = .Some(s.patch.clone())
+                return false
+            }
+            let second = n.kind == RAMP && x >= 138.0
+            if open_picker == id && second == s.endpoint { return false }
             s.picker = id
-            s.hex = hex_colour(colour_of(n))
-            let anchor = screen(s,n.x+88.0,n.y+58.0)
+            s.endpoint = second
+            s.end_hsv = picker_colour(s)
+            s.hex = hex_colour(s.end_hsv)
+            let anchor = screen(s,n.x+88.0,n.y+chip)
             let above = anchor.y > s.viewport.y-344.0
-            s.pop = point(clamp(anchor.x-112.0,12.0,s.viewport.x-if s.controls { 522.0 } else { 236.0 }),
+            s.pop = point(clamp(anchor.x-112.0,12.0,s.viewport.x-236.0),
                 clamp(anchor.y + if above { -230.0-20.0*s.scale } else { 4.0+20.0*s.scale },86.0,s.viewport.y-302.0))
             return false
         }
         s.pin = id
-        s.action = if n.kind != OUTPUT && pos.y-n.y >= port_y(n,2)-15.0 && pos.y-n.y <= port_y(n,2)+15.0 { .Scrub } else { .Move }
+        s.action = if has_value(n.kind) && pos.y-n.y >= port_y(n,2)-15.0 && pos.y-n.y <= port_y(n,2)+15.0 { .Scrub } else { .Move }
         if body(n.kind) == .Detail && pos.y-n.y >= 77.0 && pos.y-n.y <= 107.0 { s.action = .Detail }
         s.before = .Some(s.patch.clone())
     }
@@ -481,14 +621,29 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             s.patch.nodes[i] = Node { selected: true, ..n }
         }
     } else if s.before is .Some(old) {
-        if s.action == .Move {
+        if s.action == .Orbit || s.action == .Track {
+            let t = extra(old,s.pin)
+            let w = old.nodes[s.pin].preview.to_f32()
+            let next = if s.action == .Orbit { orbit(t,dx,dy) } else {
+                Settings { x: clamp(t.x+2.0*dx/w,-10.0,10.0),y: clamp(t.y-3.2*dy/w,-10.0,10.0), ..t }
+            }
+            set_extra(mut s.patch,s.pin,next)
+            s.dirty = true
+        } else if s.action == .Dial {
+            let t = extra(old,s.pin)
+            let shift = (if s.studio == NONE { dx } else { pos.x-s.origin.x })*s.precision
+            set_extra(mut s.patch,s.pin,dial_move(t,s.dial,shift))
+            s.dirty = true
+        } else if s.action == .Move {
             for i in 0..old.nodes.len() {
                 let n = old.nodes[i]
                 if n.selected { s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n } }
             }
         } else if s.action == .Detail {
             let n = old.nodes[s.pin]
-            let detail = if n.kind == ICO { clamp(n.detail.to_f32()+dx/100.0,1.0,3.0) } else { clamp(n.detail.to_f32()+dx*30.0/200.0,2.0,32.0) }
+            let (lo,hi) = detail_bounds(n.kind)
+            let step = if hi == 9999 { 0.25 } else { (hi-lo).to_f32()/200.0 }
+            let detail = clamp(n.detail.to_f32()+dx*step,lo.to_f32(),hi.to_f32())
             s.patch.nodes[s.pin] = Node { detail: (detail+0.5).to_u16(), ..n }
             s.dirty = true
         } else if s.action == .Resize {
@@ -499,16 +654,18 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
             let (lo, hi) = bounds(n.kind)
-            let val = clamp(n.value.to_f32() + dx*(hi-lo)/200.0, lo, hi)
+            let ramp_bar = n.kind == RAMP && world(s,s.origin).y-n.y < 111.0
+            let step = if ramp_bar { 1.0 } else { (hi-lo)/200.0 }
+            let val = clamp(n.value.to_f32() + dx*step, lo, hi)
             s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u64(), ..n }
             s.dirty = true
         }
     } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
     if end {
-        if s.before is .Some(old) && (if picking { old.nodes[s.pin] != s.patch.nodes[s.pin] } else { dx != 0.0 || dy != 0.0 }) && (s.action != .Resize || old.nodes[s.pin].preview != s.patch.nodes[s.pin].preview) {
+        if s.before is .Some(old) && (if s.action != .Move { old.nodes[s.pin] != s.patch.nodes[s.pin] || extra(old,s.pin) != extra(s.patch,s.pin) } else { dx != 0.0 || dy != 0.0 }) {
             let prior = old.clone()
             save(mut s, move prior)
-            if picking || s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
+            if picking || s.action == .Dial || s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
         }
         s.before = .None
         s.action = .Idle
@@ -517,21 +674,37 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 
 priv fn cancel(mut s: State) {
     if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true }
-    if s.picker != NONE { s.hex = hex_colour(colour_of(s.patch.nodes[s.picker])) }
+    if s.picker != NONE { s.end_hsv = picker_colour(s); s.hex = hex_colour(s.end_hsv) }
     s.before = .None
     s.action = .Idle
 }
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
+    if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
+    if !(msg is .Pointer || msg is .Menu || msg is .Purpose || msg is .Access || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
-    if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
+    if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
         s.pending = NONE
     }
     match move msg {
+        .Menu(id) => {
+            s.menu = if s.menu == id { 0 } else { id }
+            if s.menu != 0 { s.controls = false }
+        }
+        .CopyPrompt(host) => s.copy_prompt = host
+        .Purpose(reference) => { s.reference = reference; s.controls = false; s.menu = 2 }
+        .Access(mode) => {
+            s.mcp_mode = mode
+            s.note = match mode { 1 => "MCP can read this session", 2 => "MCP can edit this session  ·  ⌘Z to undo", _ => "MCP off" }
+        }
+        .Home(id) => home_view(mut s,id)
+        .Spectrum(w,h) => { s.controls = false; checkpoint(mut s); s.patch = spectrum(); fit(mut s,w,h) }
+        .Transit(w,h) => { s.controls = false; checkpoint(mut s); s.patch = transit(); fit(mut s,w,h) }
+        .Halo(w,h) => { s.controls = false; checkpoint(mut s); s.patch = halo_patch(); fit(mut s,w,h) }
         .Pin(id) => {
-            if id < s.patch.nodes.len() {
+            if id < s.patch.nodes.len() && has_value(s.patch.nodes[id].kind) {
                 let n = s.patch.nodes[id]
                 checkpoint(mut s)
                 s.patch.nodes[id] = Node { pinned: !n.pinned, ..n }
@@ -544,6 +717,11 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             }
         }
         .Controls => { s.controls = !s.controls; s.page = 0 }
+        .MovePins(at,ev) => {
+            if ev.kind is .Start { s.drag_anchor = at }
+            let pos = if ev.kind is .Cancel { s.drag_anchor } else { point(s.drag_anchor.x+ev.x-ev.start_x,s.drag_anchor.y+ev.y-ev.start_y) }
+            if s.full { s.full_deck = .Some(pos) } else { s.deck = .Some(pos) }
+        }
         .Page(page) => s.page = page
         .Seek(ev) => {
             if !(ev.kind is .Cancel) {
@@ -605,7 +783,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 .Wheel { dx, dy, precise } => {
                     s.picker = NONE
                     if s.action == .Idle && !s.palette {
-                        if ev.mods.cmd || ev.mods.ctrl || !precise { zoom(mut s, 1.0 - dy*0.006, p) }
+                        if ev.mods.cmd || ev.mods.ctrl || !precise {
+                            if !camera_zoom(mut s,p,-dy*0.009) { zoom(mut s, 1.0 - dy*0.006, p) }
+                        }
                         else { s.pan = point(s.pan.x-dx, s.pan.y-dy) }
                     }
                 }
@@ -614,7 +794,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if !was_open && s.palette { cmds.focus(ui.key("root").child("dialog").child("palette").child("query")) }
         }
         .Escape => {
-            if s.picker != NONE { s.picker = NONE }
+            if s.menu != 0 { s.menu = 0 }
+            else if s.studio != NONE { s.studio = NONE }
+            else if s.picker != NONE { s.picker = NONE }
             else if s.full { s.full = false; s.controls = false; cmds.fullscreen() }
             else if s.palette { s.palette = false; s.pending = NONE }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
@@ -626,16 +808,22 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Fit(w,h) => fit(mut s, w, h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
-        .Listen => { s.listen = !s.listen; s.dirty = true }
+        .AudioMode(mode) => {
+            if s.audio_mode != mode {
+                clear_audio(mut s.live)
+                s.audio_mode = mode
+                s.dirty = true
+            }
+        }
         .File(action,w,h) => { s.io = action; s.viewport = point(w,h) }
         .Spheres(w,h) => { s.controls = false; checkpoint(mut s); s.patch = spheres(); fit(mut s,w,h) }
         .Pulse(w,h) => { s.controls = false; checkpoint(mut s); s.patch = pulse(); fit(mut s,w,h) }
         .Reset(w,h) => { s.controls = false; checkpoint(mut s); s.patch = starter(); fit(mut s,w,h); s.note = "" }
         .Undo => {
-            if s.undo.try_pop() is .Some(p) { s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
+            if s.undo.try_pop() is .Some(p) { s.revision += 1; s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
         }
         .Redo => {
-            if s.redo.try_pop() is .Some(p) { s.undo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
+            if s.redo.try_pop() is .Some(p) { s.revision += 1; s.undo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
         }
         .All => select_all(mut s.patch, true)
         .Duplicate => edit_selection(mut s, true)
@@ -647,6 +835,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Hex(text) => s.hex = move text
         .ApplyHex => apply_hex(mut s)
         .Search(q) => { s.query = move q; s.cursor = 0 }
+        .Cursor(pos) => { if pos < matches(s).len() { s.cursor = pos } }
         .Next => { if s.cursor + 1 < matches(s).len() { s.cursor += 1 } }
         .Prev => { if s.cursor > 0 { s.cursor -= 1 } }
         .Insert(k,w,h) => insert_visible(mut s,k,w,h)

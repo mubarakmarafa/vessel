@@ -37,18 +37,34 @@ priv fn sample_colour(h: HSV) -> ui.Color {
 // All 24-bit RGB values fit exactly in a negative float (-1 through -2^24).
 // Nonnegative values keep the existing Metal palette and uniform layout.
 priv fn render_colour(n: Node) -> f32 {
-    if n.hue == 0 { return n.tint.to_f32() }
+    if n.hue == 0 && n.kind == COLOUR { return n.tint.to_f32() }
     let h = colour_of(n)
     -(1.0+channel(h,0.0).to_f32()*65536.0+channel(h,4.0).to_f32()*256.0+channel(h,2.0).to_f32())
 }
+priv fn rgb_hex(value: u32) -> str {
+    "#${hex_pair((value/65536).to_u8())}${hex_pair((value/256%256).to_u8())}${hex_pair((value%256).to_u8())}"
+}
+priv fn picker_colour(s: State) -> HSV {
+    let first = colour_of(s.patch.nodes[s.picker])
+    if !s.endpoint { return first }
+    parse_hex(rgb_hex(extra(s.patch,s.picker).end_colour),s.end_hsv) ?? first
+}
+priv fn paint_selection(mut s: State, h: HSV) {
+    let id = s.picker
+    if s.endpoint {
+        let end_colour = channel(h,0.0).to_u32()*65536+channel(h,4.0).to_u32()*256+channel(h,2.0).to_u32()
+        let t = extra(s.patch,id)
+        set_extra(mut s.patch,id,Settings { end_colour, ..t })
+        s.end_hsv = h
+    } else { s.patch.nodes[id] = painted(s.patch.nodes[id],h) }
+}
 priv fn pick(mut s: State, p: Point) {
-    let n = s.patch.nodes[s.pin]
-    let h = colour_of(n)
+    let h = if s.endpoint { s.end_hsv } else { picker_colour(s) }
     let x = clamp((p.x-s.pop.x-16.0)/192.0,0.0,1.0)
     let y = clamp((p.y-s.pop.y-16.0)/120.0,0.0,1.0)
     let next = if s.action == .Hue { HSV { hue: x, ..h } } else { HSV { saturation: x, brightness: 1.0-y, ..h } }
-    s.patch.nodes[s.pin] = painted(n,next)
-    s.hex = hex_colour(colour_of(s.patch.nodes[s.pin]))
+    paint_selection(mut s,next)
+    s.hex = hex_colour(next)
     s.dirty = true
 }
 priv fn picker_down(mut s: State, p: Point) -> bool {
@@ -69,11 +85,11 @@ priv fn picker_mark(mut c: ui.canvas.Ctx, x: f32, y: f32) {
     c.ring(pt,5.5,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.2, ink: rgb(255,255,255) })
 }
 priv fn picker_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
-    let hsv = colour_of(s.patch.nodes[s.picker])
+    let hsv = if s.endpoint { s.end_hsv } else { picker_colour(s) }
     let pad = ui.Insets { left: s.pop.x, top: s.pop.y, right: 0.0, bottom: 0.0 }
     v.col("picker",ui.Box { w: .Fixed(w), h: .Fixed(h), pad }) { v =>
         v.col("panel",ui.Box { w: .Fixed(224.0),h: .Fixed(226.0),style: v.style(ui.Style {
-            bg: .Some(rgb(36,36,38)), border: .Some(rgb(89,89,94)), border_w: 1.0, radius: 14.0
+            bg: .Some(rgb(36,36,38)), border: .Some(rgb(89,89,94)), border_w: 1.0, radius: 0.0
         }) }) { v =>
             v.stack("spectrum",ui.Box.fixed(224.0,182.0)) { v =>
                 v.col("surface",ui.Box { pad: ui.Insets.all(16.0),gap: 16.0 }) { v =>
@@ -81,10 +97,10 @@ priv fn picker_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                     let black = rgb(0,0,0)
                     v.stack("plane",ui.Box.fixed(192.0,120.0)) { v =>
                         v.rect("saturation",ui.Box { w: .Fixed(192.0),h: .Fixed(120.0),style: v.style(ui.Style {
-                            radius: 6.0, gradient: .Some(ui.Gradient { from: rgb(255,255,255), to: pure })
+                            radius: 0.0, gradient: .Some(ui.Gradient { from: rgb(255,255,255), to: pure })
                         }) })
                         v.rect("brightness",ui.Box { w: .Fixed(192.0),h: .Fixed(120.0),style: v.style(ui.Style {
-                            radius: 6.0, gradient: .Some(ui.Gradient { from: black.with_alpha(0.0), to: black, vertical: true })
+                            radius: 0.0, gradient: .Some(ui.Gradient { from: black.with_alpha(0.0), to: black, vertical: true })
                         }) })
                     }
                     v.row("hue",ui.Box { w: .Fixed(192.0),h: .Fixed(14.0) }) { v =>
@@ -142,11 +158,11 @@ priv fn parse_hex(text: str, prior: HSV) -> Option<HSV> {
 priv fn apply_hex(mut s: State) {
     let id = s.picker
     if id >= s.patch.nodes.len() { return }
-    let n = s.patch.nodes[id]
-    let .Some(h) = parse_hex(s.hex,colour_of(n)) else { s.note = "Enter six hex digits, e.g. #ED6249"; return }
-    if hex_colour(h) != hex_colour(colour_of(n)) {
+    let old = picker_colour(s)
+    let .Some(h) = parse_hex(s.hex,old) else { s.note = "Enter six hex digits, e.g. #ED6249"; return }
+    if hex_colour(h) != hex_colour(old) {
         checkpoint(mut s)
-        s.patch.nodes[id] = painted(n,h)
+        paint_selection(mut s,h)
         trace(mut s,id,NONE)
     }
     s.picker = NONE

@@ -1,0 +1,241 @@
+namespace vessel
+
+@derive(std.Json)
+priv struct McpFrame { graph: str, time: f32, live: Signals }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct McpTime { time: Option<f32> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct McpKind { kind: str }
+
+@derive(std.Json)
+priv struct McpInlet { lane: u64, name: str, accepts: Vec<str> }
+
+@derive(Copy, std.Json)
+priv struct McpWire { source: u64, id: u64, lane: u64 }
+
+@derive(std.Json)
+priv struct McpColour {
+    id: u64
+    colour: str
+    @std.Json(omit_empty: true) end_colour: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct McpGraph {
+    revision: u64
+    can_patch: bool
+    graph: Document
+    wires: Vec<McpWire> = []
+    colours: Vec<McpColour> = []
+}
+
+@derive(std.Json)
+priv struct McpControl {
+    name: str
+    minimum: f32
+    maximum: f32
+    initial: u64
+    displayed: str
+    unit: str
+}
+
+@derive(std.Json)
+priv struct McpDescription {
+    kind: str
+    output: Option<str>
+    value: Option<McpControl>
+    @std.Json(omit_empty: true) inputs: Option<Vec<McpInlet>> = .None
+    @std.Json(omit_empty: true) settings: Option<Vec<McpSetting>> = .None
+}
+
+@derive(std.Json)
+priv struct McpPinned { id: u64, kind: str, parameter: str, value: u64, driven: f32 }
+
+@derive(std.Json)
+priv struct McpControls { revision: u64, controls: Vec<McpPinned> }
+
+@derive(std.Json)
+priv struct McpDiagnostics {
+    revision: u64
+    active: Option<u64>
+    missing: Vec<str>
+    warning: str
+    candidates: u64
+    passes: u64
+}
+
+priv fn mcp_kind(name: str) -> u64 {
+    for k in 0..KINDS {
+        if title(k) == name { return k }
+    }
+    NONE
+}
+
+priv fn mcp_output(k: u64) -> Option<str> {
+    if k == OUTPUT { return .None }
+    .Some(match output_type(k) {
+        .Geometry => "Geometry"
+        .Texture => "Texture"
+        .Signal => "Signal"
+        .Field => "Field"
+        .Colour => "Colour"
+    })
+}
+
+priv fn mcp_unit(k: u64) -> str {
+    if point_kind(k) { return "500 points per step" }
+    if k == NOISE || k == NOISE_TEXTURE { return "tenths" }
+    if k == BLUR || k == CHROMATIC { return "pixels" }
+    if k == EXPOSURE { return "0.01 EV per step (400 = 0 EV)" }
+    if k == MESH_GRID || k == LESS || (k >= MESH_LINE && k <= TORUS) { return "count" }
+    "percent"
+}
+
+priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
+    let n = node(k,0.0,0.0)
+    let (minimum,maximum) = bounds(k)
+    let value: Option<McpControl> = if !has_value(k) { .None } else {
+        .Some(McpControl { name: parameter(k), minimum, maximum, initial: n.value, displayed: display(k,n.value), unit: mcp_unit(k) })
+    }
+    let result = McpDescription { kind: title(k), output: mcp_output(k), value: move value }
+    if !full { return move result }
+    let inputs: Vec<McpInlet> = []
+    let pair = Patch { nodes: [node(NONE,0.0,0.0),n] }
+    for lane in 0..5 {
+        if !inlet(k,lane) { continue }
+        let accepts: Vec<str> = []
+        for src in 0..KINDS {
+            pair.nodes[0] = node(src,0.0,0.0)
+            if compatible(pair,0,1,lane) { accepts.push(title(src)) }
+        }
+        inputs.push(McpInlet { lane, name: port_name(k,lane), accepts: move accepts })
+    }
+    result.inputs = .Some(move inputs)
+    result.settings = .Some(mcp_setting_info(k))
+    move result
+}
+
+priv fn mcp_catalog_call(call: McpRequest) -> McpAnswer {
+    if call.name == "vessel_describe_node" {
+        let query = std.json.decode<McpKind>(call.arguments) ?? return mcp_error("Specify a node kind by name.")
+        let k = mcp_kind(query.kind)
+        if k == NONE { return mcp_error("Unknown node kind. Use vessel_list_nodes.") }
+        return McpAnswer { text: std.json.encode(mcp_describe(k,true)) }
+    }
+    if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
+    if call.name == "vessel_list_presets" {
+        return McpAnswer { text: r#"{"presets":["Starter","Spheres","Pulse","Halo","Transit","Spectrum"]}"# }
+    }
+    let entries: Vec<McpDescription> = []
+    for k in 0..KINDS { entries.push(mcp_describe(k,false)) }
+    McpAnswer { text: "{\"nodes\":${std.json.encode(entries)}}" }
+}
+
+priv fn mcp_diagnostics(app: State) -> McpAnswer {
+    let p = app.patch
+    let plan = live_plan(p,app.elapsed.to_f32()*0.000000001,app.live)
+    let missing: Vec<str> = []
+    if p.active == NONE { missing.push("No active Output.") }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind == NONE { continue }
+        let optional = n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        if n.src == NONE && has_input(n.kind) && !optional {
+            missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
+        }
+        if n.kind == SCATTER && n.field == NONE { missing.push("$i Instance on Points needs Instance.") }
+    }
+    let info = McpDiagnostics { revision: app.revision, active: optional_id(p.active), missing: move missing,
+        warning: plan.warning.clone(), candidates: plan.count, passes: plan.passes.len() }
+    McpAnswer { text: std.json.encode(info) }
+}
+
+priv fn mcp_graph(app: State) -> McpGraph {
+    let result = McpGraph { revision: app.revision, can_patch: app.mcp_mode == 2, graph: patch_document(app.patch) }
+    for i in 0..result.graph.nodes.len() {
+        let id = result.graph.nodes[i].id
+        let n = app.patch.nodes[id]
+        // Legacy files used "Instance on Points" for point sprites. On the wire
+        // every kind matches the catalogue, so it can be fed back to add_node.
+        result.graph.nodes[i].kind = title(n.kind)
+        for lane in 0..5 {
+            let source = link(n,lane)
+            if source != NONE { result.wires.push(McpWire { source,id,lane }) }
+        }
+        if colour_control(n.kind) {
+            let entry = McpColour { id, colour: hex_colour(colour_of(n)) }
+            if n.kind == RAMP {
+                entry.end_colour = .Some(rgb_hex(extra(app.patch,id).end_colour))
+            }
+            result.colours.push(move entry)
+        }
+    }
+    move result
+}
+
+// Keep unrelated measurements out of the local render request. Only normalised
+// readings reachable from the active output are needed by the renderer.
+priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
+    let out = Signals {}
+    let seen = std.Vec.filled<bool>(p.nodes.len(),false)
+    let stack: Vec<u64> = [p.active]
+    while stack.try_pop() is .Some(id) {
+        if id >= p.nodes.len() || seen[id] { continue }
+        seen[id] = true
+        let n = p.nodes[id]
+        if source_kind(n.kind) && signal_available(n.kind,live) {
+            if n.kind == CPU { out.cpu = live.cpu }
+            if n.kind == RAM { out.ram = live.ram }
+            if n.kind == AUDIO { out.audio = live.audio }
+            if n.kind == BASS { out.bass = live.bass }
+            if n.kind == MID { out.mid = live.mid }
+            if n.kind == TREBLE { out.treble = live.treble }
+            if audio_source(n.kind) { out.listening = true }
+            if n.kind == DATA { out.data = live.data; out.data_ready = true }
+            if n.kind == GITHUB { out.github = live.github; out.github_ready = true }
+        }
+        for lane in 0..5 {
+            let source = link(n,lane)
+            if source != NONE { stack.push(source) }
+        }
+    }
+    out
+}
+
+priv fn mcp_controls(app: State) -> McpAnswer {
+    let controls: Vec<McpPinned> = []
+    for id in 0..app.patch.nodes.len() {
+        let n = app.patch.nodes[id]
+        if n.kind == NONE || !n.pinned { continue }
+        controls.push(McpPinned { id, kind: title(n.kind), parameter: parameter(n.kind),
+            value: n.value, driven: driven(app.patch,n,app.live) })
+    }
+    McpAnswer { text: std.json.encode(McpControls { revision: app.revision, controls: move controls }) }
+}
+
+priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
+    if app.mcp_mode == 0 { return mcp_error("MCP access is off.") }
+    if call.arguments.len > 65536 { return mcp_error("Arguments exceed 64 KiB.") }
+    if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments) }
+    if call.name == "vessel_render_frame" {
+        let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Expected an optional time in seconds.")
+        let time = if args.time is .Some(t) { t } else { app.elapsed.to_f32()*0.000000001 }
+        if !(time >= 0.0 && time <= 86400.0) { return mcp_error("Time must be between 0 and 86400 seconds.") }
+        if app.patch.active == NONE { return mcp_error("No active Output.") }
+        let signals = app.live
+        if app.audio_mode == 1 { test_bands(mut signals,time) }
+        let frame = McpFrame { graph: std.json.encode(patch_document(app.patch)), time, live: mcp_signals(app.patch,signals) }
+        return McpAnswer { text: std.json.encode(frame), frame: true }
+    }
+    if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
+    if call.name == "vessel_get_graph" {
+        return McpAnswer { text: std.json.encode(mcp_graph(app)) }
+    }
+    if call.name == "vessel_get_diagnostics" { return mcp_diagnostics(app) }
+    if call.name == "vessel_get_controls" { return mcp_controls(app) }
+    mcp_error("Unknown graph tool.")
+}

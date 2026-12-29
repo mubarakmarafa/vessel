@@ -12,6 +12,7 @@ priv struct Record {
     signal: Option<u64>
     @std.Json(omit_empty: true) pinned: Option<bool>
     @std.Json(omit_empty: true) preview: Option<u16>
+    @std.Json(omit_empty: true) settings: Option<SavedSettings>
     @std.Json(omit_empty: true) hsv: Option<HSV>
     @std.Json(omit_empty: true) tint: Option<u8>
     @std.Json(omit_empty: true) detail: Option<u16>
@@ -31,7 +32,7 @@ priv struct Document {
 }
 
 priv fn optional_id(id: u64) -> Option<u64> { if id == NONE { .None } else { .Some(id) } }
-priv fn encode_patch(p: Patch) -> str {
+priv fn patch_document(p: Patch) -> Document {
     let nodes: Vec<Record> = []
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
@@ -39,9 +40,10 @@ priv fn encode_patch(p: Patch) -> str {
         nodes.push(Record { id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value,
             pinned: if n.pinned { .Some(true) } else { .None }
             preview: if n.preview == 480 { .None } else { .Some(n.preview) }
+            settings: saved_settings(extra(p,i))
             hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
-            detail: if n.detail == 0 { .None } else { .Some(n.detail) }
+            detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0) { .None } else { .Some(n.detail) }
             rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
             mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
             instance: if n.kind == SCATTER { optional_id(n.field) } else { .None }
@@ -49,8 +51,11 @@ priv fn encode_patch(p: Patch) -> str {
             source: optional_id(n.src), field: if n.kind == SCATTER { .None } else { optional_id(n.field) }
             signal: if n.kind == SCATTER { .None } else { optional_id(n.signal) } })
     }
-    let doc = Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes }
-    let json = std.json.encode(doc)
+    Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes }
+}
+
+priv fn encode_patch(p: Patch) -> str {
+    let json = std.json.encode(patch_document(p))
     std.json.format_pretty(json) ?? json.clone()
 }
 
@@ -71,16 +76,19 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if kind == NONE { return .None }
         if kind == SCATTER && !(r.mesh_inputs is .Some(true)) { kind = INSTANCE }
         let detail = if r.detail is .Some(d) { d } else { node(kind,0.0,0.0).detail }
-        if kind == MESH_GRID {
-            if detail < 2 || detail > 32 { return .None }
-        } else if kind == ICO {
-            if detail < 1 || detail > 3 { return .None }
-        } else if detail != 0 { return .None }
+        let (min_detail,max_detail) = detail_bounds(kind)
+        if detail < min_detail || detail > max_detail { return .None }
+        if r.settings is .Some(settings) {
+            let t = restored_settings(settings)
+            if !valid_extra(kind,t) { return .None }
+            set_extra(mut p,r.id,t)
+        }
+        if !has_value(kind) && kind != OUTPUT && r.pinned is .Some(true) { return .None }
         let (lo,hi) = bounds(kind)
         if r.value < lo.to_u64() || r.value > hi.to_u64() { return .None }
-        if kind != OUTPUT && (r.preview is .Some || (kind != COLOUR && r.tint is .Some)) { return .None }
+        if kind != OUTPUT && (r.preview is .Some || (!colour_control(kind) && r.tint is .Some)) { return .None }
         if r.hsv is .Some(h) {
-            if kind != COLOUR || r.tint is .Some || h.hue < 0.0 || h.hue > 1.0 ||
+            if !colour_control(kind) || r.tint is .Some || h.hue < 0.0 || h.hue > 1.0 ||
                 h.saturation < 0.0 || h.saturation > 1.0 || h.brightness < 0.0 || h.brightness > 1.0 { return .None }
         }
         let preview = if r.preview is .Some(size) { size } else { 480 }
@@ -167,5 +175,61 @@ priv fn file_dialog(mut s: State) needs { Files, Metal } {
         s.patch = move p
         fit(mut s,s.viewport.x,s.viewport.y)
         s.note = "Patch opened"
+    }
+}
+
+
+// Keep .vessel diffs focused on the controls the designer changed.
+// Omitting a default also keeps unrelated controls out of MCP snapshots.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SavedSettings {
+    @std.Json(omit_empty: true) x: Option<f32> = .None
+    @std.Json(omit_empty: true) y: Option<f32> = .None
+    @std.Json(omit_empty: true) z: Option<f32> = .None
+    @std.Json(omit_empty: true) rx: Option<f32> = .None
+    @std.Json(omit_empty: true) ry: Option<f32> = .None
+    @std.Json(omit_empty: true) rz: Option<f32> = .None
+    @std.Json(omit_empty: true) spin: Option<f32> = .None
+    @std.Json(omit_empty: true) tube: Option<f32> = .None
+    @std.Json(omit_empty: true) metallic: Option<f32> = .None
+    @std.Json(omit_empty: true) light: Option<f32> = .None
+    @std.Json(omit_empty: true) shadow: Option<f32> = .None
+    @std.Json(omit_empty: true) end_colour: Option<u32> = .None
+}
+
+priv fn saved_settings(t: Settings) -> Option<SavedSettings> {
+    let d = Settings {}
+    if t == d { return .None }
+    let out = SavedSettings {}
+    if t.x != d.x { out.x = .Some(t.x) }
+    if t.y != d.y { out.y = .Some(t.y) }
+    if t.z != d.z { out.z = .Some(t.z) }
+    if t.rx != d.rx { out.rx = .Some(t.rx) }
+    if t.ry != d.ry { out.ry = .Some(t.ry) }
+    if t.rz != d.rz { out.rz = .Some(t.rz) }
+    if t.spin != d.spin { out.spin = .Some(t.spin) }
+    if t.tube != d.tube { out.tube = .Some(t.tube) }
+    if t.metallic != d.metallic { out.metallic = .Some(t.metallic) }
+    if t.light != d.light { out.light = .Some(t.light) }
+    if t.shadow != d.shadow { out.shadow = .Some(t.shadow) }
+    if t.end_colour != d.end_colour { out.end_colour = .Some(t.end_colour) }
+    .Some(move out)
+}
+priv fn restored_settings(input: SavedSettings) -> Settings {
+    let d = Settings {}
+    Settings {
+        x: input.x.unwrap_or(d.x)
+        y: input.y.unwrap_or(d.y)
+        z: input.z.unwrap_or(d.z)
+        rx: input.rx.unwrap_or(d.rx)
+        ry: input.ry.unwrap_or(d.ry)
+        rz: input.rz.unwrap_or(d.rz)
+        spin: input.spin.unwrap_or(d.spin)
+        tube: input.tube.unwrap_or(d.tube)
+        metallic: input.metallic.unwrap_or(d.metallic)
+        light: input.light.unwrap_or(d.light)
+        shadow: input.shadow.unwrap_or(d.shadow)
+        end_colour: input.end_colour.unwrap_or(d.end_colour)
     }
 }

@@ -1,0 +1,222 @@
+namespace vessel
+
+// One transform per branch, composed while pulling the graph toward its sources.
+// Instances retain their shared prototype, even when the whole branch is moved.
+@derive(Copy)
+priv struct V3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+@derive(Copy)
+priv struct Pose {
+    right: V3 = V3 { x: 1.0 }
+    up: V3 = V3 { y: 1.0 }
+    out: V3 = V3 { z: 1.0 }
+    origin: V3 = V3 {}
+}
+@derive(Copy)
+priv struct Branch { id: u64, pose: Pose = Pose {}, material: u64 = NONE }
+priv struct Draw { mesh: Mesh, count: u64, uniforms: Uniforms }
+
+priv fn projected(p: Pose, v: V3, at: V3) -> V3 {
+    V3 {
+        x: p.right.x*v.x + p.up.x*v.y + p.out.x*v.z + at.x
+        y: p.right.y*v.x + p.up.y*v.y + p.out.y*v.z + at.y
+        z: p.right.z*v.x + p.up.z*v.y + p.out.z*v.z + at.z
+    }
+}
+priv const RAD: f32 = 0.01745329252
+priv fn compose(p: Pose, t: Settings, scale: f32, time: f32) -> Pose {
+    let a = t.rx*RAD
+    let b = t.ry*RAD + t.spin*time*0.78539816
+    let c = t.rz*RAD
+    let sx = std.f32.sin(a)
+    let cx = std.f32.cos(a)
+    let sy = std.f32.sin(b)
+    let cy = std.f32.cos(b)
+    let sz = std.f32.sin(c)
+    let cz = std.f32.cos(c)
+    let right = V3 { x: scale*cz*cy, y: scale*sz*cy, z: -scale*sy }
+    let up = V3 { x: scale*(cz*sy*sx-sz*cx), y: scale*(sz*sy*sx+cz*cx), z: scale*cy*sx }
+    let out = V3 { x: scale*(cz*sy*cx+sz*sx), y: scale*(sz*sy*cx-cz*sx), z: scale*cy*cx }
+    Pose {
+        right: projected(p,right,V3 {}), up: projected(p,up,V3 {}), out: projected(p,out,V3 {})
+        origin: projected(p,V3 { x: t.x,y: t.y,z: t.z },p.origin)
+    }
+}
+priv fn store_v3(mut data: buf<f32>, at: u64, v: V3) {
+    std.buf.set(mut data,at,v.x)
+    std.buf.set(mut data,at+1,v.y)
+    std.buf.set(mut data,at+2,v.z)
+}
+priv fn store_pose(mut data: buf<f32>, at: u64, v: Pose) {
+    store_v3(mut data,at,v.right)
+    store_v3(mut data,at+3,v.up)
+    store_v3(mut data,at+6,v.out)
+    store_v3(mut data,at+9,v.origin)
+}
+
+priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> Branch {
+    let b = branch
+    let depth: u64 = 0
+    while b.id != NONE {
+        let n = p.nodes[b.id]
+        if !wrapper(n.kind) { break }
+        if depth >= 32 { return Branch { id: NONE } }
+        if n.kind == TRANSFORM {
+            b.pose = compose(b.pose,extra(p,b.id),driven(p,n,live)*0.01,time)
+        } else if b.material == NONE { b.material = b.id }
+        depth += 1
+        b.id = n.src
+    }
+    b
+}
+
+// Layout after the three field programs (0–299) and two tube radii (300–301).
+// 308/320/332: world, prototype and site transforms. 344–353: camera and studio.
+// 354–359: material and ramp. 384–479: the independent colour field program.
+priv const DRAW_FLOATS: u64 = 480
+priv fn set_scene(mut data: buf<f32>, world: Pose, view: Settings, studio: Settings) {
+    store_pose(mut data,308,world)
+    std.buf.set(mut data,344,view.x)
+    std.buf.set(mut data,345,view.y)
+    std.buf.set(mut data,346,std.f32.pow(2.0,view.z))
+    std.buf.set(mut data,347,view.rx*RAD)
+    std.buf.set(mut data,348,view.ry*RAD)
+    std.buf.set(mut data,349,studio.light)
+    std.buf.set(mut data,350,studio.shadow)
+    std.buf.set(mut data,351,studio.rx*RAD)
+    std.buf.set(mut data,352,studio.ry*RAD)
+    std.buf.set(mut data,354,0.32)
+}
+priv fn set_surface(p: Patch, id: u64, live: Signals, mut u: Uniforms, mut data: buf<f32>) -> bool {
+    if id == NONE { return true }
+    let n = p.nodes[id]
+    std.buf.set(mut data,354,driven(p,n,live)*0.01)
+    std.buf.set(mut data,355,extra(p,id).metallic)
+    u.tint = render_colour(n)
+    if n.field == NONE { return true }
+    let ramp = p.nodes[n.field]
+    u.tint = render_colour(ramp)
+    std.buf.set(mut data,357,-1.0-extra(p,n.field).end_colour.to_f32())
+    std.buf.set(mut data,358,driven(p,ramp,live)*0.01)
+    if ramp.src == NONE { return true }
+    std.buf.set(mut data,359,if p.nodes[ramp.src].kind == NOISE_TEXTURE || p.nodes[ramp.src].kind == SINE ||
+        p.nodes[ramp.src].kind == HISTORY || p.nodes[ramp.src].kind == RAM_HISTORY { 1.0 } else { 0.0 })
+    field_program(p,ramp.src,live,u.time,mut data,3)
+}
+priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) -> u64 {
+    let id = start
+    while id != NONE {
+        let n = p.nodes[id]
+        if n.kind == POSITION {
+            if n.field != NONE {
+                let weight = driven(p,n,live)/100.0
+                if weight > 0.0 {
+                    let frequency = driven(p,p.nodes[n.field],live)/10.0
+                    u.frequency = (u.frequency*u.amount + frequency*weight) / (u.amount + weight)
+                    u.amount += weight
+                }
+            }
+        } else if n.kind == INSTANCE {
+            u.size = clamp(u.size*driven(p,n,live)/100.0,0.1,8.0)
+            u.instanced = 1.0
+        } else { break }
+        id = n.src
+    }
+    id
+}
+
+priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings) -> Plan {
+    let stack: Vec<Branch> = [Branch { id: start }]
+    let layers: Vec<Draw> = []
+    let count: u64 = 0
+    let submitted: u64 = 0
+    let joined = false
+    let shadows = false
+    let visits: u64 = 0
+    let warning = ""
+    while stack.try_pop() is .Some(branch) {
+        visits += 1
+        if visits > 256 || layers.len() >= 64 { warning = "Limit the scene to 64 draws and 256 branches."; break }
+        let b = unwrap_geometry(p,branch,base.time,live)
+        if b.id == NONE {
+            if branch.id != NONE { warning = "Connect geometry and keep modifier chains under 33 nodes." }
+            continue
+        }
+        let n = p.nodes[b.id]
+        if n.kind == JOIN {
+            joined = true
+            if n.field != NONE { stack.push(Branch { id: n.field, ..b }) }
+            if n.src != NONE { stack.push(Branch { id: n.src, ..b }) }
+            continue
+        }
+        let u = base
+        let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+        set_scene(mut data,b.pose,view,studio)
+        // Keep the legacy front-facing view for standalone grid studies.
+        // Once joined, all solids share the same view and shadow projection.
+        if joined { std.buf.set(mut data,353,1.0) }
+        let vertices: u64 = 0
+        let sites: u64 = 1
+        let material = b.material
+        if primitive(n.kind) || n.kind == SCATTER {
+            let direct = primitive(n.kind)
+            let model = unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live)
+            if model.id == NONE || !primitive(p.nodes[model.id].kind) {
+                warning = "Instance needs a mesh primitive."
+                continue
+            }
+            if material == NONE { material = model.material }
+            let proto = p.nodes[model.id]
+            let size = driven(p,proto,live)
+            vertices = draw_vertices(proto,size.to_u64())
+            std.buf.set(mut data,0,proto.kind.to_f32())
+            std.buf.set(mut data,1,if proto.kind == CUBE || proto.kind == ICO { size/100.0 } else { 1.0 })
+            std.buf.set(mut data,2,primitive_detail(proto).to_f32())
+            std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
+            std.buf.set(mut data,11,std.f32.floor(size))
+            std.buf.set(mut data,300,extra(p,model.id).tube)
+            store_pose(mut data,320,model.pose)
+            store_pose(mut data,332,Pose {})
+            if !direct {
+                let source = unwrap_geometry(p,Branch { id: n.src },u.time,live)
+                let id = point_modifiers(p,source.id,live,mut u)
+                if id == NONE || !(primitive(p.nodes[id].kind) || point_kind(p.nodes[id].kind)) {
+                    warning = "Points needs one mesh or point source."
+                    continue
+                }
+                let src = p.nodes[id]
+                let cols = driven(p,src,live).to_u64()
+                sites = site_count(src,cols)
+                u.strands = cols.to_f32()
+                u.shape = src.kind.to_f32()
+                std.buf.set(mut data,4,u.shape+1.0)
+                std.buf.set(mut data,5,u.strands)
+                std.buf.set(mut data,6,primitive_detail(src).to_f32())
+                std.buf.set(mut data,7,sites.to_f32())
+                std.buf.set(mut data,301,extra(p,id).tube)
+                store_pose(mut data,332,source.pose)
+                let ok = true
+                for slot in 0..3 {
+                    if !field_program(p,link(n,slot+2),live,u.time,mut data,slot) { ok = false }
+                }
+                if !ok { warning = "Limit each field chain to 32 nodes."; continue }
+            }
+        } else {
+            let id = point_modifiers(p,b.id,live,mut u)
+            if id == NONE || !point_kind(p.nodes[id].kind) { continue }
+            u.shape = p.nodes[id].kind.to_f32()
+            u.strands = std.f32.floor(driven(p,p.nodes[id],live))
+            sites = u.strands.to_u64()*500
+        }
+        if !set_surface(p,material,live,mut u,mut data) { warning = "Limit the colour field to 32 nodes."; continue }
+        submitted += sites*(if vertices == 0 { 1 } else { vertices })
+        if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
+        if vertices != 0 && studio.shadow > 0.0 { shadows = true }
+        count += sites
+        layers.push(Draw { mesh: Mesh { vertices, data: move data }, count: sites, uniforms: u })
+    }
+    if layers.len() == 1 && layers.try_pop() is .Some(single) {
+        let Draw { mesh, uniforms, count: sites } = move single
+        return Plan { count: sites, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
+    }
+    Plan { count, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
+}

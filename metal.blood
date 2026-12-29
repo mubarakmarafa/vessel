@@ -11,6 +11,7 @@ priv struct Obj { priv raw: u64 }
 priv struct Size3 { width: u64, height: u64, depth: u64 = 1 }
 
 priv extern service Metal {
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn readback(tex: Obj, @ptr mut pixels: [u8], stride: u64, move area: Region, mip: u64)
     fn report(error: u64) = "CFShow"
     @objc("error") fn error(cb: Obj) -> Option<Obj>
     fn device() -> Obj = "MTLCreateSystemDefaultDevice"
@@ -31,6 +32,7 @@ priv extern service Metal {
     @objc("setDepthCompareFunction:") fn compare(desc: Obj, mode: u64)
     @objc("newDepthStencilStateWithDescriptor:") fn depthState(device: Obj, desc: Obj) -> Option<Obj>
     @objc("depthAttachment") fn depthTarget(pass: Obj) -> Obj
+    @objc("setFragmentTexture:atIndex:") fn fragmentTexture(enc: Obj, tex: Obj, index: u64)
     @objc("setDepthStencilState:") fn setDepth(enc: Obj, state: Obj)
     @objc("setVertexBytes:length:atIndex:") fn values(enc: Obj, @ptr data: [f32], length: u64, index: u64)
     @objc("setVertexFunction:") fn vertex(desc: Obj, f: Obj)
@@ -78,9 +80,12 @@ priv linear struct Renderer {
     device: Obj
     queue: Obj
     glow: Obj
+    shadow_pipe: Obj
+    shadow_map: Obj
     solids: Obj
     depth: Obj
     state: Obj
+    additive: Obj
     points: Obj
     post: Obj
     field: Obj
@@ -123,6 +128,7 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let device = Metal.device()
+    if device.raw == 0 { return .None }
     defer Metal.release(device)
     let error: u64 = 0
     let code = provide { std.mem.Arena } {
@@ -144,6 +150,7 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
 
     let desc = Metal.newObject(Metal.pipelineClass())
     defer Metal.release(desc)
+    Metal.depthFormat(desc,252) // MTLPixelFormatDepth32Float
     Metal.vertex(desc, v)
     Metal.fragment(desc, f)
     let color = Metal.item(Metal.colors(desc), 0)
@@ -162,12 +169,25 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     Metal.vertex(desc,mv)
     Metal.fragment(desc,mf)
     Metal.blend(color,false)
-    Metal.depthFormat(desc,252) // MTLPixelFormatDepth32Float
     let .Some(solids) = Metal.renderPipeline(device,desc,mut error) else {
         if error != 0 { Metal.report(error) }
         return .None
     }
     defer Metal.release(solids)
+    let shadow_desc = Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(shadow_desc)
+    Metal.vertex(shadow_desc,mv)
+    Metal.depthFormat(shadow_desc,252)
+    let .Some(shadow_pipe) = Metal.renderPipeline(device,shadow_desc,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(shadow_pipe)
+    let map_desc = Metal.descriptor(Metal.textureClass(),252,1536,1536,false)
+    Metal.usage(map_desc,SHADER_READ | RENDER_TARGET)
+    Metal.storage(map_desc,2)
+    let .Some(shadow_map) = Metal.texture(device,map_desc) else { return .None }
+    defer Metal.release(shadow_map)
     let depth_desc = Metal.descriptor(Metal.textureClass(),252,GRID.width,GRID.height,false)
     Metal.usage(depth_desc,RENDER_TARGET)
     Metal.storage(depth_desc,2)
@@ -179,6 +199,10 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     Metal.compare(state_desc,1) // MTLCompareFunctionLess
     let .Some(state) = Metal.depthState(device,state_desc) else { return .None }
     defer Metal.release(state)
+    Metal.depthWrite(state_desc,false)
+    Metal.compare(state_desc,7) // MTLCompareFunctionAlways
+    let .Some(additive) = Metal.depthState(device,state_desc) else { return .None }
+    defer Metal.release(additive)
     let .Some(post) = Metal.computePipeline(device, kernel, mut error) else {
         if error != 0 { Metal.report(error) }
         return .None
@@ -194,7 +218,8 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     defer Metal.release(glow)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     .Some(Renderer {
-        solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state),
+        shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
+        solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
         ping: Metal.retain(ping), pong,
         device: Metal.retain(device), queue: Metal.retain(queue), glow: Metal.retain(glow),
         points: Metal.retain(points), post: Metal.retain(post), field: Metal.retain(field)
@@ -202,11 +227,14 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, glow, solids, depth, state, points, post, field, ping, pong, previous } = gpu
+    let Renderer { device, queue, glow, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, field, ping, pong, previous } = gpu
+    Metal.release(shadow_pipe)
+    Metal.release(shadow_map)
     Metal.release(glow)
     Metal.release(solids)
     Metal.release(depth)
     Metal.release(state)
+    Metal.release(additive)
     Metal.release(ping)
     Metal.release(pong)
     if previous is .Some(image) { Metal.release(image) }
@@ -217,7 +245,53 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(device)
 }
 
-priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, reset: bool) -> u64 needs { Metal } {
+priv fn submit(r: Obj, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) needs { Metal } {
+    if count == 0 || (shadow && mesh.vertices == 0) { return }
+    Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else { u },48,0)
+    Metal.values(r,std.buf.slice<f32>(mesh.data,0,DRAW_FLOATS),DRAW_FLOATS*4,1)
+    if mesh.vertices == 0 { Metal.draw(r,0,0,1,count) }
+    else { Metal.draw(r,3,0,mesh.vertices,count) }
+}
+
+priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool) needs { Metal } {
+    let pass = Metal.pass(Metal.passClass())
+    if !shadow {
+        let color = Metal.item(Metal.colors(pass),0)
+        Metal.target(color,gpu.field)
+        Metal.load(color,2)
+        Metal.store(color,1)
+    }
+    let z = Metal.depthTarget(pass)
+    Metal.target(z,if shadow { gpu.shadow_map } else { gpu.depth })
+    Metal.load(z,2)
+    Metal.store(z,if shadow { 1 } else { 0 })
+    let r = Metal.render(cb,pass)
+    Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
+    Metal.values(r,std.buf.slice<f32>(ram,0,1024),4096,3)
+    if !shadow { Metal.fragmentTexture(r,gpu.shadow_map,0) }
+    // Points are additive. Draw them after opaque surfaces without writing depth.
+    for batch in 0..2 {
+        let solid = batch == 0
+        if !solid && shadow { break }
+        if solid {
+            Metal.setDepth(r,gpu.state)
+            Metal.setRender(r,if shadow { gpu.shadow_pipe } else { gpu.solids })
+        } else {
+            Metal.setDepth(r,gpu.additive)
+            Metal.setRender(r,gpu.points)
+        }
+        if plan.layers.len() == 0 {
+            if (plan.mesh.vertices != 0) == solid { submit(r,plan.mesh,plan.count,plan.uniforms,shadow) }
+        } else {
+            for layer in plan.layers {
+                if (layer.mesh.vertices != 0) == solid { submit(r,layer.mesh,layer.count,layer.uniforms,shadow) }
+            }
+        }
+    }
+    Metal.end(r)
+}
+
+priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool) -> u64 needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
@@ -225,51 +299,34 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, reset: bool) -> 
     let uniforms = plan.uniforms
 
     let cb = Metal.buffer(gpu.queue)
-    let pass = Metal.pass(Metal.passClass())
-    let color = Metal.item(Metal.colors(pass), 0)
-    Metal.target(color, gpu.field)
-    Metal.load(color, 2) // Clear
-    Metal.store(color, 1) // Store
-    let solid = plan.mesh.vertices != 0
-    if solid {
-        let z = Metal.depthTarget(pass)
-        Metal.target(z,gpu.depth)
-        Metal.load(z,2)
-        Metal.store(z,0)
-    }
-    let r = Metal.render(cb, pass)
-    Metal.setRender(r,if solid { gpu.solids } else { gpu.points })
-    Metal.vertexParams(r, uniforms, 48, 0)
-    if solid {
-        Metal.setDepth(r,gpu.state)
-        Metal.values(r,std.buf.slice<f32>(plan.mesh.data,0,300),1200,1)
-        Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
-        Metal.draw(r,3,0,plan.mesh.vertices,plan.count)
-    } else if plan.count > 0 { Metal.draw(r,0,0,1,plan.count) }
-    Metal.end(r)
+    if plan.shadows { render_scene(gpu,cb,plan,history,ram,true) }
+    render_scene(gpu,cb,plan,history,ram,false)
 
     // The evaluator walks backwards from Output. Encode forwards from Render,
     // alternating private half-float targets, then tone-map into the UI texture.
     let input = gpu.field
     let total = plan.passes.len()
+    let ping = true
     for i in 0..=total {
-        let target = if i == total { image } else if i%2 == 0 { gpu.ping } else { gpu.pong }
-        if i == total {
-            uniforms.operation = 0.0
-        } else {
-            let op = plan.passes[total-i-1]
-            uniforms.operation = op.kind.to_f32()
-            uniforms.strength = if op.kind == FEEDBACK && reset { 0.0 } else { op.value }
+        let op = if i == total { Pass { kind: 0, value: 0.0 } } else { plan.passes[total-i-1] }
+        uniforms.strength = if op.kind == FEEDBACK && reset { 0.0 } else { op.value }
+        uniforms.frequency = op.gamma
+        // Both axes of the separable blur belong to one editable graph node.
+        let axes: u64 = if op.kind == BLUR { 2 } else { 1 }
+        for axis in 0..axes {
+            uniforms.operation = (op.kind+axis*100).to_f32()
+            let target = if i == total { image } else if ping { gpu.ping } else { gpu.pong }
+            let c = Metal.compute(cb)
+            Metal.setCompute(c, gpu.post)
+            Metal.bind(c, input, 0)
+            Metal.bind(c, if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
+            Metal.bind(c, target, 2)
+            Metal.computeParams(c, uniforms, 48, 0)
+            Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })
+            Metal.end(c)
+            input = target
+            ping = !ping
         }
-        let c = Metal.compute(cb)
-        Metal.setCompute(c, gpu.post)
-        Metal.bind(c, input, 0)
-        Metal.bind(c, if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
-        Metal.bind(c, target, 2)
-        Metal.computeParams(c, uniforms, 48, 0)
-        Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })
-        Metal.end(c)
-        input = target
     }
     Metal.commit(cb)
     Metal.wait(cb)

@@ -1,0 +1,277 @@
+namespace vessel
+
+test "the built-in 3D examples match their saved patches exactly" {
+    provide { std.sys.Host } {
+        for name in ["Halo","Spectrum","Transit"] {
+            let text = std.sys.Fs.read_text("examples/$name.vessel") ?? ""
+            let .Some(p) = decode_patch(text) else { assert false; return }
+            assert encode_patch(p) == text
+            if name == "Halo" { assert text == encode_patch(halo_patch()) }
+            if name == "Transit" { assert text == encode_patch(transit()) }
+            if name == "Spectrum" { assert text == encode_patch(spectrum()) }
+            for i in 0..4 {
+                let plan = evaluate(p,i.to_f32()*2.0)
+                assert plan.warning == "" && plan.count > 0
+            }
+        }
+    }
+}
+
+test "Transit joins two materials, keeps prototypes instanced and applies post in order" {
+    let plan = evaluate(transit(),1.0)
+    assert plan.shadows && plan.layers.len() == 2
+    assert plan.layers[0].count == 72 && plan.layers[1].count == 1
+    assert plan.layers[0].mesh.vertices == 56*18*6 && plan.layers[1].mesh.vertices == 320*3
+    assert plan.layers[0].uniforms.tint != plan.layers[1].uniforms.tint
+    assert std.buf.get(plan.layers[0].mesh.data,355) == 0.92
+    assert std.buf.get(plan.layers[1].mesh.data,355) == 0.48
+    assert std.buf.get(plan.layers[0].mesh.data,356) == 2.0
+    assert plan.passes.len() == 3 && plan.passes[2].kind == GLARE && plan.passes[1].kind == CHROMATIC && plan.passes[0].kind == VIGNETTE
+}
+
+test "one logical Gaussian node precedes exposure in stops and gamma in hundredths" {
+    let p = starter()
+    p.nodes.push(Node { src: 6, value: 12, ..node(BLUR,0.0,0.0) })
+    p.nodes.push(Node { src: 7, value: 250, detail: 155, ..node(EXPOSURE,0.0,0.0) })
+    p.nodes[5] = Node { src: 8, ..p.nodes[5] }
+    let a = evaluate(p,0.0)
+    assert a.passes.len() == 2 && a.passes[1].value == 12.0
+    assert a.passes[0].value == -1.5 && a.passes[0].gamma == 1.55
+    assert decode_patch(encode_patch(p)) is .Some
+}
+
+test "a diamond-shaped geometry graph keeps branch transforms and bounds repeated joins" {
+    let p = Patch { active: 5, nodes: [
+        node(CUBE,0.0,0.0),Node { src: 0, ..node(TRANSFORM,0.0,0.0) },
+        Node { src: 0, ..node(TRANSFORM,0.0,0.0) }, Node { src: 1, field: 2, ..node(JOIN,0.0,0.0) },
+        Node { src: 3, ..node(RENDER,0.0,0.0) },Node { src: 4, ..node(OUTPUT,0.0,0.0) }
+    ] }
+    set_extra(mut p,1,Settings { x: -0.5 })
+    set_extra(mut p,2,Settings { x: 0.5 })
+    assert !compatible(p,3,2,0) && !compatible(p,3,1,0)
+    let plan = evaluate(p,0.0)
+    assert std.buf.get(plan.layers[0].mesh.data,317) == -0.5
+    assert std.buf.get(plan.layers[1].mesh.data,317) == 0.5
+    for i in 0..10 {
+        let id = p.nodes[4].src
+        p.nodes.push(Node { src: id, field: id, ..node(JOIN,0.0,0.0) })
+        p.nodes[4] = Node { src: i+6, ..p.nodes[4] }
+    }
+    let limited = evaluate(p,0.0)
+    assert limited.layers.len() <= 64 && limited.warning != ""
+}
+
+test "joined sprite and mesh branches each retain their draw parameters" {
+    let p = starter()
+    p.nodes.push(node(CUBE,0.0,0.0))
+    p.nodes.push(Node { src: 7, field: 3, ..node(JOIN,0.0,0.0) })
+    p.nodes[4] = Node { src: 8, ..p.nodes[4] }
+    let plan = evaluate(p,0.0)
+    assert plan.layers.len() == 2 && plan.count == 50001
+    assert plan.layers[0].mesh.vertices == 36 && plan.layers[1].mesh.vertices == 0
+    assert plan.layers[1].uniforms.instanced == 1.0 && plan.layers[1].uniforms.amount > 0.0
+}
+
+test "the camera pans in the preview and a pinch stays anchored for one undo step" {
+    let s = State { patch: Patch { active: 0,nodes: [node(OUTPUT,0.0,0.0)] } }
+    let p = point(252.0,227.0)
+    let _ = start(mut s,p,false,1)
+    assert s.action == .Orbit
+    motion(mut s,point(282.0,252.0),true)
+    let a = extra(s.patch,0)
+    assert a.ry == -12.0 && a.rx == 10.0 && s.undo.len() == 1
+    let _ = start(mut s,p,true,1)
+    motion(mut s,point(372.0,152.0),true)
+    let b = extra(s.patch,0)
+    assert b.x == 0.5 && b.y == 0.5 && s.undo.len() == 2
+    assert camera_zoom(mut s,point(372.0,152.0),1.0)
+    assert camera_zoom(mut s,point(372.0,152.0),0.5)
+    let t = extra(s.patch,0)
+    assert s.undo.len() == 3 && t.z == 1.5 && t.x == 0.5 && t.y == 0.5
+    assert !camera_zoom(mut s,point(100.0,20.0),1.0)
+    home_view(mut s,0)
+    assert extra(s.patch,0) == (Settings {}) && s.undo.len() == 4
+}
+
+test "transform scrubs, cancelling lighting and editing a second colour stop keep their targets" {
+    let s = State { patch: halo_patch(),viewport: point(2200.0,1100.0) }
+    let t = s.patch.nodes[8]
+    let _ = start(mut s,point(t.x+100.0,t.y+90.0),false,1)
+    assert s.action == .Dial && s.dial == .Y
+    motion(mut s,point(t.x+150.0,t.y+90.0),true)
+    assert extra(s.patch,8).y == 0.5 && s.undo.len() == 1
+    let light = s.patch.nodes[9]
+    let _ = start(mut s,point(light.x+130.0,light.y+20.0),false,1)
+    assert s.studio == 9
+    let _ = start(mut s,point(s.pop.x+70.0,s.pop.y+160.0),false,1)
+    motion(mut s,point(s.pop.x+20.0,s.pop.y+160.0),false)
+    assert extra(s.patch,9).shadow == 0.5
+    cancel(mut s)
+    assert extra(s.patch,9).shadow == 0.75 && s.undo.len() == 1
+    let n = s.patch.nodes[6]
+    let _ = start(mut s,point(n.x+151.0,n.y+95.0),false,1)
+    assert s.picker == 6 && s.endpoint
+    s.hex = "#142536"
+    apply_hex(mut s)
+    assert s.undo.len() == 2 && s.picker == NONE
+    assert extra(s.patch,6).end_colour == 0x142536 && colour_of(s.patch.nodes[6]) == colour_of(n)
+}
+
+test "settings are specific to the node and never leak into reused slots" {
+    let s = State { patch: halo_patch() }
+    assert !valid_extra(CUBE,Settings { tube: 0.2 })
+    assert !valid_extra(OUTPUT,Settings { z: 5.0 })
+    assert !valid_extra(RAMP,Settings { end_colour: 16777216 })
+    let text = encode_patch(s.patch)
+    assert !text.contains("\"tube\"")
+    s.patch.nodes[8] = Node { selected: true, ..s.patch.nodes[8] }
+    edit_selection(mut s,true)
+    assert extra(s.patch,11) == extra(s.patch,8)
+    edit_selection(mut s,false)
+    let id = put(mut s.patch,node(CUBE,0.0,0.0))
+    assert id == 11 && extra(s.patch,id) == (Settings {})
+    assert decode_patch(text.replace("\"spin\"","\"unrecognised\"")) is .None
+}
+
+test "return cables and their pulse share the gap between cards at every scale" {
+    let s = State { patch: transit() }
+    for z in [0.38f32,0.58f32,1.0f32,1.8f32] {
+        s.scale = z
+        for dst in [12u64,13u64,15u64,16u64] {
+            let path = route(s,s.patch.nodes[dst].src,dst,0)
+            let .Some(y) = path.gap else { assert false; return }
+            assert along(path,0.5).y == y
+            assert hit(s,along(path,0.5)) == NONE
+            assert near(along(path,0.0),path.a) && near(along(path,1.0),path.b)
+        }
+    }
+}
+
+test "an agent building on the empty board fits explicit positions, but a dial edit preserves zoom" {
+    let s = State { patch: Patch {},viewport: point(960.0,540.0),mcp_mode: 2 }
+    let result = mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"add_node","kind":"Torus","id":0,"x":-2300,"y":3100}]}"#)
+    assert !result.failed && on_board(s)
+    s.scale = 0.65
+    let second = mcp_apply(mut s,r#"{"base_revision":1,"ops":[{"op":"set_param","id":0,"parameter":"tube","value":0.2}]}"#)
+    assert !second.failed && s.scale == 0.65
+}
+
+test "joined grids share the solid camera and point-only views skip the shadow map" {
+    let p = spheres()
+    assert std.buf.get(evaluate(p,0.0).mesh.data,353) == 0.0
+    p.nodes.push(Node { src: 6, field: 1, ..node(JOIN,0.0,0.0) })
+    p.nodes[7] = Node { src: 11, ..p.nodes[7] }
+    set_extra(mut p,7,Settings { shadow: 0.5 })
+    let plan = evaluate(p,0.0)
+    assert plan.layers.len() == 2 && plan.shadows
+    for i in 0..2 { assert std.buf.get(plan.layers[i].mesh.data,353) == 1.0 }
+    let dots = starter()
+    set_extra(mut dots,4,Settings { shadow: 0.5 })
+    assert !evaluate(dots,0.0).shadows
+}
+
+test "muted direct inputs restore the manual instance scale, measured zero is still zero" {
+    let p = spectrum()
+    for k in [DATA,GITHUB,BASS,MID,TREBLE] {
+        p.nodes[12] = node(k,0.0,0.0)
+        p.nodes[5] = Node { value: 125, signal: 12, rotation: packed(12), ..p.nodes[5] }
+        let idle = evaluate(p,0.0)
+        assert std.buf.get(idle.mesh.data,3) == 1.25
+        assert std.buf.get(idle.mesh.data,8) == 0.0 && std.buf.get(idle.mesh.data,9) == 0.0
+        assert driven(p,p.nodes[5],Signals {}) == 125.0
+        let zero = Signals { listening: true, data_ready: true, github_ready: true }
+        let silent = live_plan(p,0.0,zero)
+        assert std.buf.get(silent.mesh.data,8) == 1.0 && std.buf.get(silent.mesh.data,9) == 1.0
+        assert std.buf.get(silent.mesh.data,13) == 0.0 && driven(p,p.nodes[5],zero) == 0.0
+    }
+}
+
+test "silent audition cycles individual bands, then combines them, with editable routing" {
+    let p = spectrum()
+    let sample = Signals {}
+    test_bands(mut sample,0.125)
+    assert sample.bass > 0.0 && sample.mid == 0.0 && sample.treble == 0.0
+    let size = driven(p,p.nodes[4],sample)
+    let glow = driven(p,p.nodes[10],sample)
+    test_bands(mut sample,2.125)
+    assert sample.mid > 0.0 && sample.bass == 0.0 && sample.treble == 0.0
+    assert driven(p,p.nodes[4],sample) < size && driven(p,p.nodes[10],sample) == glow
+    test_bands(mut sample,4.125)
+    assert sample.treble > 0.0 && sample.bass == 0.0 && sample.mid == 0.0
+    assert driven(p,p.nodes[10],sample) > glow
+    p.nodes[4] = Node { signal: 14, ..p.nodes[4] }
+    p.nodes[6] = Node { signal: 12, ..p.nodes[6] }
+    p.nodes[10] = Node { signal: 12, ..p.nodes[10] }
+    let .Some(remapped) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert driven(remapped,remapped.nodes[4],sample) > size
+    assert driven(remapped,remapped.nodes[10],sample) == glow
+    test_bands(mut sample,6.125)
+    assert sample.bass > 0.0 && sample.mid > 0.0 && sample.treble > 0.0
+    test_bands(mut sample,8.125)
+    assert driven(p,p.nodes[10],sample) > glow && sample.treble == 0.0
+}
+
+test "Map Range has reversible endpoints and preserves an explicit zero across save and reload" {
+    let p = spheres()
+    for start_value in [0u16,7u16,125u16] {
+        p.nodes[5] = Node { detail: start_value, ..p.nodes[5] }
+        let text = encode_patch(p)
+        let .Some(q) = decode_patch(text) else { assert false; return }
+        assert q.nodes[5].detail == start_value
+        let plan = evaluate(q,0.0)
+        assert std.buf.get(plan.mesh.data,14) == start_value.to_f32()
+        assert std.buf.get(plan.mesh.data,13) == 46.0
+    }
+}
+
+test "zoomed-out instance sockets still choose the nearest row in either drag direction" {
+    let s = State { patch: spheres() }
+    for zoom in [0.22f32,0.33f32,0.4f32,0.52f32,0.72f32,1.0f32] {
+        s.scale = zoom
+        for lane in 0..5 {
+            let a = input_at(s,6,lane)
+            for d in [-2.0f32,0.0f32,2.0f32] {
+                let (id,slot) = socket(s,point(a.x,a.y+d),true)
+                assert id == 6 && slot == lane
+            }
+        }
+    }
+}
+
+test "the ramp has two swatches and its middle handle tracks the pointer at every scale" {
+    for z in [0.4f32,0.8f32,1.4f32] {
+        let s = State { patch: halo_patch(),scale: z }
+        let n = s.patch.nodes[6]
+        let a = screen(s,n.x+88.0,n.y+95.0)
+        let _ = start(mut s,a,false,1)
+        assert s.action == .Scrub && s.picker == NONE
+        let b = screen(s,n.x+119.0,n.y+95.0)
+        motion(mut s,b,true)
+        assert s.patch.nodes[6].value == 81 && s.undo.len() == 1
+        let _ = start(mut s,b,false,1)
+        motion(mut s,point(b.x,b.y+3.0),true)
+        assert s.undo.len() == 1
+        let c = screen(s,n.x+24.0,n.y+95.0)
+        let _ = start(mut s,c,false,1)
+        assert s.picker == 6 && !s.endpoint
+    }
+}
+
+test "performance controls clear the active Spectrum output and stay in bounds after a resize" {
+    let s = State { patch: spectrum() }
+    for w in [960.0f32,1360.0f32] {
+        let h: f32 = if w < 1000.0 { 540.0 } else { 790.0 }
+        fit(mut s,w,h)
+        let n = s.patch.nodes[s.patch.active]
+        let p = deck_position(s,w,h,if w < 1000.0 { 428.0 } else { 608.0 })
+        let glare = s.patch.nodes[10]
+        assert p.x > screen(s,glare.x+wide(glare),glare.y).x
+        assert p.y >= screen(s,n.x,n.y+tall(n)-30.0).y
+        assert p.x >= 12.0 && p.y+66.0 < h
+    }
+    s.deck = .Some(point(1230.0,780.0))
+    let t = deck_position(s,960.0,540.0,644.0)
+    assert t.x+644.0 <= 948.0 && t.y <= 402.0
+    s.full = true
+    assert deck_position(s,960.0,540.0,644.0).y == 456.0
+}

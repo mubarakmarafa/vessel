@@ -1,0 +1,31 @@
+namespace vessel
+
+// The symbol is rasterised just once per window by Blood's SVG package.
+// 64px covers the largest header at 2x canvas zoom on a Retina display.
+priv fn load_icons(mut sh: ui.Window) -> Vec<ui.ImageId> needs { ui.WindowHost } {
+    let icons: Vec<ui.ImageId> = []
+    for k in 0..KINDS {
+        let art = node_art(k)
+        let glyph = svg.render(art,64,64) ?? return []
+        icons.push(sh.upload_image(glyph.pixels.view_range(0,glyph.pixels.len()),64,64))
+    }
+    move icons
+}
+
+priv fn node_icon(s: State, k: u64, z: f32, mut v: ui.View<Msg>) {
+    if k < s.icons.len() {
+        v.image("symbol",ui.Size { w: 16.0*z,h: 16.0*z },s.icons[k])
+    }
+}
+
+test "all node header icons rasterize with visible coverage" {
+    for k in 0..KINDS {
+        let art = node_art(k)
+        let glyph = svg.render(art,64,64) ?? { assert false; return }
+        let pixels: u64 = 0
+        for i in 0..4096 {
+            if glyph.pixels[i*4+3] > 63 { pixels += 1 }
+        }
+        assert pixels > 65 && pixels < 3900
+    }
+}

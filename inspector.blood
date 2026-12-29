@@ -1,0 +1,186 @@
+namespace vessel
+
+priv fn hundredths(value: f32) -> str {
+    let digits = (std.f32.abs(value)*100.0+0.5).to_u64()
+    let sign = if value < 0.0 && digits != 0 { "−" } else { "" }
+    "${sign}${digits/100}.${digits/10%10}${digits%10}"
+}
+
+priv fn dial_text(t: Settings, d: Dial) -> str {
+    let value = dial_value(t,d)
+    match d {
+        .RX | .RY | .RZ => "${std.f32.round(value).to_i64()}°"
+        .X | .Y | .Z | .Tube => hundredths(value)
+        .Spin => "${hundredths(value)}×"
+        _ => "${(value*100.0+0.5).to_u64()}%"
+    }
+}
+
+priv fn dial_row(mut v: ui.View<Msg>, key: str, t: Settings, d: Dial, z: f32, selected: bool) {
+    let (lo,hi) = dial_limits(d)
+    let level = clamp((dial_value(t,d)-lo)/(hi-lo),0.0,1.0)
+    numeric_row(mut v,key,dial_label(d),dial_text(t,d),level,z,selected,false)
+    v.rect("gap$key",ui.Box { h: .Fixed(6.0*z) })
+}
+
+priv fn xyz_row(mut v: ui.View<Msg>, key: str, t: Settings, rotate: bool, z: f32) {
+    v.row(key,ui.Box { h: .Fixed(30.0*z),align: .Center,gap: 2.0*z }) { v =>
+        v.col("kind",ui.Box { w: .Fixed(14.0*z),justify: .Center }) { v =>
+            label(mut v,"axis",if rotate { "R" } else { "T" },muted(),11.5*z)
+        }
+        for j in 0..3 {
+            let d = axis_dial(40.0+45.0*j.to_f32(),rotate)
+            let style = v.style(ui.Style { bg: .Some(rgb(22,22,23)) })
+            v.row("axis$j",ui.Box { w: .Fixed(44.0*z),h: .Fixed(30.0*z),justify: .Center,align: .Center,style }) { v =>
+                label(mut v,"number",dial_text(t,d),ink(),11.5*z)
+            }
+        }
+    }
+    v.rect("gap$key",ui.Box { h: .Fixed(6.0*z) })
+}
+
+priv fn secondary_row(mut v: ui.View<Msg>, n: Node, z: f32) {
+    let (lo,hi) = detail_bounds(n.kind)
+    let level = (n.detail-lo).to_f32()/(hi-lo).to_f32()
+    let name = match n.kind {
+        16 => "Vertices Y", 18 => "Subdivisions", 23 => "Scale at −1", 27 => "Length", 28 => "Radius",
+        29 | 30 => "Height", 31 => "Minor segments", 45 => "Gamma", _ => "Seed"
+    }
+    let value = if n.kind == EXPOSURE { hundredths(n.detail.to_f32()/100.0) } else if n.kind == MAP_RANGE || (n.kind >= MESH_LINE && n.kind <= CONE) { "${n.detail}%" } else { "${n.detail}" }
+    numeric_row(mut v,"detail",name,value,level,z,n.selected,false)
+    v.rect("gap",ui.Box { h: .Fixed(6.0*z) })
+}
+
+priv fn studio_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let pad = ui.Insets { left: s.pop.x, top: s.pop.y, right: 0.0, bottom: 0.0 }
+    let t = extra(s.patch,s.studio)
+    v.col("studio",ui.Box { w: .Fixed(w),h: .Fixed(h),pad }) { v =>
+        let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(87,87,92)),border_w: 1.0 })
+        v.col("panel",ui.Box { w: .Fixed(184.0),h: .Fixed(192.0),style,pad: ui.Insets.xy(16.0,8.0) }) { v =>
+            v.row("heading",ui.Box { h: .Fixed(32.0),align: .Center,justify: .SpaceBetween }) { v =>
+                heading(mut v,"name","Studio light",13.0)
+                label(mut v,"dismiss","×",muted(),17.0)
+            }
+            for row in 0..4 {
+                let d = studio_dial(row)
+                dial_row(mut v,"setting$row",t,d,1.0,s.action == .Dial && s.dial == d)
+            }
+        }
+    }
+}
+
+priv fn swatch_row(mut v: ui.View<Msg>, n: Node, z: f32, hot: bool, height: f32) {
+    let hsv = colour_of(n)
+    v.row("colour",ui.Box { h: .Fixed(height*z),align: .Center,gap: 9.0*z }) { v =>
+        v.rect("sample",ui.Box { w: .Fixed(46.0*z),h: .Fixed(21.0*z),style: v.style(ui.Style {
+            bg: .Some(sample_colour(hsv)), border_w: 1.0, border: .Some(if hot { ink() } else { rgb(92,92,94) })
+        }) })
+        label(mut v,"hex",hex_colour(hsv),ink(),12.5*z)
+    }
+}
+
+priv fn ramp_row(mut v: ui.View<Msg>, n: Node, t: Settings, position: f32, z: f32) {
+    let start = sample_colour(colour_of(n))
+    let end = rgb((t.end_colour/65536).to_u8(),(t.end_colour/256%256).to_u8(),(t.end_colour%256).to_u8())
+    // The material shader interpolates in linear light. Its half-colour falls
+    // at the driven midpoint, including while a signal is changing the range.
+    let middle = ui.Color { r: (start.r+end.r)*0.5, g: (start.g+end.g)*0.5, b: (start.b+end.b)*0.5, a: 1.0 }
+    let left = v.style(ui.Style { gradient: .Some(ui.Gradient { from: start,to: middle }) })
+    let right = v.style(ui.Style { gradient: .Some(ui.Gradient { from: middle,to: end }) })
+    v.row("ramp",ui.Box { h: .Fixed(36.0*z),align: .Center,gap: 4.0*z }) { v =>
+        v.rect("from",ui.Box { w: .Fixed(22.0*z),h: .Fixed(22.0*z),style: v.style(ui.Style { bg: .Some(start) }) })
+        v.row("gradient",ui.Box { w: .Fixed(100.0*z),h: .Fixed(22.0*z),align: .Center }) { v =>
+            v.rect("low",ui.Box { w: .Fixed((position-1.0)*z),h: .Fixed(14.0*z),style: left })
+            v.rect("mid",ui.Box { w: .Fixed(2.0*z),h: .Fixed(20.0*z),style: v.style(ui.Style { bg: .Some(ink()) }) })
+            v.rect("high",ui.Box { w: .Fixed((99.0-position)*z),h: .Fixed(14.0*z),style: right })
+        }
+        v.rect("to",ui.Box { w: .Fixed(22.0*z),h: .Fixed(22.0*z),style: v.style(ui.Style { bg: .Some(end) }) })
+    }
+}
+
+priv fn feed_row(mut v: ui.View<Msg>, s: State, k: u64, z: f32) {
+    let active = if k == DATA { s.live.has_data } else { s.live.has_github }
+    let text = if active { "Disconnect" } else if k == DATA { "Choose JSON…" } else { "Link GitHub…" }
+    v.row("source",ui.Box { h: .Fixed(24.0*z),align: .Center,justify: .Center,style: v.style(ui.Style { bg: .Some(rgb(58,58,60)) }) }) { v =>
+        label(mut v,"feed",text,ink(),12.0*z)
+    }
+    v.rect("gap",ui.Box { h: .Fixed(6.0*z) })
+}
+
+priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let examples = s.menu == 1
+    let x = if examples { 186.0 } else { w-376.0 }
+    let panel = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(80,80,84)), border_w: 1.0 })
+    v.col("menu",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: x,top: 88.0,right: 0.0,bottom: 0.0 } }) { v =>
+        v.col("choices",ui.Box { w: .Hug, h: .Hug,style: panel,pad: ui.Insets.all(10.0),gap: 4.0 }) { v =>
+            if examples {
+                button(mut v,"transit","Transit",136.0,.Transit(w,h),false)
+                button(mut v,"spectrum","Spectrum",136.0,.Spectrum(w,h),false)
+                button(mut v,"halo","Halo",136.0,.Halo(w,h),false)
+                button(mut v,"spheres","Spheres",136.0,.Spheres(w,h),false)
+                button(mut v,"pulse","Pulse",136.0,.Pulse(w,h),false)
+                button(mut v,"starter","Starter",136.0,.Reset(w,h),false)
+            } else if s.menu == 3 {
+                heading(mut v,"title","Audio input",14.0)
+                label(mut v,"help","One source for all audio nodes",muted(),12.5)
+                button(mut v,"off","Off",253.0,.AudioMode(0),s.audio_mode == 0)
+                button(mut v,"test","Test bands   ·   Silent preview",253.0,.AudioMode(1),s.audio_mode == 1)
+                button(mut v,"tap","System audio   ·   Listen on this Mac",253.0,.AudioMode(2),s.audio_mode == 2)
+            } else {
+                v.col("agent",ui.Box { w: .Fixed(320.0),pad:ui.Insets.all(6.0),gap: 6.0 }) { v =>
+                    heading(mut v,"title","Agent access",15.0)
+                    label(mut v,"scope","All apps on this Mac account share access",muted(),12.5)
+                    label(mut v,"duration","until you turn it off or quit Vessel.",muted(),12.5)
+                    v.row("access",ui.Box { gap: 4.0 }) { v =>
+                        button(mut v,"off","Off",76.0,.Access(0),s.mcp_mode == 0)
+                        button(mut v,"read","Observe",112.0,.Access(1),s.mcp_mode == 1)
+                        button(mut v,"write","Patch",112.0,.Access(2),s.mcp_mode == 2)
+                    }
+                    label(mut v,"help",match s.mcp_mode {
+                        1 => "Agents can read and render this board."
+                        2 => "Agents can edit this board.  ⌘Z undoes a patch."
+                        _ => "Choose Observe to let an agent see the board."
+                    },ink(),12.0)
+                    v.rect("gap",ui.Box { h: .Fixed(5.0) })
+                    v.rect("line",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style {bg: .Some(rgb(72,72,74))}) })
+                    v.rect("gap2",ui.Box { h: .Fixed(5.0) })
+                    heading(mut v,"start","Copy a prompt",15.0)
+                    v.row("goal",ui.Box { gap: 4.0 }) { v =>
+                        button(mut v,"intro","Connect",124.0,.Purpose(false),!s.reference)
+                        button(mut v,"image","Build from reference",180.0,.Purpose(true),s.reference)
+                    }
+                    label(mut v,"usage",if s.reference { "Paste with an image, video or link in your agent." } else { "Paste in your agent to connect and inspect." },muted(),12.5)
+                    v.row("copy",ui.Box { gap: 4.0 }) { v =>
+                        button(mut v,"claude","Copy for Claude Code",164.0,.CopyPrompt(1),true)
+                        button(mut v,"codex","Copy for Codex",140.0,.CopyPrompt(2),true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Shorten only the canvas label at low zoom. Palette, file and MCP names
+// remain stable, and the header always retains the same icon.
+priv fn card_title(k: u64, z: f32) -> str {
+    if z >= 0.84 { return title(k) }
+    match k {
+        34 => "Transform"
+        45 => "Exposure + γ"
+        47 => "Chromatic"
+        19 => if z < 0.60 { "Instance" } else { title(k) }
+        35 => if z < 0.50 { "Join" } else { title(k) }
+        10 => if z < 0.50 { "Lens" } else { title(k) }
+        43 => if z < 0.50 { "GitHub" } else { title(k) }
+        _ => title(k)
+    }
+}
+priv fn short_label(name: str, z: f32) -> str {
+    if z >= 0.55 { return name.clone() }
+    if name == "Major segments" { return "Major" }
+    if name == "Minor segments" { return "Minor" }
+    if name == "Tube radius" { return "Tube" }
+    if name == "Subdivisions" { return "Subdiv" }
+    if name == "Sensitivity" { return "Sense" }
+    name.clone()
+}

@@ -1,0 +1,60 @@
+namespace vessel
+
+test "edge and lathe primitives have one scatter site per logical vertex" {
+    let line = Node { value: 13, detail: 100, ..node(MESH_LINE,0.0,0.0) }
+    let circle = Node { value: 32, detail: 100, ..node(MESH_CIRCLE,0.0,0.0) }
+    let cylinder = Node { value: 32, detail: 100, ..node(CYLINDER,0.0,0.0) }
+    let cone = Node { value: 32, detail: 100, ..node(CONE,0.0,0.0) }
+    let torus = Node { value: 48, detail: 12, ..node(TORUS,0.0,0.0) }
+    assert site_count(line,13) == 13 && draw_vertices(line,13) == 12*6
+    assert site_count(circle,32) == 32 && draw_vertices(circle,32) == 32*6
+    assert site_count(cylinder,32) == 64 && draw_vertices(cylinder,32) == 32*12
+    assert site_count(cone,32) == 33 && draw_vertices(cone,32) == 32*6
+    assert site_count(torus,48) == 576 && draw_vertices(torus,48) == 576*6
+    assert primitive_detail(Node { detail: 0, ..torus }) == 12
+    assert primitive_detail(Node { detail: 0, ..line }) == 100
+}
+
+test "new primitives work as render sources, sites and instanced prototypes" {
+    for k in MESH_LINE..=TORUS {
+        let p = spheres()
+        let n = Node { value: 24, detail: if k == TORUS { 8 } else { 100 }, ..node(k,0.0,0.0) }
+        p.nodes[0] = n
+        let scattered = evaluate(p,0.0)
+        assert scattered.count == site_count(n,24) && scattered.mesh.vertices == 240
+        assert std.buf.get(scattered.mesh.data,5) == 24.0
+        assert std.buf.get(scattered.mesh.data,6) == n.detail.to_f32()
+        if k == TORUS { assert std.buf.get(scattered.mesh.data,301) > 0.0 }
+        p.nodes[1] = n
+        let instanced = evaluate(p,0.0)
+        assert instanced.mesh.vertices == draw_vertices(n,24)
+        assert std.buf.get(instanced.mesh.data,11) == 24.0
+        assert std.buf.get(instanced.mesh.data,1) == 1.0
+        if k == TORUS { assert std.buf.get(instanced.mesh.data,300) > 0.0 }
+        p.nodes[7] = Node { src: 1, ..p.nodes[7] }
+        let direct = evaluate(p,0.0)
+        assert direct.count == 1 && direct.mesh.vertices == draw_vertices(n,24)
+    }
+}
+
+test "dense torus prototypes respect the mesh submission limit" {
+    let p = spheres()
+    p.nodes[0] = Node { value: 128, detail: 64, ..node(TORUS,0.0,0.0) }
+    p.nodes[1] = p.nodes[0]
+    let plan = evaluate(p,0.0)
+    assert plan.count == 0 && plan.warning != ""
+}
+
+test "seeded fields and RAM history share ordinary scalar programs" {
+    let p = spheres()
+    p.nodes[2] = node(RAM_HISTORY,0.0,0.0)
+    p.nodes[4] = Node { src: 2, value: 30, detail: 892, ..node(NOISE_TEXTURE,0.0,0.0) }
+    p.nodes[5] = Node { src: 4, value: 78, detail: 73, ..node(RANDOM_VALUE,0.0,0.0) }
+    let plan = evaluate(p,0.0)
+    assert std.buf.get(plan.mesh.data,8) == 3.0
+    assert std.buf.get(plan.mesh.data,12) == RANDOM_VALUE.to_f32()
+    assert std.buf.get(plan.mesh.data,13) == 78.0 && std.buf.get(plan.mesh.data,14) == 73.0
+    assert std.buf.get(plan.mesh.data,15) == NOISE_TEXTURE.to_f32()
+    assert std.buf.get(plan.mesh.data,16) == 30.0 && std.buf.get(plan.mesh.data,17) == 892.0
+    assert std.buf.get(plan.mesh.data,18) == RAM_HISTORY.to_f32()
+}

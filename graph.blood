@@ -28,21 +28,43 @@ priv const MAP_RANGE: u64 = 23
 priv const HISTORY: u64 = 24
 priv const LESS: u64 = 25
 priv const COLOUR: u64 = 26
-priv const KINDS: u64 = 27
+priv const MESH_LINE: u64 = 27
+priv const MESH_CIRCLE: u64 = 28
+priv const CYLINDER: u64 = 29
+priv const CONE: u64 = 30
+priv const TORUS: u64 = 31
+priv const RANDOM_VALUE: u64 = 32
+priv const NOISE_TEXTURE: u64 = 33
+priv const TRANSFORM: u64 = 34
+priv const JOIN: u64 = 35
+priv const MATERIAL: u64 = 36
+priv const RAMP: u64 = 37
+priv const BASS: u64 = 38
+priv const MID: u64 = 39
+priv const TREBLE: u64 = 40
+priv const RAM_HISTORY: u64 = 41
+priv const DATA: u64 = 42
+priv const GITHUB: u64 = 43
+priv const BLUR: u64 = 44
+priv const EXPOSURE: u64 = 45
+priv const VIGNETTE: u64 = 46
+priv const CHROMATIC: u64 = 47
+priv const KINDS: u64 = 48
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
-priv enum Port { Geometry, Field, Texture, Signal }
+priv enum Port { Geometry, Field, Texture, Signal, Colour }
 
 priv fn output_type(id: u64) -> Port {
+    if id == RAMP { return .Colour }
     if source_kind(id) { return .Signal }
     if id == NOISE || scalar(id) { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
 }
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || (k >= GRID_POINTS && k <= RANDOM) }
-priv fn source_kind(k: u64) -> bool { k >= CPU && k <= AUDIO }
-priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS }
+priv fn source_kind(k: u64) -> bool { (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB }
+priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -63,12 +85,14 @@ priv struct Uniforms {
 }
 
 @derive(Copy)
-priv struct Pass { kind: u64, value: f32 }
+priv struct Pass { kind: u64, value: f32, gamma: f32 = 1.0 }
 
 priv struct Plan {
     passes: Vec<Pass> = []
     count: u64
     mesh: Mesh = Mesh {}
+    layers: Vec<Draw> = []
+    shadows: bool = false
     warning: str = ""
     uniforms: Uniforms
 }
@@ -96,12 +120,36 @@ priv struct Node {
 
 priv struct Patch {
     nodes: Vec<Node> = []
+    settings: Vec<Settings> = []
     active: u64 = NONE
 }
 
 priv fn node(kind: u64, x: f32, y: f32) -> Node {
-    let value: u64 = match kind { 16 => 11, 23 => 46, 24 => 180, 25 => 39, 1 => 30, 4 => 100, 9 => 52, 10 => 60, 11 => 25, 12 => 68, _ => 100 }
-    Node { kind, x, y, value, detail: if kind == MESH_GRID { 7 } else if kind == ICO { 2 } else { 0 } }
+    let value: u64 = match kind {
+        1 | 33 => 30
+        9 => 52
+        10 => 60
+        11 => 25
+        12 => 68
+        16 => 11
+        23 => 46
+        24 | 41 => 180
+        25 => 39
+        27 => 13
+        28 | 29 | 30 => 32
+        31 => 48
+        35 => 0
+        36 => 32
+        37 => 50
+        44 => 4
+        45 => 400
+        46 => 60
+        47 => 6
+        _ => 100
+    }
+    let n = Node { kind, x, y, value }
+    if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
+    Node { detail: if kind == MAP_RANGE { 7 } else { primitive_detail(n) }, ..n }
 }
 
 priv fn starter() -> Patch {
@@ -119,53 +167,67 @@ priv fn starter() -> Patch {
     }
 }
 
+// Join Geometry and Instance on Points both take a second geometry branch.
+// Follow every input when checking an edge, including branches that rejoin.
+priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
+    if src == dst { return true }
+    if !has_input(p.nodes[src].kind) { return false }
+    let stack: Vec<u64> = [src]
+    let seen = std.Vec.filled<bool>(p.nodes.len(),false)
+    while stack.try_pop() is .Some(i) {
+        if i == dst { return true }
+        if i >= p.nodes.len() || seen[i] { continue }
+        seen[i] = true
+        for lane in 0..5 {
+            let id = link(p.nodes[i],lane)
+            if id != NONE { stack.push(id) }
+        }
+    }
+    false
+}
+
+priv fn wrapper(k: u64) -> bool { k == MATERIAL || k == TRANSFORM }
 priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
-    if from == OUTPUT || from == NONE || !has_input(to) { return false }
+    if from == OUTPUT || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
     if field {
-        if to == SCATTER { return primitive(from) }
+        if to == JOIN { return output_type(from) == .Geometry }
+        if to == MATERIAL { return from == RAMP }
+        if to == SCATTER { return primitive(from) || wrapper(from) }
         if to == SINE { return from == CLOCK || source_kind(from) }
         return to == POSITION && from == NOISE
     }
-    if scalar(to) {
-        if !scalar(from) && !source_kind(from) { return false }
-    } else if to == SCATTER {
-        return primitive(from) || point_kind(from) || from == POSITION
-    } else {
-        let expected: Port = if to == OUTPUT || effect(to) { .Texture } else { .Geometry }
-        if output_type(from) != expected { return false }
-        if (primitive(from) || from == SCATTER) && to != RENDER { return false }
-    }
-    let cursor = src
-    while cursor != NONE {
-        if cursor == dst { return false }
-        cursor = p.nodes[cursor].src
-    }
-    true
+    if scalar(to) || to == RAMP { return scalar(from) || source_kind(from) }
+    if to == SCATTER { return primitive(from) || point_kind(from) || from == POSITION || wrapper(from) }
+    if to == OUTPUT || effect(to) { return output_type(from) == .Texture }
+    if to == RENDER || to == JOIN || wrapper(to) { return output_type(from) == .Geometry }
+    point_kind(from) || from == POSITION || from == INSTANCE
 }
 
 priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
-    if p.nodes[dst].kind == OUTPUT { return false }
-    if p.nodes[dst].kind == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
-    source_kind(p.nodes[src].kind) &&
-        p.nodes[dst].kind < KINDS && !source_kind(p.nodes[dst].kind)
+    let to = p.nodes[dst].kind
+    if !has_value(to) || source_kind(to) { return false }
+    if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
+    source_kind(p.nodes[src].kind) && to < KINDS
 }
 
 priv fn reading(k: u64, live: Signals) -> f32 {
-    if k == CPU { live.cpu } else if k == RAM { live.ram } else { live.audio }
+    reactive_reading(k,live)
 }
 
 // A disconnected or disabled source leaves the manual value intact.
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
     let base = n.value.to_f32()
-    if n.signal == NONE || n.kind == SCATTER { return base }
+    if n.signal == NONE { return base }
     let src = p.nodes[n.signal]
-    if src.kind == AUDIO && !live.listening { return base }
+    if !signal_available(src.kind,live) { return base }
     let level = reading(src.kind, live) * src.value.to_f32()/100.0
+    if n.kind == SCATTER { return base * level }
     let (lo,hi) = bounds(n.kind)
+    if n.kind == EXPOSURE { return clamp(base+200.0*level,lo,hi) }
     clamp(base * (0.3 + 1.7*level),lo,hi)
 }
 
@@ -201,27 +263,10 @@ priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
         let n = p.nodes[cursor]
         let value = driven(p,n,live)
         match n.kind {
-            k if primitive(k) || k == SCATTER => return mesh_plan(p,n,u,live,move passes)
-            k if point_kind(k) => {
-                u.shape = k.to_f32()
-                u.strands = std.f32.floor(value)
-                return Plan { count: u.strands.to_u64() * 500, uniforms: u, passes: move passes }
+            4 => {
+                u.exposure = value/100.0
+                return scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active))
             }
-            2 => {
-                if n.field != NONE {
-                    let weight = value / 100.0
-                    if weight > 0.0 {
-                        let frequency = driven(p,p.nodes[n.field],live) / 10.0
-                        u.frequency = (u.frequency*u.amount + frequency*weight) / (u.amount + weight)
-                        u.amount += weight
-                    }
-                }
-            }
-            3 => {
-                u.size = clamp(u.size * value / 100.0, 0.1, 8.0)
-                u.instanced = 1.0
-            }
-            4 => u.exposure = value / 100.0
             5 => ()
             26 => {
                 // Palette is a render uniform. The closest Colour to Output
@@ -229,7 +274,14 @@ priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
                 if !graded { u.tint = render_colour(n); graded = true }
                 u.gain = clamp(u.gain * value / 100.0,0.0,64.0)
             }
-            k if effect(k) => passes.push(Pass { kind: k, value: value/100.0 })
+            k if effect(k) => {
+                if passes.len() >= 32 { return Plan { count: 0, uniforms: u, warning: "Limit compositing to 32 passes." } }
+                if k == EXPOSURE {
+                    passes.push(Pass { kind: k, value: (value-400.0)/100.0, gamma: n.detail.to_f32()/100.0 })
+                } else {
+                    passes.push(Pass { kind: k, value: if k == BLUR || k == CHROMATIC { value } else { value/100.0 } })
+                }
+            }
             _ => break
         }
         cursor = n.src

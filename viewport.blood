@@ -1,0 +1,143 @@
+namespace vessel
+
+// The viewer is a portal into the scene. Canvas and preview gestures have
+// separate coordinate systems, including when the graph is zoomed far out.
+priv fn preview_at(s: State, p: Point) -> u64 {
+    if s.full || s.palette || s.picker != NONE || s.studio != NONE { return NONE }
+    let id = hit(s,p)
+    if id == NONE { return NONE }
+    let n = s.patch.nodes[id]
+    if n.kind != OUTPUT { return NONE }
+    let a = world(s,p)
+    let x = a.x-n.x-12.0
+    let y = a.y-n.y-77.0
+    if x >= 0.0 && x < n.preview.to_f32() && y >= 0.0 && y < n.preview.to_f32()*0.625 { return id }
+    NONE
+}
+
+priv fn wrap_angle(a: f32) -> f32 {
+    a-360.0*std.f32.floor((a+180.0)/360.0)
+}
+priv fn orbit(t: Settings, dx: f32, dy: f32) -> Settings {
+    Settings { rx: wrap_angle(t.rx+dy*0.40), ry: wrap_angle(t.ry-dx*0.40), ..t }
+}
+priv fn dolly(t: Settings, x: f32, y: f32, amount: f32) -> Settings {
+    let z = clamp(t.z+amount,-4.0,4.0)
+    let ratio = std.f32.exp2(z-t.z)
+    Settings { z, x: clamp(x+(t.x-x)*ratio,-10.0,10.0),y: clamp(y+(t.y-y)*ratio,-10.0,10.0), ..t }
+}
+
+priv fn camera_zoom(mut s: State, at: Point, amount: f32) -> bool {
+    let id = preview_at(s,at)
+    if id == NONE || s.patch.active != id { return false }
+    let n = s.patch.nodes[id]
+    let pt = world(s,at)
+    let x = (pt.x-n.x-12.0)*2.0/n.preview.to_f32()-1.0
+    let y = 1.0-(pt.y-n.y-77.0)*3.2/n.preview.to_f32()
+    let t = extra(s.patch,id)
+    let next = dolly(t,x,y,amount)
+    if t != next {
+        // A single wheel/pinch gesture can deliver many small deltas.
+        if s.zoom_id != id || s.zoom_time > 0.30 { checkpoint(mut s) }
+        else { s.revision += 1; s.dirty = true }
+        s.zoom_id = id
+        s.zoom_time = 0.0
+        set_extra(mut s.patch,id,next)
+    }
+    true
+}
+
+priv fn home_view(mut s: State, id: u64) {
+    if id >= s.patch.nodes.len() || s.patch.nodes[id].kind != OUTPUT { return }
+    if extra(s.patch,id) != (Settings {}) {
+        checkpoint(mut s)
+        set_extra(mut s.patch,id,Settings {})
+    }
+}
+
+// All extra values share the same hit and scrub model. Only the presentation
+// changes between compact XYZ fields and a full-width row.
+@derive(Copy, Eq)
+priv enum Dial { X, Y, Z, RX, RY, RZ, Spin, Tube, Metalness, Intensity, Shadows }
+priv fn dial_value(t: Settings, d: Dial) -> f32 {
+    match d {
+        .X => t.x, .Y => t.y, .Z => t.z, .RX => t.rx, .RY => t.ry, .RZ => t.rz,
+        .Spin => t.spin, .Tube => t.tube, .Metalness => t.metallic, .Intensity => t.light, .Shadows => t.shadow
+    }
+}
+priv fn dial_label(d: Dial) -> str {
+    match d {
+        .X => "X", .Y => "Y", .Z => "Z", .RX => "Elevation", .RY => "Azimuth", .RZ => "Z",
+        .Spin => "Spin", .Tube => "Tube radius", .Metalness => "Metallic", .Intensity => "Intensity", .Shadows => "Shadows"
+    }
+}
+priv fn dial_limits(d: Dial) -> (f32,f32) {
+    match d {
+        .X | .Y | .Z => (-10.0,10.0)
+        .RX | .RY | .RZ => (-360.0,360.0)
+        .Spin => (-8.0,8.0)
+        .Tube => (0.025,0.70)
+        .Intensity => (0.0,4.0)
+        _ => (0.0,1.0)
+    }
+}
+priv fn dial_move(t: Settings, d: Dial, delta: f32) -> Settings {
+    let (lo,hi) = dial_limits(d)
+    let sensitivity: f32 = match d {
+        .X | .Y | .Z => 0.01
+        .RX | .RY | .RZ => 1.0
+        .Spin => 0.01
+        _ => (hi-lo)/200.0
+    }
+    set_dial(t,d,clamp(dial_value(t,d)+delta*sensitivity,lo,hi))
+}
+priv fn set_dial(t: Settings, d: Dial, v: f32) -> Settings {
+    match d {
+        .X => Settings { x: v, ..t }
+        .Y => Settings { y: v, ..t }
+        .Z => Settings { z: v, ..t }
+        .RX => Settings { rx: v, ..t }
+        .RY => Settings { ry: v, ..t }
+        .RZ => Settings { rz: v, ..t }
+        .Spin => Settings { spin: v, ..t }
+        .Tube => Settings { tube: v, ..t }
+        .Metalness => Settings { metallic: v, ..t }
+        .Intensity => Settings { light: v, ..t }
+        .Shadows => Settings { shadow: v, ..t }
+    }
+}
+priv fn axis_dial(x: f32, rotate: bool) -> Dial {
+    if x < 73.0 { if rotate { .RX } else { .X } }
+    else if x < 119.0 { if rotate { .RY } else { .Y } }
+    else { if rotate { .RZ } else { .Z } }
+}
+priv fn studio_dial(row: u64) -> Dial {
+    match row { 0 => .Intensity, 1 => .RY, 2 => .RX, _ => .Shadows }
+}
+priv fn begin_dial(mut s: State, id: u64, d: Dial, clicks: u32) {
+    let t = extra(s.patch,id)
+    if clicks >= 2 {
+        let base = dial_value(Settings {},d)
+        let value = dial_value(t,d)
+        if base != value {
+            checkpoint(mut s)
+            set_extra(mut s.patch,id,set_dial(t,d,base))
+        }
+        return
+    }
+    s.dial = d
+    s.action = .Dial
+    s.pin = id
+    s.before = .Some(s.patch.clone())
+}
+priv fn studio_down(mut s: State, p: Point, clicks: u32) -> bool {
+    let x = p.x-s.pop.x
+    let y = p.y-s.pop.y
+    if x < 0.0 || x > 184.0 || y < 0.0 || y > 192.0 { s.studio = NONE; return false }
+    if y < 40.0 && x > 140.0 { s.studio = NONE; return true }
+    if x >= 16.0 && x <= 168.0 && y >= 40.0 && y < 184.0 {
+        let d = studio_dial(((y-40.0)/36.0).to_u64())
+        begin_dial(mut s,s.studio,d,clicks)
+    }
+    true
+}

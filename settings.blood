@@ -1,0 +1,67 @@
+namespace vessel
+
+// Extra rows live on just the nodes that use them, keyed by stable patch ID.
+// Angles are degrees, spin is turns per 8 seconds and camera zoom is log2.
+@derive(Copy, Eq, std.Json)
+priv struct Settings {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    rx: f32 = 0.0
+    ry: f32 = 0.0
+    rz: f32 = 0.0
+    spin: f32 = 0.0
+    tube: f32 = 0.24
+    metallic: f32 = 0.0
+    light: f32 = 1.0
+    shadow: f32 = 0.0
+    end_colour: u32 = 16755264
+}
+
+priv fn extra(p: Patch, id: u64) -> Settings {
+    if id >= p.settings.len() { return Settings {} }
+    p.settings[id]
+}
+priv fn set_extra(mut p: Patch, id: u64, t: Settings) {
+    if id >= p.nodes.len() || id >= 4096 { return }
+    if id >= p.settings.len() && t == (Settings {}) { return }
+    if p.settings.len() <= id {
+        p.settings.reserve(id+1-p.settings.len())
+        while p.settings.len() <= id { p.settings.push(Settings {}) }
+    }
+    p.settings[id] = t
+}
+
+priv fn valid_extra(k: u64, t: Settings) -> bool {
+    if t == (Settings {}) { return true }
+    if k == TORUS { return t == Settings { tube: t.tube } && t.tube >= 0.025 && t.tube <= 0.70 }
+    if k == MATERIAL { return t == Settings { metallic: t.metallic } && t.metallic >= 0.0 && t.metallic <= 1.0 }
+    if k == RAMP { return t == Settings { end_colour: t.end_colour } && t.end_colour <= 16777215 }
+    if !(t.rx >= -360.0 && t.rx <= 360.0 && t.ry >= -360.0 && t.ry <= 360.0) { return false }
+    if k == RENDER {
+        return t == Settings { rx: t.rx, ry: t.ry, light: t.light, shadow: t.shadow } &&
+            t.light >= 0.0 && t.light <= 4.0 && t.shadow >= 0.0 && t.shadow <= 1.0
+    }
+    if !(t.x >= -10.0 && t.x <= 10.0 && t.y >= -10.0 && t.y <= 10.0) { return false }
+    if k == OUTPUT {
+        return t == Settings { x: t.x, y: t.y, z: t.z, rx: t.rx, ry: t.ry } && t.z >= -4.0 && t.z <= 4.0
+    }
+    k == TRANSFORM && t == Settings { x: t.x, y: t.y, z: t.z, rx: t.rx, ry: t.ry, rz: t.rz, spin: t.spin } &&
+        t.z >= -10.0 && t.z <= 10.0 && t.rz >= -360.0 && t.rz <= 360.0 && t.spin >= -8.0 && t.spin <= 8.0
+}
+
+priv fn detail_bounds(k: u64) -> (u16,u16) {
+    match k {
+        16 => (2,32)
+        18 => (1,3)
+        23 => (0,250)
+        27 | 28 | 29 | 30 => (10,300)
+        31 => (3,64)
+        32 | 33 => (0,9999)
+        45 => (25,400)
+        _ => (0,0)
+    }
+}
+
+priv fn colour_control(k: u64) -> bool { k == COLOUR || k == MATERIAL || k == RAMP }
+priv fn has_value(k: u64) -> bool { k != OUTPUT && k != JOIN && k != NONE }

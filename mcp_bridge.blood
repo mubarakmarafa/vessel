@@ -1,0 +1,214 @@
+namespace vessel
+
+// A single newline-delimited request per connection. The CLI owns MCP framing.
+// Only the opted-in app listens. No socket is created when MCP is off.
+priv const MCP_MAX_REQUEST: u64 = 131072
+priv const MCP_MAX_REPLY: u64 = 4194304
+priv const MCP_TIMEOUT_NS: u64 = 5000000000
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct McpRequest {
+    name: str
+    arguments: str
+}
+
+@derive(std.Json)
+priv struct McpAnswer {
+    text: str
+    failed: bool = false
+    frame: bool = false
+}
+
+priv fn mcp_error(move message: str) -> McpAnswer {
+    McpAnswer { text: move message, failed: true }
+}
+
+priv struct McpExchange {
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    start: u64 = 0
+}
+
+priv linear struct McpBridge {
+    listener: Option<std.os.Fd> = .None
+    lock: Option<std.os.Fd> = .None
+    identity: Option<std.sys.FileId> = .None
+    peer: Option<std.os.Fd> = .None
+    path: str = ""
+    io: McpExchange = McpExchange {}
+}
+
+priv fn mcp_endpoint() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.home_dir() else { return .None }
+    if !home.starts_with("/") { return .None }
+    .Some(std.path.join(home,"Library/Caches/vessel-mcp.sock"))
+}
+
+priv fn mcp_peer_allowed(fd: std.os.Fd) -> bool needs { std.sys.Unix } {
+    let peer = std.sys.Unix.peer(fd) ?? return false
+    std.os.current_euid() == .Some(peer.uid())
+}
+
+priv fn mcp_drop_fd(move owned: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move owned {
+        .Some(fd) => std.sys.Net.close_quiet(move fd)
+        .None => ()
+    }
+}
+
+priv fn mcp_close(move bridge: McpBridge) needs { std.sys.Net, std.sys.Fs } {
+    let McpBridge { listener, peer, path, io, lock, identity } = move bridge
+    mcp_drop_fd(move peer)
+    mcp_drop_fd(move listener)
+    if identity.is_some() && (try std.sys.Fs.lstat(path)) is .Ok(entry) && entry.file_id() == identity {
+        std.sys.Fs.remove(path) ?? ()
+    }
+    match move lock {
+        .Some(fd) => std.sys.Fs.close_quiet(move fd)
+        .None => ()
+    }
+}
+
+// The lease can disappear independently of the socket. Refuse a live listener,
+// a full backlog and every file type other than an abandoned private socket.
+priv fn mcp_abandoned(path: str, entry: std.sys.Stat) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    if entry.mode != 0o140600 || entry.file_id().is_none() { return false }
+    // macOS refuses a full Unix backlog immediately. Never wait for a reply.
+    let probe = try std.sys.Unix.connect(path)
+    match move probe {
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); return false }
+        .Err(e) => if e.kind != std.sys.io_of(std.os.ECONNREFUSED,path).kind { return false }
+    }
+    let current = std.sys.Fs.lstat(path) ?? return false
+    current.file_id() == entry.file_id()
+}
+
+// Keep an exclusive lease for the listener's lifetime. Never remove a symlink or file.
+priv fn mcp_bind(mut bridge: McpBridge, path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    let lock = std.sys.Fs.open("$path.lock",.ReadWriteCreateNoFollow) ?? return false
+    if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)) is .Err {
+        std.sys.Fs.close_quiet(move lock)
+        return false
+    }
+    if (try std.sys.Fs.lstat(path)) is .Ok(stale) {
+        if !mcp_abandoned(path,stale) || (try std.sys.Fs.remove(path)) is .Err {
+            std.sys.Fs.close_quiet(move lock)
+            return false
+        }
+    }
+    let listener = std.sys.Unix.listen_with_mode(path,4,0o600) catch {
+        std.sys.IoError { .. } => { std.sys.Fs.close_quiet(move lock); return false }
+    }
+    if (try std.sys.Net.set_nonblocking(listener,true)) is .Err {
+        std.sys.Net.close_quiet(move listener)
+        std.sys.Fs.remove(path) ?? ()
+        std.sys.Fs.close_quiet(move lock)
+        return false
+    }
+    if (try std.sys.Fs.lstat(path)) is .Ok(entry) { bridge.identity = entry.file_id() }
+    mcp_drop_fd(std.mem.replace(mut bridge.listener,.Some(move listener)))
+    match std.mem.replace(mut bridge.lock,.Some(move lock)) {
+        .Some(fd) => std.sys.Fs.close_quiet(move fd)
+        .None => ()
+    }
+    bridge.path = path.clone()
+    true
+}
+
+priv fn mcp_start(mut bridge: McpBridge) -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    let .Some(path) = mcp_endpoint() else { return false }
+    mcp_bind(mut bridge,path)
+}
+
+priv fn mcp_accept(mut bridge: McpBridge) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    if bridge.listener is .Some(listener) {
+        let peer = std.sys.Unix.accept(listener) ?? return false
+        if !mcp_peer_allowed(peer) || (try std.sys.Net.set_nonblocking(peer,true)) is .Err {
+            std.sys.Net.close_quiet(move peer)
+            return false
+        }
+        mcp_drop_fd(std.mem.replace(mut bridge.peer,.Some(move peer)))
+        bridge.io = McpExchange { start: std.sys.Clock.now() }
+        return true
+    }
+    false
+}
+
+// Returns true when the connection should close. Partial receives and sends
+// retain their offsets. There is never a blocking read or write on the UI thread.
+priv fn mcp_step(fd: std.os.Fd, mut io: McpExchange, mut app: State) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if std.sys.Clock.now()-io.start > MCP_TIMEOUT_NS { return true }
+    if io.tx.len() == 0 {
+        let n = std.sys.Net.recv_upto(fd,mut io.rx,MCP_MAX_REQUEST+1-io.rx.len())?
+        if n == 0 || io.rx.len() > MCP_MAX_REQUEST { return true }
+        if io.rx.byte(io.rx.len()-1) != '\n' { return false }
+        let request = std.json.decode_bytes<McpRequest>(io.rx.view_of()) ?? return true
+        let answer = mcp_dispatch(mut app,request)
+        let text = std.json.encode(answer)
+        if text.len > MCP_MAX_REPLY { return true }
+        io.tx.push_str(text)
+    }
+    io.sent += std.sys.Net.send_from(fd,io.tx,io.sent)?
+    io.sent == io.tx.len()
+}
+
+priv fn mcp_tick(mut bridge: McpBridge, mut app: State) -> bool needs { std.sys.Unix, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env } {
+    if app.mcp_mode == 0 {
+        if bridge.listener.is_none() { return false }
+        mcp_close(std.mem.replace(mut bridge,McpBridge {}))
+        return true
+    }
+    if bridge.listener.is_none() && !mcp_start(mut bridge) {
+        app.note = "Could not start MCP. Check for another Vessel session or a stale socket."
+        app.mcp_mode = 0
+        return true
+    }
+    if bridge.peer.is_none() && !mcp_accept(mut bridge) { return false }
+    let before = app.revision
+    let done = if bridge.peer is .Some(fd) {
+        match try mcp_step(fd,mut bridge.io,mut app) {
+            .Ok(finished) => finished
+            .Err(e) => !(e.kind is .WouldBlock)
+        }
+    } else { true }
+    if done { mcp_drop_fd(bridge.peer.take()) }
+    app.revision != before
+}
+
+// The stdio process can wait for the editor, with a deadline even if it is
+// busy in a system sheet. Never replay an edit after an ambiguous timeout.
+priv fn mcp_forward(call: McpRequest) -> McpAnswer needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env } {
+    let .Some(path) = mcp_endpoint() else { return mcp_error("No Vessel socket path.") }
+    let fd = std.sys.Unix.connect(path) ?? return mcp_error("Open Vessel and enable MCP Observe or Patch in the editor.")
+    defer std.sys.Net.close_quiet(move fd)
+    if !mcp_peer_allowed(fd) { return mcp_error("The editor must be running as the same user.") }
+    std.sys.Net.set_nonblocking(fd,true) ?? return mcp_error("Could not configure the connection.")
+    let tx = std.bytes.Bytes.new()
+    tx.push_str(std.json.encode(call))
+    tx.push_byte('\n')
+    if tx.len() > MCP_MAX_REQUEST { return mcp_error("Request exceeds 128 KiB.") }
+    let rx = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    let sent: u64 = 0
+    while std.sys.Clock.now()-start < MCP_TIMEOUT_NS {
+        if sent < tx.len() {
+            match try std.sys.Net.send_from(fd,tx,sent) {
+                .Ok(n) => { sent += n; continue }
+                .Err(e) => if !(e.kind is .WouldBlock) { break }
+            }
+        } else {
+            match try std.sys.Net.recv_upto(fd,mut rx,MCP_MAX_REPLY+1-rx.len()) {
+                .Ok(n) => {
+                    if rx.len() > MCP_MAX_REPLY { return mcp_error("Response exceeds 4 MiB.") }
+                    if n == 0 { return std.json.decode_bytes<McpAnswer>(rx.view_of()) ?? mcp_error("Editor disconnected. Re-read the graph before retrying.") }
+                    continue
+                }
+                .Err(e) => if !(e.kind is .WouldBlock) { break }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    mcp_error("Editor unavailable or busy. Re-read the graph before retrying.")
+}

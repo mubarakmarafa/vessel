@@ -57,29 +57,6 @@ float4 pointPosition(uint id,constant Params &params) {
     p *= float2(.81, .83);
     return float4(p,z*.22,v);
 }
-vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]) {
-    float4 item = pointPosition(id,params);
-    float2 p = item.xy;
-    float v = item.w;
-    float k = .5 + .5 * item.z/.22;
-    float3 low = float3(.016,.075,.23), high = float3(.09,.86,.65), edge = float3(1,.67,.33);
-    switch (int(params.tint)) {
-        case 1: low = float3(.012,.018,.21); high = float3(.06,.35,1); edge = float3(.4,1,1); break;
-        case 2: low = float3(.08,.016,.23); high = float3(.58,.23,1); edge = float3(1,.5,.95); break;
-        case 3: low = float3(.24,.009,.08); high = float3(1,.12,.28); edge = float3(1,.72,.33); break;
-        case 4: low = float3(.21,.045,.004); high = float3(1,.54,.04); edge = float3(1,.94,.66); break;
-        case 5: low = float3(.044); high = float3(.94); edge = float3(1); break;
-    }
-    if (params.tint < 0) {
-        high = customColor(params.tint);
-        low = high * .12;
-        edge = high * 1.65;
-    }
-    float3 ink = mix(mix(low, high, k), edge, pow(v, 18.0));
-    if (params.instanced == 0) return {float4(p,0,1), 2.0, params.tint == 0 ? float3(.38,.63,.77) : ink};
-    return {float4(p,0,1), params.size * (1.8 + 2.9*k), ink * (.32 + .68*k)};
-}
-
 fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
     return float4(d.ink * max(0.0, 1.0 - 2.0*length(xy-.5)), 1);
 }
@@ -137,48 +114,200 @@ float3 spherePoint(uint id, uint level) {
 float3 cubePoint(uint i) {
     return float3(i&1,(i>>1)&1,(i>>2)&1)-.5;
 }
-float3 unitMesh(uint v,constant float* d) {
-    if(d[0]==18) return ico(v,int(d[2]));
+// Wrap angular indices before evaluating trig so the final seam lands on
+// exactly the first vertex, even with fast math enabled.
+float2 ringPoint(uint i,uint n) {
+    float a = 6.28318530718 * float(i%n) / float(n);
+    return float2(cos(a),sin(a));
+}
+float3 torusPoint(uint major,uint minor,uint cols,uint rows,float tube,thread float3& normal) {
+    float2 p=ringPoint(major,cols), q=ringPoint(minor,rows);
+    normal=float3(p*q.x,q.y);
+    return float3(.76*p,0)+tube*normal;
+}
+float3 lathePoint(uint i,uint n,float height,bool top,bool cone) {
+    float2 p=top && cone ? float2(0) : .58*ringPoint(i,n);
+    return float3(p.x,(top?.5:-.5)*height,p.y);
+}
+float3 latheVertex(uint v,uint n,float height,bool cone,thread float3& normal) {
+    uint stride=cone ? 6 : 12;
+    uint i=v/stride, local=v%stride, corner=local%3;
+    bool cap=local>=(cone ? 3 : 6);
+    if(cap) {
+        bool top=local>=9;
+        normal=float3(0,top?1:-1,0);
+        if(corner==0) return normal*(.5*height);
+        return lathePoint(i+uint((corner==2)!=top),n,height,top,cone);
+    }
+    // Each cone sector has a single side triangle with one apex. Do not
+    // collapse the upper half of a quad into a zero-area triangle.
+    constexpr uint order[6]={0,2,1,1,2,3};
+    uint q=order[local];
+    uint j=i+(q&1);
+    float2 dir=cone && q==2 ? ringPoint(i*2+1,n*2) : ringPoint(j,n);
+    normal=normalize(float3(dir.x,cone?.58/height:0,dir.y));
+    return lathePoint(j,n,height,q>=2,cone);
+}
+float3 unitMesh(uint v,constant float* d,thread float3& normal) {
+    normal=float3(0,0,1);
+    if(d[0]==18) {
+        normal=ico(v,int(d[2]));
+        return normal;
+    }
     constexpr uint order[6]={0,1,3,0,3,2};
-    uint q=order[v%6];
+    uint q=order[v%6], n=uint(d[11]), segment=v/6;
     float2 uv=float2(q&1,q>>1);
     if(d[0]==16) {
-        uint cols=uint(d[11])-1;
-        return float3((float2(v/6%cols,v/6/cols)+uv)/float2(cols,d[2]-1)-.5,0);
+        uint cols=n-1;
+        return float3((float2(segment%cols,segment/cols)+uv)/float2(cols,d[2]-1)-.5,0);
+    }
+    if(d[0]==27) {
+        float t=(float(segment)+uv.x)/float(n-1);
+        return float3((2*t-1)*d[2]*.01,(uv.y-.5)*.026,0);
+    }
+    if(d[0]==28) {
+        return float3(ringPoint(segment+(q&1),n)*(d[2]*.01+(.5-uv.y)*.026),0);
+    }
+    if(d[0]==29 || d[0]==30) {
+        return latheVertex(v,n,d[2]*.01,d[0]==30,normal);
+    }
+    if(d[0]==31) {
+        uint rows=uint(d[2]);
+        return torusPoint(segment/rows+(q&1),segment%rows+(q>>1),n,rows,d[300],normal);
     }
     float3 a=float3(uv,float(v/6%2))-.5;
     return v<12 ? a : v<24 ? a.zxy : a.yzx;
 }
+float meshSmoothness(float kind) {
+    if(kind==18) return .78;
+    return kind>=29 && kind<=31 ? 1.0 : 0.0;
+}
 
-float fieldValue(uint slot,uint id,float time,constant float* d,constant float* samples) {
-    int length=int(d[8+slot]);
-    float v=length==0 && slot!=1 ? 1 : 0;
-    for(int i=length-1;i>=0;i--) {
-        uint ptr=12+slot*96+3*i;
+// Stable per-ID samples. Keep the upper 24 bits for an exact float in [0,1).
+float fieldRandom(uint id,uint seed) {
+    uint v=id+seed*0x9e3779b9u+0x7f4a7c15u;
+    v=(v^(v>>16))*0x7feb352du;
+    v=(v^(v>>15))*0x846ca68bu;
+    return float(v>>8 ^ v>>24)*(1.0/16777216.0);
+}
+float noiseCorner(uint3 cell,uint seed) {
+    return fieldRandom(cell.x*73856093u ^ cell.y*19349663u ^ cell.z*83492791u,seed);
+}
+// Evaluate a continuous 3D value field at the instance site. The optional
+// scalar input moves the sample through the volume in a closed orbit.
+float volumeNoise(float3 site,float frequency,float phase,uint seed) {
+    float3 p=site*frequency+float3(sin(phase),cos(phase)-1.0,.55*sin(2*phase));
+    uint3 cell=as_type<uint3>(int3(floor(p)));
+    float3 f=fract(p);
+    f=f*f*(3-2*f);
+    float4 x0=float4(noiseCorner(cell,seed),noiseCorner(cell+uint3(0,1,0),seed),
+                     noiseCorner(cell+uint3(0,0,1),seed),noiseCorner(cell+uint3(0,1,1),seed));
+    cell.x++;
+    float4 x1=float4(noiseCorner(cell,seed),noiseCorner(cell+uint3(0,1,0),seed),
+                     noiseCorner(cell+uint3(0,0,1),seed),noiseCorner(cell+uint3(0,1,1),seed));
+    float4 yz=mix(x0,x1,f.x);
+    float2 z=mix(yz.xz,yz.yw,f.y);
+    return 2*mix(z.x,z.y,f.z)-1;
+}
+float fieldValueAt(uint offset,uint length,uint id,float time,float3 site,
+                   constant float* d,constant float* samples,constant float* ram) {
+    float v=0;
+    for(int i=int(length)-1;i>=0;i--) {
+        uint ptr=offset+3*i;
         float x=d[ptr+1]*.01;
         switch(int(d[ptr])) {
             case 20: v=float(id)*x; break;
             case 21: v=time*.78539816*x; break;
             case 22: v=sin(v+d[ptr+2])*x; break;
-            case 23: v=mix(min(.07,x),x,saturate(.5+.5*v)); break;
+            case 23: v=mix(d[ptr+2]*.01,x,saturate(.5+.5*v)); break;
             case 24: v=2*saturate(samples[id%1024]*x)-1; break;
             case 25: v=v<d[ptr+1]?1:0; break;
+            case 32: {
+                uint key=uint(i+1)==length ? id : uint(int(clamp(floor(v),-1e9,1e9)));
+                v=fieldRandom(key,uint(d[ptr+2]))*x;
+                break;
+            }
+            case 33: v=volumeNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2])); break;
+            case 41: v=2*saturate(ram[id%1024]*x)-1; break;
             default: v=x;
         }
     }
     return v;
 }
+float fieldValue(uint slot,uint id,float time,float3 site,constant float* d,
+                 constant float* samples,constant float* ram) {
+    uint count=uint(d[8+slot]);
+    if(count==0) return slot==1 ? 0 : 1;
+    return fieldValueAt(12+slot*96,count,id,time,site,d,samples,ram);
+}
 float2 turn(float2 p,float a) {
     return float2(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a));
 }
-struct Surface { float4 pos [[position]]; float3 view; float3 normal; float3 albedo; float smoothness; };
+float3 transformVector(constant float* m, float3 v) {
+    return float3(m[0],m[1],m[2])*v.x+float3(m[3],m[4],m[5])*v.y+float3(m[6],m[7],m[8])*v.z;
+}
+float3 transformPosition(constant float* m, float3 v) {
+    return transformVector(m,v)+float3(m[9],m[10],m[11]);
+}
+float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d,
+                    constant float* samples,constant float* ram) {
+    if (d[356] == 0) return base;
+    float t = fieldValueAt(384,uint(d[356]),id,time,site,d,samples,ram);
+    t = saturate(d[359] > 0 ? t*.5+.5 : t);
+    float m = clamp(d[358],.01,.99);
+    return mix(base,customColor(d[357]),t<m ? .5*t/m : .5+.5*(t-m)/(1-m));
+}
+
+vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]],
+    constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]]) {
+    float4 item = pointPosition(id,params);
+    float3 point = transformPosition(d+308,item.xyz);
+    point.xz=turn(point.xz,d[348]);
+    point.yz=turn(point.yz,d[347]);
+    float2 p = point.xy*d[346]+float2(d[344],d[345]);
+    float v = item.w;
+    float k = .5 + .5 * item.z/.22;
+    float3 low = float3(.016,.075,.23), high = float3(.09,.86,.65), edge = float3(1,.67,.33);
+    switch (int(params.tint)) {
+        case 1: low = float3(.012,.018,.21); high = float3(.06,.35,1); edge = float3(.4,1,1); break;
+        case 2: low = float3(.08,.016,.23); high = float3(.58,.23,1); edge = float3(1,.5,.95); break;
+        case 3: low = float3(.24,.009,.08); high = float3(1,.12,.28); edge = float3(1,.72,.33); break;
+        case 4: low = float3(.21,.045,.004); high = float3(1,.54,.04); edge = float3(1,.94,.66); break;
+        case 5: low = float3(.044); high = float3(.94); edge = float3(1); break;
+    }
+    if (params.tint < 0) {
+        high = customColor(params.tint);
+        low = high * .12;
+        edge = high * 1.65;
+    }
+    float3 ink = mix(mix(low, high, k), edge, pow(v, 18.0));
+    ink=materialRamp(ink,id,params.time,item.xyz,d,samples,ram);
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, params.tint == 0 ? float3(.38,.63,.77) : ink};
+    return {float4(p,0,1), params.size * d[346] * (1.8 + 2.9*k), ink * (.32 + .68*k)};
+}
+
+
+// Orthographic key light, shared by all draws in a joined scene.
+float3 lightCoords(float3 p,float3 key) {
+    float3 right=normalize(cross(abs(key.y)>.995 ? float3(0,0,1) : float3(0,1,0),key));
+    return float3(dot(p,right)/2.5,dot(p,cross(key,right))/2.5,.5-dot(p,key)/12);
+}
+
+struct Surface {
+    float4 pos [[position]];
+    float3 view;
+    float3 normal;
+    float3 albedo;
+    float smoothness;
+    float3 key;
+    float4 finish; // roughness, metalness, key power and shadow strength
+    float3 shadow;
+};
 vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
-    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]]) {
-    if(fieldValue(2,id,u.time,d,samples)<.5) return {float4(2,2,2,1),0,0,0,0};
-    float scale=fieldValue(0,id,u.time,d,samples)*d[3];
-    float spin=fieldValue(1,id,u.time,d,samples);
+    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
+    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]]) {
     float3 center=0;
-    float fit=1;
+    float fit=1, spacing=1;
     int source=int(d[4])-1;
     if(source==16) {
         center.xy=float2(id/uint(d[6]),id%uint(d[6]))-(float2(d[5],d[6])-1)*.5;
@@ -187,19 +316,53 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         center=source==17 ? cubePoint(id) : spherePoint(id,uint(d[6]));
         center*=d[5]/100;
         fit=.64;
+    } else if(source==27) {
+        center.x=(2*float(id)/(d[5]-1)-1)*d[6]*.01;
+        spacing=.90*d[6]*.01/(d[5]-1);
+        fit=.94;
+    } else if(source==28) {
+        center.xy=ringPoint(id,uint(d[5]))*(d[6]*.01);
+        spacing=.90*sin(3.14159265/d[5])*d[6]*.01;
+        fit=.76;
+    } else if(source==29 || source==30) {
+        center=lathePoint(id,uint(d[5]),d[6]*.01,id>=uint(d[5]),source==30);
+        spacing=.90*min(.58*sin(3.14159265/d[5]),.005*d[6]);
+        fit=.92;
+    } else if(source==31) {
+        float3 siteNormal;
+        center=torusPoint(id/uint(d[6]),id%uint(d[6]),uint(d[5]),uint(d[6]),d[301],siteNormal);
+        spacing=.90*min(.76*sin(3.14159265/d[5]),d[301]*sin(3.14159265/d[6]));
+        fit=.80;
     } else if(source>=0) {
         center=pointPosition(id,u).xyz;
-        scale*=.38/sqrt(d[7]);
+        spacing=.38/sqrt(d[7]);
     } else {
-        fit=d[0]==18 ? .78 : 1.15;
+        fit=d[0]==18 || d[0]==28 || d[0]==31 ? .78 : 1.15;
     }
-    float3 normal=unitMesh(v,d);
+    center=transformPosition(d+332,center);
+    if(fieldValue(2,id,u.time,center,d,samples,ram)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0};
+    float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram)*d[3];
+    float spin=fieldValue(1,id,u.time,center,d,samples,ram);
+    float3 normal;
+    float3 localPoint=unitMesh(v,d,normal);
+    localPoint=transformPosition(d+320,localPoint*d[1]);
+    normal=transformVector(d+320,normal);
+    localPoint.xy=turn(localPoint.xy,spin);
     normal.xy=turn(normal.xy,spin);
-    float3 p=(center+normal*d[1]*scale)*fit;
-    float yaw=source==16 ? -.12 : .53;
-    float pitch=source==16 ? -.43 : -.46;
+    float3 p=transformPosition(d+308,(center+localPoint*scale)*fit);
+    normal=transformVector(d+308,normal);
+    bool gridView = source==16 && d[353]==0;
+    float yaw=gridView ? -.12 : .53;
+    float pitch=gridView ? -.43 : -.46;
+    yaw+=d[348];
+    pitch+=d[347];
     p.xz=turn(p.xz,yaw); p.yz=turn(p.yz,pitch);
     normal.xz=turn(normal.xz,yaw); normal.yz=turn(normal.yz,pitch);
+    float3 key=normalize(float3(-.55,.85,.52));
+    key.yz=turn(key.yz,d[351]);
+    key.xz=turn(key.xz,d[352]);
+    float3 shadow=lightCoords(p,key);
+    if(u.operation<0) return {float4(shadow,1),0,0,0,0,0,0,0};
     float w=4.5-p.z;
     float3 color=float3(.08,.84,.73);
     switch(int(u.tint)) {
@@ -210,38 +373,84 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         case 5: color=float3(.88); break;
     }
     if (u.tint < 0) color = customColor(u.tint);
-    return {float4(4.5*p.x/1.6,4.5*p.y,1.01*w-.1,w),p,normal,color,d[0]==18 ? .78f : 0.0f};
+    float2 clip=4.5*p.xy*float2(.625,1)*d[346]+w*float2(d[344],d[345]);
+    color=materialRamp(color,id,u.time,center,d,samples,ram);
+    return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0]),key,
+            float4(d[354],d[355],d[349],d[350]),shadow};
 }
-fragment float4 surface(Surface s [[stage_in]]) {
+
+float visibility(float3 light,float strength,float cosine,depth2d<float> shadowMap) {
+    if (strength<=0 || any(abs(light.xy)>=1) || light.z<=0 || light.z>=1) return 1;
+    constexpr sampler depthSampler(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
+    float2 uv=light.xy*float2(.5,-.5)+.5;
+    float depth=light.z-max(.00019,.00065*(1-cosine));
+    float sum=0;
+    for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
+        sum+=shadowMap.sample_compare(depthSampler,uv+float2(x,y)/float(shadowMap.get_width()),depth);
+    }
+    return mix(1.0,sum/9.0,strength);
+}
+
+// A broad overhead softbox, a cool strip and a warm, low horizon reflected
+// in polished metal. The analytic environment needs no external HDR asset.
+float3 studio(float3 r,float rough) {
+    float3 ambient=mix(float3(.09,.073,.071),float3(.28,.34,.44),r.y*.5+.5);
+    float soft=.015+.32*rough*rough;
+    float top=smoothstep(.63-soft,.63+soft,r.y)*smoothstep(-.15-soft,-.15+soft,-r.z);
+    float strip=1-smoothstep(.05,.05+soft,abs(r.x+.68*r.z-.34));
+    float window=smoothstep(-.42-soft,-.42+soft,r.y)*(1-smoothstep(.24-soft,.24+soft,r.y));
+    float horizon=exp(-abs(r.y+.54)/(.03+soft));
+    return ambient+float3(.9,.94,1)*(2.7*top+4.0*window*strip)+float3(1.7,.92,.55)*horizon;
+}
+fragment float4 surface(Surface s [[stage_in]], depth2d<float> shadowMap [[texture(0)]]) {
     float3 n=normalize(cross(dfdx(s.view),dfdy(s.view)));
     float3 eye=normalize(float3(0,0,4.5)-s.view);
     if(dot(n,eye)<0) n=-n;
     if(s.smoothness>0) n=normalize(mix(n,normalize(s.normal),s.smoothness));
-    float3 key=normalize(float3(-.55,.85,.52));
-    float light=saturate(dot(n,key));
+    float3 key=normalize(s.key);
+    float cosine=saturate(dot(n,key));
+    float rough=clamp(s.finish.x,.02,1.0);
+    float metal=s.finish.y;
+    float power=s.finish.z*visibility(s.shadow,s.finish.w,cosine,shadowMap);
     float rim=pow(1-saturate(dot(n,eye)),3.0);
-    float spec=pow(saturate(dot(n,normalize(key+eye))),43.0);
-    float3 c=s.albedo*(.08+1.5*light)+float3(.42,.64,.96)*rim+2.2*spec;
-    return float4(c,1);
+    float spec=pow(saturate(dot(n,normalize(key+eye))),clamp(4.6/(rough*rough),4.6,512.0));
+    float3 matte=s.albedo*(.08+1.5*cosine*power)+float3(.42,.64,.96)*rim+(3.2-3.1*rough)*spec*power;
+    float3 polished=studio(reflect(-eye,n),rough)*mix(s.albedo,float3(1),rim)*(.16+.84*power);
+    polished+=spec*power*s.albedo*3;
+    return float4(mix(matte,polished,metal),1);
 }
 
-// One compute dispatch per connected effect. Operation IDs match graph.blood.
+// One compute dispatch per pass. Blur runs once per axis. Distances on the 864 × 540
+// output are doubled here because the linear working textures are 1728 × 1080.
 kernel void finish(texture2d<float> src, texture2d<float> history,
                    texture2d<float, access::write> dst, constant Params &params [[buffer(0)]],
                    uint2 pixel [[thread_position_in_grid]]) {
     constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 p = float2(pixel) + .5;
-    float2 q = p - float2(src.get_width(), src.get_height())*.5;
+    if(params.operation==99) {
+        float3 rgb = saturate(src.sample(s,2.0*p).rgb);
+        float3 srgb = select(1.055*pow(rgb,float3(1.0/2.4))-.055,12.92*rgb,rgb<=.0031308);
+        dst.write(float4(srgb,1),pixel);
+        return;
+    }
+    float2 extent = float2(src.get_width(),src.get_height())*.5;
+    float2 q = p-extent;
     float3 light = src.sample(s,p).rgb;
     float amount = params.strength;
     switch (int(params.operation)) {
-        case 9:
-            for (int i=0; i<12; i++) {
-                float a = i * 2.4;
-                float2 tap = p + float2(cos(a),sin(a)) * (2+i);
-                light += .1 * amount * src.sample(s,tap).rgb;
+        case 9: {
+            if(amount<=0) break;
+            // Opposed samples keep the halo centred on small bright points.
+            // Preserve the original 1.2 × strength contribution on a flat field.
+            float3 bloom=0;
+            for(int i=0;i<12;i++) {
+                float angle=i*2.39996323;
+                float2 tap=float2(cos(angle),sin(angle))*(1.5+i);
+                bloom+=src.sample(s,p+tap).rgb+src.sample(s,p-tap).rgb;
             }
+            light+=bloom*(.05*amount);
             break;
+        }
         case 10:
             light = src.sample(s,p + q * dot(q,q) * 0.00000020 * amount).rgb;
             break;
@@ -251,10 +460,54 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
         case 12:
             light = mix(light, history.sample(s,p-q*.001).rgb, amount);
             break;
+        case 44:
+        case 144: {
+            // A linear sample at the weighted centre of two adjacent texels
+            // reproduces both Gaussian taps. Three sigma is the support radius.
+            float radius=clamp(2*amount,0.0,80.0);
+            if(radius==0) break;
+            float2 axis=params.operation==44 ? float2(1,0) : float2(0,1);
+            float exponent=-4.5/max(radius*radius,.36);
+            float total=1;
+            for(int i=1;i<=int(ceil(radius));i+=2) {
+                float2 x=float2(i,i+1);
+                float2 weights=exp(x*x*exponent)*saturate((radius+1)-x);
+                float pair=weights.x+weights.y;
+                float2 tap=axis*(i+weights.y/max(pair,1e-15));
+                light+=pair*(src.sample(s,p+tap).rgb+src.sample(s,p-tap).rgb);
+                total+=2*pair;
+            }
+            light/=total;
+            break;
+        }
+        case 45: {
+            float gamma=clamp(params.frequency,.25,4.0);
+            light*=exp2(clamp(amount,-4.0,4.0));
+            // Preserve signed grain values through the power curve.
+            if(gamma!=1) light=sign(light)*pow(abs(light),float3(1.0/gamma));
+            break;
+        }
+        case 46: {
+            float2 uv=q/extent;
+            light*=1-saturate(amount)*smoothstep(.07,1.0,.5*dot(uv,uv));
+            break;
+        }
+        case 47: {
+            if(amount<=0) break;
+            // Radial lens shift grows cubically, leaving the optical axis fixed.
+            float inv=rsqrt(dot(extent,extent));
+            float2 radial=q*inv;
+            float2 shift=radial*(dot(radial,radial)*min(2*amount,128.0));
+            light.r=src.sample(s,p+shift).r;
+            light.b=src.sample(s,p-shift).b;
+            break;
+        }
         default:
             light = float3(.003,.005,.009) + 1.0 - exp(-max(light,0.0)*params.gain*params.exposure);
     }
-    dst.write(float4(light,1),pixel);
+    // Only limit to the representable range of RGBA16Float. Tone mapping is
+    // the last pass, even when a hot highlight goes through several effects.
+    dst.write(float4(clamp(light,-65504.0,65504.0),1),pixel);
 }
 """
 }

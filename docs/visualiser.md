@@ -1,7 +1,10 @@
 # Vessel as a live visualiser
 
-Build a patch at the desk, then leave its Output fullscreen. The reference is the delight of Windows Media Player visualisations, with the freedom to choose the inputs and draw the instrument yourself.
+Build a patch at the desk, then leave its Output fullscreen. The reference is the joy of Windows Media Player visualisations, with the freedom to choose the inputs and draw the instrument yourself.
 
-Pulse is the first example. CPU activity bends a spiral, memory use changes the dots, and an optional system audio tap lights the glow. A source should show its reading before it is wired. Values are normalised, then smoothed and applied to a parameter. The patch stores the mapping, never a recording or an audio permission.
+- [Pulse](../examples/Pulse.vessel) bends a spiral with CPU load, sizes its dots with memory usage and uses optional system audio for bloom.
+- [Spectrum](../examples/Spectrum.vessel) maps three audio bands to the size, colour and glow of 768 cubes. Turn on **Test bands** to play it silently. Try swapping Bass and Treble.
+- [Spheres](../examples/Spheres.vessel) starts with a sine wave. Connect CPU History or RAM History to Map Range for a rolling view of recent samples.
+- For a visualiser of your own, connect **JSON Data** to a local metric or **GitHub Activity** to a public repository. A changing reading drives a continuous value. A new commit produces a brief pulse.
 
-Future sources include network traffic, weather and GitHub activity. Treat a commit as an event that triggers a short envelope. Treat a changing metric as a continuous signal. Both should work with the same sockets, range controls and fullscreen output. An offline demo should always work without signing into a service.
+Use ⌘I to see pinned controls on the canvas and Tab to show them while presenting. Read [Live signals](reactivity.md) for the mapping rules, data format and session permissions.

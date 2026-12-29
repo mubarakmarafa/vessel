@@ -1,0 +1,166 @@
+namespace vessel
+
+// Feed an actual AudioBufferList through the same callback that Core Audio
+// invokes. No device, permission request, speakers or recording are involved.
+priv fn tone_levels(hz: f32, rate: f32) -> Signals needs { Sound, std.Unsafe } {
+    let cell = meter_cell(rate)
+    let list = Sound.alloc(1,24)
+    let data = Sound.alloc(256,4)
+    assert cell != 0 && list != 0 && data != 0
+    defer Sound.free(cell)
+    defer Sound.free(list)
+    defer Sound.free(data)
+    let header = std.ffi.MutPtr.from_raw<u32>(list)
+    header.write_at(0,1)
+    header.write_at(2,1)
+    header.write_at(3,1024)
+    std.ffi.MutPtr.from_raw<u64>(list).write_at(2,data)
+    let pcm = std.ffi.MutPtr.from_raw<f32>(data)
+    let result = Signals {}
+    for block in 0..64 {
+        for i in 0..256 {
+            let phase = 6.2831853*hz*(block*256+i).to_f32()/rate
+            pcm.write_at(i,0.125*std.f32.sin(phase))
+        }
+        let _ = process_meter(list,cell)
+        let mix = drain_level(cell)
+        let lo = drain_level(cell+4)
+        let band = drain_level(cell+8)
+        let hi = drain_level(cell+12)
+        if block >= 32 {
+            result.audio += mix/32.0
+            result.bass += lo/32.0
+            result.mid += band/32.0
+            result.treble += hi/32.0
+        }
+    }
+    result
+}
+
+test "short mono blocks preserve the three audio bands across sample rates" {
+    provide { Sound, std.Unsafe } {
+        for rate in [44100.0f32,48000.0f32,96000.0f32] {
+            let bass = tone_levels(80.0,rate)
+            let mid = tone_levels(1000.0,rate)
+            let treble = tone_levels(10000.0,rate)
+            assert bass.audio > 0.32 && bass.bass > 0.32 && bass.mid < 0.08 && bass.treble < 0.01
+            assert mid.mid > 0.4 && mid.bass < 0.05 && mid.treble < 0.05
+            assert treble.treble > 0.4 && treble.mid < 0.1 && treble.bass < 0.01
+        }
+        let silent = tone_levels(0.0,48000.0)
+        assert silent.audio == 0.0 && silent.bass == 0.0 && silent.mid == 0.0 && silent.treble == 0.0
+    }
+}
+
+test "RAM history is newest first and independent of CPU" {
+    let ram = std.buf.filled<f32>(3,0.0)
+    let cpu = std.buf.filled<f32>(3,0.0)
+    record_ram(mut ram,0.1)
+    record_cpu(mut cpu,0.7)
+    record_ram(mut ram,0.3)
+    assert std.buf.get(ram,0) == 0.3 && std.buf.get(ram,1) == 0.1
+    assert std.buf.get(cpu,0) == 0.7 && std.buf.get(cpu,1) == 0.0
+}
+
+test "signal availability is independent of signal level" {
+    let quiet = Signals { listening: true, has_data: true, data_ready: true }
+    assert signal_available(BASS,quiet) && reactive_reading(BASS,quiet) == 0.0
+    assert signal_available(DATA,quiet) && !signal_available(GITHUB,quiet)
+    let ready = Signals { listening: true, audio: 0.8, bass: 0.4, mid: 0.7, treble: 0.2, cpu: 0.1 }
+    clear_audio(mut ready)
+    assert !ready.listening && ready.cpu == 0.1
+    for k in [AUDIO,BASS,MID,TREBLE] { assert !signal_available(k,ready) && reactive_reading(k,ready) == 0.0 }
+}
+
+test "JSON Pointer reads nested numbers, boolean values and scaled measurements" {
+    let doc = r#"{"system":{"gauges":[{"value":45,"min":20,"max":120},0.75],"a/b~c":true},"empty":null}"#
+    let .Some(gauge) = data_path("/system/gauges/0") else { assert false; return }
+    let .Some(level) = data_path("/system/gauges/1") else { assert false; return }
+    let .Some(toggle) = data_path("/system/a~1b~0c") else { assert false; return }
+    assert data_level(doc,gauge) == .Some(0.25)
+    assert data_level(doc,level) == .Some(0.75)
+    assert data_level(doc,toggle) == .Some(1.0)
+    assert data_level("0.5",[]) == .Some(0.5)
+    assert data_level("false",[]) == .Some(0.0)
+    assert data_level("-3",[]) == .Some(0.0) && data_level("3",[]) == .Some(1.0)
+    assert data_level(r#"{"value":3,"min":0,"max":10}"#,[]) == .Some(0.3)
+}
+
+test "malformed data and JSON pointers preserve the last good sample" {
+    let feed = Feed {}
+    assert ingest(mut feed,"0.3",false)
+    for text in ["null","",r#"{"value":"0.8"}"#,r#"{"value":2,"min":1,"max":1}"#,"1e999","[0.4]","NaN"] {
+        assert !ingest(mut feed,text,false) && feed.target == 0.3
+    }
+    for pointer in ["no slash","/~2","/key~","/~0~"] { assert data_path(pointer) is .None }
+    for index in ["00","+1","-1","2","18446744073709551616"] {
+        assert data_level("[0,1]",[index.clone()]) is .None
+    }
+}
+
+test "GitHub activity pulses once per changed head and never accepts arbitrary URLs" {
+    assert public_repo("mubarakmarafa/vessel") && public_repo("team-name/Project_2.1")
+    for name in ["","owner/","/repo","./repo","owner/..","user/repo/path","owner/repo?token=x","a/%2f","@user/repo","https://example.org/file","a/b#c","a/b\nd"] {
+        assert !public_repo(name)
+    }
+    let feed = Feed {}
+    let first = r#"[{"sha":"0123456789abcdef0123456789abcdef01234567"}]"#
+    let second = r#"[{"sha":"0123456789abcdef0123456789abcdef01234568"}]"#
+    assert ingest(mut feed,first,true) && feed.target == 1.0
+    feed.target = 0.0
+    assert ingest(mut feed,first,true) && feed.target == 0.0
+    assert !ingest(mut feed,r#"{"message":"Not found"}"#,true) && feed.target == 0.0
+    assert !ingest(mut feed,r#"[{"sha":"garbage"}]"#,true) && feed.target == 0.0
+    assert ingest(mut feed,second,true) && feed.target == 1.0
+}
+
+test "untrusted JSON never controls the feed URL" {
+    provide { Metal, DataHost } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        assert github_request("mubarakmarafa/vessel") is .Some
+        assert github_request("file:///tmp/data.json") is .None
+    }
+}
+
+test "a selected file can be atomically replaced while the data feed is active" {
+    provide { std.Unsafe, Sound, Metal, Files, DataHost, std.os.Libc } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let dir = std.os.temp_dir("/tmp","vessel-json")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let path = "$dir/input.json"
+        let path_string = provide { std.mem.Arena } {
+            Metal.string(Metal.stringClass(),std.ffi.CStr.from_str("file://$path") ?? c"")
+        }
+        let .Some(url) = DataHost.url(DataHost.urlClass(),path_string) else { assert false; return }
+        assert DataHost.local(url)
+        let feed = Feed { endpoint: .Some(Metal.retain(url)), keys: ["signal"] }
+        for value in [25u64,75] {
+            let json = "{\"signal\":{\"value\":$value,\"max\":100}}"
+            std.os.replace_file(path,json,std.os.Durability.RenameOnly)?
+            assert prepare_read(mut feed,false)
+            assert !prepare_read(mut feed,false)
+            // Invoke the native worker synchronously for deterministic coverage.
+            fetch_worker(feed.job)
+            assert Sound.load(0,feed.job) == 1 && read_result(mut feed,false)
+            assert feed.target == value.to_f32()/100.0
+        }
+        assert prepare_read(mut feed,false)
+        let pending = feed.job
+        release_feed(mut feed)
+        fetch_worker(pending)
+        assert feed.job == 0 && feed.endpoint is .None
+    }
+}
+
+test "an unloaded signal leaves numeric settings unchanged" {
+    let p = Patch { nodes: [node(DATA,0.0,0.0),Node { signal: 0, ..node(RENDER,200.0,0.0) }] }
+    for k in [DATA,GITHUB,BASS,MID,TREBLE] {
+        p.nodes[0] = node(k,0.0,0.0)
+        assert accepts_signal(p,0,1)
+        assert driven(p,p.nodes[1],Signals {}) == 100.0
+        let live = Signals { listening: true, data_ready: true, github_ready: true, bass: 0.75, mid: 0.75, treble: 0.75, data: 0.75, github: 0.75 }
+        assert driven(p,p.nodes[1],live) > 157.0 && driven(p,p.nodes[1],live) < 158.0
+    }
+}

@@ -10,14 +10,39 @@ priv fn curve(a: Point, b: Point, c: Point, d: Point, t: f32) -> Point {
     point(u*u*u*a.x+3.0*u*u*t*b.x+3.0*u*t*t*c.x+t*t*t*d.x,
           u*u*u*a.y+3.0*u*u*t*b.y+3.0*u*t*t*c.y+t*t*t*d.y)
 }
-priv fn along(a: Point, b: Point, t: f32) -> Point {
-    if a.x > b.x && (b.y-a.y > 100.0 || a.y-b.y > 100.0) {
-        let y = (a.y+b.y)*0.5+10.0
-        let mid = point((a.x+b.x)*0.5,y)
-        if t < 0.5 { return curve(a,point(a.x+45.0,a.y),point(a.x+20.0,y),mid,t*2.0) }
-        return curve(mid,point(b.x-20.0,y),point(b.x-45.0,b.y),b,t*2.0-1.0)
+// Use one path for the idle stroke, moving light and pulse. For stacked
+// nodes, route through the actual gap instead of the midpoint of two sockets.
+@derive(Copy)
+priv struct Cable {
+    a: Point
+    b: Point
+    bend: f32
+    gap: Option<f32> = .None
+}
+priv fn direct(a: Point, b: Point, z: f32) -> Cable {
+    Cable { a,b,bend: clamp((b.x-a.x)*0.55,36.0*z,130.0*z) }
+}
+priv fn route(s: State, src: u64, dst: u64, lane: u64) -> Cable {
+    let a = jack_at(s,src,false,false)
+    let b = input_at(s,dst,lane)
+    if a.x <= b.x+24.0*s.scale { return direct(a,b,s.scale) }
+    let n = s.patch.nodes[src]
+    let m = s.patch.nodes[dst]
+    let top = if n.y < m.y { n } else { m }
+    let bottom = if n.y < m.y { m } else { n }
+    if top.y+tall(top) > bottom.y { return direct(a,b,s.scale) }
+    let y = s.pan.y+(top.y+tall(top)+bottom.y)*0.5*s.scale
+    Cable { a,b,bend: 31.0*s.scale,gap: .Some(y) }
+}
+priv fn along(path: Cable, t: f32) -> Point {
+    let a = path.a
+    let b = path.b
+    let h = path.bend
+    if path.gap is .Some(y) {
+        if t < 0.30 { return curve(a,point(a.x+h,a.y),point(a.x+h,y),point(a.x,y),t/0.30) }
+        if t > 0.70 { return curve(point(b.x,y),point(b.x-h,y),point(b.x-h,b.y),b,(t-0.70)/0.30) }
+        return point(a.x+(b.x-a.x)*(t-0.30)/0.40,y)
     }
-    let h = clamp((b.x-a.x)*0.55,36.0,130.0)
     curve(a,point(a.x+h,a.y),point(b.x-h,b.y),b,t)
 }
 priv fn pull(cursor: Point, target: Point) -> Point {
@@ -63,21 +88,22 @@ priv fn illumination(s: State, w: f32, h: f32, reflection: bool, mut v: ui.View<
                 glow_image(mut v,"land$i.$lane",b,74.0,104.0,0.48*land,w,h)
             } else {
                 let light = ease(age/0.045)*(1.0-ease((age-0.20)/0.14))
-                glow_image(mut v,"tip$i.$lane",along(a,b,ease(age/0.24)),46.0,46.0,0.76*light,w,h)
+                glow_image(mut v,"tip$i.$lane",along(route(s,link(s.patch.nodes[i],lane),i,lane),ease(age/0.24)),46.0,46.0,0.76*light,w,h)
             }
         }
     }
 }
 
-priv fn flow(mut c: ui.canvas.Ctx, a: Point, b: Point, age: f32) {
+priv fn cable_width(zoom: f32) -> f32 { 2.15*clamp(zoom*1.22,0.65,1.0) }
+priv fn flow(mut c: ui.canvas.Ctx, path: Cable, age: f32, zoom: f32) {
     let head = ease(age/0.24)
-    let prev = a
+    let prev = path.a
     let fade = 1.0-ease((age-0.30)/(FLOW_END-0.30))
     for j in 1..=36 {
         let t = j.to_f32()/36.0
-        let next = along(a,b,head*t)
+        let next = along(path,head*t)
         c.line(ui.canvas.Pt.new(prev.x,prev.y),ui.canvas.Pt.new(next.x,next.y),ui.canvas.StrokeStyle {
-            width: 2.15+fade*(0.40+0.85*ease((t-0.75)/0.25)), caps: ui.CAP_ROUND, ink: trail_ink(t,age)
+            width: cable_width(zoom)+fade*(0.40+0.85*ease((t-0.75)/0.25)), caps: ui.CAP_ROUND, ink: trail_ink(t,age)
         })
         prev = next
     }

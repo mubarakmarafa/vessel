@@ -5,7 +5,8 @@ priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, Sound, Metrics, std.sys.Host } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, DataHost, Sound, Metrics, std.sys.Host } {
+        if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio() }
         let sh = ui.Window.open(1360.0, 790.0, "Vessel", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
@@ -22,9 +23,14 @@ pub fn main() -> u8 {
         let scene = ui.Scene.open<Msg>(64, 1360.0, 790.0)
         let metrics = sampler()
         let history = std.buf.filled<f32>(1024,0.0)
+        let ram_history = std.buf.filled<f32>(1024,0.0)
+        let bridge = McpBridge {}
+        defer mcp_close(move bridge)
+        let feeds = Feeds {}
+        defer stop_feeds(mut feeds)
         let tap = Tap {}
         defer stop_audio(mut tap)
-        let app = State {}
+        let app = State { icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
         fit(mut app,1360.0,790.0)
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
@@ -48,19 +54,31 @@ pub fn main() -> u8 {
                 if !app.full && !app.palette && app.action == .Idle {
                     app.picker = NONE
                     let anchor = app.pointer
-                    zoom(mut app, 1.0 + delta.to_f32(), anchor)
+                    if !camera_zoom(mut app,anchor,delta.to_f32()*1.44) { zoom(mut app, 1.0 + delta.to_f32(), anchor) }
                     scene.invalidate()
                 }
             }
-            if app.io != 0 { file_dialog(mut app); scene.invalidate(); last = std.perf.now_ns() }
+            if mcp_tick(mut bridge,mut app) { scene.invalidate() }
+            if app.copy_prompt != 0 { copy_agent_prompt(mut app,sh); scene.invalidate() }
+            if app.io != 0 {
+                if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) } else { file_dialog(mut app) }
+                scene.invalidate()
+                last = std.perf.now_ns()
+                // Modal native panels pause drawing. Begin a fresh sample.
+                start = last
+                frames = 0
+            }
             let now = std.perf.now_ns()
+            app.zoom_time += (now-last).to_f32()*0.000000001
+            feed_tick(mut feeds,mut app,now,(now-last).to_f32()*0.000000001)
             audio_tick(mut tap,mut app,now,(now-last).to_f32()*0.000000001)
             if !app.paused {
                 let sample_time = metrics.last
                 sample(mut metrics,mut app.live,now,(now-last).to_f32()*0.000000001)
-                if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu) }
+                if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu); record_ram(mut ram_history,metrics.target.ram) }
                 advance(mut app,now-last)
             }
+            if app.audio_mode == 1 { test_bands(mut app.live,app.elapsed.to_f32()*0.000000001) }
             if app.pulse_age < app.pulse_end {
                 app.pulse_age += (now-last).to_f32()*0.000000001
                 scene.invalidate()
@@ -74,7 +92,7 @@ pub fn main() -> u8 {
                 }
                 let plan = live_plan(app.patch, app.elapsed.to_f32() * 0.000000001,app.live)
                 count = plan.count
-                let tex = frame(mut gpu, plan, history, app.dirty)
+                let tex = frame(mut gpu, plan, history, ram_history, app.dirty)
                 app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }
                 scene.invalidate()

@@ -1,7 +1,7 @@
 namespace vessel
 
-priv fn primitive(k: u64) -> bool { k >= MESH_GRID && k <= ICO }
-priv fn scalar(k: u64) -> bool { k >= INDEX && k <= LESS }
+priv fn primitive(k: u64) -> bool { (k >= MESH_GRID && k <= ICO) || (k >= MESH_LINE && k <= TORUS) }
+priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == RAM_HISTORY }
 
 // Compact optional links. Zero means unplugged, patch IDs are bounded to 4095.
 priv fn packed(id: u64) -> u16 { if id == NONE { 0 } else { (id+1).to_u16() } }
@@ -11,8 +11,8 @@ priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack
 priv fn inlet(k: u64, lane: u64) -> bool {
     match lane {
         0 => has_input(k)
-        1 => k == POSITION || k == SCATTER || k == SINE
-        2 => k != OUTPUT && !source_kind(k)
+        1 => k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL
+        2 => has_value(k) && !source_kind(k)
         _ => k == SCATTER
     }
 }
@@ -20,7 +20,7 @@ priv fn link(n: Node, lane: u64) -> u64 {
     match lane { 0 => n.src, 1 => n.field, 2 => n.signal, 3 => unpack(n.rotation), _ => unpack(n.selection) }
 }
 priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
-    if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
+    if src >= p.nodes.len() || dst >= p.nodes.len() || lane >= 5 || !inlet(p.nodes[dst].kind,lane) { return false }
     if lane == 2 { return accepts_signal(p,src,dst) }
     if lane >= 3 {
         let k = p.nodes[src].kind
@@ -51,18 +51,23 @@ priv struct Mesh {
 }
 
 // First 12 floats describe the draw. Three unary field programs follow, each
-// with up to 32 instructions of (kind, value, phase). Metal reads this at slot 1.
+// with up to 32 instructions of (kind, value, phase or seed). Metal reads this at slot 1.
 priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, slot: u64) -> bool {
     let id = root
+    // Direct, inactive sources leave the scale multiplier at 1 and the
+    // rotation at 0. An actual zero sample still means zero.
+    if id != NONE && source_kind(p.nodes[id].kind) && !signal_available(p.nodes[id].kind,live) { id = NONE }
     let count: u64 = 0
     while id != NONE {
         if count >= 32 { return false }
         let n = p.nodes[id]
-        let offset = 12+slot*96+count*3
+        let offset = (if slot == 3 { 384 } else { 12+slot*96 })+count*3
         let value = if source_kind(n.kind) { reading(n.kind,live)*n.value.to_f32() } else { driven(p,n,live) }
         std.buf.set(mut data,offset,n.kind.to_f32())
         std.buf.set(mut data,offset+1,value)
-        if n.field != NONE {
+        if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == MAP_RANGE {
+            std.buf.set(mut data,offset+2,n.detail.to_f32())
+        } else if n.field != NONE {
             let phase = p.nodes[n.field]
             let angle = if phase.kind == CLOCK { time*0.78539816*driven(p,phase,live)/100.0 } else { reading(phase.kind,live)*phase.value.to_f32()/100.0 }
             std.buf.set(mut data,offset+2,angle)
@@ -70,64 +75,8 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
         count += 1
         id = n.src
     }
-    std.buf.set(mut data,8+slot,count.to_f32())
+    std.buf.set(mut data,if slot == 3 { 356 } else { 8+slot },count.to_f32())
     true
 }
 
 priv fn ico_faces(level: u16) -> u64 { if level == 1 { 20 } else if level == 2 { 80 } else { 320 } }
-priv fn mesh_plan(p: Patch, n: Node, base: Uniforms, live: Signals, move passes: Vec<Pass>) -> Plan {
-    let u = base
-    let direct = primitive(n.kind)
-    if !direct && (n.src == NONE || n.field == NONE) { return Plan { count: 0, uniforms: u } }
-    let proto = if direct { n } else { p.nodes[n.field] }
-    let size = driven(p,proto,live)
-    let vertices: u64 = match proto.kind {
-        16 => (size.to_u64()-1)*(proto.detail.to_u64()-1)*6
-        17 => 36
-        _ => ico_faces(proto.detail)*3
-    }
-    let data = std.buf.filled<f32>(300,0.0)
-    std.buf.set(mut data,0,proto.kind.to_f32())
-    std.buf.set(mut data,1,if proto.kind == MESH_GRID { 1.0 } else { size/100.0 })
-    std.buf.set(mut data,2,proto.detail.to_f32())
-    std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
-    std.buf.set(mut data,11,std.f32.floor(size))
-    let count: u64 = 1
-    if !direct {
-        let id = n.src
-        while id != NONE && p.nodes[id].kind == POSITION {
-            let op = p.nodes[id]
-            if op.field != NONE {
-                u.frequency = driven(p,p.nodes[op.field],live)/10.0
-                u.amount += driven(p,op,live)/100.0
-            }
-            id = op.src
-        }
-        if id == NONE { return Plan { count: 0, uniforms: u } }
-        let src = p.nodes[id]
-        let cols = driven(p,src,live).to_u64()
-        count = match src.kind {
-            16 => cols*src.detail.to_u64()
-            17 => 8
-            18 => ico_faces(src.detail)/2+2
-            _ => cols*500
-        }
-        u.strands = cols.to_f32()
-        u.shape = src.kind.to_f32()
-        std.buf.set(mut data,4,u.shape+1.0)
-        std.buf.set(mut data,5,u.strands)
-        std.buf.set(mut data,6,src.detail.to_f32())
-        std.buf.set(mut data,7,count.to_f32())
-        // Avoid submitting hundreds of millions of vertices from accidental
-        // combinations of dense point clouds and highly subdivided prototypes.
-        if count * vertices > 12000000 {
-            return Plan { count: 0, uniforms: u, warning: "Mesh budget exceeded. Reduce points or subdivisions." }
-        }
-        for slot in 0..3 {
-            if !field_program(p,link(n,slot+2),live,u.time,mut data,slot) {
-                return Plan { count: 0, uniforms: u, warning: "Limit each field chain to 32 nodes." }
-            }
-        }
-    }
-    Plan { count, uniforms: u, mesh: Mesh { vertices, data: move data }, passes: move passes }
-}
