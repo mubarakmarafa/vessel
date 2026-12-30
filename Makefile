@@ -1,23 +1,27 @@
 .PHONY: app run check package
 SIGN_IDENTITY ?= -
 SIGN_FLAGS = $(if $(filter -,$(SIGN_IDENTITY)),,--options runtime --timestamp)
+MIN_OS := $(shell plutil -extract LSMinimumSystemVersion raw Info.plist)
+ARCHIVE := Vessel-macOS-arm64.zip
 
 # Asset Catalogs preserve the layered icon on new macOS versions. Keep the
 # Command Line Tools build working via a flattened Icon Composer export.
 ASSET_COMPILER ?= $(shell xcrun --find actool 2>/dev/null)
 app:
 	blood build -o vessel
-	mkdir -p Vessel.app/Contents/MacOS Vessel.app/Contents/Resources
+	# Only sign files produced by this build, including when switching icon tools.
+	rm -rf Vessel.app .build/icons
+	mkdir -p Vessel.app/Contents/MacOS Vessel.app/Contents/Resources .build/icons
 	cp Info.plist Vessel.app/Contents/
-	@mkdir -p .build/icons
+	cp LICENSE docs/central-licence.md docs/icons.md Vessel.app/Contents/Resources/
 	@if test -n "$(ASSET_COMPILER)" && "$(ASSET_COMPILER)" --compile "$(CURDIR)/.build/icons" \
-	  --platform macosx --minimum-deployment-target 15.0 --app-icon AppIcon \
-	  --output-partial-info-plist "$(CURDIR)/.build/icons/Info.plist" --output-format human-readable-text "$(CURDIR)/assets/AppIcon.icon"; then \
+	  --platform macosx --minimum-deployment-target "$(MIN_OS)" --app-icon AppIcon \
+	  --output-partial-info-plist "$(CURDIR)/.build/icons/Info.plist" --output-format human-readable-text "$(CURDIR)/assets/AppIcon.icon" && \
+	  test -s .build/icons/AppIcon.icns && test -s .build/icons/Assets.car; then \
 	  cp .build/icons/AppIcon.icns .build/icons/Assets.car Vessel.app/Contents/Resources/ && \
 	  plutil -replace CFBundleIconName -string AppIcon Vessel.app/Contents/Info.plist; \
 	else \
 	  echo "Using the flattened app icon (Icon Composer compilation unavailable)"; \
-	  rm -f Vessel.app/Contents/Resources/Assets.car; \
 	  $(MAKE) .build/AppIcon.icns && cp .build/AppIcon.icns Vessel.app/Contents/Resources/; \
 	fi
 	cp vessel Vessel.app/Contents/MacOS/
@@ -41,5 +45,17 @@ check:
 	blood lint
 	blood test
 
+# Verify the actual payload before replacing the previous local preview.
 package: app
-	ditto -c -k --keepParent Vessel.app .build/Vessel-macOS-arm64.zip
+	@set -eu; stage=$$(mktemp -d .build/preview.XXXXXX); trap 'rm -rf "$$stage"' EXIT; \
+	ditto -c -k --keepParent --norsrc --noextattr --noacl Vessel.app "$$stage/$(ARCHIVE)"; \
+	ditto -x -k "$$stage/$(ARCHIVE)" "$$stage/Extracted Preview"; \
+	app="$$stage/Extracted Preview/Vessel.app"; bin="$$app/Contents/MacOS/vessel"; \
+	codesign --verify --strict "$$app"; \
+	for resource in AppIcon.icns LICENSE central-licence.md icons.md; do test -s "$$app/Contents/Resources/$$resource" || exit 1; done; \
+	test -x "$$bin" || exit 1; \
+	test "$$(lipo -archs "$$bin")" = arm64 || { echo "Expected an arm64 app" >&2; exit 1; }; \
+	test "$$(otool -l "$$bin" | awk '$$1=="minos" {print $$2}')" = "$(MIN_OS)" || \
+	  { echo "Mach-O and Info.plist deployment targets differ" >&2; exit 1; }; \
+	mv "$$stage/$(ARCHIVE)" .build/
+	cd .build && shasum -a 256 $(ARCHIVE) > $(ARCHIVE).sha256 && shasum -a 256 -c $(ARCHIVE).sha256
