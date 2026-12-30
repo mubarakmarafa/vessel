@@ -28,7 +28,7 @@ app:
 	  $(MAKE) .build/AppIcon.icns && cp .build/AppIcon.icns Vessel.app/Contents/Resources/; \
 	fi
 	cp vessel Vessel.app/Contents/MacOS/
-	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) Vessel.app
+	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) --entitlements Vessel.entitlements Vessel.app
 	codesign --verify --strict Vessel.app
 
 .build/AppIcon.icns: assets/AppIcon.png

@@ -1,0 +1,180 @@
+namespace vessel
+
+// Stand in for macOS with real arm64 AudioBufferList layouts. These tests
+// never ask for permission or open an audio device.
+priv fn mic_fixture(planar: bool, rate: u64, hz: f32) -> Signals needs { Sound, std.Unsafe } {
+    let filter = Tap { cell: meter_cell(rate.to_f32(),4.0) }
+    defer stop_audio(mut filter)
+    let list = Sound.alloc(1,40+2*256*4)
+    assert list != 0 && filter.cell != 0
+    defer Sound.free(list)
+    let head = std.ffi.MutPtr.from_raw<u32>(list)
+    let ptrs = std.ffi.MutPtr.from_raw<u64>(list)
+    head.write_at(0,if planar { 2 } else { 1 })
+    head.write_at(2,if planar { 1 } else { 2 })
+    head.write_at(3,if planar { 1024 } else { 2048 })
+    ptrs.write_at(2,list+40)
+    if planar {
+        head.write_at(6,1)
+        head.write_at(7,1024)
+        ptrs.write_at(4,list+40+1024)
+    }
+    let samples = std.ffi.MutPtr.from_raw<f32>(list+40)
+    let monitor = AudioMonitor { source: .Microphone, phase: .Waiting }
+    for block in 0..80 {
+        // Leave the interface's first channel silent.
+        for i in 0..256 {
+            let value = 0.03125*std.f32.sin(6.2831853*hz*(block*256+i).to_f32()/rate.to_f32())
+            samples.write_at(if planar { 256+i } else { 2*i+1 },value)
+        }
+        probe_meter(list,filter.cell)
+        poll_meter(mut filter,mut monitor,1+(block+1)*256000000000/rate,256.0/rate.to_f32())
+    }
+    assert monitor.phase == .Live
+    let live = Signals {}
+    route_levels(mut live,monitor.levels,true)
+    live
+}
+
+test "microphone measures a second channel in planar and interleaved PCM without copying it" {
+    provide { Sound, std.Unsafe } {
+        for rate in [44100u64,48000,96000] {
+            for planar in [true,false] {
+                let voice = mic_fixture(planar,rate,1000.0)
+                assert voice.mic_ready && voice.mic_bands && voice.listening
+                assert voice.microphone > 0.36 && voice.microphone < 0.55 && voice.audio == 0.0
+                assert voice.mid > 0.36 && voice.treble < 0.06 && voice.bass < 0.06
+                assert spectrum_bin(voice,6) > 0.34 && spectrum_bin(voice,9) < 0.05
+                assert signal_available(MICROPHONE,voice) && !signal_available(AUDIO,voice)
+                assert signal_available(BAND,voice) && signal_available(BEAT,voice)
+                assert mic_fixture(planar,rate,80.0).bass > 0.33
+                assert mic_fixture(planar,rate,10000.0).treble > 0.33
+            }
+        }
+    }
+}
+
+test "microphone permission and device checks fail closed and require a manual restart" {
+    assert microphone_error(0,0,3) == NO_MIC
+    assert microphone_error(0,22,1).contains("restricted")
+    assert microphone_error(0,22,2) == MIC_DENIED
+    assert microphone_error(0,22,8) == MIC_DENIED
+    assert microphone_error(22,24,3) == MIC_CHANGED
+    assert microphone_error(22,22,3) == ""
+    let s = State { patch: Patch { nodes: [node(MICROPHONE,24.0,120.0)] } }
+    let original = encode_patch(s.patch)
+    let _ = start(mut s,point(112.0,120.0+METER_END+10.0),false,1)
+    assert s.menu == 3 && s.audio.source == .Microphone && !s.live.mic_ready
+    s.audio.phase = .Permission
+    assert source_readout(s,MICROPHONE) == "Allow mic…"
+    choose_audio(mut s,.Off)
+    assert !mic_selected(s)
+    choose_audio(mut s,.Microphone)
+    s.audio.phase = .Failed
+    s.audio.error = NO_MIC
+    assert audio_badge(s.audio) == "No mic" && mic_failed(s)
+    toggle_mic(mut s)
+    assert s.audio.phase == .Start && s.audio.error == ""
+    assert encode_patch(s.patch) == original && s.undo.len() == 0
+    projects_baseline(mut s)
+    assert !mic_selected(s) && s.audio.source == .Off
+}
+
+test "microphone and playback are independent, including pause, silence, removal and test mode" {
+    provide { Sound, Microphone, Metal, DataHost, Files, std.Unsafe } {
+        let s = State { patch: Patch { nodes: [node(MICROPHONE,0.0,0.0)] }, live: Signals { cpu: 0.62 } }
+        let t = Tap { cell: meter_cell(48000.0), check_at: std.u64.MAX }
+        assert t.cell != 0
+        defer stop_audio(mut t)
+        choose_audio(mut s,.System)
+        s.audio.phase = .Live
+        route_levels(mut s.live,Signals { listening: true, audio: 0.35, bass: 0.2, beat: 0.8 },false)
+        toggle_mic(mut s)
+        assert s.mic.source == .Microphone && s.audio.source == .System
+        s.mic.phase = .Waiting
+        publish_level(t.cell,0.0)
+        mic_tick(mut t,mut s,100000000,0.1)
+        assert s.mic.phase == .Silent && s.live.mic_ready && s.live.microphone == 0.0
+        publish_level(t.cell,0.15)
+        mic_tick(mut t,mut s,200000000,0.1)
+        assert s.live.microphone > 0.7 && s.live.audio == 0.35 && s.live.bass == 0.2 && s.live.beat == 0.8
+        assert source_readout(s,MICROPHONE).starts_with("Live ")
+        s.paused = true
+        publish_level(t.cell,0.0)
+        mic_tick(mut t,mut s,1300000000,0.1)
+        assert s.live.microphone > 0.7 && s.mic.phase == .Silent
+        assert source_readout(s,MICROPHONE).starts_with("Held ")
+        s.paused = false
+        s.patch.nodes[0].kind = NONE
+        mic_tick(mut t,mut s,1400000000,0.1)
+        assert !mic_selected(s) && !s.live.mic_ready && s.live.microphone == 0.0 && s.live.audio == 0.35
+        choose_audio(mut s,.Test)
+        test_bands(mut s.live,0.15)
+        assert !mic_selected(s) && s.live.microphone > 0.0 && source_readout(s,MICROPHONE).starts_with("Test ")
+        choose_audio(mut s,.Off)
+        assert !s.live.mic_ready && s.live.microphone == 0.0 && !s.live.listening && s.live.cpu == 0.62
+    }
+}
+
+test "microphone gain follows the live slider and removing the last analyzer stops listening" {
+    provide { Sound, Microphone, Metal, DataHost, Files, std.Unsafe } {
+        let s = State { menu: 3, patch: Patch { nodes: [node(AUDIO,0.0,0.0),node(BAND,250.0,0.0)] } }
+        let t = Tap { cell: meter_cell(48000.0), check_at: std.u64.MAX }
+        assert t.cell != 0
+        defer stop_audio(mut t)
+        choose_audio(mut s,.Microphone)
+        s.audio.phase = .Waiting
+        publish_level(t.cell,0.12)
+        mic_tick(mut t,mut s,100000000,0.1)
+        assert s.live.mic_ready && t.gain_db == 12.0 && s.audio.had_input_node
+        assert Sound.load(0,t.cell+GAIN_AT) >= 39810 && Sound.load(0,t.cell+GAIN_AT) <= 39812
+        let _ = on(mut s,.Response(.MicGain,perform_drag(.Move,0,3.0).event),ui.Cmds.new<Msg>())
+        mic_tick(mut t,mut s,200000000,0.1)
+        assert s.menu == 3 && s.audio.gain_db == -12.0 && Sound.load(0,t.cell+GAIN_AT) == 2512
+        let _ = on(mut s,.Response(.MicGain,perform_drag(.Move,0,111.0).event),ui.Cmds.new<Msg>())
+        mic_tick(mut t,mut s,300000000,0.1)
+        assert s.audio.gain_db == 30.0 && t.gain_db == 30.0 && s.audio.attack_ms == 25.0
+        s.patch.nodes[1].kind = SPECTRUM
+        mic_tick(mut t,mut s,400000000,0.1)
+        assert mic_selected(s)
+        s.patch.nodes[1].kind = NONE
+        mic_tick(mut t,mut s,500000000,0.1)
+        assert s.audio.source == .Off && !s.live.mic_ready && !s.live.listening && s.live.microphone == 0.0
+        assert s.undo.len() == 0 && s.revision == 0
+    }
+}
+
+test "microphone graphs round trip without access and MCP can simulate but never read a live microphone" {
+    let p = starter()
+    p.nodes.push(node(MICROPHONE,0.0,0.0))
+    p.nodes.push(node(BASS,20.0,190.0))
+    p.nodes[2] = Node { signal: 7, pinned: true, ..p.nodes[2] }
+    p.nodes[3] = Node { signal: 8, pinned: true, ..p.nodes[3] }
+    let saved = encode_patch(p)
+    let .Some(restored) = decode_patch(saved) else { assert false; return }
+    let s = State { mcp_mode: 2, patch: move restored }
+    assert output_type(MICROPHONE) == .Signal && accepts_signal(s.patch,7,2)
+    assert matches(State { query: "mic" })[0] == MICROPHONE && matches(State { query: "voice" })[0] == MICROPHONE
+    assert !mic_selected(s) && !signal_available(MICROPHONE,s.live)
+    let pins = mcp_controls(s).text
+    let quiet = mcp_snapshot(s,s.patch,.None,false)
+    choose_audio(mut s,.Microphone)
+    route_levels(mut s.live,Signals { listening: true, audio: 0.82, bass: 0.54, beat: 0.94,
+        bpm: 124.0, spectrum: Spectrum { hz30: 222 } },true)
+    assert live_plan(s.patch,0.0,s.live).uniforms.amount != live_plan(s.patch,0.0,Signals {}).uniforms.amount
+    assert mcp_controls(s).text == pins && mcp_snapshot(s,s.patch,.None,false).text == quiet.text
+    let preview = mcp_snapshot(s,s.patch,.None,false,r#"{"microphone":0.84,"bass":0.03,"audio":0.25}"#)
+    let simulated = std.json.decode<McpFrame>(preview.text)?
+    assert simulated.live.mic_ready && simulated.live.microphone == 0.84 && simulated.live.audio == 0.25
+    assert simulated.live.bass == 0.03 && simulated.live.beat == 0.0
+    assert mcp_snapshot(s,s.patch,.None,false,r#"{"microphone":1.2}"#).failed
+    assert mcp_snapshot(s,s.patch,.None,false,r#"{"microphone":true}"#).failed
+    assert s.live.microphone == 0.82 && saved == encode_patch(s.patch)
+    choose_audio(mut s,.System)
+    toggle_mic(mut s)
+    s.live = Signals { mic_ready: true, microphone: 0.87, listening: true, bass: 0.68 }
+    let mixed = std.json.decode<McpFrame>(mcp_snapshot(s,s.patch,.None,false).text)?
+    assert !mixed.live.mic_ready && mixed.live.microphone == 0.0 && mixed.live.bass == 0.68
+    let reply = mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Spectrum"}]}"#)
+    assert !reply.failed && !mic_selected(s)
+}

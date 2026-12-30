@@ -74,6 +74,7 @@ priv const BINS_AT: u64 = 16
 priv const HIT_AT: u64 = 64
 priv const BPM_AT: u64 = 68
 priv const RESET_AT: u64 = 72
+priv const GAIN_AT: u64 = 76
 priv const CROSSOVER_AT: u64 = 80
 
 // Two cascaded, unity-centre-gain state-variable band passes per bin.
@@ -98,10 +99,10 @@ priv fn resonator(i: u64, rate: f32) -> Resonator {
     Resonator { a1, a2: g*a1, a3: g*g*a1, damping, blend: 1.0-std.f32.exp(-1.0/(0.012*rate)) }
 }
 
-priv fn band_rms(mut q: Resonator, samples: std.ffi.Ptr<f32>, n: u64) -> f32 needs { std.Unsafe } {
+priv fn band_rms(mut q: Resonator, samples: std.ffi.Ptr<f32>, n: u64, stride: u64) -> f32 needs { std.Unsafe } {
     if q.damping == 0.0 { return 0.0 }
     for i in 0..n {
-        let a = samples.read_at(i)-q.v
+        let a = samples.read_at(i*stride)-q.v
         let first = q.a1*q.u+q.a2*a
         q.v += 2.0*(q.a2*q.u+q.a3*a)
         q.u = 2.0*first-q.u
@@ -214,12 +215,12 @@ priv fn prepare_analysis(cell: u64, rate: f32) needs { std.Unsafe } {
     for i in 0..SPECTRUM_BINS { bands.write_at(i,resonator(i,rate)) }
 }
 
-priv fn publish_analysis(cell: u64, samples: std.ffi.Ptr<f32>, n: u64, reset: bool, rhythm: Rhythm, hit: f32) needs { Sound, std.Unsafe } {
+priv fn publish_analysis(cell: u64, samples: std.ffi.Ptr<f32>, n: u64, stride: u64, gain: f32, reset: bool, rhythm: Rhythm, hit: f32) needs { Sound, std.Unsafe } {
     let bands = std.ffi.MutPtr.from_raw<Resonator>(cell+filters_at())
     for i in 0..SPECTRUM_BINS {
         let q = bands.read_at(i)
         if reset { q.u = 0.0; q.v = 0.0; q.x = 0.0; q.y = 0.0; q.power = 0.0 }
-        let magnitude = band_rms(mut q,samples,n)
+        let magnitude = band_rms(mut q,samples,n,stride)*gain
         bands.write_at(i,q)
         publish_level(cell+BINS_AT+4*i,magnitude)
     }

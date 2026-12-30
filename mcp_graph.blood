@@ -194,6 +194,7 @@ priv fn node_usage(k: u64) -> str {
         72 => "Reed glass over a texture with chromatic refraction and reflected highlights. Detail sets vertical flute count. Zero refraction bypasses it."
         73 => "Extrude a Grid or Ribbon directly into a closed shell. Insert before material and deformation. Full-circle ribbon twists snap to a half-turn for a seamless closure."
         74 => "Mirror a wedge of the texture around its centre. Detail sets the number of paired sectors. Angle changes the sampled wedge and can follow a signal."
+        91 => "Microphone loudness. Connect to a value socket or a Control. Preview with simulate.microphone (0–1). Only the user can start the mic. Real mic levels and mic-driven bands stay local."
         90 => "Local clock as a 0–1 signal. Midnight = 0, noon = 0.5, then it wraps at midnight. Use 1440 for live time or 0–1439 to hold a minute. Unlike Scene Time, animation speed and looping do not change it. Preview live mode with simulate.hour."
         89 => "Blend two textures. Connect the lower layer to Background (source) and the upper layer to Foreground (field). Opacity is 0–100%. Blend modes 0–4 are Alpha Over, Add, Screen, Multiply and Difference. Put Depth of Field before Composite."
         88 => "Seeded stars with depth, parallax and a range of brightness. Points are in steps of 500. Use Point Sprites for size, Set Material for colour, Emission for brightness or instance your own geometry."
@@ -328,7 +329,9 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
         if id >= p.nodes.len() || seen[id] { continue }
         seen[id] = true
         let n = p.nodes[id]
-        // Never send private typing cadence to the companion process.
+        // Keep typing cadence, mic levels and mic-derived bands out of the
+        // companion process, including the beat age used by Envelope.
+        if n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
         if (n.kind == SPECTRUM || n.kind == BAND) && live.listening { out.spectrum = live.spectrum; out.listening = true }
         if source_kind(n.kind) && signal_available(n.kind,live) {
             if n.kind == BEAT { out.beat = live.beat; out.bpm = live.bpm; out.beat_age = live.beat_age }
@@ -355,6 +358,9 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
     let live = Signals { agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
+    if live.mic_bands { clear_audio(mut live) }
+    live.mic_ready = false
+    live.microphone = 0.0
     for id in 0..app.patch.nodes.len() {
         let n = app.patch.nodes[id]
         if n.kind == NONE || !n.pinned { continue }
@@ -381,7 +387,12 @@ priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool
         // A speculative wire in Observe must not reveal unrelated live inputs.
         let signals = if preview && app.mcp_mode == 1 { mcp_signals(app.patch,app.live) } else { app.live.clone() }
         if app.audio.source == .Test { test_bands_response(mut signals,time,app.audio.attack_ms,app.audio.release_ms) }
-        mcp_signals(p,signals)
+        let result = mcp_signals(p,signals)
+        if app.audio.source == .Test && mic_node(p) {
+            result.mic_ready = true
+            result.microphone = signals.microphone
+        }
+        move result
     }
     let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: move live, board: view == "board", benchmark }
     McpAnswer { text: std.json.encode(frame), frame: true }

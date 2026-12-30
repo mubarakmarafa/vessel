@@ -16,6 +16,28 @@ Turn on **☰ → Signal flow**. On Spectrum, watch for a bass attack. A brief r
 
 Only active branches light up. The editor looks for new onsets in audio and events, and meaningful changes in slower inputs such as CPU or memory. Scene Time alone never starts a sweep. The animation is paced for reading a patch and runs independently of GPU timing. Turning it off leaves the visualizer running.
 
+## Use your microphone
+
+Try [Echo Ridge](preview-6.md) or press **Tab** and search for **mic**. Connect **Microphone** to a value socket. For motion with a resting pose, put a **Control** in between and set its **Rest** value.
+
+1. Choose **Audio → Microphone** or click **Enable mic…** on the node. Use the signed app bundle. Allow microphone access when macOS asks. System playback has its own permission.
+2. Speak or clap. Check the input name and the live level. **Mic gain** adjusts the analysis from −12 to +30 dB, starting at +12 dB. It leaves your Mac’s input volume alone. Lower it if the meter sticks at 100%. Use **Attack** and **Release** to shape the response.
+3. Choose **Off** to stop listening. Pause holds the picture and leaves the meters running. Switching projects or removing the last mic or mic-driven analyzer node also stops the mic. A board may contain a microphone node without listening.
+
+Vessel reads the default device from **System Settings → Sound → Input**. On a multichannel interface, it measures the strongest channel in each buffer. If the device or sample rate changes, check the new input and restart the mic. If access is off, check **System Settings → Privacy & Security → Microphone** and try again.
+
+| Audio choice | Microphone node | System Audio node | Bands, Beat and Spectrum |
+| --- | --- | --- | --- |
+| Off | Off | Off | Off |
+| Test bands | Simulated | Simulated | Simulated |
+| Microphone | Mic level | Off | Mic |
+| System audio | Off | Playback level | Playback |
+| System audio + Add mic… | Mic level | Playback level | Playback |
+
+For two independent signals, add a **Microphone** node, select **System audio**, then click **Add mic…** on the node or **Add microphone…** in Audio. Try bass on geometry, voice on a light. **Turn mic off** leaves playback running. The two inputs share attack and release.
+
+Vessel analyzes sound in memory and saves no recordings. Microphone access, device names, levels and gain stay out of the board file. MCP can wire the node and [simulate a level](mcp.md#preview-a-microphone). It cannot start the device or read its live signal.
+
 ## Listen to the Mac
 
 Use the app bundle and choose **Audio → System audio**. macOS can ask for permission to capture system playback. Play audio in another app and watch the monitor. **Live** means levels are arriving. **Silent** means buffers are arriving without an audible level. **Waiting** or **No input** means Vessel is still waiting for buffers. Try **Restart input** after changing output devices. Choose **Off** to stop the tap and clear the meters. Pausing holds the displayed frame and leaves the input armed.
@@ -24,6 +46,7 @@ A private Core Audio tap serves the patch. The analysis uses the device’s samp
 
 | Node | What arrives |
 | --- | --- |
+| Microphone | The overall level of the selected Mac input after gain |
 | System Audio | The overall level of the Mac’s mono playback mix |
 | Bass, Midrange, Treble | Separate levels below about 250 Hz, from 250 Hz to 4 kHz, and above 4 kHz. The filters overlap near each crossover |
 | Beat | A short onset pulse. The monitor estimates BPM from consistent intervals. Irregular beats can give half- or double-time estimates |

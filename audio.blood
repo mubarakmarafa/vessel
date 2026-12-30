@@ -1,6 +1,7 @@
 namespace vessel
 
-// A private mono process tap. Only scalar measurements cross to the UI.
+// A private mono process tap or the default hardware input.
+// Only scalar measurements cross to the UI.
 // The callback neither retains audio buffers nor writes to disk.
 priv extern service Sound {
     @objc_class("CATapDescription") fn tapClass() -> Obj
@@ -64,7 +65,7 @@ priv fn split_band(mut filter: Crossover, sample: f32) -> (f32, f32) {
 }
 
 priv fn device_rate(device: u32) -> f32 needs { Sound } {
-    // AudioObjectPropertyAddress { 'nsrt', 'glob', main } on the aggregate.
+    // AudioObjectPropertyAddress { 'nsrt', 'glob', main }.
     let address = std.buf.filled<u32>(3,0)
     std.buf.set(mut address,0,0x6e737274)
     std.buf.set(mut address,1,0x676c6f62)
@@ -75,13 +76,14 @@ priv fn device_rate(device: u32) -> f32 needs { Sound } {
 }
 
 // Atomic mailboxes precede the audio-thread-only filter state.
-priv fn meter_cell(rate: f32) -> u64 needs { Sound, std.Unsafe } {
+priv fn meter_cell(rate: f32, gain: f32 = 1.0) -> u64 needs { Sound, std.Unsafe } {
     let cell = Sound.alloc(1,meter_size())
     if cell != 0 {
         let bank = FilterBank {
             dc: crossover(25.0,rate), low: crossover(250.0,rate),
             high: crossover(clamp(4000.0,0.0,rate*0.45),rate)
         }
+        std.ffi.MutPtr.from_raw<u32>(cell+GAIN_AT).write((gain*10000.0+0.5).to_u32())
         std.ffi.MutPtr.from_raw<FilterBank>(cell+CROSSOVER_AT).write(bank)
         prepare_analysis(cell,rate)
     }
@@ -111,16 +113,35 @@ pub fn meter(_device: u32, _now: u64, input: u64, _time: u64, _out: u64, _end: u
 
 priv fn process_meter(input: u64, context: u64) -> i32 needs { Sound, std.Unsafe } {
     if input == 0 || context == 0 { return 0 }
-    // AudioBufferList has an 8-byte header on arm64. A mono mixdown
-    // supplies one Float32 buffer (channel count, byte count, data).
+    // HAL supplies native Float32 PCM. Take the strongest input channel so
+    // a silent first socket or an out-of-phase stereo pair cannot hide a
+    // voice. Keep the stride instead of allocating or copying audio.
     let list = std.ffi.Ptr.from_raw<u32>(input)
-    if list.read() == 0 || list.read_at(2) != 1 { return 0 }
-    let n = list.read_at(3).to_u64()/4
-    let data = std.ffi.Ptr.from_raw<u64>(input).read_at(2)
-    if data == 0 || n == 0 { return 0 }
+    let buffers = list.read().to_u64()
+    let n: u64 = 0
+    let data: u64 = 0
+    let stride: u64 = 1
     let level: f32 = 0.0
-    Sound.rms(data,1,mut level,n)
-    if !std.f32.is_finite(level) { return 0 }
+    for b in 0..buffers {
+        // arm64 AudioBufferList has an 8-byte header, then 16 bytes per buffer.
+        let channels = list.read_at(2+b*4).to_u64()
+        let bytes = list.read_at(3+b*4).to_u64()
+        let base = std.ffi.Ptr.from_raw<u64>(input).read_at(2+b*2)
+        if base == 0 || channels == 0 || bytes == 0 || bytes%(4*channels) != 0 { continue }
+        let frames = bytes/(4*channels)
+        for c in 0..channels {
+            let rms: f32 = 0.0
+            Sound.rms(base+4*c,channels.to_i64(),mut rms,frames)
+            if std.f32.is_finite(rms) && (data == 0 || rms > level) {
+                data = base+4*c
+                n = frames
+                stride = channels
+                level = rms
+            }
+        }
+    }
+    if data == 0 { return 0 }
+    let gain = Sound.load(0,context+GAIN_AT).to_f32()*0.0001
     let samples = std.ffi.Ptr.from_raw<f32>(data)
     let filters = std.ffi.MutPtr.from_raw<FilterBank>(context+CROSSOVER_AT)
     let bank = filters.read()
@@ -138,7 +159,7 @@ priv fn process_meter(input: u64, context: u64) -> i32 needs { Sound, std.Unsafe
     let mids: f32 = 0.0
     let treble: f32 = 0.0
     for i in 0..n {
-        let (_,ac) = split_band(mut bank.dc,samples.read_at(i))
+        let (_,ac) = split_band(mut bank.dc,samples.read_at(i*stride)*gain)
         let (lo,rest) = split_band(mut bank.low,ac)
         let (mid,hi) = split_band(mut bank.high,rest)
         let onset = sample_rhythm(mut rhythm,lo,mid,hi)
@@ -149,22 +170,25 @@ priv fn process_meter(input: u64, context: u64) -> i32 needs { Sound, std.Unsafe
     }
     filters.write(bank)
     tracker.write(rhythm)
-    publish_analysis(context,samples,n,reset,rhythm,hit)
+    publish_analysis(context,samples,n,stride,gain,reset,rhythm,hit)
     let scale = 1.0/n.to_f32()
     publish_level(context+4,std.f32.sqrt(bass*scale))
     publish_level(context+8,std.f32.sqrt(mids*scale))
     publish_level(context+12,std.f32.sqrt(treble*scale))
-    publish_level(context,level)
+    publish_level(context,level*gain)
     0
 }
 
 // Choosing an input and receiving samples are separate events. Keep the
 // monitor local to the window, even while graph playback is paused.
 @derive(Copy, Eq)
-priv enum AudioSource { Off, Test, System }
+priv enum AudioSource { Off, Test, System, Microphone }
 
 @derive(Copy, Eq)
-priv enum Capture { Start, Waiting, Silent, Live, Stalled, Failed }
+priv enum Capture { Start, Permission, Waiting, Silent, Live, Stalled, Failed }
+
+@derive(Copy, Eq)
+priv enum ResponseControl { Attack, Release, MicGain }
 
 priv struct AudioMonitor {
     source: AudioSource = .Off
@@ -173,12 +197,18 @@ priv struct AudioMonitor {
     attack_ms: f32 = 25.0
     release_ms: f32 = 180.0
     error: str = ""
+    device_name: str = ""
+    gain_db: f32 = 12.0
+    had_input_node: bool = false
 }
 
 priv struct Tap {
     tap: u32 = 0
     device: u32 = 0
     proc: u64 = 0
+    check_at: u64 = 0
+    rate: f32 = 0.0
+    gain_db: f32 = 0.0
     cell: u64 = 0
     last: u64 = 0
     last_sound: u64 = 0
@@ -197,7 +227,9 @@ priv fn stop_audio(mut t: Tap) needs { Sound } {
         let _ = Sound.stop(t.device,t.proc)
         detached = Sound.uninstall(t.device,t.proc) == 0
     }
-    if t.device != 0 {
+    // The system mix owns a private aggregate. A microphone is a borrowed
+    // device, possibly another application's aggregate, never ours to destroy.
+    if t.tap != 0 && t.device != 0 {
         let destroyed = Sound.destroy(t.device)
         if destroyed == 0 { detached = true }
     }
@@ -230,7 +262,12 @@ priv fn start_audio(mut t: Tap) -> str needs { Sound, Metal, Gestures, std.Unsaf
     Sound.set(device,Sound.list(Sound.arrayClass(),item),Metal.string(strings,c"taps"))
     let result = Sound.aggregate(device,mut t.device)
     if result != 0 { return "Could not open system mix ($result)." }
-    t.cell = meter_cell(device_rate(t.device))
+    return start_meter(mut t,1.0)
+}
+
+priv fn start_meter(mut t: Tap, gain: f32) -> str needs { Sound, std.Unsafe } {
+    t.rate = device_rate(t.device)
+    t.cell = meter_cell(t.rate,gain)
     if t.cell == 0 { return "Could not allocate meter." }
     let installed = Sound.install(t.device,Sound.callback(),t.cell,mut t.proc)
     if installed != 0 { return "Meter setup failed ($installed)." }
@@ -245,6 +282,9 @@ priv fn follow_meter(level: f32, target: f32, attack: f32, release: f32) -> f32 
 
 priv fn clear_audio(mut live: Signals) {
     live.listening = false
+    live.mic_bands = false
+    live.mic_ready = false
+    live.microphone = 0.0
     live.audio = 0.0
     live.bass = 0.0
     live.mid = 0.0
@@ -257,12 +297,14 @@ priv fn clear_audio(mut live: Signals) {
 
 priv fn choose_audio(mut s: State, source: AudioSource) {
     clear_audio(mut s.live)
-    s.audio = AudioMonitor { source, attack_ms: s.audio.attack_ms, release_ms: s.audio.release_ms }
+    s.mic = AudioMonitor {}
+    s.audio = AudioMonitor { source, gain_db: s.audio.gain_db, attack_ms: s.audio.attack_ms, release_ms: s.audio.release_ms,
+        had_input_node: source == .Microphone && mic_node(s.patch,true) }
     s.dirty = true
 }
 
-priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } {
-    let previous = s.audio.phase
+priv fn poll_meter(mut t: Tap, mut monitor: AudioMonitor, now: u64, dt: f32) needs { Sound } {
+    let previous = monitor.phase
     let onset: f32 = 0.0
     if Sound.load(0,t.cell) > 0 {
         t.last = now
@@ -273,63 +315,76 @@ priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } 
         t.treble = drain_level(t.cell+12)
         for i in 0..SPECTRUM_BINS { t.bands[i] = drain_level(t.cell+BINS_AT+4*i) }
         onset = drain_level(t.cell+HIT_AT)
-        s.audio.levels.bpm = Sound.load(0,t.cell+BPM_AT).to_f32()*0.1
-        s.audio.levels.listening = true
+        monitor.levels.bpm = Sound.load(0,t.cell+BPM_AT).to_f32()*0.1
+        monitor.levels.listening = true
     }
     let gap = now-t.last
     if gap > 200000000 {
         t.target = 0.0; t.bass = 0.0; t.mid = 0.0; t.treble = 0.0
         t.bands = [0.0; 12]
-        s.audio.levels.bpm = 0.0
+        monitor.levels.bpm = 0.0
     }
     // tapautostart can defer callbacks until a player starts. A missing
     // buffer is different from a silent buffer. Neither should disarm the tap.
     if gap >= 1500000000 {
-        s.audio.phase = .Stalled
-        clear_audio(mut s.audio.levels)
-    } else if s.audio.levels.listening {
+        monitor.phase = .Stalled
+        clear_audio(mut monitor.levels)
+    } else if monitor.levels.listening {
         // Hold across short gaps between beats, never across missing buffers.
-        s.audio.phase = if gap > 200000000 { .Waiting }
+        monitor.phase = if gap > 200000000 { .Waiting }
             else if t.last_sound != 0 && now-t.last_sound < 1000000000 { .Live }
             else { .Silent }
-        if s.audio.phase == .Silent {
-            s.audio.levels = Signals { listening: true }
+        if monitor.phase == .Silent {
+            monitor.levels = Signals { listening: true }
         } else {
             // Meter attack/release are time constants, independent of frame rate.
-            let attack = 1.0-std.f32.exp(-dt*1000.0/clamp(s.audio.attack_ms,1.0,200.0))
-            let release = 1.0-std.f32.exp(-dt*1000.0/clamp(s.audio.release_ms,20.0,2000.0))
-            s.audio.levels.audio = follow_meter(s.audio.levels.audio,t.target,attack,release)
-            s.audio.levels.bass = follow_meter(s.audio.levels.bass,t.bass,attack,release)
-            s.audio.levels.mid = follow_meter(s.audio.levels.mid,t.mid,attack,release)
-            s.audio.levels.treble = follow_meter(s.audio.levels.treble,t.treble,attack,release)
+            let attack = 1.0-std.f32.exp(-dt*1000.0/clamp(monitor.attack_ms,1.0,200.0))
+            let release = 1.0-std.f32.exp(-dt*1000.0/clamp(monitor.release_ms,20.0,2000.0))
+            monitor.levels.audio = follow_meter(monitor.levels.audio,t.target,attack,release)
+            monitor.levels.bass = follow_meter(monitor.levels.bass,t.bass,attack,release)
+            monitor.levels.mid = follow_meter(monitor.levels.mid,t.mid,attack,release)
+            monitor.levels.treble = follow_meter(monitor.levels.treble,t.treble,attack,release)
             for i in 0..SPECTRUM_BINS { t.displayed[i] = follow_meter(t.displayed[i],t.bands[i],attack,release) }
-            s.audio.levels.spectrum = spectrum_snapshot(t.displayed)
+            monitor.levels.spectrum = spectrum_snapshot(t.displayed)
             // Onsets peak immediately, even if a quieter block arrived before this draw.
-            s.audio.levels.beat_age = if onset > 0.0 { 0.0 } else { clamp(s.audio.levels.beat_age+dt,0.0,100.0) }
-            s.audio.levels.beat *= 1.0-release
-            if onset > s.audio.levels.beat { s.audio.levels.beat = onset }
+            monitor.levels.beat_age = if onset > 0.0 { 0.0 } else { clamp(monitor.levels.beat_age+dt,0.0,100.0) }
+            monitor.levels.beat *= 1.0-release
+            if onset > monitor.levels.beat { monitor.levels.beat = onset }
         }
     }
-    if previous != s.audio.phase && (s.audio.phase == .Silent || s.audio.phase == .Stalled || s.audio.phase == .Waiting) {
+    if previous != monitor.phase && (monitor.phase == .Silent || monitor.phase == .Stalled || monitor.phase == .Waiting) {
         // Never modify filter state from the UI. Ask the next callback to clear it.
         let _ = Sound.swap(0,1,t.cell+RESET_AT)
-        if s.audio.phase != .Waiting {
+        if monitor.phase != .Waiting {
             t.last_sound = 0
             t.bands = [0.0; 12]
             t.displayed = [0.0; 12]
         }
     }
-    if !s.paused {
-        s.live.listening = s.audio.levels.listening
-        s.live.audio = s.audio.levels.audio
-        s.live.bass = s.audio.levels.bass
-        s.live.mid = s.audio.levels.mid
-        s.live.treble = s.audio.levels.treble
-        s.live.beat_age = s.audio.levels.beat_age
-        s.live.beat = s.audio.levels.beat
-        s.live.bpm = s.audio.levels.bpm
-        s.live.spectrum = s.audio.levels.spectrum
+}
+
+// A mic can drive the whole analyzer, or just Microphone nodes alongside
+// system playback. The two sources never share a mailbox or filter bank.
+priv fn route_levels(mut live: Signals, levels: Signals, mic: bool) {
+    live.listening = levels.listening
+    live.mic_bands = mic
+    live.audio = if mic { 0.0 } else { levels.audio }
+    live.bass = levels.bass
+    live.mid = levels.mid
+    live.treble = levels.treble
+    live.beat_age = levels.beat_age
+    live.beat = levels.beat
+    live.bpm = levels.bpm
+    live.spectrum = levels.spectrum
+    if mic {
+        live.microphone = levels.audio
+        live.mic_ready = levels.listening
     }
+}
+
+priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } {
+    poll_meter(mut t,mut s.audio,now,dt)
+    if !s.paused { route_levels(mut s.live,s.audio.levels,false) }
 }
 
 priv fn audio_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound, Metal, Gestures, std.Unsafe } {
@@ -398,6 +453,8 @@ priv fn test_bands_response(mut live: Signals, seconds: f32, attack_ms: f32, rel
     live.mid = mid
     live.treble = high
     live.audio = clamp(bass+mid+high,0.0,1.0)
+    live.microphone = live.audio
+    live.mic_ready = true
     live.spectrum = spectrum_snapshot([bass*0.65,bass,bass*0.9,bass*0.5,
         mid*0.5,mid*0.9,mid,mid*0.75,mid*0.45,high*0.75,high,high*0.58])
     let rate: f32 = if t < 2.0 { 1.0 } else if t < 4.0 { 1.5 } else { 2.0 }

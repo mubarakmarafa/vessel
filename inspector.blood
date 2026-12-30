@@ -154,7 +154,12 @@ priv fn ramp_row(mut v: ui.View<Msg>, n: Node, t: Settings, position: f32, z: f3
 
 priv fn feed_row(mut v: ui.View<Msg>, s: State, k: u64, z: f32) {
     let active = if k == DATA { s.live.has_data } else { s.live.has_github }
-    let text = if k == TYPING { if s.keys.enabled { "Stop counting" } else { "Count typing…" } } else if active { "Disconnect" } else if k == DATA { "Choose JSON…" } else { "Link GitHub…" }
+    let text = if k == MICROPHONE {
+        if mic_failed(s) { "Retry mic" }
+        else if mic_selected(s) { "Turn mic off" }
+        else if s.audio.source == .System { "Add mic…" }
+        else { "Enable mic…" }
+    } else if k == TYPING { if s.keys.enabled { "Stop counting" } else { "Count typing…" } } else if active { "Disconnect" } else if k == DATA { "Choose JSON…" } else { "Link GitHub…" }
     v.row("source",ui.Box { h: .Fixed(SOURCE_H*z),align: .Center,justify: .Center,style: v.style(ui.Style { bg: .Some(rgb(58,58,60)) }) }) { v =>
         label(mut v,"feed",text,ink(),11.5*type_scale(z))
     }
@@ -169,8 +174,19 @@ priv fn level_text(value: f32) -> str {
 priv fn audio_badge(a: AudioMonitor) -> str {
     if a.source == .Off { return "Audio off" }
     if a.source == .Test { return "Test bands" }
+    if a.source == .Microphone {
+        return match a.phase {
+            .Start | .Waiting => "Mic waiting"
+            .Permission => "Allow mic…"
+            .Live => "Mic ${level_text(a.levels.audio)}"
+            .Silent => "Mic silent"
+            .Stalled => "Mic stalled"
+            .Failed => if a.error == NO_MIC { "No mic" } else { "Mic off" }
+        }
+    }
     match a.phase {
         .Start | .Waiting => "Waiting…"
+        .Permission => "Allow mic…"
         .Live => if a.levels.audio < 0.005 { "Live <1%" } else { "Live ${level_text(a.levels.audio)}" }
         .Silent => "Silent"
         .Stalled => "No input"
@@ -196,12 +212,15 @@ priv fn node_readout(s: State, n: Node) -> str {
 }
 priv fn source_status(s: State, k: u64, amount: f32) -> str {
     let value = level_text(amount)
-    if !audio_source(k) { return if signal_available(k,s.live) { value.clone() } else { "Off" } }
-    if s.audio.source == .Off { return "Off" }
+    if k != MICROPHONE && !audio_source(k) { return if signal_available(k,s.live) { value.clone() } else { "Off" } }
     if s.audio.source == .Test { return "Test $value" }
-    if s.audio.phase == .Failed { return "Error" }
-    if s.paused { return if s.live.listening { "Held $value" } else { "Paused" } }
-    match s.audio.phase {
+    if k == AUDIO && s.audio.source == .Microphone { return "Off" }
+    let monitor = if k == MICROPHONE && s.audio.source == .System { s.mic } else { s.audio }
+    if monitor.source == .Off { return "Off" }
+    if monitor.phase == .Failed { return if monitor.error == NO_MIC { "No mic" } else { "Error" } }
+    if s.paused { return if signal_available(k,s.live) { "Held $value" } else { "Paused" } }
+    match monitor.phase {
+        .Permission => "Allow mic…"
         .Live => "Live $value"
         .Silent => "Silent"
         .Stalled => "No input"
@@ -237,23 +256,46 @@ priv fn frequency_meter(levels: Signals, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn response_row(a: AudioMonitor, attack: bool, mut v: ui.View<Msg>) {
-    let value = if attack { a.attack_ms } else { a.release_ms }
-    let fraction = if attack { (value-1.0)/199.0 } else { (value-20.0)/1980.0 }
-    v.row(if attack { "attack" } else { "release" },ui.Box { h: .Fixed(25.0),align: .Center,justify: .SpaceBetween }) { v =>
+priv fn response_row(a: AudioMonitor, control: ResponseControl, mut v: ui.View<Msg>) {
+    let (name,value,fraction) = match control {
+        .Attack => ("Attack",a.attack_ms,std.f32.sqrt((a.attack_ms-1.0)/199.0))
+        .Release => ("Release",a.release_ms,std.f32.sqrt((a.release_ms-20.0)/1980.0))
+        .MicGain => ("Mic gain",a.gain_db,(a.gain_db+12.0)/42.0)
+    }
+    v.row(name,ui.Box { h: .Fixed(25.0),align: .Center,justify: .SpaceBetween }) { v =>
         v.row("name",ui.Box { w: .Fixed(63.0) }) { v =>
-            label(mut v,"title",if attack { "Attack" } else { "Release" },muted(),12.5)
+            label(mut v,"title",name,muted(),12.5)
         }
         v.canvas("bar",ui.Size { w: 156.0,h: 25.0 }) { mut c,_ =>
-            let x = 3.0+150.0*std.f32.sqrt(clamp(fraction,0.0,1.0))
+            let x = 3.0+150.0*clamp(fraction,0.0,1.0)
             c.line(ui.canvas.Pt.new(3.0,12.5),ui.canvas.Pt.new(153.0,12.5),ui.canvas.StrokeStyle { width: 2.0,ink: rgb(76,76,80) })
             c.line(ui.canvas.Pt.new(3.0,12.5),ui.canvas.Pt.new(x,12.5),ui.canvas.StrokeStyle { width: 2.0,ink: ink() })
             c.line(ui.canvas.Pt.new(x,6.0),ui.canvas.Pt.new(x,19.0),ui.canvas.StrokeStyle { width: 5.0,ink: ink() })
         }
-        v.on_drag(|ev| .Some(.Response(attack,ev)))
+        v.on_drag(|ev| .Some(.Response(control,ev)))
         v.row("value",ui.Box { w: .Fixed(64.0),justify: .End }) { v =>
-            label(mut v,"ms","${(value+0.5).to_u64()} ms",ink(),12.5)
+            let reading = if control == .MicGain { if value > 0.0 { "+${value.to_i32()} dB" } else { "${value.to_i32()} dB" } }
+                else { "${(value+0.5).to_u64()} ms" }
+            label(mut v,"number",reading,ink(),12.5)
         }
+    }
+}
+
+priv fn mic_help(error: str) -> str {
+    if error == MIC_DENIED { return "Privacy & Security → Microphone → Vessel" }
+    if error == NO_MIC || error == MIC_CHANGED { return "Choose a device in System Settings → Sound." }
+    "Check mic access and your sound input."
+}
+
+// Use the full segment width for the label, even in the smallest editor.
+priv fn audio_choice(mut v: ui.View<Msg>, key: str, name: str, width: f32, option: AudioSource, current: AudioSource) {
+    let active = option == current
+    let style = v.style(ui.Style { bg: .Some(if active { rgb(69,69,71) } else { rgb(27,27,29) }),
+        pressed_bg: .Some(rgb(75,81,87)), hover_bg: .Some(rgb(53,54,56)) })
+    v.row(key,ui.Box { w: .Fixed(width),h: .Fixed(30.0),style,align: .Center,justify: .Center }) { v =>
+        v.on_click(.AudioMode(option))
+        v.describe_click_label(name)
+        label(mut v,"choice",name,if active { ink() } else { rgb(195,195,199) },12.0)
     }
 }
 
@@ -267,6 +309,7 @@ priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
             let status = if source == .Test { "Simulated" } else if source == .Off { "Off" } else {
                 match phase {
                     .Start | .Waiting => "Waiting for input"
+                    .Permission => "Allow microphone"
                     .Live => "Receiving audio"
                     .Silent => "Receiving silence"
                     .Stalled => "No audio buffers"
@@ -276,40 +319,62 @@ priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
             label(mut v,"status",status,if phase == .Live { ink() } else { muted() },12.0)
         }
         v.row("source",ui.Box { gap: 4.0 }) { v =>
-            button(mut v,"off","Off",56.0,.AudioMode(.Off),source == .Off)
-            button(mut v,"test","Test bands",108.0,.AudioMode(.Test),source == .Test)
-            button(mut v,"tap","System audio",136.0,.AudioMode(.System),source == .System)
+            audio_choice(mut v,"off","Off",36.0,.Off,source)
+            audio_choice(mut v,"test","Test bands",80.0,.Test,source)
+            audio_choice(mut v,"tap","System audio",96.0,.System,source)
+            audio_choice(mut v,"mic","Microphone",84.0,.Microphone,source)
         }
-        v.col("levels",ui.Box { gap: 2.0 }) { v =>
-            for k in [AUDIO,BASS,MID,TREBLE] {
-                let amount = reading(k,levels)
-                v.row("band$k",ui.Box { h: .Fixed(21.0),align: .Center,justify: .SpaceBetween }) { v =>
-                    v.col("name",ui.Box { w: .Fixed(78.0),justify: .Center }) { v =>
-                        label(mut v,"channel",if k == AUDIO { "Mix" } else { title(k) },if levels.listening { ink() } else { muted() },12.5)
-                    }
-                    v.canvas("meter",ui.Size { w: 150.0,h: 14.0 }) { mut c,_ =>
-                        meter_ticks(mut c,amount,if k == AUDIO { ink() } else { muted() },1.0)
-                    }
-                    v.row("reading",ui.Box { w: .Fixed(50.0),align: .Center,justify: .End }) { v =>
-                        label(mut v,"amount",if levels.listening { level_text(amount) } else { "—" },ink(),12.5)
+        if source != .Off && phase != .Failed && phase != .Permission {
+            v.col("levels",ui.Box { gap: 2.0 }) { v =>
+                for k in [AUDIO,BASS,MID,TREBLE] {
+                    let amount = reading(k,levels)
+                    v.row("band$k",ui.Box { h: .Fixed(21.0),align: .Center,justify: .SpaceBetween }) { v =>
+                        v.col("name",ui.Box { w: .Fixed(78.0),justify: .Center }) { v =>
+                            label(mut v,"channel",if k == AUDIO { if source == .Microphone { "Mic" } else { "Mix" } } else { title(k) },if levels.listening { ink() } else { muted() },12.5)
+                        }
+                        v.canvas("meter",ui.Size { w: 150.0,h: 14.0 }) { mut c,_ =>
+                            meter_ticks(mut c,amount,if k == AUDIO { ink() } else { muted() },1.0)
+                        }
+                        v.row("reading",ui.Box { w: .Fixed(50.0),align: .Center,justify: .End }) { v =>
+                            label(mut v,"amount",if levels.listening { level_text(amount) } else { "—" },ink(),12.5)
+                        }
                     }
                 }
             }
-        }
-        if source != .Off {
             frequency_meter(levels,mut v)
             v.col("response",ui.Box { gap: 2.0 }) { v =>
-                response_row(s.audio,true,mut v)
-                response_row(s.audio,false,mut v)
+                if mic_selected(s) && !mic_failed(s) { response_row(s.audio,.MicGain,mut v) }
+                response_row(s.audio,.Attack,mut v)
+                response_row(s.audio,.Release,mut v)
             }
         }
         v.rect("line",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style { bg: .Some(rgb(72,72,74)) }) })
         if source == .Off {
-            label(mut v,"about","System audio follows playback on this Mac.",ink(),12.5)
-            label(mut v,"hint","Use Test bands for a silent demo.",muted(),12.5)
+            label(mut v,"about","Use Mac playback or your default microphone.",ink(),12.5)
+            label(mut v,"hint","Test bands runs silently. No audio is saved.",muted(),12.5)
         } else if source == .Test {
             label(mut v,"about","Silent demo   ·   Bass, mids, highs, then all",ink(),12.5)
-            label(mut v,"hint",if s.paused { "Resume Vessel to run the demo." } else { "Choose System audio to follow Mac playback." },muted(),12.5)
+            label(mut v,"hint",if s.paused { "Resume Vessel to run the demo." } else { "Choose a live input to follow sound." },muted(),12.5)
+        } else if source == .Microphone {
+            let device = if s.audio.device_name.is_empty() { "Default microphone" } else { project_name(s.audio.device_name) }
+            let message = match phase {
+                .Failed => s.audio.error.clone()
+                .Permission => "Allow microphone access in the macOS prompt."
+                .Stalled => "No samples from the microphone."
+                _ => device.clone()
+            }
+            let hint = if phase == .Failed { mic_help(s.audio.error) }
+                else if phase == .Stalled { "Check Sound → Input, then restart the mic." }
+                else if s.paused { "Mic stays on while paused. Choose Off to stop." }
+                else if phase == .Silent { "Speak or clap to test the microphone." }
+                else { "The mic drives the bands. Off stops listening." }
+            label(mut v,"message",message,ink(),12.5)
+            label(mut v,"hint",hint,muted(),12.5)
+            if phase == .Permission {
+                button(mut v,"cancel","Cancel",308.0,.AudioMode(.Off),false)
+            } else {
+                button(mut v,"retry",if phase == .Failed { "Try microphone again" } else { "Restart microphone" },308.0,.AudioMode(.Microphone),false)
+            }
         } else {
             let message = match phase {
                 .Failed => s.audio.error.clone()
@@ -318,12 +383,21 @@ priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
                 .Live => "Pause the music to see the meters fall."
                 _ => "Waiting for samples from macOS…"
             }
+            let extra = mic_node(s.patch)
             label(mut v,"message",message,ink(),12.5)
-            let help = if s.paused && phase != .Failed { "Nodes paused. Resume Vessel to update them." }
+            let help = if extra && s.mic.phase == .Failed { s.mic.error.clone() }
+                else if extra { "Playback drives the bands. Mic has its own node." }
+                else if s.paused && phase != .Failed { "Nodes paused. Resume Vessel to update them." }
                 else if phase == .Live || phase == .Start || phase == .Waiting { "Off stops listening for all audio nodes." }
                 else { "Check audio access in Privacy & Security." }
             label(mut v,"hint",help,muted(),12.5)
-            button(mut v,"retry","Restart input",308.0,.AudioMode(.System),false)
+            v.row("actions",ui.Box { gap: 4.0 }) { v =>
+                button(mut v,"retry","Restart input",if extra { 146.0 } else { 308.0 },.AudioMode(.System),false)
+                if extra {
+                    let mic = if !mic_selected(s) { "Add microphone…" } else if mic_failed(s) { "Retry mic" } else { "${audio_badge(s.mic)}  ×" }
+                    button(mut v,"aux",mic,158.0,.ToggleMic,mic_selected(s))
+                }
+            }
         }
     }
 }

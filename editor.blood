@@ -114,6 +114,7 @@ priv fn title(id: u64) -> str {
         88 => "Star Field"
         89 => "Composite"
         90 => "Time of Day"
+        91 => "Microphone"
         76 => "Agent Work"
         77 => "Tool Calls"
         78 => "Output Tokens"
@@ -294,7 +295,7 @@ priv fn body(k: u64) -> Body {
         35 => .Join
         36 => .Surface
         37 => .Ramp
-        42 | 43 | 63 | 76 | 77 | 78 | 79 => .Feed
+        42 | 43 | 63 | 76 | 77 | 78 | 79 | 91 => .Feed
         id if source_kind(id) => .Meter
         _ => .Plain
     }
@@ -376,6 +377,7 @@ priv struct State {
     activity: Activity = Activity {}
     agent_demo: bool = false
     audio: AudioMonitor = AudioMonitor {}
+    mic: AudioMonitor = AudioMonitor {}
     lane: u64 = 0
     stream: Circulation = Circulation {}
     cables: CableMotion = CableMotion {}
@@ -437,7 +439,7 @@ priv struct State {
 priv enum Msg {
     Lasso,
     CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
+    Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -758,6 +760,12 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 } else { s.menu = 9 }
                 return false
             }
+            if n.kind == MICROPHONE {
+                let opening = !mic_selected(s) || mic_failed(s)
+                toggle_mic(mut s)
+                if opening { s.menu = 3; s.controls = false }
+                return false
+            }
             if n.kind == TYPING {
                 if s.keys.enabled { choose_typing(mut s,false) } else { s.menu = 7 }
                 return false
@@ -1042,7 +1050,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -1188,16 +1196,20 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Toggle => s.paused = !s.paused
         .StopTyping => choose_typing(mut s,false)
         .AgentMode(mode) => choose_activity(mut s,mode)
-        .Response(attack,ev) => {
+        .Response(control,ev) => {
             if !(ev.kind is .Cancel) {
                 let r = clamp((ev.x-ev.rect.x-3.0)/(ev.rect.w-6.0),0.0,1.0)
-                if attack { s.audio.attack_ms = std.f32.round(1.0+199.0*r*r) }
-                else { s.audio.release_ms = std.f32.round(20.0+1980.0*r*r) }
+                match control {
+                    .Attack => s.audio.attack_ms = std.f32.round(1.0+199.0*r*r)
+                    .Release => s.audio.release_ms = std.f32.round(20.0+1980.0*r*r)
+                    .MicGain => s.audio.gain_db = std.f32.round(42.0*r-12.0)
+                }
                 if s.audio.source == .Test { s.dirty = true }
             }
         }
         .StartTyping => choose_typing(mut s,true)
         .AudioMode(mode) => choose_audio(mut s,mode)
+        .ToggleMic => toggle_mic(mut s)
         .File(action,w,h) => {
             if action == 6 && selection_box(s.patch).count == 0 { s.note = "Select nodes to save first" }
             else { s.io = action; s.viewport = point(w,h) }

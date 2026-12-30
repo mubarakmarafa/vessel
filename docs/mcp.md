@@ -175,8 +175,14 @@ A board preview includes a `layout` report. Use the card bounds, fit percentage 
 
 The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted levels in a simulation are zero. The clock defaults to 17:00. Simulated inputs, `time`, `view` and `review` never carry over to another request.
 
-- Numbers from 0 to 1 are valid for `cpu`, `ram`, `audio`, `bass`, `mid`, `treble`, `beat`, `typing`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
+- Numbers from 0 to 1 are valid for `cpu`, `ram`, `audio`, `microphone`, `bass`, `mid`, `treble`, `beat`, `typing`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
 - `spectrum` takes exactly 12 levels in order from low to high. Without it, each broad band supplies four bins. Synthetic agent levels apply to any host selection.
+
+### Preview a microphone
+
+Open a copy of [Echo Ridge](reference/Echo-Ridge.vessel). Call `vessel_render_frame` with `{"time":22.4,"simulate":{"hour":17,"cpu":0.25,"microphone":0}}`, then change only `microphone` to `0.7`. The disc grows while the ridge holds its shape. Repeat at midnight for the moon.
+
+`microphone` sets the Microphone node’s level. Set `audio` for system playback. Set `bass`, `mid`, `treble`, `beat` or `spectrum` separately when testing an analyzer. A single loudness number contains no frequency information. The same controls work in `vessel_preview_patch`. Neither tool starts capture. Live mic levels and mic-derived analysis are excluded from agent frames and pinned readouts.
 
 ### Preview a local hour
 

@@ -1,0 +1,178 @@
+namespace vessel
+
+// Permission belongs to the editor, never the graph or its agent. Creating
+// the device input asks macOS once, without starting a capture session. Poll
+// the decision on the UI thread so Off can cancel while the alert is open.
+priv extern service Microphone {
+    @objc_class("AVCaptureDevice") fn devices() -> Obj
+    @objc_class("AVCaptureDeviceInput") fn inputs() -> Obj
+    @objc("authorizationStatusForMediaType:") fn access(cls: Obj, media: Obj) -> i64
+    @objc("defaultDeviceWithMediaType:") fn defaultDevice(cls: Obj, media: Obj) -> Option<Obj>
+    @objc("deviceInputWithDevice:error:") fn request(cls: Obj, device: Obj, error: u64) -> Option<Obj>
+    fn name(device: u32, @ptr address: [u32], qualifier_size: u32, qualifier: u64, mut size: u32, mut value: u64) -> i32 = "AudioObjectGetPropertyData"
+    fn input(device: u32, @ptr address: [u32], qualifier_size: u32, qualifier: u64, mut size: u32, mut value: u32) -> i32 = "AudioObjectGetPropertyData"
+}
+
+priv fn input_device() -> u32 needs { Microphone } {
+    // kAudioObjectSystemObject, default input 'dIn ', global scope, main.
+    let address = std.buf.filled<u32>(3,0)
+    std.buf.set(mut address,0,0x64496e20)
+    std.buf.set(mut address,1,0x676c6f62)
+    let size: u32 = 4
+    let id: u32 = 0
+    let code = Microphone.input(1,std.buf.slice<u32>(address,0,3),0,0,mut size,mut id)
+    if code == 0 && size == 4 { id } else { 0 }
+}
+
+// Ask the same HAL device we meter for its name. An interface or virtual
+// input can differ from the camera framework's preferred capture device.
+priv fn mic_name(device: u32) -> str needs { Microphone, Metal, DataHost, Files } {
+    let address = std.buf.filled<u32>(3,0)
+    std.buf.set(mut address,0,0x6c6e616d) // kAudioObjectPropertyName
+    std.buf.set(mut address,1,0x676c6f62)
+    let size: u32 = 8
+    let raw: u64 = 0
+    if Microphone.name(device,std.buf.slice<u32>(address,0,3),0,0,mut size,mut raw) != 0 || raw == 0 { return "" }
+    let name = Obj { raw }
+    defer Metal.release(name)
+    let .Some(bytes) = DataHost.utf8(name,4) else { return "" }
+    data_string(bytes,1024) ?? ""
+}
+
+priv fn microphone_gain(db: f32) -> f32 { std.f32.exp2(clamp(db,-12.0,30.0)/6.0206) }
+
+priv const NO_MIC: str = "No microphone connected."
+priv const MIC_DENIED: str = "Microphone access is off."
+priv const MIC_CHANGED: str = "Your sound input changed."
+
+priv fn microphone_error(previous: u32, current: u32, access: i64) -> str {
+    if current == 0 { return NO_MIC }
+    if previous != 0 && current != previous { return MIC_CHANGED }
+    if access == 1 { return "Microphone access is restricted." }
+    if access != 0 && access != 3 { return MIC_DENIED }
+    ""
+}
+
+priv fn check_microphone(mut t: Tap, mut m: AudioMonitor, now: u64) -> str needs { Microphone, Sound, Metal, DataHost, Files, std.Unsafe } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let strings = Metal.stringClass()
+    if m.phase == .Start && Sound.info(Sound.bundle(Sound.bundleClass()),Metal.string(strings,c"NSMicrophoneUsageDescription")) is .None {
+        return "Launch Vessel.app to use the microphone."
+    }
+    let current = input_device()
+    if current == 0 { return NO_MIC }
+    let media = Metal.string(strings,c"soun") // AVMediaTypeAudio
+    let access = Microphone.access(Microphone.devices(),media)
+    let error = microphone_error(t.device,current,access)
+    if !error.is_empty() { return move error }
+    t.check_at = now+250000000
+    if t.proc != 0 {
+        if access != 3 { return MIC_DENIED }
+        if device_rate(current) != t.rate { return MIC_CHANGED }
+        return ""
+    }
+    if m.phase == .Start {
+        t.device = current
+        m.device_name = mic_name(current)
+        if access == 0 {
+            let .Some(device) = Microphone.defaultDevice(Microphone.devices(),media) else { return NO_MIC }
+            m.phase = .Permission
+            let _ = Microphone.request(Microphone.inputs(),device,0)
+            return ""
+        }
+    }
+    if access != 3 { return "" }
+    // Gain affects analysis only. Never change a device's input volume.
+    t.gain_db = m.gain_db
+    let failed = start_meter(mut t,microphone_gain(m.gain_db))
+    if !failed.is_empty() { return move failed }
+    t.last = std.perf.now_ns()
+    m.phase = .Waiting
+    ""
+}
+
+priv fn mic_monitor(mut t: Tap, mut m: AudioMonitor, now: u64, dt: f32) needs { Microphone, Sound, Metal, DataHost, Files, std.Unsafe } {
+    if m.phase == .Start && t.device != 0 { stop_audio(mut t) }
+    if m.phase == .Failed { return }
+    if now >= t.check_at {
+        let error = check_microphone(mut t,mut m,now)
+        if !error.is_empty() {
+            stop_audio(mut t)
+            m.phase = .Failed
+            clear_audio(mut m.levels)
+            m.error = move error
+            return
+        }
+    }
+    if t.cell == 0 || now < t.last { return }
+    if m.gain_db != t.gain_db {
+        let old = Sound.load(0,t.cell+GAIN_AT)
+        let next = (microphone_gain(m.gain_db)*10000.0+0.5).to_i32()
+        if Sound.swap(old,next,t.cell+GAIN_AT) { t.gain_db = m.gain_db }
+    }
+    poll_meter(mut t,mut m,now,dt)
+}
+
+priv fn mic_node(p: Patch, bands: bool = false) -> bool {
+    for n in p.nodes {
+        if n.kind == MICROPHONE || (bands && (n.kind == SPECTRUM || (n.kind != AUDIO && audio_source(n.kind)))) { return true }
+    }
+    false
+}
+
+priv fn mic_selected(s: State) -> bool {
+    s.audio.source == .Microphone || s.mic.source == .Microphone
+}
+
+priv fn mic_failed(s: State) -> bool {
+    (s.audio.source == .Microphone && s.audio.phase == .Failed) ||
+    (s.mic.source == .Microphone && s.mic.phase == .Failed)
+}
+
+priv fn stop_mic(mut s: State) {
+    if s.audio.source == .Microphone { choose_audio(mut s,.Off) }
+    else if s.mic.source == .Microphone {
+        s.mic = AudioMonitor {}
+        s.live.microphone = 0.0
+        s.live.mic_ready = false
+        s.dirty = true
+    }
+}
+
+priv fn toggle_mic(mut s: State) {
+    if mic_selected(s) && !mic_failed(s) { stop_mic(mut s); return }
+    if s.audio.source == .System && mic_node(s.patch) {
+        // Keep the beat and spectrum on system playback. Only the dedicated
+        // microphone node follows this second input.
+        s.mic = AudioMonitor { source: .Microphone }
+        s.dirty = true
+    } else { choose_audio(mut s,.Microphone) }
+}
+
+priv fn mic_tick(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Microphone, Sound, Metal, DataHost, Files, std.Unsafe } {
+    // A user can open the monitor before adding any nodes. Once connected,
+    // removing the last relevant node also stops the device.
+    if s.audio.source == .Microphone {
+        if mic_node(s.patch,true) { s.audio.had_input_node = true }
+        else if s.audio.had_input_node { stop_mic(mut s) }
+    }
+    if s.mic.source == .Microphone && !mic_node(s.patch) { stop_mic(mut s) }
+    if !mic_selected(s) {
+        if t.device != 0 { stop_audio(mut t) }
+        return
+    }
+    if s.audio.source == .Microphone {
+        mic_monitor(mut t,mut s.audio,now,dt)
+        if !s.paused || s.audio.phase == .Failed { route_levels(mut s.live,s.audio.levels,true) }
+    } else {
+        s.mic.attack_ms = s.audio.attack_ms
+        s.mic.release_ms = s.audio.release_ms
+        s.mic.gain_db = s.audio.gain_db
+        mic_monitor(mut t,mut s.mic,now,dt)
+        if !s.paused || s.mic.phase == .Failed {
+            s.live.microphone = s.mic.levels.audio
+            s.live.mic_ready = s.mic.levels.listening
+        }
+    }
+}

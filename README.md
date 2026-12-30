@@ -6,13 +6,17 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **[Download Vessel for Mac · 4.51 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 91 node types, ten editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 92 node types, ten editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+
+**Updating?** Press **⌘S** to save each open board to a new `.vessel` file before quitting. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-6.md#keep-your-board).
 
 ![Nebula in the native Vessel editor. Two layers of gas and stars feed Composite, with the result behind the nodes.](docs/nebula.png)
 
 Open **Examples → Nebula** and press **B** to put Output behind the nodes. Pull down the opacity on Composite to watch the stars disappear into the dust. Press **Esc** to bring back the dots.
 
 For a music visualizer, open **Vellum** and choose **Audio → Test bands**. Watch the folds tilt on the kick. Switch to **System audio** to use music playing on your Mac. Click **Pop out** on Output to leave the picture running in its own window while you work.
+
+Try [Echo Ridge](docs/preview-6.md), an editable Alpenglow remix. Choose **Audio → Microphone** and hum to make the sun or moon swell. To use two inputs, choose **System audio** and click **Add mic…** on a Microphone node. Playback keeps driving the bands while your voice controls a separate signal.
 
 [How the trailer was made](tools/trailer/README.md) · [Captions](docs/trailer.vtt) · [Download the full-quality film · 274 MB](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/Vessel-trailer.mp4)
 
@@ -29,7 +33,7 @@ blood pkg fetch
 make run
 ```
 
-`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. Keep the app bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
+`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. Use the app bundle for system audio and microphone access. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
 
 ## Pick something to watch
 
@@ -52,7 +56,7 @@ Hover over any of the ten examples to preview it with simulated inputs. Open one
 
 **[Try a whole day in a few seconds](docs/preview-5.md).** Open **Alpenglow** and drag **Time** on the **Time of Day** node. Click **Go live** to return to your Mac’s clock. This is an illustrated day with a fixed 24-hour orbit. It needs no location access. **Scene Time** keeps the terrain moving independently.
 
-Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. System audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
+Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. Microphone, system audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
 
 The [archive](examples/archive/) keeps the older projects, including [Pulse](examples/archive/Pulse.vessel) for CPU and memory and [Prism](examples/archive/Prism.vessel) for [local JSON data](docs/reactivity.md#watch-a-local-json-file). Open the files with **⌘O**.
 
@@ -124,7 +128,7 @@ Ask the agent to benchmark complex drafts before you accept. It can compare the 
 
 ## Under the hood
 
-- **91 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **92 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
 - Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
