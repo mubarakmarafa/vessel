@@ -88,7 +88,10 @@ priv const SURFACE_TEXTURE: u64 = 83
 priv const BUMP: u64 = 84
 priv const ASPECT: u64 = 85
 priv const CONTROL: u64 = 86
-priv const KINDS: u64 = 87
+priv const FRACTAL: u64 = 87
+priv const STARS: u64 = 88
+priv const COMPOSITE: u64 = 89
+priv const KINDS: u64 = 90
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -100,11 +103,11 @@ priv fn output_type(id: u64) -> Port {
     if id == NOISE || scalar(id) { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
 }
 
-priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
+priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
 priv fn source_kind(k: u64) -> bool { k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
-priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == ASPECT }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -128,6 +131,8 @@ priv struct Uniforms {
 priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0 }
 
 priv struct Plan {
+    branches: Vec<Plan> = []
+    blend: Pass = Pass { kind: 0, value: 0.0 }
     passes: Vec<Pass> = []
     count: u64
     mesh: Mesh = Mesh {}
@@ -170,7 +175,7 @@ priv struct Patch {
 
 priv fn node(kind: u64, x: f32, y: f32) -> Node {
     let value: u32 = match kind {
-        1 | 33 => 30
+        1 | 33 | 87 => 30
         9 => 52
         10 => 60
         11 => 25
@@ -212,6 +217,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         73 => 6
         74 => 0
         75 => 36
+        88 => 16
         80 => 0
         81 => 2
         82 => 50
@@ -223,7 +229,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
     let detail: u16 = match kind {
-        86 => 60, 18 => 4, 23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
+        87 => 6, 86 => 60, 18 => 4, 23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
         _ => primitive_detail(n)
     }
     Node { detail, ..n }
@@ -234,11 +240,11 @@ priv fn starter() -> Patch {
         nodes: [
             node(SPIRAL, 45.0, 83.0),
             node(NOISE, 45.0, 320.0),
-            Node { src: 0, field: 1, ..node(POSITION, 287.0, 178.0) },
-            Node { src: 2, ..node(INSTANCE, 530.0, 73.0) },
-            Node { src: 3, ..node(RENDER, 530.0, 250.0) },
-            Node { src: 6, ..node(OUTPUT, 790.0, 100.0) },
-            Node { src: 4, ..node(COLOUR, 530.0, 427.0) }
+            Node { src: 0, field: 1, ..node(POSITION, 317.0, 178.0) },
+            Node { src: 2, ..node(INSTANCE, 589.0, 73.0) },
+            Node { src: 3, ..node(RENDER, 589.0, 271.0) },
+            Node { src: 6, ..node(OUTPUT, 861.0, 100.0) },
+            Node { src: 4, ..node(COLOUR, 589.0, 469.0) }
         ]
         active: 5
     }
@@ -271,6 +277,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
     if field {
+        if to == COMPOSITE { return output_type(from) == .Texture }
         if to == JOIN { return output_type(from) == .Geometry }
         if to == MATERIAL { return from == RAMP || from == SURFACE_TEXTURE }
         if to == PROXIMITY { return from == TRANSFORM }
@@ -332,12 +339,12 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
         let (lo,hi) = bounds(n.kind)
         return clamp(base*f,lo,hi)
     }
-    if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == MIX_FIELDS || n.kind == BUMP { 0.0 } else { base } }
+    if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == COMPOSITE || n.kind == MIX_FIELDS || n.kind == BUMP { 0.0 } else { base } }
     let level = source_value(p,src,live)
     // A deformer sets its peak travel in world units. Sensitivity decides
     // how soon it reaches that limit, never how far a loud transient can jump.
     if n.kind == STRETCH { return 100.0+(base-100.0)*clamp(level,0.0,1.0) }
-    if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == KALEIDOSCOPE || n.kind == MIX_FIELDS || n.kind == BUMP { return base*clamp(level,0.0,1.0) }
+    if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == KALEIDOSCOPE || n.kind == COMPOSITE || n.kind == MIX_FIELDS || n.kind == BUMP { return base*clamp(level,0.0,1.0) }
     if n.kind == SCATTER { return base * level }
     let (lo,hi) = bounds(n.kind)
     if n.kind == EXPOSURE { return clamp(base+200.0*level,lo,hi) }
@@ -355,40 +362,105 @@ priv fn control_value(p: Patch,id: u64,live: Signals) -> f32 {
 
 priv fn pulse() -> Patch {
     Patch { nodes: [
-        node(SPIRAL, 10.0, 25.0),
-        node(NOISE, 10.0, 206.0),
-        Node { src: 0, field: 1, signal: 6, ..node(POSITION,230.0,103.0) },
-        Node { src: 2, signal: 7, ..node(INSTANCE,454.0,30.0) },
-        Node { src: 3, ..node(RENDER,680.0,30.0) },
-        Node { src: 13, ..node(OUTPUT,1150.0,212.0) },
-        Node { value: 160, ..node(CPU,10.0,390.0) },
-        node(RAM,230.0,390.0),
-        Node { value: 200, ..node(AUDIO,454.0,390.0) },
-        Node { src: 4, signal: 8, value: 95, ..node(GLARE,680.0,390.0) },
-        Node { src: 9, ..node(LENS,910.0,390.0) },
-        Node { src: 10, ..node(GRAIN,910.0,208.0) },
-        Node { src: 11, ..node(FEEDBACK,910.0,26.0) },
-        Node { src: 12, ..node(COLOUR,1150.0,25.0) }
+        node(SPIRAL, 12.0, 32.0),
+        node(NOISE, 12.0, 260.0),
+        Node { src: 0, field: 1, signal: 6, ..node(POSITION,290.0,130.0) },
+        Node { src: 2, signal: 7, ..node(INSTANCE,572.0,38.0) },
+        Node { src: 3, ..node(RENDER,856.0,38.0) },
+        Node { src: 13, ..node(OUTPUT,1448.0,268.0) },
+        Node { value: 160, ..node(CPU,12.0,492.0) },
+        node(RAM,290.0,492.0),
+        Node { value: 200, ..node(AUDIO,572.0,492.0) },
+        Node { src: 4, signal: 8, value: 95, ..node(GLARE,856.0,492.0) },
+        Node { src: 9, ..node(LENS,1146.0,492.0) },
+        Node { src: 10, ..node(GRAIN,1146.0,262.0) },
+        Node { src: 11, ..node(FEEDBACK,1146.0,32.0) },
+        Node { src: 12, ..node(COLOUR,1448.0,32.0) }
     ], active: 5 }
 }
 
 priv fn evaluate(p: Patch, time: f32) -> Plan { live_plan(p, time, Signals {}) }
 
-// Pull the active output. Fold repeated operations into the same GPU uniforms.
+// Each Composite has exactly two subplans. Their textures stay in linear
+// light until the active Output. Bound the expanded tree as well as its
+// paths so that sharing the same branch cannot multiply work without limit.
+@derive(Copy)
+priv struct ImageBudget {
+    scenes: u64 = 1
+    passes: u64 = 0
+    draws: u64 = 0
+    vertices: u64 = 0
+}
+priv fn pass_count(plan: Plan) -> u64 {
+    let total = plan.passes.len()
+    if plan.branches.len() > 0 { total += 1 }
+    for child in plan.branches { total += pass_count(child) }
+    total
+}
+
 priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
     let live = Signals { seconds: time, ..input.clone() }
+    let budget = ImageBudget {}
+    texture_plan(p,p.active,live,.None,mut budget)
+}
+
+priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut budget: ImageBudget) -> Plan {
     let passes: Vec<Pass> = []
-    let u = Uniforms { time, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
-                       exposure: 0.0, gain: 1.0, instanced: 0.0 }
-    let graded = false
-    let cursor = p.active
+    let u = Uniforms { time: live.seconds, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
+                       exposure: 1.0, gain: 1.0, instanced: 0.0 }
+    let graded = tint.is_some()
+    if tint is .Some(palette) { u.tint = palette }
+    let cursor = root
     while cursor != NONE {
         let n = p.nodes[cursor]
         let value = driven(p,n,live)
+        if effect(n.kind) && n.kind != COLOUR && n.kind != ASPECT {
+            budget.passes += 1
+            if budget.passes > 32 { return Plan { count: 0, uniforms: u, warning: "Limit compositing to 32 passes." } }
+        }
         match n.kind {
             4 => {
                 u.exposure = value/100.0
-                return scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active))
+                let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active))
+                if scene.layers.len() == 0 {
+                    budget.draws += 1
+                    budget.vertices += scene.count*(if scene.mesh.vertices == 0 { 1 } else { scene.mesh.vertices })
+                } else {
+                    for layer in scene.layers {
+                        budget.draws += 1
+                        budget.vertices += layer.count*(if layer.mesh.vertices == 0 { 1 } else { layer.mesh.vertices })
+                    }
+                }
+                if budget.draws > 64 || budget.vertices > 12000000 {
+                    return Plan { count: 0, uniforms: u, warning: "Reduce geometry across layers to 64 draws and 12 million vertices." }
+                }
+                return move scene
+            }
+            89 => {
+                if n.field == NONE || n.src == NONE {
+                    // A single connected side is still useful while patching.
+                    cursor = if n.src == NONE { n.field } else { n.src }
+                    continue
+                }
+                budget.scenes += 1
+                if budget.scenes > 8 { return Plan { count: 0, uniforms: u, warning: "Limit Composite to eight rendered layers." } }
+                for op in passes {
+                    if op.kind == FOCUS && op.value > 0.0 {
+                        return Plan { count: 0, uniforms: u, warning: "Place Depth of Field on a Render branch before Composite." }
+                    }
+                }
+                let palette: Option<f32> = if graded { .Some(u.tint) } else { .None }
+                let back = texture_plan(p,n.src,live,palette,mut budget)
+                if !back.warning.is_empty() { return move back }
+                let front = texture_plan(p,n.field,live,palette,mut budget)
+                if !front.warning.is_empty() { return move front }
+                let count = back.count+front.count
+                let shadows = back.shadows || front.shadows
+                let blend = Pass { kind: COMPOSITE, value: value*0.01, gamma: n.detail.to_f32() }
+                let branches: Vec<Plan> = []
+                branches.push(move back)
+                branches.push(move front)
+                return Plan { count, uniforms: u, branches: move branches, passes: move passes, blend, shadows }
             }
             5 | 85 => ()
             26 => {
@@ -398,7 +470,6 @@ priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
                 u.gain = clamp(u.gain * value / 100.0,0.0,64.0)
             }
             k if effect(k) => {
-                if passes.len() >= 32 { return Plan { count: 0, uniforms: u, warning: "Limit compositing to 32 passes." } }
                 if k == FOCUS {
                     passes.push(Pass { kind: k, value, gamma: n.detail.to_f32()*0.01 })
                 } else if k == KALEIDOSCOPE {

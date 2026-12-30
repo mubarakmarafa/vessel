@@ -105,7 +105,7 @@ float3 customColor(float tint) {
     float3 c = float3(bits >> 16, (bits >> 8) & 255, bits & 255) / 255.0;
     return select(pow((c+.055)/1.055, float3(2.4)), c/12.92, c<=.04045);
 }
-struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; };
+struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; float star [[flat]]; };
 
 // Fixed-seed value noise. Interpolate adjacent lattice values with zero slope at the knots.
 float sample1(float x) {
@@ -114,8 +114,22 @@ float sample1(float x) {
     return 2.0 * mix(values.x, values.y, smoothstep(0.0, 1.0, fract(x))) - 1.0;
 }
 
-float4 pointPosition(uint id,Params params) {
+// Stable per-ID samples. Keep the upper 24 bits for an exact float in [0,1).
+float fieldRandom(uint id,uint seed) {
+    uint v=id+seed*0x9e3779b9u+0x7f4a7c15u;
+    v=(v^(v>>16))*0x7feb352du;
+    v=(v^(v>>15))*0x846ca68bu;
+    return float(v>>8 ^ v>>24)*(1.0/16777216.0);
+}
+float4 pointPosition(uint id,Params params,uint seed) {
     float t = params.time * 0.78539816;
+    if(params.shape==88) {
+        float2 p=2.*float2(fieldRandom(id,seed+40u),fieldRandom(id,seed+43u))-1.;
+        float z=fieldRandom(id,seed+42u);
+        p=p*1.12+.022*z*float2(sin(t),cos(t));
+        p+=params.amount*.15*float2(sample1(p.y*params.frequency+t),sample1(p.x*params.frequency-t));
+        return float4(p,.44*z-.22,fieldRandom(id,seed+41u));
+    }
     float u = float(id % 500) / 499.0;
     float v = float(id / 500) / max(1.0, params.strands - 1.0);
     float a = u * 15.7 + 1.7 * v + t;
@@ -141,8 +155,18 @@ float4 pointPosition(uint id,Params params) {
     p *= float2(.81, .83);
     return float4(p,z*.22,v);
 }
+// Apparent brightness follows a long tail. Only the few brightest
+// points need a large sprite for the halo and diffraction spikes.
+float sliceStar(float2 uv,float extent) {
+    float2 p=abs(uv-.5)*2.;
+    float r2=dot(p,p);
+    float3 profile=exp(-r2*float3(7.,86.,1610.));
+    if(extent<1.) return profile.x;
+    float flare=exp(-min(p.x,p.y)*186.)*pow(saturate(1.-max(p.x,p.y)),3.);
+    return profile.z+.048*profile.y+.005*profile.x+.065*flare;
+}
 fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
-    float a=max(0.0,1.0-2.0*length(xy-.5));
+    float a=d.star<0 ? max(0.0,1.0-2.0*length(xy-.5)) : sliceStar(xy,d.star);
     return float4(d.ink*a,a);
 }
 
@@ -447,13 +471,6 @@ float meshSmoothness(float kind, float detail) {
     return kind>=29 && kind<=31 ? 1.0 : 0.0;
 }
 
-// Stable per-ID samples. Keep the upper 24 bits for an exact float in [0,1).
-float fieldRandom(uint id,uint seed) {
-    uint v=id+seed*0x9e3779b9u+0x7f4a7c15u;
-    v=(v^(v>>16))*0x7feb352du;
-    v=(v^(v>>15))*0x846ca68bu;
-    return float(v>>8 ^ v>>24)*(1.0/16777216.0);
-}
 float noiseCorner(uint3 cell,uint seed) {
     return fieldRandom(cell.x*73856093u ^ cell.y*19349663u ^ cell.z*83492791u,seed);
 }
@@ -484,8 +501,7 @@ float4 curveParticle(uint id,Params u,constant float* d,thread float &life) {
 
 // Evaluate a continuous 3D value field at the instance site. The optional
 // scalar input moves the sample through the volume in a closed orbit.
-float volumeNoise(float3 site,float frequency,float phase,uint seed) {
-    float3 p=site*frequency+float3(sin(phase),cos(phase)-1.0,.55*sin(2*phase));
+float noiseVolume(float3 p,uint seed) {
     uint3 cell=as_type<uint3>(int3(floor(p)));
     float3 f=fract(p);
     f=f*f*(3-2*f);
@@ -498,7 +514,42 @@ float volumeNoise(float3 site,float frequency,float phase,uint seed) {
     float2 z=mix(yz.xz,yz.yw,f.y);
     return 2*mix(z.x,z.y,f.z)-1;
 }
-// Stable per-cell seeds travel around small closed orbits. Keep both nearest
+float volumeNoise(float3 site,float frequency,float phase,uint seed) {
+    return noiseVolume(site*frequency+float3(sin(phase),cos(phase)-1.0,.55*sin(2*phase)),seed);
+}
+// A 64³ lattice for each octave, packed along Z. Repeat its first plane
+// in the last slice so a trilinear sample never leaks across octaves.
+// Address each cell around the transformed origin of its own frequency.
+float3 nextOctave(float3 p) {
+    return 2.03*float3(dot(p,float3(.8,.6,0.)),
+                       dot(p,float3(-.36,.48,.8)),
+                       dot(p,float3(.48,-.64,.6)))+float3(5.4,11.2,-6.5);
+}
+kernel void seedVolume(texture3d<half,access::write> dest [[texture(0)]],uint3 q [[thread_position_in_grid]]) {
+    uint octave=q.z/65;
+    float3 center=float3(8.6,-13.2,4.75);
+    for(uint i=0;i<octave;i++) center=nextOctave(center);
+    uint3 base=as_type<uint3>(int3(round(center))-32);
+    uint3 cell=base+((uint3(q.xy,q.z%65)-base)&63u);
+    dest.write(half4(2*noiseCorner(cell,octave+17u)-1),q);
+}
+float fractalNoise(float3 site,float frequency,float phase,uint octaves,texture3d<half> lattice) {
+    constexpr sampler tri(coord::normalized,address::repeat,filter::linear);
+    float3 p=site*frequency+float3(8.6,-13.2,4.75);
+    float3 travel=float3(sin(phase),cos(phase)-1,.51*sin(2*phase));
+    float value=0,weight=1,total=0;
+    for(uint i=0; i<min(9u,octaves); ++i) {
+        float3 pos=p+travel;
+        float3 f=fract(pos);
+        float3 uvw=floor(pos)+.5+f*f*(3-2*f);
+        uvw.z+=65.*i-64.*floor(pos.z*(1./64.));
+        value+=weight*float(lattice.sample(tri,uvw*float3(1./64.,1./64.,1./585.),level(0)).r);
+        total+=weight;
+        weight*=.56;
+        p=nextOctave(p);
+    }
+    return value/max(total,1.);
+}// Stable per-cell seeds travel around small closed orbits. Keep both nearest
 // distances so an edge stays continuous as the winning cell changes.
 float cellular(float2 site,float frequency,float phase,int mode) {
     float2 p=site*frequency, local=fract(p);
@@ -546,7 +597,7 @@ float volumeCells(float3 site,float frequency,float phase,int mode) {
 }
 
 float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 site,
-                   constant float* d,constant float* samples,constant float* ram) {
+                   constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice) {
     float v=0;
     float4 held=0;
     for(int i=int(instructionCount)-1;i>=0;i--) {
@@ -585,6 +636,7 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
                 else v=cellular(site.xy,d[ptr+1]*.1,v,mode);
                 break;
             }
+            case 87: v=fractalNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2]),lattice); break;
             case 33: v=volumeNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2])); break;
             case 41: v=2*saturate(ram[id%1024]*x)-1; break;
             case 52: {
@@ -650,10 +702,10 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
     return v;
 }
 float fieldValue(uint slot,uint id,float time,float3 site,constant float* d,
-                 constant float* samples,constant float* ram) {
+                 constant float* samples,constant float* ram,texture3d<half> lattice) {
     uint count=uint(d[8+slot]);
     if(count==0) return slot==1 ? 0 : 1;
-    return fieldValueAt(12+slot*96,count,id,time,site,d,samples,ram);
+    return fieldValueAt(12+slot*96,count,id,time,site,d,samples,ram,lattice);
 }
 float2 turn(float2 p,float a) {
     return float2(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a));
@@ -670,14 +722,14 @@ float3 unitOr(float3 p, float3 fallback) {
 // The same field program works on a placement site, a shared prototype or
 // an entire object. For an instance, the site operation leaves its mesh rigid.
 float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,uint end,uint id,float time,
-              constant float* d,constant float* samples,constant float* ram) {
+              constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice) {
     for(uint i=first;i<end;i++) {
         uint ptr=$MODIFIERS+i*$WARP_FLOATS;
         uint mode=uint(d[ptr+1]), count=uint(d[ptr+3]);
         // Every vertex of a shared prototype sees the same scale and rotation.
         // This lets a spatial field articulate instances without tearing faces.
         float3 domain=(prototype && (d[ptr]==65 || d[ptr]==68)) ? site : p;
-        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram);
+        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram,lattice);
         float amount=d[ptr+2]*clamp(w,-10.,10.);
         if (d[ptr]==65) {
             float factor=mix(1.,d[ptr+2],saturate(w));
@@ -712,15 +764,15 @@ float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,ui
     }
     return p;
 }
-float emissionAt(uint id,float time,float3 site,constant float* d,constant float* samples,constant float* ram) {
+float emissionAt(uint id,float time,float3 site,constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice) {
     if(d[378]==0) return 0;
     uint count=uint(d[306]);
-    return d[378]*(count==0 ? 1. : saturate(fieldValueAt($LIGHT_PROGRAM,count,id,time,site,d,samples,ram)));
+    return d[378]*(count==0 ? 1. : saturate(fieldValueAt($LIGHT_PROGRAM,count,id,time,site,d,samples,ram,lattice)));
 }
 float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d,
-                    constant float* samples,constant float* ram) {
+                    constant float* samples,constant float* ram,texture3d<half> lattice) {
     if (d[356] == 0) return base;
-    float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram);
+    float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice);
     t = saturate((t+d[359])/(1.0+d[359]));
     float m = clamp(d[358],.01,.99);
     if (d[376] < 0) {
@@ -731,7 +783,8 @@ float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d
 }
 
 vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
-    constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]]) {
+    constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
+    texture3d<half> lattice [[texture(1)]]) {
     Params sample = params;
     float fade=1.;
     if(d[377]>1.) {
@@ -742,11 +795,11 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         fade=pow(1.-.94*age,2.);
     }
     float life=1.;
-    float4 item=sample.shape==69 ? curveParticle(id,sample,d,life) : pointPosition(id,sample);
+    float4 item=sample.shape==69 ? curveParticle(id,sample,d,life) : pointPosition(id,sample,uint(d[6]));
     fade*=life;
     float3 point = transformPosition(d+308,item.xyz);
     float3 normal=unitOr(point,float3(0,0,1));
-    point=deform(point,normal,point,false,0,uint(d[374]),id,sample.time,d,samples,ram);
+    point=deform(point,normal,point,false,0,uint(d[374]),id,sample.time,d,samples,ram,lattice);
     point.xz=turn(point.xz,d[348]);
     point.yz=turn(point.yz,d[347]);
     float2 p = point.xy*d[346]+float2(d[344],d[345]);
@@ -766,12 +819,23 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         edge = high * 1.65;
     }
     float3 ink = mix(mix(low, high, k), edge, pow(v, 18.0));
-    ink=materialRamp(ink,id,sample.time,item.xyz,d,samples,ram);
-    float strength=emissionAt(id,sample.time,item.xyz,d,samples,ram);
+    ink=materialRamp(ink,id,sample.time,item.xyz,d,samples,ram,lattice);
+    float strength=emissionAt(id,sample.time,item.xyz,d,samples,ram,lattice);
     float gain=(d[379]==3 ? 0. : 1.)+strength;
-    if (params.instanced == 0) return {float4(p,0,1), 2.0, gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink)};
+    if(sample.shape==88) {
+        float temperature=fieldRandom(id,uint(d[6])+74u);
+        if(d[356]==0 && params.tint>=0)
+            ink=mix(float3(1,.47,.19),float3(.44,.65,1),temperature);
+        float m=-log2(max(v,.00001));
+        float giant=m>11.1 ? 1. : 0.;
+        float intensity=.066*exp2(.83*m);
+        intensity*=.87+.13*sin(21.*k+sample.time*(.78+1.57*floor(k*5.)));
+        float diameter=clamp((2.8+.41*m)*(1.+13.*giant)*params.size*d[346],2.,365.);
+        return {float4(p,0,1),diameter,ink*min(16.,intensity)*gain*fade,giant>.5 ? 1. : 0.};
+    }
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink),-1.};
     ink*=gain;
-    return {float4(p,0,1), params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade), ink * (.32 + .68*k)*fade};
+    return {float4(p,0,1), params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade), ink * (.32 + .68*k)*fade,-1.};
 }
 
 
@@ -797,10 +861,12 @@ struct Surface {
     float2 emission;
     float3 pattern [[sample_perspective]];
     float2 siteTime [[flat]];
+    float3 centroid [[centroid_perspective]];
 };
 vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
-    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]]) {
+    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
+    texture3d<half> lattice [[texture(1)]]) {
     float3 center=0, siteNormal=float3(0,0,1);
     float fit=1, spacing=1;
     int source=int(d[4])-1;
@@ -838,7 +904,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         spacing=min(.14,.45*length(f.velocity)/d[5]);
         fit=1.15;
     } else if(source>=0) {
-        center=pointPosition(id,u).xyz;
+        center=pointPosition(id,u,uint(d[6])).xyz;
         spacing=.38/sqrt(d[7]);
     } else {
         fit=d[0]==18 || d[0]==28 || d[0]==31 ? .78 : 1.15;
@@ -848,10 +914,10 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     center=transformPosition(d+332,center);
     siteNormal=transformVector(d+332,siteNormal);
-    center=deform(center,siteNormal,center,false,0,uint(d[372]),id,u.time,d,samples,ram);
-    if(fieldValue(2,id,u.time,center,d,samples,ram)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
-    float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram)*d[3];
-    float spin=fieldValue(1,id,u.time,center,d,samples,ram);
+    center=deform(center,siteNormal,center,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
+    if(fieldValue(2,id,u.time,center,d,samples,ram,lattice)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
+    float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram,lattice)*d[3];
+    float spin=fieldValue(1,id,u.time,center,d,samples,ram,lattice);
     float3 normal;
     float3 localPoint=unitMesh(v,d,normal);
     // Object space is the prototype before the instance and its modifiers.
@@ -859,12 +925,12 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     float3 pattern=localPoint;
     localPoint=transformPosition(d+320,localPoint*d[1]);
     normal=transformVector(d+320,normal);
-    localPoint=deform(localPoint,normal,center,true,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram);
+    localPoint=deform(localPoint,normal,center,true,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram,lattice);
     localPoint.xy=turn(localPoint.xy,spin);
     normal.xy=turn(normal.xy,spin);
     float3 p=transformPosition(d+308,(center+localPoint*scale)*fit);
     normal=transformVector(d+308,normal);
-    p=deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram);
+    p=deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram,lattice);
     if(d[$PAINT+1]==1) pattern+=11.*float3(fieldRandom(id,1783),fieldRandom(id,1999),fieldRandom(id,9011));
     if(d[$PAINT+1]==2) pattern=p;
     if(d[$PAINT]>0) pattern*=d[$PAINT];
@@ -891,10 +957,10 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     if (u.tint < 0) color = customColor(u.tint);
     float2 clip=4.5*p.xy*float2(.625,1)*d[346]+w*float2(d[344],d[345]);
-    if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram);
+    if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
             float4(d[354],d[355],d[349],d[350]),shadow,
-            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram),d[379]),pattern,float2(float(id),u.time)};
+            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice),d[379]),pattern,float2(float(id),u.time),pattern};
 }
 
 // Integrate a smooth, separable footprint. The hardware performs each
@@ -965,25 +1031,72 @@ float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height) {
     polished+=spec*power*s.albedo*3;
     uint mode=uint(s.emission.y+.5);
     float profile=mode==1 ? rim : mode==2 ? saturate(dot(n,eye)) : 1;
-    float3 result=mode==3 ? float3(0) : mix(matte,polished,metal);
+    float3 result=mode>=3 ? float3(0) : mix(matte,polished,metal);
     return float4(result+s.albedo*s.emission.x*profile,1);
+}
+
+// In Scatter mode the two ends of a ramp tint the two sides of a
+// threshold. Its centre stop is the thin emissive edge. Both fields
+// are evaluated in material space, including on a moving mesh.
+float3 contourLight(float3 low,float time,float3 site,uint id,constant float* d,
+                    constant float* samples,constant float* ram,texture3d<half> lattice) {
+    float h=fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice);
+    float v=(h+d[359])/(1.+d[359])-d[358];
+    float weight=d[306]>0 ? saturate(fieldValueAt($LIGHT_PROGRAM,uint(d[306]),id,time,site,d,samples,ram,lattice)) : 1.;
+    float3 high=customColor(d[357]);
+    float3 rim=d[376]<0 ? customColor(d[376]) : mix(low,high,.5);
+    float diffusion=.4+1.6*d[354];
+    float width=clamp(fwidth(v)*.45,.0005,.035);
+    float side=smoothstep(-width,width,v);
+    float a=abs(v)/diffusion;
+    // Distance to the near and far walls of the density field. The
+    // second, thinner layer is displaced by the local incident light.
+    float depth=weight-.44;
+    float edge=exp2(-a*410.);
+    float penumbra=exp2(-a*64.);
+    float scattered=exp2(-a*9.);
+    float fill=exp2(-a*2.8);
+    float distant=abs(v-.105-depth*.32)/diffusion;
+    float haze=exp2(-distant*20.);
+    float contrast=weight*weight;
+    float brightness=.045+2.25*contrast;
+    float3 color=mix(low,high,side);
+    float absorb=mix(.39,1.,side);
+    float3 diffuse=color*(fill*.12+scattered*brightness)*absorb;
+    float3 halo=mix(rim,.6*high+.4,side)*(.22*scattered+penumbra)*mix(.26,1.,side);
+    // Preserve a veil of the other side's light through the thinnest dust.
+    float shadow=abs(weight-.29-.15*v);
+    float transmittance=1.-.86*exp2(-shadow*21.);
+    float3 ghost=mix(high,low,side)*(.52*haze+.03*fill)*(.36+.64*transmittance);
+    float glint=exp2(-distant*274.);
+    float mist=8.*fill*pow(saturate(depth),2.7);
+    return d[378]*(diffuse*brightness*transmittance+halo*contrast+
+        (ghost+mist*color+rim*.28*glint)*brightness+rim*edge*(.28+3.6*contrast));
 }
 
 // Keep the ordinary material pipeline free of per-pixel field evaluation.
 fragment float4 surface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]]) {
     return litSurface(s,shadowMap,false,0);
 }
+// Scatter integrates its thin emissive edge with screen-space derivatives.
+// Evaluate it once per covered pixel. Keep subpixel normals for lit surfaces.
+fragment float4 scattered(Surface s [[stage_in]],constant float* d [[buffer(1)]],
+                          constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
+    texture3d<half> lattice [[texture(1)]]) {
+    return float4(contourLight(s.albedo,s.siteTime.y,s.centroid,uint(s.siteTime.x),d,samples,ram,lattice),1);
+}
 fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
                          constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
-                         constant float* ram [[buffer(3)]]) {
+                         constant float* ram [[buffer(3)]],
+    texture3d<half> lattice [[texture(1)]]) {
     uint id=uint(s.siteTime.x);
     float time=s.siteTime.y;
-    if(d[$PAINT]>0) s.albedo=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram);
+    if(d[$PAINT]>0) s.albedo=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram,lattice);
     uint count=uint(d[$PAINT+3]);
     float h=0;
     if(count>0) {
         uint start=$MODIFIERS+uint(d[374])*$WARP_FLOATS;
-        h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram);
+        h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice);
     }
     return litSurface(s,shadowMap,count>0,h);
 }
@@ -1218,6 +1331,25 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     float coverage=sample.a;
     float amount = params.strength;
     switch (int(params.operation)) {
+        case 89: {
+            // Linear premultiplied RGB with independent foreground opacity.
+            float4 back=history.sample(s,p);
+            float fa=saturate(sample.a), ba=saturate(back.a);
+            float3 f=sample.rgb, b=back.rgb;
+            float3 both=f+(1.-fa)*b;
+            switch (uint(params.frequency)) {
+                case 1: both=b+f; break;
+                case 2: both=b+f-saturate(b)*saturate(f); break;
+                case 3: both=f*b+f*(1.-ba)+b*(1.-fa); break;
+                case 4: both=b+f-2.*min(f*ba,b*fa); break;
+            }
+            light=mix(b,both,amount);
+            coverage=ba+(1.-ba)*fa*amount;
+            break;
+        }
+        case 96:
+            light*=params.gain*params.exposure;
+            break;
         case 9: {
             if(amount<=0) break;
             if(params.frequency>0) {

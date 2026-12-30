@@ -101,7 +101,7 @@ priv fn mcp_output(k: u64) -> Option<str> {
 priv fn mcp_unit(k: u64) -> str {
     if k == ASPECT { return "0=16:10, 1=16:9, 2=21:9, 3=4:3, 4=1:1, 5=4:5, 6=9:16" }
     if point_kind(k) { return "500 points per step" }
-    if k == NOISE || k == NOISE_TEXTURE || k == VORONOI { return "tenths" }
+    if k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI { return "tenths" }
     if k == BLUR || k == CHROMATIC || k == FOCUS { return "pixels" }
     if curve_path(k) || k == WAVE || k == SUBDIVIDE { return "count" }
     if curve_sweep(k) || k == PROXIMITY || k == SOLIDIFY { return "hundredths of a world unit" }
@@ -182,7 +182,7 @@ priv fn node_usage(k: u64) -> str {
         63 => "Local macOS typing intensity. Session opt-in only. Snapshots and agent controls omit typing activity."
         64 => "Soft 0–1 falloff. Optional Target follows the pivot of Transform Geometry, including nested transforms. XYZ offsets the centre. Disc XY ignores height. Radius is value/100. Grid sites use fitted world units here (height 1.72 for a square grid). Phase in radians moves an orbit, sweeping plane, ring or figure eight. Centre measures distance to the origin."
         65 => "Scale one axis or all axes to value/100. Optional Weight blends from unchanged at zero to full stretch at one. Stretch a prototype with a field to vary the proportions of individual instances."
-        66 => "Add light tinted by the material. Weight selects bright regions. Strength is value/100. Choose rim, facing or unlit for graphic shading. Follow Render with Glare to bloom the highlights."
+        66 => "Light tinted by the material, strength in hundredths. Surface, Rim, Facing, Unlit or Scatter. With a Surface Texture, Scatter lights the contour at the Colour Ramp midpoint. Weight shapes the light and material roughness controls diffusion."
         67 => "Composite a solid colour under the rendered scene. Put immediately after Render, before the other effects."
         68 => "Rotate around the chosen axis. A signed Weight multiplies the angle in degrees. Put this on a prototype before Instance on Points to turn each object around its own pivot."
         69 => "Seeded particles following a Helix, Spline or Arc. Use as the Points input of Instance on Points, or draw with Point Sprites and optional Particle Trails. Speed 100 traverses the curve in eight seconds. Tube controls spread around the centreline."
@@ -191,6 +191,9 @@ priv fn node_usage(k: u64) -> str {
         72 => "Reed glass over a texture with chromatic refraction and reflected highlights. Detail sets vertical flute count. Zero refraction bypasses it."
         73 => "Extrude a Grid or Ribbon directly into a closed shell. Insert before material and deformation. Full-circle ribbon twists snap to a half-turn for a seamless closure."
         74 => "Mirror a wedge of the texture around its centre. Detail sets the number of paired sectors. Angle changes the sampled wedge and can follow a signal."
+        89 => "Blend two textures. Connect the lower layer to Background (source) and the upper layer to Foreground (field). Opacity is 0–100%. Blend modes 0–4 are Alpha Over, Add, Screen, Multiply and Difference. Put Depth of Field before Composite."
+        88 => "Seeded stars with depth, parallax and a range of brightness. Points are in steps of 500. Use Point Sprites for size, Set Material for colour, Emission for brightness or instance your own geometry."
+        87 => "Layered signed 3D noise. Frequency is in tenths, Octaves (1–9) adds finer detail. Drive Phase from Scene Time or another field. Use with Displace or Colour Ramp → Surface Texture for clouds, stone and ridges."
         75 => "Cellular distance, bright edges or stable random colour per cell. Modes 0–2 sample XY, 3–5 wrap through a 3D volume. Wire Scene Time into Phase to animate."
         76 => "Sessions doing work, from optional local agent events. One third per session, saturating at three. Select a host with detail."
         77 => "Short pulse when an agent uses a tool. Requires the opt-in activity receiver and events from the selected host."
@@ -272,16 +275,17 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
+        if n.kind == COMPOSITE && n.field == NONE { missing.push("$i Composite needs Foreground.") }
         if n.kind == MIX_FIELDS && n.field == NONE { missing.push("$i Mix Fields needs Field B.") }
         if n.kind == BUMP && n.field == NONE { missing.push("$i Bump needs Height.") }
         if n.kind == SCATTER && n.field == NONE { missing.push("$i Instance on Points needs Instance.") }
     }
     let info = McpDiagnostics { layout: board_report(p),revision: app.revision, active: optional_id(p.active), missing: move missing,
-        warning: plan.warning.clone(), candidates: plan.count, passes: plan.passes.len() }
+        warning: plan.warning.clone(), candidates: plan.count, passes: pass_count(plan) }
     McpAnswer { text: std.json.encode(info) }
 }
 
@@ -406,11 +410,12 @@ priv fn example_idea(name: str) -> str {
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."
         "Alpenglow" => "A displaced mountain landscape under a golden sun. CPU activity lifts the ridges."
         "Torque" => "A ring of sculpted fins that spread apart on the low end."
+        "Nebula" => "Copper dust and ion-blue gas glow behind a separate star field. Treble brightens the stars."
         "Porcelain" => "Twisted ceramic ribbons with a travelling blue and blush glaze."
         "Keystroke" => "Glowing trails trace a flower. Typing drives the movement."
         "Loom" => "Three coloured threads show agent work, output tokens and time."
         "Spectrum" => "Bass, mids and highs move a ring of pearls in different directions."
-        "Topograph" => "A relief of luminous cells driven by repository activity."
+        "Topograph" => "Busy agents lift the terrain, output tokens stretch the cells and bass adds a faint ripple."
         "Cardinal" => "Red particle plumes with bursts on agent tool calls."
         _ => ""
     }

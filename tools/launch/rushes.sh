@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [ "$#" -eq 0 ]; then
-  set -- Iris Vellum Cardinal Alpenglow Torque Loom Spectrum Keystroke Porcelain Topograph
+  set -- Iris Vellum Cardinal Alpenglow Torque Loom Spectrum Keystroke Nebula Topograph
 fi
 for name in "$@"; do
   if [[ "$name" = */* || ! -f "examples/$name.vessel" ]]; then

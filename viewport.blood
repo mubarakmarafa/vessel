@@ -9,8 +9,8 @@ priv fn preview_at(s: State, p: Point) -> u64 {
     let n = s.patch.nodes[id]
     if n.kind != OUTPUT { return NONE }
     let a = world(s,p)
-    let x = a.x-n.x-12.0
-    let y = a.y-n.y-77.0
+    let x = a.x-n.x-GUTTER
+    let y = a.y-n.y-BODY_START
     if x >= 0.0 && x < n.preview.to_f32() && y >= 0.0 && y < card_picture(n) { return id }
     NONE
 }
@@ -34,8 +34,8 @@ priv fn camera_zoom(mut s: State, at: Point, amount: f32) -> bool {
     let n = s.patch.nodes[id]
     let pt = world(s,at)
     let size = source_size(n.preview.to_f32(),format_ratio(n.format))
-    let x = ((pt.x-n.x-12.0)*2.0-n.preview.to_f32())/size.w
-    let y = (card_picture(n)-(pt.y-n.y-77.0)*2.0)/size.h
+    let x = ((pt.x-n.x-GUTTER)*2.0-n.preview.to_f32())/size.w
+    let y = (card_picture(n)-(pt.y-n.y-BODY_START)*2.0)/size.h
     let t = extra(s.patch,id)
     let next = dolly(t,x,y,amount)
     if t != next {
@@ -110,8 +110,8 @@ priv fn set_dial(t: Settings, d: Dial, v: f32) -> Settings {
     }
 }
 priv fn axis_dial(x: f32, rotate: bool) -> Dial {
-    if x < 73.0 { if rotate { .RX } else { .X } }
-    else if x < 119.0 { if rotate { .RY } else { .Y } }
+    if x < GUTTER+20.0+AXIS_W+2.0 { if rotate { .RX } else { .X } }
+    else if x < CARD-GUTTER-AXIS_W-2.0 { if rotate { .RY } else { .Y } }
     else { if rotate { .RZ } else { .Z } }
 }
 priv fn studio_dial(row: u64) -> Dial {
@@ -136,10 +136,10 @@ priv fn begin_dial(mut s: State, id: u64, d: Dial, clicks: u32) {
 priv fn studio_down(mut s: State, p: Point, clicks: u32) -> bool {
     let x = p.x-s.pop.x
     let y = p.y-s.pop.y
-    if x < 0.0 || x > 184.0 || y < 0.0 || y > 192.0 { s.studio = NONE; return false }
-    if y < 40.0 && x > 140.0 { s.studio = NONE; return true }
-    if x >= 16.0 && x <= 168.0 && y >= 40.0 && y < 184.0 {
-        let d = studio_dial(((y-40.0)/36.0).to_u64())
+    if x < 0.0 || x > CARD || y < 0.0 || y > LIGHT_H { s.studio = NONE; return false }
+    if y < 40.0 && x > CARD-44.0 { s.studio = NONE; return true }
+    if x >= GUTTER && x <= CARD-GUTTER && y >= 40.0 && y < LIGHT_H-8.0 {
+        let d = studio_dial(((y-40.0)/STRIDE).to_u64())
         begin_dial(mut s,s.studio,d,clicks)
     }
     true

@@ -28,6 +28,7 @@ priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
 priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -> Option<Obj> needs { Metal } {
     if plan.count == 0 || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
+    let histories = std.mem.replace(mut gpu.trails,[])
     let shown = gpu.shown
     let last_width = gpu.shown_width
     gpu.previous = .None
@@ -35,6 +36,8 @@ priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -
     let _ = frame(mut gpu,plan,zero,zero,true,width)
     let result = displayed_image(gpu)
     if gpu.shown.is_some() && gpu.previous is .Some(source) { Metal.release(source) }
+    release_layers(gpu.trails)
+    gpu.trails = move histories
     gpu.previous = saved
     gpu.shown = shown
     gpu.shown_width = last_width
@@ -50,6 +53,9 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
     let elapsed = time-gallery_time(name)
     if name == "Alpenglow" {
         live.cpu = 0.25+0.54*ease(0.5-0.5*std.f32.cos(elapsed*1.8))
+    } else if name == "Topograph" {
+        live.agents = demo_agents(time)
+        test_bands(mut live,6.0+elapsed)
     } else if name == "Loom" || name == "Cardinal" {
         live.agents = demo_agents(time)
     } else if elapsed > 0.0 {
@@ -59,11 +65,6 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
             live.typing_ready = true
             live.key_age = age
             live.typing = std.f32.exp(-age*6.3)
-        } else if name == "Topograph" {
-            live.github_ready = true
-            live.has_github = true
-            live.github_age = beat
-            live.github = ease(beat/0.41)*(1.0-ease((beat-0.41)/1.57))
         } else { test_bands(mut live,6.0+beat) }
     }
     live
@@ -78,7 +79,7 @@ priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width
 priv fn gallery_time(name: str) -> f32 {
     match name {
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
-        "Iris" => 1.7, "Beacon" => 5.8, "Porcelain" => 0.0, "Ripple" => 2.0
+        "Iris" => 1.7, "Beacon" => 5.8, "Nebula" => 1.7, "Porcelain" => 0.0, "Ripple" => 2.0
         "Prism" => 1.7, "Chime" => 1.7, "Topograph" => 1.7, "Orrery" => 0.875
         "Eclipse" => 1.4, "Keystroke" => 2.3, "Spectrum" => 0.9, "Relay" => 3.25
         "Plume" => 1.5, "Vellum" => 0.05, "Ion" => 1.75, "Rotor" => 0.05
@@ -165,7 +166,8 @@ priv fn example_hint(name: str) -> str {
         "Loom" => "Agents"
         "Cardinal" => "Tool calls"
         "Iris" => "Spectrum"
-        "Topograph" => "GitHub"
+        "Nebula" => "Treble"
+        "Topograph" => "Agents + bass"
         "Spectrum" => "Audio"
         "Keystroke" => "Typing"
         _ => "Bass"

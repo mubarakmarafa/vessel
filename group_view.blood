@@ -3,14 +3,14 @@ namespace vessel
 // Folded cables always terminate on the common pin. Exposed sockets
 // stay separately editable, and hover only changes the ink.
 priv fn face_bus(s: State, f: GroupFace, input: bool) -> Point {
-    screen(s,f.x+if input { 0.0 } else { GROUP_W },f.y+55.0)
+    screen(s,f.x+if input { 0.0 } else { GROUP_W },f.y+GROUP_BUS)
 }
 
 priv fn port_position(s: State, id: u64, lane: u64) -> Point {
     let f = s.faces[id]
     let index = portal_index(s.patch.groups[f.index],id,lane)
     if index == NONE { return face_bus(s,f,lane != OUTLET) }
-    screen(s,f.x+if lane == OUTLET { GROUP_W } else { 0.0 },f.y+87.0+GROUP_ROW*index.to_f32())
+    screen(s,f.x+if lane == OUTLET { GROUP_W } else { 0.0 },f.y+GROUP_BODY+GROUP_ROW*(index.to_f32()+0.5))
 }
 priv fn socket_shown(s: State, id: u64, lane: u64) -> bool {
     if id >= s.patch.nodes.len() || s.patch.nodes[id].kind == NOTE { return false }
@@ -29,7 +29,7 @@ priv fn inspect_port(s: State, hovered: u64) -> (u64,u64) {
         let f = s.faces[i]
         if f.leader != i || (hovered != NONE && hovered != i) { continue }
         let x = a.x-f.x
-        let y = a.y-f.y-70.0
+        let y = a.y-f.y-GROUP_BODY
         if x < -radius || x > GROUP_W+radius || y < 0.0 { continue }
         let k = (y/GROUP_ROW).to_u64()
         let ports = s.patch.groups[f.index].ports
@@ -70,10 +70,9 @@ priv fn face_down(mut s: State, id: u64, p: Point, shift: bool, clicks: u32) -> 
     let a = world(s,p)
     let dx = a.x-f.x
     let dy = a.y-f.y
-    if dy < GROUP_BAR && dx >= GROUP_W-58.0 { edit_group(mut s,group); return false }
-    if dy < GROUP_BAR && (dx < 34.0 || clicks > 1) { toggle_group(mut s,group); return false }
-    if dy >= GROUP_BAR && dy < 70.0 { edit_group(mut s,group); return false }
-    if f.preview && dy > f.height-group_picture(s.patch)-8.0 {
+    if dy < GROUP_BAR && dx >= GROUP_W-72.0 { edit_group(mut s,group); return false }
+    if dy < GROUP_BAR && (dx < 42.0 || clicks > 1) { toggle_group(mut s,group); return false }
+    if f.preview && dy > f.height-group_picture(s.patch)-GROUP_END {
         if s.popped { pop_output(mut s); return false }
         if clicks > 1 { return true }
     }
@@ -81,8 +80,8 @@ priv fn face_down(mut s: State, id: u64, p: Point, shift: bool, clicks: u32) -> 
     if shift { return false }
     s.action = .Move
     s.pin = id
-    if dy >= 70.0 {
-        let index = ((dy-70.0)/GROUP_ROW).to_u64()
+    if dy >= GROUP_BODY {
+        let index = ((dy-GROUP_BODY)/GROUP_ROW).to_u64()
         let g = s.patch.groups[f.index]
         if index < g.ports.len() && g.ports[index].lane == 2 {
             s.action = .Scrub
@@ -109,47 +108,39 @@ priv fn group_card(s: State, id: u64, hovered: u64, w: f32, h: f32, mut v: ui.Vi
     v.col("fold$id",ui.Box { w: .Fixed(w),h: .Fixed(h),align: .Center,justify: .Center,snap: true }) { v =>
         v.col("bundle$id",ui.Box {w: .Fixed(w+4800.0),h: .Fixed(h+6400.0),pad,snap: true}) { v =>
             v.col("body",ui.Box { w: .Fixed(width),h: .Fixed(f.height*z),style: back }) { v =>
-                v.row("title",ui.Box { h: .Fixed(GROUP_BAR*z),align: .Center,pad: ui.Insets.xy(11.0*z,0.0) }) { v =>
-                    v.row("name",ui.Box { w: .Fixed(164.0*z),align: .Center,gap: 8.0*z }) { v =>
+                let pad_x = ui.Insets.xy(GUTTER*z,0.0)
+                v.row("title",ui.Box { h: .Fixed(GROUP_BAR*z),align: .Center,pad: pad_x,justify: .SpaceBetween }) { v =>
+                    v.row("name",ui.Box { w: .Fixed(171.0*z),align: .Center,gap: 10.0*z }) { v =>
                         heading(mut v,"chevron","›",18.0*text)
-                        heading(mut v,"name",group_name(g),13.0*text)
+                        heading(mut v,"name",group_name(g),14.0*text)
                     }
-                    label(mut v,"edit","Ports",muted(),11.0*text)
+                    let edit = hovered == id && !s.proof
+                    label(mut v,"edit",if edit { "Ports  ↗" } else { "${f.count}" },if edit { ink() } else { muted() },11.5*text)
                 }
-                v.row("summary",ui.Box { h: .Fixed(27.0*z),align: .Center,justify: .SpaceBetween,pad: ui.Insets.xy(13.0*z,0.0),style: v.style(ui.Style { bg: .Some(rgb(25,25,26)) }) }) { v =>
-                    label(mut v,"left","${f.inputs} in",muted(),11.0*text)
-                    label(mut v,"count","${f.count} nodes",ink(),11.0*text)
-                    label(mut v,"right","${f.outputs} out",muted(),11.0*text)
+                v.row("separator",ui.Box { h: .Fixed((GROUP_BODY-GROUP_BAR)*z),pad: pad_x }) { v =>
+                    v.rect("rule",ui.Box { h: .Fixed(z),w: .Fixed(GROUP_INNER*z),style: v.style(ui.Style { bg: .Some(rgb(61,62,66)) }) })
                 }
                 for row in 0..g.ports.len() {
                     let port = g.ports[row]
                     let n = s.patch.nodes[port.node]
                     let title_text = portal_label(n,port)
                     let out = port.lane == OUTLET
-                    v.row("row$row",ui.Box { h: .Fixed(GROUP_ROW*z),align: .Center,pad: ui.Insets.xy(12.0*z,0.0),
+                    v.row("row$row",ui.Box { h: .Fixed(GROUP_ROW*z),align: .Center,pad: pad_x,
                         justify: if out { .End } else { .Start },gap: 6.0*z }) { v =>
                         if port.lane == 2 {
                             let (lo,hi) = bounds(n.kind)
                             let value = control_value(s.patch,port.node,s.live)
                             let active = n.signal != NONE && n.kind != SCATTER
-                            v.stack("slider",ui.Box { w: .Fixed((GROUP_W-24.0)*z),h: .Fixed(28.0*z),
-                                style: v.style(ui.Style { bg: .Some(rgb(19,19,20)),clip_children: true }) }) { v =>
-                                v.rect("fill",ui.Box { w: .Fixed((GROUP_W-24.0)*z*clamp((value-lo)/(hi-lo),0.0,1.0)),h: .Fixed(28.0*z),style: v.style(ui.Style { bg: .Some(if active { rgb(44,44,47) } else { rgb(59,59,62) }) }) })
-                                v.row("value",ui.Box { w: .Fixed((GROUP_W-24.0)*z),h: .Fixed(28.0*z),pad: ui.Insets.xy(7.0*z,0.0),align: .Center,justify: .SpaceBetween }) { v =>
-                                    v.row("clip",ui.Box { w: .Fixed(113.0*z) }) { v => label(mut v,"label",title_text,ink(),11.5*text) }
-                                    label(mut v,"number",display(n.kind,(value+0.5).to_u64()),ink(),11.5*text)
-                                }
-                            }
+                            numeric_row(mut v,"slider",title_text,display(n.kind,(value+0.5).to_u64()),
+                                clamp((value-lo)/(hi-lo),0.0,1.0),z,selected,active,GROUP_INNER)
                         } else {
-                            if !out { node_icon(s,n.kind,text,mut v) }
-                            label(mut v,"port",title_text,ink(),12.0*text)
-                            if out { node_icon(s,n.kind,text,mut v) }
+                            label(mut v,"port",title_text,if out { ink() } else { rgb(192,194,200) },12.5*text)
                         }
                     }
                 }
                 if f.preview {
                     v.row("monitor",ui.Box { h: .Fixed(group_picture(s.patch)*z),align: .Center,justify: .Center }) { v =>
-                        output_surface(s,(GROUP_W-24.0)*z,mut v)
+                        output_surface(s,GROUP_INNER*z,mut v)
                     }
                 }
             }

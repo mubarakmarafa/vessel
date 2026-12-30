@@ -20,23 +20,23 @@ priv fn dial_row(mut v: ui.View<Msg>, key: str, t: Settings, d: Dial, z: f32, se
     let (lo,hi) = dial_limits(d)
     let level = clamp((dial_value(t,d)-lo)/(hi-lo),0.0,1.0)
     numeric_row(mut v,key,dial_label(d),dial_text(t,d),level,z,selected,false)
-    v.rect("gap$key",ui.Box { h: .Fixed(6.0*z) })
+    v.rect("gap$key",ui.Box { h: .Fixed(ROW_SPACE*z) })
 }
 
 priv fn xyz_row(mut v: ui.View<Msg>, key: str, t: Settings, rotate: bool, z: f32) {
-    v.row(key,ui.Box { h: .Fixed(30.0*z),align: .Center,gap: 2.0*z }) { v =>
-        v.col("kind",ui.Box { w: .Fixed(14.0*z),justify: .Center }) { v =>
+    v.row(key,ui.Box { h: .Fixed(ROW_H*z),align: .Center,gap: 4.0*z }) { v =>
+        v.col("kind",ui.Box { w: .Fixed(16.0*z),justify: .Center }) { v =>
             label(mut v,"axis",if rotate { "R" } else { "T" },muted(),11.0*type_scale(z))
         }
         for j in 0..3 {
-            let d = axis_dial(40.0+45.0*j.to_f32(),rotate)
+            let d = axis_dial(GUTTER+20.0+AXIS_W*0.5+(AXIS_W+4.0)*j.to_f32(),rotate)
             let style = v.style(ui.Style { bg: .Some(rgb(22,22,23)) })
-            v.row("axis$j",ui.Box { w: .Fixed(44.0*z),h: .Fixed(30.0*z),justify: .Center,align: .Center,style }) { v =>
+            v.row("axis$j",ui.Box { w: .Fixed(AXIS_W*z),h: .Fixed(ROW_H*z),justify: .Center,align: .Center,style }) { v =>
                 label(mut v,"number",dial_text(t,d),ink(),11.5*clamp(type_scale(z),z,1.27*z))
             }
         }
     }
-    v.rect("gap$key",ui.Box { h: .Fixed(6.0*z) })
+    v.rect("gap$key",ui.Box { h: .Fixed(ROW_SPACE*z) })
 }
 
 // The same labels and choices are published by vessel_describe_node.
@@ -48,7 +48,7 @@ priv fn detail_name(k: u64) -> str {
         56 => "Operation", 57 => "Component", 58 => "Waveform", 59 => "Attack", 61 => "From"
         62 => "Spread", 64 => "Shape", 65 | 68 => "Axis", 66 => "Mode", 9 => "Radius"
         69 => "Speed", 70 => "Sweep", 71 => "Focus", 72 => "Flutes"
-        74 => "Sectors", 75 => "Pattern", 82 => "Operation", 83 => "Space", 84 => "Relief", 76 | 77 | 78 | 79 => "Host", _ => "Seed"
+        74 => "Sectors", 75 => "Pattern", 87 => "Octaves", 89 => "Blend", 82 => "Operation", 83 => "Space", 84 => "Relief", 76 | 77 | 78 | 79 => "Host", _ => "Seed"
     }
 }
 priv fn detail_value(k: u64, d: u16) -> str {
@@ -56,7 +56,7 @@ priv fn detail_value(k: u64, d: u16) -> str {
         9 => if d == 0 { "Local" } else { "$d%" }
         64 => match d { 0 => "Centre", 1 => "Orbit", 2 => "Plane X", 3 => "Plane Y", 4 => "Ring", 5 => "Figure 8", 6 => "Plane Z", _ => "Disc XY" }
         65 => match d { 0 => "X", 1 => "Y", 2 => "Z", _ => "All" }
-        66 => match d { 0 => "Surface", 1 => "Rim", 2 => "Facing", _ => "Unlit" }
+        66 => match d { 0 => "Surface", 1 => "Rim", 2 => "Facing", 3 => "Unlit", _ => "Scatter" }
         17 | 23 | 27 | 28 | 29 | 30 | 49 | 69 | 86 => "$d%"
         45 | 71 => hundredths(d.to_f32()/100.0)
         48 => "${d/10}.${d%10}"
@@ -69,6 +69,7 @@ priv fn detail_value(k: u64, d: u16) -> str {
         58 => match d { 0 => "Sine", 1 => "Triangle", 2 => "Saw", _ => "Square" }
         59 => "$d ms"
         61 => "$d Hz"
+        89 => match d { 0 => "Alpha Over", 1 => "Add", 2 => "Screen", 3 => "Multiply", _ => "Difference" }
         75 => match d { 0 => "Distance", 1 => "Edges", 2 => "Cells", 3 => "3D Distance", 4 => "3D Edges", _ => "3D Cells" }
         82 => match d { 0 => "Mix", 1 => "Add", 2 => "Multiply", 3 => "Minimum", 4 => "Maximum", _ => "Difference" }
         83 => match d { 0 => "Object", 1 => "Per copy", _ => "World" }
@@ -85,7 +86,7 @@ priv fn secondary_row(mut v: ui.View<Msg>, n: Node, z: f32) {
     let name = detail_name(n.kind)
     let value = detail_value(n.kind,n.detail)
     numeric_row(mut v,"detail",name,value,level,z,n.selected,false)
-    v.rect("gap",ui.Box { h: .Fixed(6.0*z) })
+    v.rect("gap",ui.Box { h: .Fixed(ROW_SPACE*z) })
 }
 
 priv fn studio_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
@@ -93,7 +94,7 @@ priv fn studio_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let t = extra(s.patch,s.studio)
     v.col("studio",ui.Box { w: .Fixed(w),h: .Fixed(h),pad }) { v =>
         let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(87,87,92)),border_w: 1.0 })
-        v.col("panel",ui.Box { w: .Fixed(184.0),h: .Fixed(192.0),style,pad: ui.Insets.xy(16.0,8.0) }) { v =>
+        v.col("panel",ui.Box { w: .Fixed(CARD),h: .Fixed(LIGHT_H),style,pad: ui.Insets.xy(16.0,8.0) }) { v =>
             v.row("heading",ui.Box { h: .Fixed(32.0),align: .Center,justify: .SpaceBetween }) { v =>
                 heading(mut v,"name","Studio light",13.0)
                 label(mut v,"dismiss","×",muted(),17.0)
@@ -109,10 +110,10 @@ priv fn studio_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
 priv fn swatch_row(mut v: ui.View<Msg>, n: Node, z: f32, hot: bool, height: f32) {
     let hsv = colour_of(n)
     v.row("colour",ui.Box { h: .Fixed(height*z),align: .Center,gap: 9.0*z }) { v =>
-        v.rect("sample",ui.Box { w: .Fixed(46.0*z),h: .Fixed(21.0*z),style: v.style(ui.Style {
+        v.rect("sample",ui.Box { w: .Fixed(56.0*z),h: .Fixed(24.0*z),style: v.style(ui.Style {
             bg: .Some(sample_colour(hsv)), border_w: 1.0, border: .Some(if hot { ink() } else { rgb(92,92,94) })
         }) })
-        label(mut v,"hex",hex_colour(hsv),ink(),11.5*type_scale(z))
+        label(mut v,"hex",hex_colour(hsv),ink(),12.0*type_scale(z))
     }
 }
 
@@ -122,16 +123,16 @@ priv fn ramp_row(mut v: ui.View<Msg>, n: Node, t: Settings, position: f32, z: f3
     let middle = ramp_middle(start,end,t)
     let left = v.style(ui.Style { gradient: .Some(ui.Gradient { from: start,to: middle }) })
     let right = v.style(ui.Style { gradient: .Some(ui.Gradient { from: middle,to: end }) })
-    v.row("ramp",ui.Box { h: .Fixed(36.0*z),align: .Center,gap: 4.0*z }) { v =>
-        v.rect("from",ui.Box { w: .Fixed(22.0*z),h: .Fixed(22.0*z),style: v.style(ui.Style { bg: .Some(start) }) })
-        v.stack("gradient",ui.Box.fixed(100.0*z,22.0*z)) { v =>
-            v.row("strip",ui.Box { w: .Fixed(100.0*z),h: .Fixed(22.0*z),align: .Center }) { v =>
-                v.rect("low",ui.Box { w: .Fixed(position*z),h: .Fixed(14.0*z),style: left })
-                v.rect("high",ui.Box { w: .Fixed((100.0-position)*z),h: .Fixed(14.0*z),style: right })
+    v.row("ramp",ui.Box { h: .Fixed(ROW_H*z),align: .Center,gap: 6.0*z }) { v =>
+        v.rect("from",ui.Box { w: .Fixed(COLOR_STOP*z),h: .Fixed(COLOR_STOP*z),style: v.style(ui.Style { bg: .Some(start) }) })
+        v.stack("gradient",ui.Box.fixed(RAMP_W*z,COLOR_STOP*z)) { v =>
+            v.row("strip",ui.Box { w: .Fixed(RAMP_W*z),h: .Fixed(COLOR_STOP*z),align: .Center }) { v =>
+                v.rect("low",ui.Box { w: .Fixed(position*RAMP_W/100.0*z),h: .Fixed(14.0*z),style: left })
+                v.rect("high",ui.Box { w: .Fixed((100.0-position)*RAMP_W/100.0*z),h: .Fixed(14.0*z),style: right })
             }
-            v.canvas("mid",ui.Size { w: 100.0*z, h: 22.0*z }) { mut c,_ =>
-                let x = ramp_marker(position)*z
-                let y = 11.0*z
+            v.canvas("mid",ui.Size { w: RAMP_W*z, h: COLOR_STOP*z }) { mut c,_ =>
+                let x = ramp_marker(position)*RAMP_W/100.0*z
+                let y = COLOR_STOP*0.5*z
                 let p = ui.canvas.Pt.new(x,y)
                 let dark = rgb(27,27,29)
                 let active = t.middle_colour.is_some()
@@ -146,17 +147,18 @@ priv fn ramp_row(mut v: ui.View<Msg>, n: Node, t: Settings, position: f32, z: f3
                 }
             }
         }
-        v.rect("to",ui.Box { w: .Fixed(22.0*z),h: .Fixed(22.0*z),style: v.style(ui.Style { bg: .Some(end) }) })
+        v.rect("to",ui.Box { w: .Fixed(COLOR_STOP*z),h: .Fixed(COLOR_STOP*z),style: v.style(ui.Style { bg: .Some(end) }) })
     }
+    v.rect("stopGap",ui.Box { h: .Fixed(ROW_SPACE*z) })
 }
 
 priv fn feed_row(mut v: ui.View<Msg>, s: State, k: u64, z: f32) {
     let active = if k == DATA { s.live.has_data } else { s.live.has_github }
     let text = if k == TYPING { if s.keys.enabled { "Stop counting" } else { "Count typing…" } } else if active { "Disconnect" } else if k == DATA { "Choose JSON…" } else { "Link GitHub…" }
-    v.row("source",ui.Box { h: .Fixed(24.0*z),align: .Center,justify: .Center,style: v.style(ui.Style { bg: .Some(rgb(58,58,60)) }) }) { v =>
+    v.row("source",ui.Box { h: .Fixed(SOURCE_H*z),align: .Center,justify: .Center,style: v.style(ui.Style { bg: .Some(rgb(58,58,60)) }) }) { v =>
         label(mut v,"feed",text,ink(),11.5*type_scale(z))
     }
-    v.rect("gap",ui.Box { h: .Fixed(6.0*z) })
+    v.rect("gap",ui.Box { h: .Fixed(ROW_SPACE*z) })
 }
 
 priv fn level_text(value: f32) -> str {
@@ -202,9 +204,9 @@ priv fn source_status(s: State, k: u64, amount: f32) -> str {
     }
 }
 
-priv fn meter_ticks(mut c: ui.canvas.Ctx, level: f32, color: ui.Color, z: f32) {
+priv fn meter_ticks(mut c: ui.canvas.Ctx, level: f32, color: ui.Color, z: f32, width: f32 = 150.0) {
     for j in 0..25 {
-        let x = (3.0 + 6.0*j.to_f32())*z
+        let x = (0.5+j.to_f32())*(width/25.0)*z
         let on = level >= 0.0001 && j.to_f32()<level*25.0
         c.line(ui.canvas.Pt.new(x,z),ui.canvas.Pt.new(x,12.0*z),ui.canvas.StrokeStyle { width: 4.0*z,ink: if on { color } else { rgb(63,64,70) } })
     }

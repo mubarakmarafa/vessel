@@ -74,18 +74,18 @@ test "joined sprite and mesh branches each retain their draw parameters" {
 
 test "the camera pans in the preview and a pinch stays anchored for one undo step" {
     let s = State { patch: Patch { active: 0,nodes: [node(OUTPUT,0.0,0.0)] } }
-    let p = point(252.0,227.0)
+    let p = point(GUTTER+240.0,BODY_START+150.0)
     let _ = start(mut s,p,false,1)
     assert s.action == .Orbit
-    motion(mut s,point(282.0,252.0),true)
+    motion(mut s,point(p.x+30.0,p.y+25.0),true)
     let a = extra(s.patch,0)
     assert a.ry == -12.0 && a.rx == 10.0 && s.undo.len() == 1
     let _ = start(mut s,p,true,1)
-    motion(mut s,point(372.0,152.0),true)
+    motion(mut s,point(p.x+120.0,p.y-75.0),true)
     let b = extra(s.patch,0)
     assert b.x == 0.5 && b.y == 0.5 && s.undo.len() == 2
-    assert camera_zoom(mut s,point(372.0,152.0),1.0)
-    assert camera_zoom(mut s,point(372.0,152.0),0.5)
+    assert camera_zoom(mut s,point(p.x+120.0,p.y-75.0),1.0)
+    assert camera_zoom(mut s,point(p.x+120.0,p.y-75.0),0.5)
     let t = extra(s.patch,0)
     assert s.undo.len() == 3 && t.z == 1.5 && t.x == 0.5 && t.y == 0.5
     assert !camera_zoom(mut s,point(100.0,20.0),1.0)
@@ -96,20 +96,20 @@ test "the camera pans in the preview and a pinch stays anchored for one undo ste
 test "transform scrubs, cancelling lighting and editing a second colour stop keep their targets" {
     let s = State { patch: halo_patch(),viewport: point(2200.0,1100.0) }
     let t = s.patch.nodes[8]
-    let _ = start(mut s,point(t.x+100.0,t.y+90.0),false,1)
+    let _ = start(mut s,point(t.x+100.0,t.y+BODY_START+ROW_H*0.5),false,1)
     assert s.action == .Dial && s.dial == .Y
-    motion(mut s,point(t.x+150.0,t.y+90.0),true)
+    motion(mut s,point(t.x+150.0,t.y+BODY_START+ROW_H*0.5),true)
     assert extra(s.patch,8).y == 0.5 && s.undo.len() == 1
     let light = s.patch.nodes[9]
-    let _ = start(mut s,point(light.x+130.0,light.y+20.0),false,1)
+    let _ = start(mut s,point(light.x+CARD-40.0,light.y+20.0),false,1)
     assert s.studio == 9
-    let _ = start(mut s,point(s.pop.x+70.0,s.pop.y+160.0),false,1)
-    motion(mut s,point(s.pop.x+20.0,s.pop.y+160.0),false)
+    let _ = start(mut s,point(s.pop.x+70.0,s.pop.y+40.0+3.0*STRIDE+ROW_H*0.5),false,1)
+    motion(mut s,point(s.pop.x+20.0,s.pop.y+40.0+3.0*STRIDE+ROW_H*0.5),false)
     assert extra(s.patch,9).shadow == 0.5
     cancel(mut s)
     assert extra(s.patch,9).shadow == 0.75 && s.undo.len() == 1
     let n = s.patch.nodes[6]
-    let _ = start(mut s,point(n.x+151.0,n.y+95.0),false,1)
+    let _ = start(mut s,point(n.x+CARD-GUTTER-COLOR_STOP*0.5,n.y+chip_y(RAMP)),false,1)
     assert s.picker == 6 && s.endpoint
     s.hex = "#142536"
     apply_hex(mut s)
@@ -246,16 +246,16 @@ test "the ramp has two swatches and its middle handle tracks the pointer at ever
     for z in [0.4f32,0.8f32,1.4f32] {
         let s = State { patch: halo_patch(),scale: z }
         let n = s.patch.nodes[6]
-        let a = screen(s,n.x+88.0,n.y+95.0)
+        let a = screen(s,n.x+CARD*0.5,n.y+chip_y(RAMP))
         let _ = start(mut s,a,false,1)
         assert s.action == .Scrub && s.picker == NONE
-        let b = screen(s,n.x+119.0,n.y+95.0)
+        let b = screen(s,n.x+RAMP_X+0.81*RAMP_W,n.y+chip_y(RAMP))
         motion(mut s,b,true)
         assert s.patch.nodes[6].value == 81 && s.undo.len() == 1
         let _ = start(mut s,b,false,1)
         motion(mut s,point(b.x,b.y+3.0),true)
         assert s.undo.len() == 1
-        let c = screen(s,n.x+24.0,n.y+95.0)
+        let c = screen(s,n.x+GUTTER+COLOR_STOP*0.5,n.y+chip_y(RAMP))
         let _ = start(mut s,c,false,1)
         assert s.picker == 6 && !s.endpoint
     }

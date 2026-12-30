@@ -1,0 +1,130 @@
+namespace vessel
+
+priv fn two_lights() -> Patch {
+    let red = painted(node(MATERIAL,0.0,0.0),HSV { hue: 0.0,saturation: 1.0,brightness: 1.0 })
+    let green = painted(node(MATERIAL,0.0,0.0),HSV { hue: 0.33333334,saturation: 1.0,brightness: 1.0 })
+    Patch { active: 10,nodes: [
+        Node { value: 64,..node(ICO,0.0,0.0) },
+        Node { src: 0,..red },
+        Node { src: 1,detail: 3,value: 100,..node(EMISSION,0.0,0.0) },
+        Node { src: 2,..node(RENDER,0.0,0.0) },
+        Node { value: 36,..node(ICO,0.0,0.0) },
+        Node { src: 4,..green },
+        Node { src: 5,detail: 3,value: 100,..node(EMISSION,0.0,0.0) },
+        Node { src: 6,..node(RENDER,0.0,0.0) },
+        Node { src: 3,field: 7,..node(COMPOSITE,0.0,0.0) },
+        Node { src: 8,value: 0,..node(GRAIN,0.0,0.0) },
+        Node { src: 9,..node(OUTPUT,0.0,0.0) }
+    ] }
+}
+
+test "Composite has ordered texture inputs, a signal fader, and a chainable result" {
+    let p = two_lights()
+    assert compatible(p,7,8,0) && compatible(p,3,8,1) && !compatible(p,1,8,1)
+    assert !compatible(p,9,8,1) && !compatible(p,7,8,2)
+    let plan = evaluate(p,0.0)
+    assert pass_count(plan) == 2 && plan.branches.len() == 2 && plan.count == 2
+    p.nodes.push(Node { src: 8,field: 7,signal: 12,value: 60,detail: 4,..node(COMPOSITE,0.0,0.0) })
+    p.nodes.push(Node { value: 50,..node(CONTROL,0.0,0.0) })
+    p.nodes[9] = Node { src: 11,..p.nodes[9] }
+    let text = encode_patch(p)
+    let .Some(saved) = decode_patch(text) else { assert false; return }
+    assert encode_patch(saved) == text
+    let next = evaluate(saved,0.0)
+    assert next.warning == "" && next.count == 3 && pass_count(next) == 3
+    assert next.branches[0].branches.len() == 2 && next.branches[1].branches.is_empty()
+    assert next.blend.value > 0.299 && next.blend.value < 0.301 && next.blend.gamma == 4.0
+    p.nodes[9] = Node { src: 11,value: 5,..node(FOCUS,0.0,0.0) }
+    assert evaluate(p,0.0).warning.contains("Depth of Field")
+    p.nodes[9] = Node { src: 11,..node(GRAIN,0.0,0.0) }
+    for _ in 0..6 {
+        let i = p.nodes.len()
+        let src = p.nodes[9].src
+        p.nodes.push(Node { src,field: src,..node(COMPOSITE,0.0,0.0) })
+        p.nodes[9] = Node { src: i,..p.nodes[9] }
+    }
+    assert evaluate(p,0.0).warning.contains("eight")
+}
+
+test "Nebula isolates gas, starlight and the final grade when an agent edits it" {
+    let s = State { mcp_mode: 2 }
+    let reply = mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Nebula"},
+        {"op":"set_param","id":25,"parameter":"value","value":37},
+        {"op":"set_param","id":25,"parameter":"detail","value":2}
+    ]}"#)
+    assert !reply.failed && s.undo.len() == 1
+    let plan = evaluate(s.patch,1.7)
+    assert plan.warning == "" && plan.branches.len() == 2 && pass_count(plan) == 4
+    assert plan.passes[0].kind == GRAIN && plan.passes[1].kind == VIGNETTE
+    let gas = plan.branches[0]
+    let stars = plan.branches[1]
+    assert gas.passes.len() == 1 && gas.passes[0].kind == GLARE && stars.passes.is_empty()
+    assert stars.count == 12500 && gas.count == 1 && stars.mesh.vertices == 0
+    assert plan.blend.gamma == 2.0 && plan.blend.value > 0.369 && plan.blend.value < 0.371
+    let loud = live_plan(s.patch,1.7,Signals { listening: true,treble: 1.0 })
+    assert std.buf.get(loud.branches[1].mesh.data,378) > std.buf.get(stars.mesh.data,378)*1.9
+    assert std.buf.get(loud.branches[0].mesh.data,378) == std.buf.get(gas.mesh.data,378)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.undo.is_empty()
+}
+
+@timeout(ms: 30000)
+test "Metal composites linear light, preserves transparent edges and applies the display curve once" {
+    provide { Metal } {
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = two_lights()
+        p.nodes[10] = Node { src: 3,..p.nodes[10] }
+        let .Some(background) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        p.nodes[10] = Node { src: 8,..p.nodes[10] }
+        p.nodes[8] = Node { value: 0,..p.nodes[8] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(background)
+        for mode in [0u16,1,2,3,4,5] {
+            p.nodes[8] = Node { value: if mode == 5 { 50 } else { 100 },detail: if mode == 5 { 0 } else { mode },..p.nodes[8] }
+            let .Some(encoded) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            let bytes = std.enc.base64_decode_vec(encoded,.Standard)?
+            let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+            let center = (img.h.to_u64()/2*img.w.to_u64()+img.w.to_u64()/2)*4
+            let red = img.pixels[center]
+            let green = img.pixels[center+1]
+            assert img.pixels[center+2] == 0
+            if mode == 0 { assert red == 0 && green > 200 }
+            else if mode == 3 { assert red == 0 && green == 0 }
+            else if mode == 5 { assert red > 161 && red < 175 && green == red }
+            else { assert red > 200 && green == red }
+            // Only the larger red sphere reaches this part of the picture.
+            let ring = center+4*img.w.to_u64()/8
+            assert img.pixels[ring] > 200 && img.pixels[ring+1] == 0
+        }
+    }
+}
+
+@timeout(ms: 15000)
+test "each feedback branch keeps its own history across gallery previews" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = two_lights()
+        p.nodes.push(Node { src: 3,value: 40,..node(FEEDBACK,0.0,0.0) })
+        p.nodes.push(Node { src: 7,value: 70,..node(FEEDBACK,0.0,0.0) })
+        p.nodes[8] = Node { src: 11,field: 12,..p.nodes[8] }
+        let zero = std.buf.filled<f32>(1024,0.0)
+        let plan = evaluate(p,0.0)
+        assert frame(mut gpu,plan,zero,zero,true) != 0 && gpu.trails.len() == 2
+        let .Some(left) = prior_texture(gpu,2) else { assert false; return }
+        let .Some(right) = prior_texture(gpu,3) else { assert false; return }
+        assert left.raw != right.raw && left.raw != gpu.field.raw
+        let .Some(tile) = isolated_frame(mut gpu,zero,plan,420) else { assert false; return }
+        Metal.release(tile)
+        assert gpu.trails.len() == 2 && gpu.trails[0].texture.raw == left.raw && gpu.trails[1].texture.raw == right.raw
+        assert frame(mut gpu,plan,zero,zero,false) != 0
+        assert gpu.trails[0].texture.raw != left.raw && gpu.trails[1].texture.raw != right.raw
+        assert frame(mut gpu,evaluate(two_lights(),0.0),zero,zero,true) != 0 && gpu.trails.is_empty()
+    }
+}

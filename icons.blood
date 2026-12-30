@@ -1,5 +1,7 @@
 namespace vessel
 
+priv const FAMILIES: u64 = 4
+
 // The symbol is rasterised just once per window by Blood's SVG package.
 // 64px covers the largest header at 2x canvas zoom on a Retina display.
 priv fn load_icons(mut sh: ui.Window) -> Vec<ui.ImageId> needs { ui.WindowHost } {
@@ -8,6 +10,20 @@ priv fn load_icons(mut sh: ui.Window) -> Vec<ui.ImageId> needs { ui.WindowHost }
         let art = if k >= HELIX { new_node_art(k) } else { node_art(k) }
         let glyph = svg.render(art,64,64) ?? return []
         icons.push(sh.upload_image(glyph.pixels.view_range(0,glyph.pixels.len()),64,64))
+    }
+    for j in 0..FAMILIES {
+        let glyph = svg.render(family_art(j),64,64) ?? return []
+        icons.push(sh.upload_image(glyph.pixels.view_range(0,glyph.pixels.len()),64,64))
+    }
+    // Cache a direct lookup for each card. No catalogue walk while panning.
+    let sections = std.Vec.filled<u64>(KINDS,0)
+    let ids = catalogue()
+    for j in 0..FAMILIES {
+        for index in shelf_start(j)..shelf_start(j+1) { sections[ids[index]] = j }
+    }
+    for id in 0..KINDS {
+        let icon = icons[KINDS+sections[id]]
+        icons.push(icon)
     }
     move icons
 }
@@ -18,9 +34,12 @@ priv fn node_icon(s: State, k: u64, z: f32, mut v: ui.View<Msg>) {
     }
 }
 
-test "all node header icons rasterize with visible coverage" {
-    for k in 0..KINDS {
-        let art = if k >= HELIX { new_node_art(k) } else { node_art(k) }
+test "all picker symbols and the four distinct family marks rasterize with visible coverage" {
+    for i in 0..FAMILIES {
+        for j in 0..i { assert family_art(i) != family_art(j) }
+    }
+    for k in 0..(KINDS+FAMILIES) {
+        let art = if k >= KINDS { family_art(k-KINDS) } else if k >= HELIX { new_node_art(k) } else { node_art(k) }
         let glyph = svg.render(art,64,64) ?? { assert false; return }
         let pixels: u64 = 0
         for i in 0..4096 {
@@ -28,4 +47,26 @@ test "all node header icons rasterize with visible coverage" {
         }
         assert pixels > 65 && pixels < 3900
     }
+}
+
+// A card has one family mark. The picker keeps the individual pictograms
+// beside their names and repeats the family mark at the head of each shelf.
+// All four silhouettes share the same 24-unit grid and two-unit clearances.
+priv fn family_art(section: u64) -> str {
+    let path: str = match section {
+        0 => "M12 1L22 6.5L12 12L2 6.5Z M2 9L11 14V23L2 18Z M22 9V18L13 23V14Z"
+        1 => "M2 6C9 -1 15 12 22 5V9C15 16 9 3 2 10Z M2 14C9 7 15 20 22 13V17C15 24 9 11 2 18Z"
+        2 => "M2 9H6V15H2Z M8 3H12V21H8Z M14 6H18V18H14Z M20 10H23V14H20Z"
+        _ => "M2 4H5V20H2Z M8 4L23 12L8 20Z"
+    }
+    "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><path fill=\"#d4d6db\" d=\"$path\"/></svg>"
+}
+
+priv fn family_icon(s: State, section: u64, z: f32, mut v: ui.View<Msg>) {
+    let id = KINDS+section
+    if id < s.icons.len() { v.image("family",ui.Size { w: 16.0*z,h: 16.0*z },s.icons[id]) }
+}
+
+priv fn card_icon(s: State, k: u64, z: f32, mut v: ui.View<Msg>) {
+    family_icon(s,FAMILIES+k,z,mut v)
 }

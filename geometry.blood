@@ -1,7 +1,7 @@
 namespace vessel
 
 priv fn primitive(k: u64) -> bool { (k >= MESH_GRID && k <= ICO) || (k >= MESH_LINE && k <= TORUS) || curve_path(k) }
-priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI || k == MIX_FIELDS }
+priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == FRACTAL || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI || k == MIX_FIELDS }
 
 // Compact optional links. Zero means unplugged, patch IDs are bounded to 4095.
 priv fn packed(id: u64) -> u16 { if id == NONE { 0 } else { (id+1).to_u16() } }
@@ -11,7 +11,7 @@ priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack
 priv fn inlet(k: u64, lane: u64) -> bool {
     match lane {
         0 => has_input(k)
-        1 => deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL || k == MIX_FIELDS || k == BUMP
+        1 => deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
         2 => has_value(k) && k != ASPECT && !source_kind(k)
         _ => k == SCATTER
     }
@@ -32,17 +32,17 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
 
 priv fn spheres() -> Patch {
     Patch { nodes: [
-        node(MESH_GRID,230.0,10.0),
-        Node { detail: 2,..node(ICO,230.0,183.0) },
-        Node { value: 72, ..node(INDEX,0.0,361.0) },
-        node(CLOCK,0.0,538.0),
-        Node { src: 2, field: 3, ..node(SINE,230.0,398.0) },
-        Node { src: 4, ..node(MAP_RANGE,462.0,398.0) },
-        Node { src: 0, field: 1, signal: 5, ..node(SCATTER,700.0,92.0) },
-        Node { src: 6, ..node(RENDER,700.0,339.0) },
-        Node { src: 10, preview: 580, ..node(OUTPUT,944.0,118.0) },
-        node(HISTORY,462.0,572.0),
-        Node { src: 7, ..node(COLOUR,700.0,523.0) }
+        node(MESH_GRID,292.0,0.0),
+        Node { detail: 2,..node(ICO,292.0,240.0) },
+        Node { value: 72, ..node(INDEX,0.0,478.0) },
+        node(CLOCK,0.0,678.0),
+        Node { src: 2, field: 3, ..node(SINE,292.0,491.0) },
+        Node { src: 4, ..node(MAP_RANGE,584.0,491.0) },
+        Node { src: 0, field: 1, signal: 5, ..node(SCATTER,876.0,117.0) },
+        Node { src: 6, ..node(RENDER,876.0,422.0) },
+        Node { src: 10, preview: 580, ..node(OUTPUT,1168.0,154.0) },
+        node(HISTORY,584.0,742.0),
+        Node { src: 7, ..node(COLOUR,876.0,626.0) }
     ], active: 8 }
 }
 
@@ -110,7 +110,7 @@ priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf
             count += 1
             if !write_field(p,n.field,live,time,mut data,start,mut count,depth+1) || count >= 32 { return false }
             std.buf.set(mut data,start+count*3,FIELD_HOLD)
-        } else if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM || n.kind == PROXIMITY || n.kind == VORONOI {
+        } else if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM || n.kind == PROXIMITY || n.kind == VORONOI {
             std.buf.set(mut data,offset+2,n.detail.to_f32()+if literal { 10.0 } else { 0.0 })
         } else if n.field != NONE {
             let phase = p.nodes[n.field]

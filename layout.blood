@@ -13,7 +13,7 @@ priv struct Order {
 priv struct LayoutEdge { id: u64, y: f32 }
 priv struct LayoutCard {
     width: f32 = 0.0, height: f32 = 0.0, group: u16 = 0
-    jack: f32 = 58.0, inputs: Vec<LayoutEdge> = []
+    jack: f32 = JACK, inputs: Vec<LayoutEdge> = []
 }
 priv fn layout_cards(p: Patch, faces: Vec<GroupFace>) -> Vec<LayoutCard> {
     let cards: Vec<LayoutCard> = []
@@ -22,7 +22,7 @@ priv fn layout_cards(p: Patch, faces: Vec<GroupFace>) -> Vec<LayoutCard> {
         if n.kind == NONE { cards.push(LayoutCard {}); continue }
         if i < faces.len() && faces[i].leader != NONE {
             let f = faces[i]
-            if f.leader == i { cards.push(LayoutCard { width: GROUP_W,height: f.height,jack: 55.0 }) }
+            if f.leader == i { cards.push(LayoutCard { width: GROUP_W,height: f.height,jack: GROUP_BUS }) }
             else { cards.push(LayoutCard {}) }
         } else { cards.push(LayoutCard { width: wide(n),height: tall(n),group: n.group,jack: port_y(n,0) }) }
     }
@@ -35,7 +35,7 @@ priv fn layout_cards(p: Patch, faces: Vec<GroupFace>) -> Vec<LayoutCard> {
             let id = link(n,lane)
             if id == NONE { continue }
             let src = if id < faces.len() && faces[id].leader != NONE { faces[id].leader } else { id }
-            if src != dst { cards[dst].inputs.push(LayoutEdge { id: src,y: if packed { 55.0 } else { port_y(n,lane) } }) }
+            if src != dst { cards[dst].inputs.push(LayoutEdge { id: src,y: if packed { GROUP_BUS } else { port_y(n,lane) } }) }
         }
     }
     move cards
@@ -88,8 +88,8 @@ priv struct LayoutRow { id: u64, socket: f32, top: f32, height: f32, weight: f32
 @derive(Copy)
 priv struct LayoutBlock { start: u64, base: f32, weight: f32 }
 
-priv const ROW_GAP: f32 = 34.0
-priv const COLUMN_GAP: f32 = 46.0
+priv const ROW_GAP: f32 = 44.0
+priv const COLUMN_GAP: f32 = 64.0
 priv const WIRE_WEIGHT: f32 = 256.0
 
 // Group frames extend 36 units above their members and 16 below.
@@ -125,7 +125,10 @@ priv fn place_rows(mut rows: Vec<LayoutRow>) {
     for i in 0..rows.len() {
         if at+1 < blocks.len() && blocks[at+1].start == i { at += 1 }
         let row = rows[i]
-        rows[i] = LayoutRow { top: std.f32.round(blocks[at].base+offset), ..row }
+        // Folding restores a frame by translation. Avoid a signed zero
+        // that would change the saved text on a round trip through zero.
+        let y = std.f32.round(blocks[at].base+offset)
+        rows[i] = LayoutRow { top: if y == 0.0 { 0.0 } else { y }, ..row }
         offset += row_step(rows,i)
     }
 }

@@ -36,6 +36,8 @@ priv extern service Metal {
     @objc_class("MTLDepthStencilDescriptor") fn depthClass() -> Obj
     @objc("supportsTextureSampleCount:") fn samples(device: Obj, count: u64) -> bool
     @objc("setRasterSampleCount:") fn rasterSamples(desc: Obj, count: u64)
+    @objc("setDepth:") fn setDepthSize(desc: Obj, size: u64)
+    @objc("setVertexTexture:atIndex:") fn vertexTexture(enc: Obj, tex: Obj, index: u64)
     @objc("setTextureType:") fn textureType(desc: Obj, kind: u64)
     @objc("setSampleCount:") fn sampleCount(desc: Obj, count: u64)
     @objc("setResolveTexture:") fn resolve(attachment: Obj, tex: Obj)
@@ -114,6 +116,8 @@ priv linear struct Renderer {
     shadow_map: Obj
     solids: Obj
     textured: Obj
+    scatter: Obj
+    lattice: Obj
     depth: Obj
     state: Obj
     additive: Obj
@@ -126,6 +130,7 @@ priv linear struct Renderer {
     pong: Obj
     bevel: Obj
     previous: Option<Obj> = .None
+    trails: Vec<LayerHistory> = []
     shown: Option<Obj> = .None
     shown_width: u64 = 0
     measured_ns: Option<u64> = .None
@@ -175,6 +180,28 @@ priv fn compute_pipeline(device: Obj, lib: Obj, name: std.ffi.CStr) -> Option<Ob
         return .None
     }
     .Some(pipe)
+}
+
+// One 4.6 MiB R16F lattice shared by every field, render and frame.
+priv fn noise_volume(device: Obj,queue: Obj,lib: Obj) -> Option<Obj> needs { Metal } {
+    let .Some(seed) = compute_pipeline(device,lib,c"seedVolume") else { return .None }
+    defer Metal.release(seed)
+    let desc = Metal.descriptor(Metal.textureClass(),25,64,64,false)
+    Metal.textureType(desc,7) // MTLTextureType3D
+    Metal.setDepthSize(desc,65*9)
+    Metal.usage(desc,SHADER_READ | SHADER_WRITE)
+    Metal.storage(desc,2)
+    let .Some(lattice) = Metal.texture(device,desc) else { return .None }
+    let cb = Metal.buffer(queue)
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,seed)
+    Metal.bind(c,lattice,0)
+    Metal.dispatch(c,Size3 { width: 64,height: 64,depth: 65*9 },Size3 { width: 8,height: 8,depth: 4 })
+    Metal.end(c)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 { Metal.release(lattice); return .None }
+    .Some(lattice)
 }
 
 priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
@@ -236,6 +263,14 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
         return .None
     }
     defer Metal.release(textured)
+    let .Some(gas) = Metal.function(lib,Metal.string(strings,c"scattered")) else { return .None }
+    defer Metal.release(gas)
+    Metal.fragment(desc,gas)
+    let .Some(scatter) = Metal.renderPipeline(device,desc,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(scatter)
     let shadow_desc = Metal.newObject(Metal.pipelineClass())
     defer Metal.release(shadow_desc)
     Metal.vertex(shadow_desc,mv)
@@ -278,6 +313,8 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     defer Metal.release(ping)
     let queue = Metal.queue(device)
     defer Metal.release(queue)
+    let .Some(lattice) = noise_volume(device,queue,lib) else { return .None }
+    defer Metal.release(lattice)
     let .Some(vein_pipe) = cable_pipeline(device,lib) else { return .None }
     defer Metal.release(vein_pipe)
     let .Some(wake_pipe) = compute_pipeline(device,lib,c"dotWake") else { return .None }
@@ -290,11 +327,11 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     let .Some(focus) = open_focus(device,lib) else { return .None }
     let .Some(bloom) = open_bloom(device,lib) else { close_focus(move focus); return .None }
     .Some(Renderer {
-        coverage: open_coverage(device,desc,v,f,mv,mf,paint,preferred),
-        bevel: Metal.retain(bevel),
+        coverage: open_coverage(device,desc,v,f,mv,mf,paint,gas,preferred),
+        bevel: Metal.retain(bevel), lattice: Metal.retain(lattice),
         bloom: move bloom, focus: move focus,
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
-        solids: Metal.retain(solids), textured: Metal.retain(textured), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
+        solids: Metal.retain(solids), scatter: Metal.retain(scatter), textured: Metal.retain(textured), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
         ping: Metal.retain(ping), pong: Metal.retain(pong),
         device: Metal.retain(device), queue: Metal.retain(queue), vein_pipe: Metal.retain(vein_pipe),
         wake_pipe: Metal.retain(wake_pipe),
@@ -303,11 +340,12 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if shown is .Some(tile) { Metal.release(tile) }
     if coverage is .Some(aa) { close_coverage(aa) }
     Metal.release(bevel)
     close_bloom(move bloom)
+    release_layers(trails)
     close_focus(move focus)
     Metal.release(shadow_pipe)
     Metal.release(shadow_map)
@@ -315,6 +353,8 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(wake_pipe)
     Metal.release(solids)
     Metal.release(textured)
+    Metal.release(scatter)
+    Metal.release(lattice)
     Metal.release(depth)
     Metal.release(state)
     Metal.release(additive)
@@ -334,9 +374,10 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     let height = std.buf.get(mesh.data,PAINT+3).to_u64()
     let mapped = !shadow && (height > 0 || std.buf.get(mesh.data,PAINT) > 0.0)
     if !shadow && mesh.vertices > 0 {
+        let gas = mapped && std.buf.get(mesh.data,379) == 4.0 && std.buf.get(mesh.data,PAINT) > 0.0 && std.buf.get(mesh.data,356) > 0.0
         if gpu.coverage is .Some(aa) {
-            Metal.setRender(r,if mapped { aa.textured } else { aa.solids })
-        } else { Metal.setRender(r,if mapped { gpu.textured } else { gpu.solids }) }
+            Metal.setRender(r,if gas { aa.scatter } else if mapped { aa.textured } else { aa.solids })
+        } else { Metal.setRender(r,if gas { gpu.scatter } else if mapped { gpu.textured } else { gpu.solids }) }
     }
     let floats = draw_size(std.buf.get(mesh.data,374).to_u64())+if mapped { height*3 } else { 0 }
     let data = std.buf.slice<f32>(mesh.data,0,floats)
@@ -359,7 +400,7 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     true
 }
 
-priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool) -> bool needs { Metal } {
+priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool, image: Obj) -> bool needs { Metal } {
     let pass = Metal.pass(Metal.passClass())
     let coverage: Option<Coverage> = if !shadow && has_surface(plan) { gpu.coverage } else { .None }
     if !shadow {
@@ -368,10 +409,10 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
         Metal.load(color,2)
         if coverage is .Some(aa) {
             Metal.target(color,aa.color)
-            Metal.resolve(color,gpu.field)
+            Metal.resolve(color,image)
             Metal.store(color,RESOLVE)
         } else {
-            Metal.target(color,gpu.field)
+            Metal.target(color,image)
             Metal.store(color,1)
         }
     }
@@ -391,10 +432,12 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
     }
     let r = Metal.render(cb,pass)
     defer Metal.end(r)
+    Metal.vertexTexture(r,gpu.lattice,1)
     Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
     Metal.values(r,std.buf.slice<f32>(ram,0,1024),4096,3)
     if !shadow {
         Metal.fragmentTexture(r,gpu.shadow_map,0)
+        Metal.fragmentTexture(r,gpu.lattice,1)
         if has_surface(plan) {
             Metal.fragmentValues(r,std.buf.slice<f32>(history,0,1024),4096,2)
             Metal.fragmentValues(r,std.buf.slice<f32>(ram,0,1024),4096,3)
@@ -422,37 +465,74 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
     true
 }
 
-priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool, display_width: u64 = 0) -> u64 needs { Metal } {
-    let pool = Metal.push()
-    defer Metal.pop(pool)
-    // The UI queue may still be sampling an earlier frame. Never overwrite it.
-    let .Some(image) = texture(gpu.device, SHADER_READ | SHADER_WRITE) else { return 0 }
-    let uniforms = plan.uniforms
+// Share the heavy render targets and ping/pong pair. Only a branch's
+// finished texture survives while its sibling uses those buffers.
+@derive(Copy)
+priv struct LayerHistory { path: u64, texture: Obj }
+priv fn release_layers(images: Vec<LayerHistory>) needs { Metal } {
+    for entry in images { Metal.release(entry.texture) }
+}
+priv fn prior_texture(gpu: Renderer,path: u64) -> Option<Obj> {
+    if path == 1 { return gpu.previous }
+    for entry in gpu.trails { if entry.path == path { return .Some(entry.texture) } }
+    .None
+}
 
-    let cb = Metal.buffer(gpu.queue)
+priv fn filter_pass(gpu: Renderer,cb: Obj,input: Obj,auxiliary: Obj,target: Obj,uniforms: Uniforms) needs { Metal } {
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,gpu.post)
+    Metal.bind(c,input,0)
+    Metal.bind(c,auxiliary,1)
+    Metal.bind(c,target,2)
+    Metal.computeParams(c,uniforms,48,0)
+    Metal.dispatch(c,GRID,Size3 { width: 16,height: 16 })
+    Metal.end(c)
+}
+
+priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>,
+                     image: Obj, path: u64, reset: bool, mut next: Vec<LayerHistory>) -> bool needs { Metal } {
+    let uniforms = plan.uniforms
+    let input = gpu.field
     let do_focus = focus_active(plan)
-    if (plan.shadows && !render_scene(gpu,cb,plan,history,ram,true,false)) ||
-        !render_scene(gpu,cb,plan,history,ram,false,do_focus) {
-        Metal.release(image)
-        return 0
+    let total = plan.passes.len()
+    // Route a branch straight into its destination when exposure is neutral.
+    // A disabled pass may skip its write, so it still needs a final copy.
+    let direct = path != 1 && uniforms.exposure == 1.0 && uniforms.gain == 1.0 &&
+                 (total == 0 || (plan.passes[0].kind != FOCUS && plan.passes[0].kind != FLUTED))
+    if plan.branches.len() == 2 {
+        let .Some(back) = texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET) else { return false }
+        defer Metal.release(back)
+        if !encode_layer(mut gpu,cb,plan.branches[0],history,ram,back,path*2,reset,mut next) { return false }
+        let .Some(front) = texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET) else { return false }
+        defer Metal.release(front)
+        if !encode_layer(mut gpu,cb,plan.branches[1],history,ram,front,path*2+1,reset,mut next) { return false }
+        input = if direct && total == 0 { image } else { gpu.pong }
+        filter_pass(gpu,cb,front,back,input,Uniforms {
+            operation: COMPOSITE.to_f32(),strength: plan.blend.value,frequency: plan.blend.gamma,..uniforms
+        })
+    } else {
+        if direct && total == 0 { input = image }
+        if (plan.shadows && !render_scene(gpu,cb,plan,history,ram,true,false,input)) ||
+            !render_scene(gpu,cb,plan,history,ram,false,do_focus,input) { return false }
     }
 
-    // The evaluator walks backwards from Output. Encode forwards from Render,
-    // alternating private half-float targets, then tone-map into the UI texture.
-    let input = gpu.field
-    let total = plan.passes.len()
+    // Encode from Render toward Output. Keep the original linear range on
+    // intermediate layers. Only the root applies the final display curve.
+    let previous: Option<Obj> = if reset { .None } else { prior_texture(gpu,path) }
+    let keep = false
     let ping = true
-    for i in 0..=total {
-        let op = if i == total { Pass { kind: 0, value: 0.0 } } else { plan.passes[total-i-1] }
-        uniforms.strength = if op.kind == FEEDBACK && reset { 0.0 } else { op.value }
+    let steps = if direct { total } else { total+1 }
+    for i in 0..steps {
+        let op = if i == total { Pass { kind: if path == 1 { 0 } else { 96 }, value: 0.0 } } else { plan.passes[total-i-1] }
+        if op.kind == FEEDBACK { keep = true }
+        uniforms.strength = if op.kind == FEEDBACK && previous.is_none() { 0.0 } else { op.value }
         uniforms.frequency = op.gamma
         if op.kind == FLUTED && op.value <= 0.0 { continue }
         if op.kind == FOCUS {
             if !do_focus || op.value <= 0.0 { continue }
             let target = if ping { gpu.ping } else { gpu.pong }
             if !focus_image(mut gpu.focus,gpu.device,cb,input,gpu.depth,target,uniforms) {
-                Metal.release(image)
-                return 0
+                return false
             }
             input = target
             ping = !ping
@@ -462,31 +542,41 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
         let axes: u64 = if op.kind == BLUR { 2 } else { 1 }
         for axis in 0..axes {
             uniforms.operation = (op.kind+axis*100).to_f32()
-            let target = if i == total { image } else if ping { gpu.ping } else { gpu.pong }
-            let auxiliary = if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }
+            let target = if i+1 == steps && axis+1 == axes { image } else if ping { gpu.ping } else { gpu.pong }
+            let auxiliary = if previous is .Some(prev) { prev } else { gpu.field }
             if op.kind == GLARE && op.gamma > 0.0 && op.value > 0.0 {
                 let .Some(fog) = bloom_image(mut gpu.bloom,gpu.device,cb,input,uniforms) else {
-                    Metal.release(image)
-                    return 0
+                    return false
                 }
                 auxiliary = fog
             }
-            let c = Metal.compute(cb)
-            Metal.setCompute(c, gpu.post)
-            Metal.bind(c, input, 0)
-            Metal.bind(c, auxiliary, 1)
-            Metal.bind(c, target, 2)
-            Metal.computeParams(c, uniforms, 48, 0)
-            Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })
-            Metal.end(c)
+            filter_pass(gpu,cb,input,auxiliary,target,uniforms)
             input = target
             ping = !ping
         }
+    }
+
+    if path != 1 && keep { next.push(LayerHistory { path,texture: Metal.retain(image) }) }
+    true
+}
+
+priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool, display_width: u64 = 0) -> u64 needs { Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    // The UI queue may still be sampling an earlier frame. Never overwrite it.
+    let .Some(image) = texture(gpu.device, SHADER_READ | SHADER_WRITE) else { return 0 }
+    let cb = Metal.buffer(gpu.queue)
+    let next: Vec<LayerHistory> = []
+    if !encode_layer(mut gpu,cb,plan,history,ram,image,1,reset,mut next) {
+        release_layers(next)
+        Metal.release(image)
+        return 0
     }
     let small = downsample(gpu,cb,image,display_width)
     Metal.commit(cb)
     Metal.wait(cb)
     if Metal.status(cb) != 4 {
+        release_layers(next)
         if small is .Some(tile) { Metal.release(tile) }
         if Metal.error(cb) is .Some(error) { Metal.report(error.raw) }
         Metal.release(image)
@@ -497,6 +587,8 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
         gpu.measured_ns = .Some(if std.f64.is_finite(seconds) && seconds > 0.0 { (seconds*1000000000.0).to_u64() } else { 0 })
     }
     if gpu.previous is .Some(old) { Metal.release(old) }
+    release_layers(gpu.trails)
+    gpu.trails = move next
     gpu.previous = .Some(image)
     set_display(mut gpu,small,display_width,image)
 }

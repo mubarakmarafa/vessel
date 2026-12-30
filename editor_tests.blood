@@ -67,8 +67,9 @@ test "one history entry for an entire multi-node drag" {
 
 test "scrub clamps and field input can be pulled off and reconnected" {
     let s = State {}
-    let _ = start(mut s,point(110.0,175.0),false,1)
-    motion(mut s,point(500.0,175.0),true)
+    let row = s.patch.nodes[0].y+port_y(s.patch.nodes[0],2)
+    let _ = start(mut s,point(110.0,row),false,1)
+    motion(mut s,point(500.0,row),true)
     assert evaluate(s.patch,0.0).count == 100000
     let a = jack_at(s,2,true,true)
     let b = jack_at(s,1,false,false)
@@ -275,7 +276,7 @@ test "invalid subdivisions and excessive mesh draws are bounded" {
 test "empty cable drops offer only matching inputs and create one undo step" {
     let s = State { patch: spheres() }
     let _ = start(mut s,jack_at(s,1,false,false),false,1)
-    motion(mut s,point(450.0,30.0),true)
+    motion(mut s,point(568.0,30.0),true)
     assert s.palette && !s.upstream && s.pending == 1
     assert s.undo.len() == 0
     s.query = "iop"
@@ -290,7 +291,7 @@ test "empty cable drops offer only matching inputs and create one undo step" {
 test "dragging from vacant selection filters to boolean sources" {
     let s = State { patch: spheres() }
     let _ = start(mut s,input_at(s,6,4),false,1)
-    motion(mut s,point(445.0,46.0),true)
+    motion(mut s,point(568.0,46.0),true)
     let choices = matches(s)
     assert s.palette && s.upstream && choices.len() == 1 && choices[0] == LESS
     add(mut s,choices[0])
@@ -305,8 +306,9 @@ test "arrange separates columns, keeps all five links and skips deleted slots" {
     s.patch.nodes.push(node(NONE,0.0,0.0))
     s.patch.nodes.push(Node { src: 2, ..node(LESS,0.0,0.0) })
     s.patch.nodes[6] = Node { rotation: packed(3), selection: packed(12), ..s.patch.nodes[6] }
+    let old_x = s.patch.nodes[6].x
     arrange(mut s,960.0,540.0)
-    assert s.undo.len() == 1 && s.undo[0].nodes[6].x == 700.0
+    assert s.undo.len() == 1 && s.undo[0].nodes[6].x == old_x
     for i in 0..s.patch.nodes.len() {
         let n = s.patch.nodes[i]
         if n.kind == NONE { continue }
@@ -357,7 +359,7 @@ test "new Output is visible above the controls without moving its world position
     insert_visible(mut s,OUTPUT,1360.0,790.0)
     let n = s.patch.nodes[0]
     let corner = screen(s,n.x,n.y)
-    assert n.x == 1080.0 && n.y == 610.0
+    assert n.x == 1160.0-CARD*0.5 && n.y == 640.0-CAP*0.5
     assert corner.x+wide(n) <= 1342.0 && corner.y+tall(n) <= 710.0
 }
 
@@ -424,11 +426,11 @@ test "every node keeps its sockets inside the card and uses the same value row" 
             assert id == 0 && found == lane
         }
         if !has_value(k) { continue }
-        let _ = start(mut s,point(90.0,tall(n)-26.0),false,1)
+        let _ = start(mut s,point(90.0,tall(n)-GUTTER-ROW_H*0.5),false,1)
         assert s.action == .Scrub
         cancel(mut s)
         if body(k) == .Detail {
-            let _ = start(mut s,point(90.0,92.0),false,1)
+            let _ = start(mut s,point(90.0,BODY_START+ROW_H*0.5),false,1)
             assert s.action == .Detail
         }
     }

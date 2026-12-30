@@ -27,7 +27,7 @@ test "The ramp marker edits on release, scrubs on drag and keeps both endpoints 
         let s = State { patch: halo_patch(),scale: z,viewport: point(2200.0,1300.0) }
         let n = s.patch.nodes[6]
         let prior = extra(s.patch,6)
-        let pos = screen(s,n.x+88.0,n.y+95.0)
+        let pos = screen(s,n.x+CARD*0.5,n.y+chip_y(RAMP))
         let _ = start(mut s,pos,false,1)
         assert s.action == .Scrub && s.picker == NONE
         motion(mut s,pos,true)
@@ -35,9 +35,9 @@ test "The ramp marker edits on release, scrubs on drag and keeps both endpoints 
         assert extra(s.patch,6) == prior
         let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
         let _ = start(mut s,pos,false,1)
-        motion(mut s,screen(s,n.x+119.0,n.y+95.0),true)
+        motion(mut s,screen(s,n.x+RAMP_X+0.81*RAMP_W,n.y+chip_y(RAMP)),true)
         assert s.patch.nodes[6].value == 81 && s.undo.len() == 1 && s.picker == NONE
-        let marker = screen(s,n.x+119.0,n.y+95.0)
+        let marker = screen(s,n.x+RAMP_X+0.81*RAMP_W,n.y+chip_y(RAMP))
         let _ = start(mut s,marker,false,1)
         motion(mut s,marker,true)
         let _ = start(mut s,point(s.pop.x+103.0,s.pop.y+64.0),false,1)
@@ -47,7 +47,7 @@ test "The ramp marker edits on release, scrubs on drag and keeps both endpoints 
         s.hex = "#F41478"
         apply_hex(mut s)
         assert extra(s.patch,6).middle_colour == .Some(0xF41478) && s.undo.len() == 2
-        let _ = start(mut s,screen(s,n.x+151.0,n.y+95.0),false,1)
+        let _ = start(mut s,screen(s,n.x+CARD-GUTTER-COLOR_STOP*0.5,n.y+chip_y(RAMP)),false,1)
         assert s.endpoint && !s.middle_stop
         s.hex = "#123456"
         apply_hex(mut s)
@@ -65,8 +65,8 @@ test "The ramp picker routes add and remove through the actual canvas" {
     let shell = ui.Window.headless(.Dark)
     let s = State { patch: Patch { nodes: [node(RAMP,200.0,200.0)] } }
     let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
-    scene.input_with(mut s,.Down { x: 288.0, y: 295.0 },draw,on)
-    scene.input_with(mut s,.Up { x: 288.0, y: 295.0 },draw,on)
+    scene.input_with(mut s,.Down { x: 200.0+CARD*0.5, y: 200.0+chip_y(RAMP) },draw,on)
+    scene.input_with(mut s,.Up { x: 200.0+CARD*0.5, y: 200.0+chip_y(RAMP) },draw,on)
     assert s.picker == 0 && s.middle_stop
     let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
     let panel = ui.key("root").child("canvas").child("picker").child("panel")
@@ -77,8 +77,8 @@ test "The ramp picker routes add and remove through the actual canvas" {
     scene.input_with(mut s,.Up { x: add.x+24.0, y: add.y+15.0 },draw,on)
     assert s.picker == NONE && extra(s.patch,0).middle_colour.is_some() && s.undo.len() == 1
     let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
-    scene.input_with(mut s,.Down { x: 288.0, y: 295.0 },draw,on)
-    scene.input_with(mut s,.Up { x: 288.0, y: 295.0 },draw,on)
+    scene.input_with(mut s,.Down { x: 200.0+CARD*0.5, y: 200.0+chip_y(RAMP) },draw,on)
+    scene.input_with(mut s,.Up { x: 200.0+CARD*0.5, y: 200.0+chip_y(RAMP) },draw,on)
     let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
     let .Some(button) = scene.rect_of(remove) else { assert false; return }
     assert button.x >= 0.0 && button.y+button.h <= 800.0
@@ -110,12 +110,12 @@ test "MCP previews, commits, validates and removes the optional stop in one undo
 test "The middle picker clears its own gradient and toolbars in compact windows" {
     for x in [36.0f32,450.0f32,740.0f32] {
         let s = State { patch: Patch { nodes: [node(RAMP,x,175.0)] },viewport: point(960.0,540.0) }
-        let pos = point(x+88.0,270.0)
+        let pos = point(x+CARD*0.5,175.0+chip_y(RAMP))
         let _ = start(mut s,pos,false,1)
         motion(mut s,pos,true)
         assert s.middle_stop && s.picker == 0
         assert s.pop.y >= 86.0 && s.pop.y+264.0 <= 464.0
         assert s.pop.x >= 12.0 && s.pop.x+224.0 <= 948.0
-        assert s.pop.x+224.0 < x || s.pop.x > x+176.0
+        assert s.pop.x+224.0 < x || s.pop.x > x+CARD
     }
 }
