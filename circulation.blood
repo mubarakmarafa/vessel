@@ -1,11 +1,9 @@
 namespace vessel
 
-// These timings belong only to the editor. A source fires on rising input.
-// The reaction arrives at the far socket first, then crosses the node header.
-// A separate, slower cadence keeps generative patches legible between beats.
-priv const TRAVEL: f32 = 0.39
-priv const CROSS: f32 = 0.17
-priv const TAIL: f32 = 0.34
+// Editor-only timing. The head reaches the next socket at CROSS + TRAVEL.
+priv const TRAVEL: f32 = 0.34
+priv const CROSS: f32 = 0.14
+priv const TAIL: f32 = 0.19
 
 @derive(Copy)
 priv struct Pulse {
@@ -13,6 +11,8 @@ priv struct Pulse {
     peak: f32 = 0.0
     baseline: f32 = 0.0
     active: bool = false
+    sent: bool = false
+    lane: u64 = OUTLET
 }
 
 priv struct Circulation {
@@ -20,7 +20,7 @@ priv struct Circulation {
     output: u64 = NONE
     sequence: Vec<u64> = []
     nodes: Vec<Pulse> = []
-    warm: f32 = 0.0
+    spectrum: Spectrum = Spectrum {}
 }
 
 priv fn flow_map(p: Patch, revision: u64) -> Circulation {
@@ -44,43 +44,85 @@ priv fn flow_map(p: Patch, revision: u64) -> Circulation {
     move map
 }
 
-priv fn flow_tick(mut s: State, dt: f32) {
-    if s.paused || s.full || !s.flow_on || s.patch.active == NONE || s.sites == 0 { return }
-    if s.stream.revision != s.revision || s.stream.output != s.patch.active || s.stream.nodes.len() != s.patch.nodes.len() {
-        s.stream = flow_map(s.patch,s.revision)
+// Emit once for a meaningful change. A steady nonzero reading, a static
+// shape and the frame clock never start a sweep. Slow meters integrate small
+// changes against the last accepted reading. Audio uses positive onsets.
+priv fn flow_change(p: Patch, n: Node, live: Signals, previous: Spectrum, first: bool, mut cell: Pulse) -> f32 {
+    let k = n.kind
+    if k == SPECTRUM {
+        if first || !live.listening { return 0.0 }
+        let before = Signals { spectrum: previous }
+        let delta: f32 = 0.0
+        for i in 0..SPECTRUM_BINS {
+            let d = spectrum_bin(live,i)-spectrum_bin(before,i)
+            if d > delta { delta = d }
+        }
+        if delta < 0.12 { return 0.0 }
+        return clamp(0.47+delta,0.0,0.93)
     }
+    let history = k == HISTORY || k == RAM_HISTORY
+    if !history && (!source_kind(k) || k == LFO || k == ENVELOPE) { return 0.0 }
+    let enabled = history || source_active(p,n,live)
+    let level = if k == HISTORY { live.cpu } else if k == RAM_HISTORY { live.ram } else { source_level(p,n,live) }
+    let percussive = audio_source(k) || k == GITHUB || k == TYPING || k == AGENT_TOKENS || k == AGENT_TOOLS
+    let delta = level-cell.baseline
+    if first || !enabled || (percussive && delta < 0.0) { cell.baseline = level; return 0.0 }
+    let floor = if k == RAM || k == RAM_HISTORY { 0.015 } else if k == CPU || k == HISTORY { 0.065 }
+        else if k == DATA { 0.004 } else if k == AGENT_WORK || k == AGENT_ATTENTION { 0.18 }
+        else if k == TYPING || k == BEAT { 0.26 } else { 0.105 }
+    let change = std.f32.abs(delta)
+    if change < floor { return 0.0 }
+    cell.baseline = level
+    clamp(0.42+change*0.6,0.0,0.96)
+}
+
+priv fn flow_tick(mut s: State, dt: f32) {
+    if s.paused || s.full || !s.flow_on || s.patch.active == NONE || s.sites == 0 || s.pulse_age < s.pulse_end {
+        if s.stream.revision != NONE { s.stream = Circulation {} }
+        return
+    }
+    let first = s.stream.revision != s.revision || s.stream.output != s.patch.active || s.stream.nodes.len() != s.patch.nodes.len()
+    if first { s.stream = flow_map(s.patch,s.revision) }
     let delta = clamp(dt,0.0,0.1)
-    s.stream.warm += delta
     for id in s.stream.sequence {
         let n = s.patch.nodes[id]
         let cell = s.stream.nodes[id]
         cell.age += delta
-        let peak: f32 = 0.0
-        let leaf = true
+        cell.sent = false
+        let peak = flow_change(s.patch,n,s.live,s.stream.spectrum,first,mut cell)
+        // Continue sampling while a packet travels so that a sustained level
+        // cannot retrigger after the refractory period.
+        if cell.age < 1.04 { peak = 0.0 }
+        let slot = OUTLET
         for lane in 0..5 {
             let from = link(n,lane)
             if from >= s.stream.nodes.len() { continue }
-            leaf = false
             let input = s.stream.nodes[from]
-            if input.age >= CROSS+TRAVEL && input.age-delta < CROSS+TRAVEL && input.peak > peak {
-                peak = input.peak*0.97
-            }
+            // Internal hops inside a folded card have no visible distance.
+            let reached = if inside_group(s,from,id) { input.sent }
+                else { input.age >= CROSS+TRAVEL && input.age-delta < CROSS+TRAVEL }
+            if reached && input.peak > peak { peak = input.peak*0.91; slot = lane }
         }
-        if source_kind(n.kind) || n.kind == SPECTRUM {
-            let level = if n.kind == SPECTRUM { s.live.audio } else { source_level(s.patch,n,s.live) }
-            let rising = level-cell.baseline
-            cell.baseline = smooth(cell.baseline,level,delta,0.13)
-            if level > 0.003 && (rising > 0.024 || cell.age > 1.55-0.80*level) {
-                peak = 0.43+0.53*ease(clamp(level*1.65+rising,0.0,1.0))
-            }
-        } else if leaf && cell.age > 2.9 && s.stream.warm >= (id%5).to_f32()*0.13 {
-            peak = if n.kind == CLOCK || n.kind == HISTORY || n.kind == RAM_HISTORY { 0.50 } else { 0.34 }
-        }
-        if peak > 0.0 && cell.age > CROSS+TRAVEL {
+        if peak > 0.0 && cell.age > CROSS+TRAVEL+TAIL {
             cell.age = 0.0
             cell.peak = peak
-        } else if peak > cell.peak && cell.age < 0.1 { cell.peak = peak }
+            cell.lane = slot
+            cell.sent = true
+        } else if cell.age > CROSS+TRAVEL+TAIL { cell.peak = 0.0 }
         s.stream.nodes[id] = cell
+    }
+    if first || !s.live.listening { s.stream.spectrum = s.live.spectrum }
+    else if s.stream.spectrum != s.live.spectrum {
+        // A slow attack still registers on a fast display. Keep the trough
+        // across small increases, reset after an onset or when a band falls.
+        let before = Signals { spectrum: s.stream.spectrum }
+        let base = [0.0f32; 12]
+        for i in 0..SPECTRUM_BINS {
+            let low = spectrum_bin(before,i)
+            let value = spectrum_bin(s.live,i)
+            base[i] = if value < low || value-low >= 0.12 { value } else { low }
+        }
+        s.stream.spectrum = spectrum_snapshot(base)
     }
 }
 

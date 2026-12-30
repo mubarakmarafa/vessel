@@ -24,23 +24,13 @@ priv fn direct(a: Point, b: Point, z: f32) -> Cable {
     Cable { a,b,bend: clamp((b.x-a.x)*0.55,36.0*z,130.0*z) }
 }
 priv fn route(s: State, src: u64, dst: u64, lane: u64) -> Cable {
-    let a = jack_at(s,src,false,false)
-    let b = input_at(s,dst,lane)
-    if folded(s,src) || folded(s,dst) {
-        let left = bundle_amount(s,src,OUTLET)
-        let right = bundle_amount(s,dst,lane)
-        if left > 0.0 {
-            let bus = face_bus(s,s.faces[src],false)
-            a.y += (bus.y-a.y)*left
-        }
-        if right > 0.0 {
-            let bus = face_bus(s,s.faces[dst],true)
-            b.y += (bus.y-b.y)*right
-        }
-        // One common segment at each bus. Wire, moving head and reflected
-        // light share the same path even while the fan opens.
+    let left = folded(s,src)
+    let right = folded(s,dst)
+    let a = if left { face_bus(s,s.faces[src],false) } else { jack_at(s,src,false,false) }
+    let b = if right { face_bus(s,s.faces[dst],true) } else { input_at(s,dst,lane) }
+    if left || right {
         let length = clamp((b.x-a.x)*0.22,0.0,32.0*s.scale)
-        return Cable { lead: length*left,stem: length*right,..direct(a,b,s.scale) }
+        return Cable { lead: if left { length } else { 0.0 },stem: if right { length } else { 0.0 },..direct(a,b,s.scale) }
     }
     if a.x <= b.x+24.0*s.scale { return direct(a,b,s.scale) }
     let n = s.patch.nodes[src]
@@ -79,7 +69,7 @@ priv fn pull(cursor: Point, target: Point) -> Point {
     point(cursor.x+factor*dx,cursor.y+factor*dy)
 }
 priv const FLOW_END: f32 = 0.61
-priv fn cable_ink() -> ui.Color { rgb(123,125,130) }
+priv fn cable_ink() -> ui.Color { rgb(164,44,56) }
 
 // Colour stays behind the leading edge, then the entire cable fades together.
 priv fn trail_ink(t: f32, age: f32) -> ui.Color {
@@ -177,7 +167,8 @@ priv fn trace(mut s: State, root: u64, lane: u64) {
             let src = link(s.patch.nodes[i],k)
             if src == NONE || times[src] < 0.0 { continue }
             // Merge only after the last incoming pulse arrives.
-            if times[i] < times[src]+0.34 { times[i] = times[src]+0.34 }
+            let at = times[src]+if inside_group(s,src,i) { 0.0 } else { 0.34 }
+            if times[i] < at { times[i] = at }
         }
         if times[i] > end { end = times[i] }
     }
@@ -185,7 +176,7 @@ priv fn trace(mut s: State, root: u64, lane: u64) {
     s.pulse_dst = root
     s.pulse_lane = lane
     s.pulse_age = 0.0
-    s.pulse_end = end+0.42
+    s.pulse_end = end+0.55
 }
 
 priv fn arrival(s: State, i: u64) -> f32 {

@@ -1,0 +1,59 @@
+namespace vessel
+
+test "steady readings, time alone and tiny meter jitter leave the canvas at rest" {
+    for p in [iris(),pulse(),spectrum(),spheres()] {
+        let s = State { patch: p.clone(),sites: 1,live: Signals { cpu: 0.36,ram: 0.5,listening: true,bass: 0.85,mid: 0.24,treble: 0.32,audio: 0.7 } }
+        fit(mut s,1360.0,790.0)
+        for i in 0..480 {
+            s.live.seconds = i.to_f32()/60.0
+            s.live.cpu = if i%2 == 0 { 0.356 } else { 0.368 }
+            s.live.bass = if i%3 == 2 { 0.861 } else { 0.85 }
+            flow_tick(mut s,1.0/60.0)
+            for id in s.stream.sequence { assert stream_at(s,id).peak == 0.0 }
+        }
+    }
+}
+
+test "one data change visits its descendants once and never jumps to a sibling" {
+    let s = State { patch: pulse(),sites: 50000,live: Signals { cpu: 0.14,ram: 0.5 } }
+    flow_tick(mut s,0.02)
+    s.live.cpu = 0.8
+    let counts = std.Vec.filled<u64>(s.patch.nodes.len(),0)
+    for _ in 0..675 {
+        flow_tick(mut s,0.02)
+        for id in s.stream.sequence { if stream_at(s,id).sent { counts[id] += 1 } }
+    }
+    for id in [6u64,2,3,4,9,10,11,12,13,5] { assert counts[id] == 1 }
+    for id in [0u64,1,7,8] { assert counts[id] == 0 }
+    s.live.cpu = 0.18
+    flow_tick(mut s,0.015)
+    assert stream_at(s,6).sent
+    s.paused = true
+    flow_tick(mut s,1.0)
+    s.paused = false
+    flow_tick(mut s,0.012)
+    assert stream_at(s,6).peak == 0.0
+}
+
+test "spectrum notices a slow change in one band with constant total volume" {
+    let s = State { patch: iris(),sites: 577,live: Signals { listening: true,audio: 0.8 } }
+    fit(mut s,1360.0,790.0)
+    let seen: u64 = 0
+    for i in 0..90 {
+        s.live.spectrum.hz1000 = i.to_u8()
+        flow_tick(mut s,1.0/120.0)
+        for id in s.stream.sequence {
+            if s.patch.nodes[id].kind == SPECTRUM && stream_at(s,id).sent { seen += 1 }
+        }
+    }
+    assert seen == 1
+}
+
+test "hidden hops cross a folded card in one beat and preserve the actual branch" {
+    let s = grouped_pair()
+    toggle_group(mut s,1)
+    trace(mut s,NONE,NONE)
+    assert arrival(s,4) == arrival(s,5)
+    assert wire_age(s,5,0) == -1.0
+    assert arrival(s,6) > arrival(s,5)
+}

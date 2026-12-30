@@ -1,15 +1,11 @@
 namespace vessel
 
-// A closed group has one common stem on either side. Hovering the card fans
-// the visible leads back out so individual ports can still be patched.
+// Folded cables always terminate on the common pin. Exposed sockets
+// stay separately editable, and hover only changes the ink.
 priv fn face_bus(s: State, f: GroupFace, input: bool) -> Point {
     screen(s,f.x+if input { 0.0 } else { GROUP_W },f.y+55.0)
 }
 
-priv fn inside_face(s: State, f: GroupFace) -> bool {
-    let a = world(s,s.pointer)
-    a.x >= f.x-18.0 && a.x <= f.x+GROUP_W+18.0 && a.y >= f.y-4.0 && a.y <= f.y+f.height+4.0
-}
 priv fn port_position(s: State, id: u64, lane: u64) -> Point {
     let f = s.faces[id]
     let index = portal_index(s.patch.groups[f.index],id,lane)
@@ -22,26 +18,32 @@ priv fn socket_shown(s: State, id: u64, lane: u64) -> bool {
     // A socket occupied by an internal connection is not a public inlet.
     lane == OUTLET || !inside_group(s,link(s.patch.nodes[id],lane),id)
 }
-priv fn bundle_amount(s: State, id: u64, lane: u64) -> f32 {
-    if !folded(s,id) { return 0.0 }
-    let f = s.faces[id]
-    if !socket_shown(s,id,lane) { return 1.0 }
-    if f.index >= s.fold_motion.len() { return if inside_face(s,f) { 0.0 } else { 1.0 } }
-    1.0-ease(s.fold_motion[f.index])
-}
-
-priv fn fan_cables(mut s: State, dt: f32) -> bool {
-    if s.fold_motion.len() != s.patch.groups.len() { s.fold_motion = std.Vec.filled<f32>(s.patch.groups.len(),0.0) }
-    let changed = false
+// Inspect one real socket without disturbing any other wire. Restrict the
+// search to the one folded card under the pointer, even on large graphs.
+priv fn inspect_port(s: State, hovered: u64) -> (u64,u64) {
+    if s.action != .Idle || s.menu != 0 || s.palette || s.picker != NONE || s.studio != NONE || s.faces.len() == 0 { return (NONE,NONE) }
+    let a = world(s,s.pointer)
+    let radius = 11.0*socket_scale(s.scale)/s.scale
     for i in 0..s.faces.len() {
         let f = s.faces[i]
-        if f.leader != i { continue }
-        let hover = inside_face(s,f) && s.menu == 0 && !s.full && !s.palette
-        let at = s.fold_motion[f.index]
-        let next = clamp(at+if hover { dt/0.18 } else { -dt/0.23 },0.0,1.0)
-        if at != next { s.fold_motion[f.index] = next; changed = true }
+        if f.leader != i || (hovered != NONE && hovered != i) { continue }
+        let x = a.x-f.x
+        let y = a.y-f.y-70.0
+        if x < -radius || x > GROUP_W+radius || y < 0.0 { continue }
+        let k = (y/GROUP_ROW).to_u64()
+        let ports = s.patch.groups[f.index].ports
+        if k >= ports.len() { continue }
+        let p = ports[k]
+        if !socket_shown(s,p.node,p.lane) { continue }
+        // A value row is also a scrubber. Light the cable only at its socket.
+        if p.lane == 2 && x > radius { continue }
+        return (p.node,p.lane)
     }
-    changed
+    (NONE,NONE)
+}
+
+priv fn inspecting(id: u64, slot: u64, src: u64, dst: u64, lane: u64) -> bool {
+    id != NONE && (if slot == OUTLET { id == src } else { id == dst && slot == lane })
 }
 
 priv fn group_start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {

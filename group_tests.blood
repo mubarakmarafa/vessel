@@ -23,7 +23,7 @@ test "group boundaries preserve all real links and the collapsed card bundles th
     assert a.b.x == b.b.x && a.b.y == b.b.y
     let point0 = input_at(s,4,0)
     s.pointer = point0
-    assert route(s,2,4,0).b.y != route(s,3,4,1).b.y
+    assert route(s,2,4,0).b.y == route(s,3,4,1).b.y
     assert socket(s,point0,true) == (4u64,0u64)
     assert socket(s,jack_at(s,5,false,false),false) == (5u64,0u64)
     assert !socket_shown(s,5,0)
@@ -184,25 +184,32 @@ test "group creation through MCP is atomic, reversible, and rejects dangling soc
     assert busy.failed && !empty_patch(s.patch)
 }
 
-test "hover eases a shared cable stem out to the individual sockets and back" {
+test "collapsed wiring is position-stable over the body, ports and drag gestures" {
     let s = grouped_pair()
     toggle_group(mut s,1)
-    s.pointer = point(-500.0,-500.0)
-    let _ = fan_cables(mut s,0.05)
     let merged = route(s,2,4,0)
     let other = route(s,3,4,1)
     assert merged.stem > 0.0 && merged.b.y == other.b.y
     assert along(merged,0.0).x == merged.a.x && along(merged,1.0).x == merged.b.x
+    for p in [input_at(s,4,0),input_at(s,4,1),jack_at(s,5,false,false),point(-500.0,-500.0)] {
+        s.pointer = p
+        let gestures: Vec<Action> = [.Idle,.Move,.FromInput,.FromOutput]
+        for gesture in gestures {
+            s.action = gesture
+            for i in 0..=16 {
+                let t = i.to_f32()/16.0
+                let a = along(route(s,2,4,0),t)
+                let b = along(merged,t)
+                assert a.x == b.x && a.y == b.y
+            }
+        }
+    }
+    s.action = .Idle
     s.pointer = input_at(s,4,0)
-    assert fan_cables(mut s,0.09)
-    let moving = route(s,2,4,0)
-    assert moving.b.y > merged.b.y && moving.b.y < s.pointer.y && moving.stem < merged.stem
-    assert fan_cables(mut s,0.1)
-    let open = route(s,2,4,0)
-    assert open.b.y == s.pointer.y && open.stem == 0.0
-    s.pointer = point(-500.0,-500.0)
-    assert fan_cables(mut s,0.23)
-    assert route(s,2,4,0).b.y == merged.b.y
+    let (id,slot) = inspect_port(s,hit(s,s.pointer))
+    assert inspecting(id,slot,2,4,0) && !inspecting(id,slot,3,4,1)
+    s.pointer = jack_at(s,5,false,false)
+    assert inspect_port(s,hit(s,s.pointer)) == (5u64,OUTLET)
 }
 
 test "inserting a complete board keeps its interfaces, its loose nodes and the original output" {

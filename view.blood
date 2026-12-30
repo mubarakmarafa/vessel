@@ -72,7 +72,7 @@ priv fn diamond(mut c: ui.canvas.Ctx, p: Point, color: ui.Color, filled: bool, z
     c.ring(ui.canvas.Pt.new(p.x,p.y),1.55*z,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 3.1*z, ink: if filled { color } else { rgb(20,20,21) } })
 }
 
-priv fn paths(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
+priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: ui.canvas.Ctx) {
     for i in first..last {
         let n = s.patch.nodes[i]
         for lane in 0..5 {
@@ -80,7 +80,8 @@ priv fn paths(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
             if src == NONE || inside_group(s,src,i) || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
             let age = wire_age(s,i,lane)
             if age < 0.24 || age >= FLOW_END {
-                wire(mut c,route(s,src,i,lane),cable_ink(),s.scale)
+                let highlight = inspecting(inspect,slot,src,i,lane)
+                wire(mut c,route(s,src,i,lane),if highlight { rgb(238,103,102) } else { cable_ink() },s.scale)
             }
         }
     }
@@ -334,12 +335,14 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         }
         group_backdrops(s,w,h,mut v)
         // Keep each draw below pkg/ui's per-canvas stroke budget.
+        let hovered = hit(s,s.pointer)
+        let (inspect,slot) = inspect_port(s,hovered)
         let count = s.patch.nodes.len()
         let batches = (count + 7) / 8
         for batch in 0..batches {
             let first = batch * 8
             let last = if first + 8 < count { first + 8 } else { count }
-            v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,mut c) }
+            v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,inspect,slot,mut c) }
         }
         illumination(s,w,h,false,mut v)
         spill(s,w,h,false,mut v)
@@ -380,7 +383,6 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 }
             }
         }
-        let hovered = hit(s,s.pointer)
         for i in 0..count { card(s,i,hovered,w,h,mut v) }
         illumination(s,w,h,true,mut v)
         spill(s,w,h,true,mut v)
