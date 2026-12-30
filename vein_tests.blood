@@ -49,3 +49,27 @@ test "the shader has no work after arrival or when live flow is hidden" {
     for _ in 0..220 { flow_tick(mut s,0.03) }
     assert highlights(s).records.len() == 0
 }
+
+test "a backward wire eases through both edges of the routing threshold during a drag" {
+    let s = State { patch: transit() }
+    let n = s.patch.nodes[11]
+    let dst = s.patch.nodes[12]
+    for vertical in [false,true] {
+        let previous = direct(point(0.0,0.0),point(0.0,0.0),1.0)
+        for j in 0..=1200 {
+            let x = n.x+wide(n)+12.0-j.to_f32()*0.08
+            let y = n.y+tall(n)-46.0+j.to_f32()*0.08
+            s.patch.nodes[12] = Node { x: if vertical { n.x } else { x },y: if vertical { y } else { dst.y },..dst }
+            let path = route(s,11,12,0)
+            if j > 0 {
+                for t in [0.14f32,0.30f32,0.44f32,0.83f32] {
+                    let a = along(previous,t)
+                    let b = along(path,t)
+                    assert std.f32.abs(b.x-a.x) < 1.0 && std.f32.abs(b.y-a.y) < 1.0
+                }
+            }
+            previous = path
+        }
+        assert previous.wrap == 1.0
+    }
+}

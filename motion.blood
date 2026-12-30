@@ -19,6 +19,7 @@ priv struct Cable {
     bend: f32
     lead: f32 = 0.0, stem: f32 = 0.0
     gap: Option<f32> = .None
+    wrap: f32 = 0.0
 }
 priv fn direct(a: Point, b: Point, z: f32) -> Cable {
     Cable { a,b,bend: clamp((b.x-a.x)*0.55,36.0*z,130.0*z) }
@@ -28,40 +29,79 @@ priv fn route(s: State, src: u64, dst: u64, lane: u64) -> Cable {
     let right = folded(s,dst)
     let a = if left { face_bus(s,s.faces[src],false) } else { jack_at(s,src,false,false) }
     let b = if right { face_bus(s,s.faces[dst],true) } else { input_at(s,dst,lane) }
-    if left || right {
+    if (left || right) && b.x > a.x {
         let length = clamp((b.x-a.x)*0.22,0.0,32.0*s.scale)
         return Cable { lead: if left { length } else { 0.0 },stem: if right { length } else { 0.0 },..direct(a,b,s.scale) }
     }
-    if a.x <= b.x+24.0*s.scale { return direct(a,b,s.scale) }
-    let n = s.patch.nodes[src]
-    let m = s.patch.nodes[dst]
+    if a.x <= b.x { return direct(a,b,s.scale) }
+    let .Some(n) = visible_rect(s,if left { s.faces[src].leader } else { src }) else { return direct(a,b,s.scale) }
+    let .Some(m) = visible_rect(s,if right { s.faces[dst].leader } else { dst }) else { return direct(a,b,s.scale) }
     let top = if n.y < m.y { n } else { m }
     let bottom = if n.y < m.y { m } else { n }
-    if top.y+tall(top) > bottom.y { return direct(a,b,s.scale) }
-    let y = s.pan.y+(top.y+tall(top)+bottom.y)*0.5*s.scale
-    Cable { a,b,bend: 31.0*s.scale,gap: .Some(y) }
+    let room = bottom.y-top.y-top.h
+    let wrap = ease((a.x-b.x)/(60.0*s.scale))*ease((room+28.0)/40.0)
+    if wrap <= 0.0 { return direct(a,b,s.scale) }
+    let y = s.pan.y+(top.y+top.h+bottom.y)*0.5*s.scale
+    Cable { a,b,bend: (36.0-5.0*wrap)*s.scale,gap: .Some(y),wrap }
 }
-priv fn along(path: Cable, t: f32) -> Point {
+// Draw, trim and light the exact same cubic. A moving node can cross the
+// routing threshold without switching abruptly to a different silhouette.
+@derive(Copy)
+priv struct Cubic { a: Point,b: Point,c: Point,d: Point }
+priv struct PathParts { first: Cubic,middle: Cubic,last: Cubic,start: f32 = 0.0,end: f32 = 1.0 }
+priv fn blend_point(a: Point,b: Point,t: f32) -> Point {
+    point(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)
+}
+priv fn straight(a: Point,d: Point) -> Cubic {
+    Cubic { a,b: blend_point(a,d,1.0/3.0),c: blend_point(a,d,2.0/3.0),d }
+}
+priv fn blend_arc(a: Cubic,b: Cubic,t: f32) -> Cubic {
+    if t >= 1.0 { return b }
+    Cubic { a: blend_point(a.a,b.a,t),b: blend_point(a.b,b.b,t),c: blend_point(a.c,b.c,t),d: blend_point(a.d,b.d,t) }
+}
+priv fn split_arc(p: Cubic,t: f32) -> (Cubic,Cubic) {
+    let ab = blend_point(p.a,p.b,t)
+    let bc = blend_point(p.b,p.c,t)
+    let cd = blend_point(p.c,p.d,t)
+    let left = blend_point(ab,bc,t)
+    let right = blend_point(bc,cd,t)
+    let mid = blend_point(left,right,t)
+    (Cubic { a: p.a,b: ab,c: left,d: mid },Cubic { a: mid,b: right,c: cd,d: p.d })
+}
+priv fn pieces(path: Cable) -> PathParts {
     let a = path.a
     let b = path.b
     let h = path.bend
-    if path.lead > 0.0 || path.stem > 0.0 {
-        let factor = clamp(0.8/(b.x-a.x),0.0,0.2)
-        let start = path.lead*factor
-        let end = 1.0-path.stem*factor
-        if t < start { return point(a.x+path.lead*t/start,a.y) }
-        if t > end { return point(b.x-path.stem*(1.0-t)/(1.0-end),b.y) }
-        a.x += path.lead
-        b.x -= path.stem
-        return curve(a,point(a.x+h,a.y),point(b.x-h,b.y),b,(t-start)/(end-start))
-    }
+    let u = point(a.x+path.lead,a.y)
+    let v = point(b.x-path.stem,b.y)
+    let arc = Cubic { a: u,b: point(u.x+h,u.y),c: point(v.x-h,v.y),d: v }
     if path.gap is .Some(y) {
-        if t < 0.30 { return curve(a,point(a.x+h,a.y),point(a.x+h,y),point(a.x,y),t/0.30) }
-        if t > 0.70 { return curve(point(b.x,y),point(b.x-h,y),point(b.x-h,b.y),b,(t-0.70)/0.30) }
-        return point(a.x+(b.x-a.x)*(t-0.30)/0.40,y)
+        let r = point(a.x,y)
+        let l = point(b.x,y)
+        let first = Cubic { a,b: point(a.x+h,a.y),c: point(a.x+h,y),d: r }
+        let middle = straight(r,l)
+        let last = Cubic { a: l,b: point(b.x-h,y),c: point(b.x-h,b.y),d: b }
+        if path.wrap >= 1.0 { return PathParts { first,middle,last,start: 0.30,end: 0.70 } }
+        let (x,rest) = split_arc(arc,0.30)
+        let (z,q) = split_arc(rest,4.0/7.0)
+        return PathParts { first: blend_arc(x,first,path.wrap),middle: blend_arc(z,middle,path.wrap),
+            last: blend_arc(q,last,path.wrap),start: 0.30,end: 0.70 }
     }
-    curve(a,point(a.x+h,a.y),point(b.x-h,b.y),b,t)
+    let factor = if b.x > a.x { clamp(0.8/(b.x-a.x),0.0,0.2) } else { 0.0 }
+    PathParts { first: straight(a,u),middle: arc,last: straight(v,b),start: path.lead*factor,end: 1.0-path.stem*factor }
 }
+priv fn sample_path(p: PathParts,t: f32) -> Point {
+    let (arc,u) = if t < p.start { (p.first,t/p.start) }
+        else if t > p.end { (p.last,(t-p.end)/(1.0-p.end)) }
+        else { (p.middle,(t-p.start)/(p.end-p.start)) }
+    if u <= 0.0 { return arc.a }
+    if u >= 1.0 { return arc.d }
+    if arc.a.y == arc.d.y && arc.a.y == arc.b.y && arc.a.y == arc.c.y {
+        return point(curve(arc.a,arc.b,arc.c,arc.d,u).x,arc.a.y)
+    }
+    curve(arc.a,arc.b,arc.c,arc.d,u)
+}
+priv fn along(path: Cable,t: f32) -> Point { sample_path(pieces(path),t) }
 priv fn pull(cursor: Point, target: Point) -> Point {
     let dx = target.x-cursor.x
     let dy = target.y-cursor.y
