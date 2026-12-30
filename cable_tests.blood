@@ -1,0 +1,96 @@
+namespace vessel
+
+priv fn test_cables() -> State {
+    State { patch: Patch { active: 3,nodes: [
+        node(CUBE,0.0,40.0),node(ICO,0.0,225.0),
+        Node { src: 0,..node(RENDER,520.0,40.0) },
+        Node { src: 2,..node(OUTPUT,911.0,40.0) }
+    ] },paused: true }
+}
+
+test "a long span hangs lower, its leads stay anchored and the pulse uses its exact curve" {
+    let zero = point(0.0,0.0)
+    let short = suspended(direct(zero,point(48.0,0.0),1.0),1.0,zero,zero)
+    let long = suspended(direct(zero,point(360.0,0.0),1.0),1.0,zero,zero)
+    let vertical = suspended(direct(zero,point(0.0,400.0),1.0),1.0,zero,zero)
+    assert short.bow.y > 0.0 && short.bow.y < 3.0
+    assert long.bow.y > 15.0 && long.bow.y < 22.0 && vertical.bow.y == 0.0
+    let p = pieces(long)
+    assert p.middle.b.y == 0.0 && p.tail.c.y == 0.0
+    assert p.middle.d.x == p.tail.a.x && p.middle.d.y == p.tail.a.y
+    assert along(long,0.5).y == long.bow.y
+    let b = Beams {}
+    wire_light(mut b,long,0.5,1.0)
+    assert b.records.len() > 0 && b.records[2] == 180.0 && b.records[3] == long.bow.y
+}
+
+test "a moving anchor trails and rebounds once at 30, 60 and 120 Hz, then sleeps exactly" {
+    let baseline: f32 = 0.0
+    for hz in [30u64,60,120] {
+        let s = test_cables()
+        let _ = start(mut s,point(570.0,57.0),false,1)
+        assert s.action == .Move
+        motion(mut s,point(570.0,120.0),true)
+        assert s.cables.active && s.revision == 1 && s.undo.len() == 1
+        let saved = encode_patch(s.patch)
+        let now = route(s,0,2,0)
+        let target = suspended(routed_span(s,0,2,0),1.0,point(0.0,0.0),point(0.0,0.0))
+        let mid = along(target,0.5)
+        assert along(now,0.5).y < mid.y-10.0
+        assert along(now,0.0).y == target.a.y && along(now,1.0).y == target.b.y
+        assert route(s,2,3,0).bow.y < target.bow.y
+        let dt = 1.0/hz.to_f32()
+        let high: f32 = 0.0
+        for frame_no in 1..=hz {
+            let _ = step_cables(mut s.cables,s.revision,dt)
+            let dy = along(route(s,0,2,0),0.5).y-mid.y
+            if dy > high { high = dy }
+            if frame_no == hz/5 {
+                if hz == 30 { baseline = dy }
+                assert dy > 1.0 && std.f32.abs(dy-baseline) < 0.002
+            }
+            if frame_no >= hz/3 { assert std.f32.abs(dy) < 1.0 }
+        }
+        assert high < 4.0 && !s.cables.active && !step_cables(mut s.cables,s.revision,dt)
+        assert along(route(s,0,2,0),0.5).y == mid.y
+        assert s.revision == 1 && s.undo.len() == 1 && encode_patch(s.patch) == saved
+    }
+}
+
+test "camera motion and hover never excite a cable, even during a live pulse" {
+    let s = test_cables()
+    let a = world(s,along(route(s,0,2,0),0.5))
+    trace(mut s,NONE,NONE)
+    motion(mut s,point(500.0,100.0),false)
+    let _ = start(mut s,point(390.0,442.0),false,1)
+    assert s.action == .Pan
+    motion(mut s,point(436.0,480.0),true)
+    zoom(mut s,1.36,point(560.0,270.0))
+    let b = world(s,along(route(s,0,2,0),0.5))
+    assert std.f32.abs(a.x-b.x) < 0.001 && std.f32.abs(a.y-b.y) < 0.001
+    assert !s.cables.active && !step_cables(mut s.cables,s.revision,0.016)
+}
+
+test "a loose lead hands its motion to just the connected link in either direction" {
+    for reverse in [false,true] {
+        let s = test_cables()
+        s.patch.nodes[2] = node(RENDER,520.0,40.0)
+        let a = jack_at(s,0,false,false)
+        let b = input_at(s,2,0)
+        let other = route(s,2,3,0)
+        let _ = start(mut s,if reverse { b } else { a },false,1)
+        motion(mut s,point(310.0,181.0),false)
+        let end = if reverse { a } else { b }
+        motion(mut s,end,false)
+        let loose = flying(s,a,b)
+        motion(mut s,end,true)
+        let fixed = route(s,0,2,0)
+        assert s.patch.nodes[2].src == 0 && s.cables.plugged == 2
+        assert fixed.bow.x == loose.bow.x && fixed.bow.y == loose.bow.y
+        assert fixed.a.x == a.x && fixed.b.y == b.y
+        assert route(s,2,3,0).bow.y == other.bow.y
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert s.patch.nodes[2].src == NONE
+        assert step_cables(mut s.cables,s.revision,0.016) && !s.cables.active
+    }
+}

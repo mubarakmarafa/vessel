@@ -43,7 +43,9 @@ priv fn wire(mut c: ui.canvas.Ctx, path: Cable, color: ui.Color, zoom: f32, unti
     let pen = ui.canvas.StrokeStyle { width: cable_width(zoom),ink: color,caps: ui.CAP_ROUND }
     let p = pieces(path)
     if p.start > 0.0 { draw_arc(mut c,p.first,pen,until/p.start) }
-    draw_arc(mut c,p.middle,pen,(until-p.start)/(p.end-p.start))
+    let progress = (until-p.start)/(p.end-p.start)
+    draw_arc(mut c,p.middle,pen,progress*2.0)
+    draw_arc(mut c,p.tail,pen,progress*2.0-1.0)
     if p.end < 1.0 { draw_arc(mut c,p.last,pen,(until-p.end)/(1.0-p.end)) }
 }
 
@@ -83,10 +85,10 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: u
     let (target,lane) = magnet(s)
     if s.action == .FromOutput {
         let b = if target == NONE || !compatible(s.patch,s.pin,target,lane) { s.pointer } else { pull(s.pointer,input_at(s,target,lane)) }
-        wire(mut c,direct(jack_at(s,s.pin,false,false),b,s.scale),ink(),s.scale)
+        wire(mut c,flying(s,jack_at(s,s.pin,false,false),b),ink(),s.scale)
     } else {
         let a = if target == NONE || !compatible(s.patch,target,s.pin,s.lane) { s.pointer } else { pull(s.pointer,jack_at(s,target,false,false)) }
-        wire(mut c,direct(a,input_at(s,s.pin,s.lane),s.scale),ink(),s.scale)
+        wire(mut c,flying(s,a,input_at(s,s.pin,s.lane)),ink(),s.scale)
     }
 }
 

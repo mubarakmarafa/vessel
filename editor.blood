@@ -308,6 +308,7 @@ priv struct State {
     audio: AudioMonitor = AudioMonitor {}
     lane: u64 = 0
     stream: Circulation = Circulation {}
+    cables: CableMotion = CableMotion {}
     flow_on: bool = true
     lit: bool = false
     no_frame: bool = false
@@ -577,6 +578,7 @@ priv fn hit(s: State, p: Point) -> u64 {
 priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
     stop_flow(mut s)
     s.origin = p
+    s.pointer = p
     s.note = ""
     s.action = .Idle
     s.zoom_id = NONE
@@ -590,6 +592,8 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
     for k in 0..2 {
         let (id, lane) = socket(s, p, k == 0)
         if id != NONE {
+            s.cables.tip = Spring {}
+            s.cables.plugged = NONE
             s.action = if k == 0 { .FromInput } else { .FromOutput }
             s.pin = id
             s.lane = lane
@@ -752,6 +756,7 @@ priv fn connect(mut s: State) {
     }
     checkpoint(mut s)
     attach(mut s,src,dst,lane)
+    if src != NONE { seat_tip(mut s.cables,s.revision,dst,lane) }
 }
 priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
     let n = s.patch.nodes[dst]
@@ -767,6 +772,9 @@ priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
     s.pointer = pos
+    if s.action == .FromInput || s.action == .FromOutput {
+        pull_tip(mut s.cables,s.revision,s.action == .FromInput,delta.x/s.scale,delta.y/s.scale)
+    }
     // A click on the middle swatch edits its colour. Dragging from the
     // swatch still scrubs the midpoint like the rest of the gradient.
     if s.action == .Scrub && s.middle_stop {
@@ -816,7 +824,11 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         } else if s.action == .Move {
             for i in 0..old.nodes.len() {
                 let n = old.nodes[i]
-                if n.selected { s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n } }
+                if n.selected {
+                    let prev = s.patch.nodes[i]
+                    pull_anchor(mut s.cables,s.revision,i,n.x+dx-prev.x,n.y+dy-prev.y)
+                    s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n }
+                }
             }
         } else if s.action == .Detail {
             let n = old.nodes[s.pin]
@@ -846,6 +858,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             if target != 0 { add_members(mut s.patch,target) }
             let prior = old.clone()
             save(mut s, move prior)
+            if s.action == .Move { s.cables.revision = s.revision }
             if picking || s.action == .Dial || s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
         }
         s.before = .None
@@ -854,6 +867,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 }
 
 priv fn cancel(mut s: State) {
+    s.cables = CableMotion {}
     if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true }
     if s.picker != NONE { s.end_hsv = picker_colour(s); s.hex = hex_colour(s.end_hsv) }
     s.before = .None

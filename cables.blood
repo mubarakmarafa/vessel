@@ -1,0 +1,111 @@
+namespace vessel
+
+// Only a drag can excite a spring. Displacements live in canvas coordinates,
+// so zooming, panning and sampling a signal never impart velocity.
+@derive(Copy)
+priv struct Spring { lag: Point = point(0.0,0.0), speed: Point = point(0.0,0.0) }
+priv struct CableMotion {
+    revision: u64 = 0
+    active: bool = false
+    anchors: Vec<Spring> = []
+    tip: Spring = Spring {}
+    plugged: u64 = NONE
+    lane: u64 = 0
+    reverse: bool = false
+}
+priv fn tug(body: Spring,x: f32,y: f32) -> Spring {
+    Spring { lag: point(clamp(body.lag.x-x,-76.0,76.0),clamp(body.lag.y-y,-76.0,76.0)),..body }
+}
+priv fn pull_anchor(mut m: CableMotion,revision: u64,id: u64,x: f32,y: f32) {
+    if x == 0.0 && y == 0.0 { return }
+    if revision != m.revision { m = CableMotion { revision } }
+    if m.anchors.len() < id+1 {
+        m.anchors.reserve(id+1-m.anchors.len())
+        while m.anchors.len() <= id { m.anchors.push(Spring {}) }
+    }
+    m.anchors[id] = tug(m.anchors[id],x,y)
+    m.active = true
+}
+priv fn pull_tip(mut m: CableMotion,revision: u64,reverse: bool,x: f32,y: f32) {
+    if revision != m.revision { m = CableMotion { revision } }
+    m.reverse = reverse
+    m.plugged = NONE
+    m.tip = tug(m.tip,x,y)
+    m.active = true
+}
+priv fn seat_tip(mut m: CableMotion,revision: u64,dst: u64,lane: u64) {
+    m.revision = revision
+    m.plugged = dst
+    m.lane = lane
+    // A small downward kick carries the free end's inertia into the new span.
+    m.tip.speed.y += 224.0
+    m.active = true
+}
+
+// Exact damped oscillator over dt. The first rebound is 11% of the initial
+// displacement, independent of refresh rate. Snap subpixel tails to rest.
+priv fn settle(mut spring: Spring,c: f32,k: f32) -> bool {
+    let x = spring.lag
+    let v = spring.speed
+    let a = c+10.5*k
+    let b = c-10.5*k
+    let d = 335.25*k
+    let p = point(a*x.x+k*v.x,a*x.y+k*v.y)
+    let u = point(b*v.x-d*x.x,b*v.y-d*x.y)
+    if p.x*p.x+p.y*p.y+(u.x*u.x+u.y*u.y)/335.25 < 0.0025 {
+        spring = Spring {}
+        return false
+    }
+    spring = Spring { lag: p,speed: u }
+    true
+}
+priv fn step_cables(mut m: CableMotion,revision: u64,dt: f32) -> bool {
+    if !m.active { return false }
+    if m.revision != revision || dt >= 1.0 { m = CableMotion { revision }; return true }
+    let elapsed = clamp(dt,0.0,1.0)
+    let fade = std.f32.exp(-10.5*elapsed)
+    let c = fade*std.f32.cos(15.0*elapsed)
+    let k = fade*std.f32.sin(15.0*elapsed)/15.0
+    m.active = settle(mut m.tip,c,k)
+    for i in 0..m.anchors.len() {
+        if settle(mut m.anchors[i],c,k) { m.active = true }
+    }
+    if !m.active { m.anchors.clear(); m.plugged = NONE }
+    true
+}
+priv fn anchor(m: CableMotion,id: u64) -> Point {
+    if m.active && id < m.anchors.len() { m.anchors[id].lag } else { point(0.0,0.0) }
+}
+
+// Sag grows with the unsupported horizontal run. Short and nearly vertical
+// links stay taut. Transverse motion moves the belly, while pulling the
+// sockets apart takes up slack. The two rigid leads stay on their buses.
+priv fn suspended(path: Cable,zoom: f32,src: Point,dst: Point) -> Cable {
+    let x = (path.b.x-path.a.x-path.lead-path.stem)/zoom
+    let y = (path.b.y-path.a.y)/zoom
+    let span2 = x*x+y*y
+    let sag = 22.0*x*x/(x*x+0.63*y*y+21200.0)
+    let room = span2/(span2+9500.0)
+    let tension = (dst.x-src.x)*x/std.f32.sqrt(span2+2800.0)
+    let dx = (src.x+dst.x)*0.34
+    let dy = (src.y+dst.y)*0.4+0.2*tension
+    let limit = zoom*room/std.f32.sqrt(1.0+(dx*dx+dy*dy)/576.0)
+    Cable { bow: point(dx*limit,sag*zoom+dy*limit),..path }
+}
+priv fn flying(s: State,a: Point,b: Point) -> Cable {
+    let tip = s.cables.tip.lag
+    let rest = point(0.0,0.0)
+    let reverse = s.action == .FromInput
+    suspended(direct(a,b,s.scale),s.scale,if reverse { tip } else { rest },if reverse { rest } else { tip })
+}
+priv fn route(s: State,src: u64,dst: u64,lane: u64) -> Cable {
+    let path = routed_span(s,src,dst,lane)
+    let rest = point(0.0,0.0)
+    if !s.cables.active || s.cables.revision != s.revision { return suspended(path,s.scale,rest,rest) }
+    let a = anchor(s.cables,cue_id(s,src))
+    let b = anchor(s.cables,cue_id(s,dst))
+    if s.cables.plugged == dst && s.cables.lane == lane {
+        if s.cables.reverse { a = s.cables.tip.lag } else { b = s.cables.tip.lag }
+    }
+    suspended(path,s.scale,a,b)
+}

@@ -20,11 +20,12 @@ priv struct Cable {
     lead: f32 = 0.0, stem: f32 = 0.0
     gap: Option<f32> = .None
     wrap: f32 = 0.0
+    bow: Point = point(0.0,0.0)
 }
 priv fn direct(a: Point, b: Point, z: f32) -> Cable {
     Cable { a,b,bend: clamp((b.x-a.x)*0.55,36.0*z,130.0*z) }
 }
-priv fn route(s: State, src: u64, dst: u64, lane: u64) -> Cable {
+priv fn routed_span(s: State, src: u64, dst: u64, lane: u64) -> Cable {
     let left = folded(s,src)
     let right = folded(s,dst)
     // Land on the actual jack. Let the new connection illuminate it before
@@ -54,7 +55,7 @@ priv fn route(s: State, src: u64, dst: u64, lane: u64) -> Cable {
 // routing threshold without switching abruptly to a different silhouette.
 @derive(Copy)
 priv struct Cubic { a: Point,b: Point,c: Point,d: Point }
-priv struct PathParts { first: Cubic,middle: Cubic,last: Cubic,start: f32 = 0.0,end: f32 = 1.0 }
+priv struct PathParts { first: Cubic,middle: Cubic,tail: Cubic,last: Cubic,start: f32 = 0.0,end: f32 = 1.0 }
 priv fn blend_point(a: Point,b: Point,t: f32) -> Point {
     point(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)
 }
@@ -74,32 +75,52 @@ priv fn split_arc(p: Cubic,t: f32) -> (Cubic,Cubic) {
     let mid = blend_point(left,right,t)
     (Cubic { a: p.a,b: ab,c: left,d: mid },Cubic { a: mid,b: right,c: cd,d: p.d })
 }
+// Split the span before deflecting its inner handles. Both sockets stay
+// horizontal and the two halves share a tangent at the moving centre.
 priv fn pieces(path: Cable) -> PathParts {
     let a = path.a
     let b = path.b
-    let h = path.bend
     let u = point(a.x+path.lead,a.y)
     let v = point(b.x-path.stem,b.y)
+    // Let a horizontal span hang in a broad arc. Steeper runs keep
+    // longer horizontal leads so they pass the sockets cleanly.
+    let run = v.x-u.x
+    let tilt = std.f32.abs(v.y-u.y)
+    let breadth = if run > tilt { ease(run/path.bend)*ease((run-tilt)/(run+tilt)) } else { 0.0 }
+    let h = path.bend*(1.0-0.75*breadth)
     let arc = Cubic { a: u,b: point(u.x+h,u.y),c: point(v.x-h,v.y),d: v }
+    let (left,right) = split_arc(arc,0.5)
+    let dx = path.bow.x
+    let dy = path.bow.y
+    let mid = point(left.d.x+dx,left.d.y+dy)
+    let first = Cubic { c: point(left.c.x+dx,left.c.y+dy),d: mid,..left }
+    let second = Cubic { a: mid,b: point(right.b.x+dx,right.b.y+dy),..right }
     if path.gap is .Some(y) {
+        // Blend the *same* hanging cable into a return route through the
+        // gap. Split each half again so the outer bends each take 30%.
         let r = point(a.x,y)
         let l = point(b.x,y)
-        let first = Cubic { a,b: point(a.x+h,a.y),c: point(a.x+h,y),d: r }
-        let middle = straight(r,l)
-        let last = Cubic { a: l,b: point(b.x-h,y),c: point(b.x-h,b.y),d: b }
-        if path.wrap >= 1.0 { return PathParts { first,middle,last,start: 0.30,end: 0.70 } }
-        let (x,rest) = split_arc(arc,0.30)
-        let (z,q) = split_arc(rest,4.0/7.0)
-        return PathParts { first: blend_arc(x,first,path.wrap),middle: blend_arc(z,middle,path.wrap),
-            last: blend_arc(q,last,path.wrap),start: 0.30,end: 0.70 }
+        let m = blend_point(r,l,0.5)
+        let enter = Cubic { a,b: point(a.x+h,a.y),c: point(a.x+h,y),d: r }
+        let exit = Cubic { a: l,b: point(b.x-h,y),c: point(b.x-h,b.y),d: b }
+        if path.wrap >= 1.0 {
+            return PathParts { first: enter,middle: straight(r,m),tail: straight(m,l),last: exit,start: 0.30,end: 0.70 }
+        }
+        let (x,q) = split_arc(first,0.6)
+        let (z,t) = split_arc(second,0.4)
+        return PathParts { first: blend_arc(x,enter,path.wrap),middle: blend_arc(q,straight(r,m),path.wrap),
+            tail: blend_arc(z,straight(m,l),path.wrap),last: blend_arc(t,exit,path.wrap),start: 0.30,end: 0.70 }
     }
     let factor = if b.x > a.x { clamp(0.8/(b.x-a.x),0.0,0.2) } else { 0.0 }
-    PathParts { first: straight(a,u),middle: arc,last: straight(v,b),start: path.lead*factor,end: 1.0-path.stem*factor }
+    PathParts { first: straight(a,u),middle: first,tail: second,last: straight(v,b),start: path.lead*factor,end: 1.0-path.stem*factor }
 }
 priv fn sample_path(p: PathParts,t: f32) -> Point {
     let (arc,u) = if t < p.start { (p.first,t/p.start) }
         else if t > p.end { (p.last,(t-p.end)/(1.0-p.end)) }
-        else { (p.middle,(t-p.start)/(p.end-p.start)) }
+        else {
+            let k = 2.0*(t-p.start)/(p.end-p.start)
+            if k > 1.0 { (p.tail,k-1.0) } else { (p.middle,k) }
+        }
     if u <= 0.0 { return arc.a }
     if u >= 1.0 { return arc.d }
     if arc.a.y == arc.d.y && arc.a.y == arc.b.y && arc.a.y == arc.c.y {
