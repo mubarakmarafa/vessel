@@ -1,0 +1,67 @@
+namespace vessel
+
+// Keep all subpixel samples in Metal tile memory. Only the resolved linear
+// colour and, when needed, the resolved depth enter the post-processing chain.
+priv const RESOLVE: u64 = 2 // MTLStoreActionMultisampleResolve
+
+@derive(Copy)
+priv struct Coverage {
+    count: u64
+    color: Obj
+    depth: Obj
+    solids: Obj
+    points: Obj
+}
+
+priv fn has_surface(plan: Plan) -> bool {
+    if plan.mesh.vertices > 0 { return true }
+    for layer in plan.layers { if layer.mesh.vertices > 0 { return true } }
+    false
+}
+
+priv fn sample_target(device: Obj, format: u64, count: u64) -> Option<Obj> needs { Metal } {
+    let desc = Metal.descriptor(Metal.textureClass(),format,GRID.width,GRID.height,false)
+    Metal.textureType(desc,4) // MTLTextureType2DMultisample
+    Metal.storage(desc,3) // MTLStorageModeMemoryless
+    Metal.usage(desc,RENDER_TARGET)
+    Metal.sampleCount(desc,count)
+    Metal.texture(device,desc)
+}
+
+priv fn try_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,count: u64) -> Option<Coverage> needs { Metal } {
+    let .Some(color) = sample_target(device,RGBA16_FLOAT,count) else { return .None }
+    defer Metal.release(color)
+    let .Some(depth) = sample_target(device,252,count) else { return .None }
+    defer Metal.release(depth)
+    // Sprites use the existing single-sample pipeline on particle-only
+    // boards. A joined draw needs the same sample count for both batches.
+    let attachment = Metal.item(Metal.colors(desc),0)
+    Metal.rasterSamples(desc,count)
+    Metal.vertex(desc,mv)
+    Metal.fragment(desc,mf)
+    Metal.blend(attachment,false)
+    let error: u64 = 0
+    let .Some(solids) = Metal.renderPipeline(device,desc,mut error) else { return .None }
+    defer Metal.release(solids)
+    Metal.vertex(desc,v)
+    Metal.fragment(desc,f)
+    Metal.blend(attachment,true)
+    let .Some(points) = Metal.renderPipeline(device,desc,mut error) else { return .None }
+    .Some(Coverage { count,color: Metal.retain(color),depth: Metal.retain(depth),solids: Metal.retain(solids),points })
+}
+
+priv fn open_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,preferred: u64) -> Option<Coverage> needs { Metal } {
+    for count in [8u64,4,2] {
+        if count <= preferred && Metal.samples(device,count) {
+            if try_coverage(device,desc,v,f,mv,mf,count) is .Some(aa) { return .Some(aa) }
+        }
+    }
+    .None
+}
+
+priv fn close_coverage(aa: Coverage) needs { Metal } {
+    Metal.release(aa.points)
+    Metal.release(aa.solids)
+    Metal.release(aa.depth)
+    Metal.release(aa.color)
+}

@@ -16,6 +16,8 @@ priv struct Viewer {
     scene: ui.Scene<ViewerMsg>
     state: ViewerState = ViewerState {}
     image: u64 = 0
+    viewport: Point = point(0.0,0.0)
+    refresh: u8 = 0
 }
 
 priv fn viewer_size(w: f32,h: f32) -> ui.Size {
@@ -89,7 +91,7 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
         app.popped = false
         return true
     }
-    if gpu.previous is .Some(tex) && out.image != tex.raw {
+    if displayed_image(gpu) is .Some(tex) && out.image != tex.raw {
         if !out.window.bind_external(SLOT,.MetalTexture,tex.raw,true) {
             out.scene.close()
             out.window.close()
@@ -101,8 +103,22 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
         out.scene.invalidate()
     }
     if out.image != 0 {
+        // AppKit can reshape the layer one turn after its resize event.
+        // Keep submitting the same texture until the drawable catches up,
+        // then allow a paused window to go completely idle again.
+        let vp = out.scene.vp()
+        if vp.w != out.viewport.x || vp.h != out.viewport.y {
+            out.viewport = point(vp.w,vp.h)
+            out.refresh = 3
+        }
+        if out.refresh > 0 { out.scene.invalidate() }
         let frame = out.scene.step_host_with(out.state,mut out.window,show_viewer)
-        if !(frame is .Idle) { let _ = out.window.present(mut out.scene,frame,!app.paused) }
+        // macOS can drop the first drawable after a resize. The host
+        // retains its submission for retry even if the graph is paused.
+        if !(frame is .Idle) || out.window.has_pending_submit() {
+            let sent = out.window.present(mut out.scene,frame,!app.paused || out.refresh > 1)
+            if sent > 0 && out.refresh > 0 { out.refresh -= 1 }
+        }
         if first { out.window.set_visible(true) }
     }
     host = .Some(move out)

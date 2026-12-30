@@ -1,0 +1,74 @@
+namespace vessel
+
+// pkg/ui samples an external texture with one bilinear lookup. A compact
+// monitor can cover 4–8 working pixels per axis. Integrate those pixels
+// before display and keep the original texture for feedback and re-framing.
+priv fn filtered_width(pixels: f32) -> u64 {
+    if pixels <= 0.0 || pixels >= GRID.width.to_f32() { return GRID.width }
+    // One texel per physical pixel avoids a second soften-and-rescale step.
+    let width = std.f32.floor(pixels+0.5)
+    clamp(width,216.0,GRID.width.to_f32()).to_u64()
+}
+priv fn preview_pixels(s: State,backing: f32) -> u64 {
+    if s.full { return filtered_width(viewer_size(s.viewport.x,s.viewport.y).w*backing) }
+    let id = s.patch.active
+    if id >= s.patch.nodes.len() { return GRID.width }
+    let width = if folded(s,id) { GROUP_W-24.0 } else { s.patch.nodes[id].preview.to_f32() }
+    filtered_width(width*s.scale*backing)
+}
+priv fn window_pixels(s: State,sh: ui.Window,viewer: Option<Viewer>) -> u64 needs { ui.WindowHost } {
+    if s.popped && !s.full {
+        if viewer is .Some(out) {
+            let pixels = out.window.pixel_size()
+            return filtered_width(viewer_size(pixels.w.to_f32(),pixels.h.to_f32()).w)
+        }
+        return GRID.width
+    }
+    let pixels = sh.pixel_size()
+    if pixels.w == 0 || s.viewport.x <= 0.0 { return GRID.width }
+    let scale = pixels.w.to_f32()/s.viewport.x
+    if s.menu == REVIEW_MENU && s.review.original && !s.review.board {
+        return filtered_width(review_span(s.viewport.x,s.viewport.y)*scale)
+    }
+    preview_pixels(s,scale)
+}
+
+priv fn downsample(gpu: Renderer,cb: Obj,source: Obj,width: u64) -> Option<Obj> needs { Metal } {
+    if width == 0 || width >= GRID.width { return .None }
+    let size = Size3 { width,height: (width*5+4)/8 }
+    let .Some(small) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE,size) else { return .None }
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,gpu.post)
+    Metal.bind(c,source,0)
+    Metal.bind(c,source,1)
+    Metal.bind(c,small,2)
+    let filter = Uniforms { operation: 98.0,time: 0.0,strands: 0.0,frequency: 0.0,amount: 0.0,size: 1.0,exposure: 1.0,gain: 1.0,instanced: 0.0 }
+    Metal.computeParams(c,filter,48,0)
+    Metal.dispatch(c,size,Size3 { width: 16,height: 16 })
+    Metal.end(c)
+    .Some(small)
+}
+priv fn displayed_image(gpu: Renderer) -> Option<Obj> {
+    if gpu.shown.is_some() { gpu.shown } else { gpu.previous }
+}
+priv fn set_display(mut gpu: Renderer,small: Option<Obj>,width: u64,source: Obj) -> u64 needs { Metal } {
+    if gpu.shown is .Some(old) { Metal.release(old) }
+    gpu.shown = small
+    gpu.shown_width = width
+    if small is .Some(tile) { tile.raw } else { source.raw }
+}
+
+// A paused resize never advances the clock or takes a feedback step.
+priv fn refilter(mut gpu: Renderer,width: u64) -> u64 needs { Metal } {
+    let .Some(source) = gpu.previous else { return 0 }
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let cb = Metal.buffer(gpu.queue)
+    let small = downsample(gpu,cb,source,width)
+    if small is .Some(image) {
+        Metal.commit(cb)
+        Metal.wait(cb)
+        if Metal.status(cb) != 4 { Metal.release(image); return set_display(mut gpu,.None,width,source) }
+    }
+    set_display(mut gpu,small,width,source)
+}

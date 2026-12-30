@@ -719,7 +719,7 @@ float3 lightCoords(float3 p,float3 key) {
 struct Surface {
     float4 pos [[position]];
     float3 view;
-    float3 normal;
+    float3 normal [[centroid_perspective]];
     float3 albedo;
     float smoothness;
     float3 key;
@@ -1059,13 +1059,25 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 p = float2(pixel) + .5;
     if(params.operation==98) {
-        // Retain one small linear thumbnail, averaging the covered texels
-        // before downsampling so narrow highlights and trails remain visible.
-        float2 ratio=float2(src.get_width(),src.get_height())/float2(dst.get_width(),dst.get_height());
+        // Integrate the whole footprint of a display pixel. Adjacent texel
+        // pairs share one hardware bilinear lookup, including partial edges.
+        float2 span=float2(src.get_width(),src.get_height())/float2(dst.get_width(),dst.get_height());
+        float2 lo=float2(pixel)*span, hi=lo+span;
         float3 sum=0;
-        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
-            sum+=src.sample(s,(p+float2(x,y)/3.)*ratio).rgb;
-        dst.write(float4(sum/9.,1),pixel);
+        for(float y=floor(lo.y);y<hi.y;y+=2) {
+            float a=max(0.,min(y+1.,hi.y)-max(y,lo.y));
+            float b=saturate(hi.y-y-1.);
+            if(a+b<=0.) continue;
+            float cy=y+.5+b/(a+b);
+            for(float x=floor(lo.x);x<hi.x;x+=2) {
+                float c=max(0.,min(x+1.,hi.x)-max(x,lo.x));
+                float d=saturate(hi.x-x-1.);
+                if(c+d<=0.) continue;
+                float cx=x+.5+d/(c+d);
+                sum+=src.sample(s,float2(cx,cy)).rgb*((a+b)*(c+d));
+            }
+        }
+        dst.write(float4(sum/(span.x*span.y),1),pixel);
         return;
     }
     if(params.operation==99) {

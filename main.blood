@@ -112,6 +112,7 @@ pub fn main() -> u8 {
             if step_assembly(mut app.build,dt) { scene.invalidate() }
             flow_tick(mut app,dt)
             last = now
+            let display_width = window_pixels(app,sh,viewer)
             if app.dirty || !app.paused {
                 if app.dirty {
                     frames = 0
@@ -122,22 +123,26 @@ pub fn main() -> u8 {
                 count = plan.count
                 app.sites = count
                 if app.warning != plan.warning { app.warning = plan.warning.clone() }
-                let tex = frame(mut gpu, plan, history, ram_history, app.dirty)
+                let tex = frame(mut gpu,plan,history,ram_history,app.dirty,display_width)
                 app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }
                 scene.invalidate()
-            }
-            if app.menu == REVIEW_MENU && review_tick(mut app.review,mut gallery_cache,mut gpu,mut sh,now) {
+            } else if display_width != gpu.shown_width {
+                let tex = refilter(mut gpu,display_width)
+                if tex == 0 || !sh.bind_external(SLOT,.MetalTexture,tex,true) { return 3 }
                 scene.invalidate()
             }
-            if app.menu == 1 && gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused) {
+            if app.menu == REVIEW_MENU && review_tick(mut app.review,mut gallery_cache,mut gpu,mut sh,now,app.viewport) {
+                scene.invalidate()
+            }
+            if app.menu == 1 && gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused,app.viewport) {
                 scene.invalidate()
             }
             let lit = if watching(app) {
                 if app.draft.layout.age < 0.4 { app.draft.layout.age += clamp(dt,0.0,0.055); scene.invalidate() }
                 if step_assembly(mut app.draft.build,dt) { scene.invalidate() }
                 if app.draft.panel.offer is .Some(o) && o.data.candidates > 0 {
-                    if review_tick(mut app.draft.panel,mut gallery_cache,mut gpu,mut sh,now) { scene.invalidate() }
+                    if review_tick(mut app.draft.panel,mut gallery_cache,mut gpu,mut sh,now,app.viewport) { scene.invalidate() }
                 }
                 let preview = draft_state(app,vp.w,vp.h)
                 light_board(preview,mut glints,gpu,mut sh)
@@ -148,7 +153,7 @@ pub fn main() -> u8 {
             if sync_viewer(mut viewer,mut app,gpu,mut events) { scene.invalidate() }
             if was_open && viewer.is_none() && !app.full { sh.set_visible(true) }
             let kind = scene.step_host_with(app, mut sh, draw)
-            if !(kind is .Idle) {
+            if !(kind is .Idle) || sh.has_pending_submit() {
                 // The Mac host returns zero for a dropped submission.
                 let submitted = sh.present(mut scene, kind, !app.paused)
                 if submitted > 0 { frames += 1 }

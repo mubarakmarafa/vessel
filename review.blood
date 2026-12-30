@@ -83,7 +83,7 @@ priv fn review_action(mut s: State, action: ReviewAction) {
 // The gallery and this screen are mutually exclusive. Share the display
 // texture but never the live feedback buffer. Input values are a snapshot
 // from the requested frame, even while Scene Time advances.
-priv fn review_tick(mut r: Review,mut cache: GalleryGPU,mut gpu: Renderer,mut sh: ui.Window,now: u64) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+priv fn review_tick(mut r: Review,mut cache: GalleryGPU,mut gpu: Renderer,mut sh: ui.Window,now: u64,viewport: Point) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
     if r.failed || r.original || (r.rendered && !r.playing) { return false }
     let .Some(o) = r.offer else { return false }
     if r.last != 0 {
@@ -94,7 +94,9 @@ priv fn review_tick(mut r: Review,mut cache: GalleryGPU,mut gpu: Renderer,mut sh
     let time = o.time+r.age
     let live = o.inputs.clone()
     live.seconds = time
-    let .Some(tex) = isolated_frame(mut gpu,cache.zero,live_plan(o.data.patch,time,live)) else { r.failed = true; return true }
+    let pixels = sh.pixel_size()
+    let width = if viewport.x > 0.0 { filtered_width(review_span(viewport.x,viewport.y)*pixels.w.to_f32()/viewport.x) } else { GRID.width }
+    let .Some(tex) = isolated_frame(mut gpu,cache.zero,live_plan(o.data.patch,time,live),width) else { r.failed = true; return true }
     if !sh.bind_external(STUDY,.MetalTexture,tex.raw,true) {
         Metal.release(tex)
         r.failed = true
@@ -135,6 +137,9 @@ priv fn proposal_summary(s: State,o: Proposal) -> str {
     "${change}$current → ${o.data.nodes} nodes    ·    $ops"
 }
 
+// Leave room for the taller top strip, including at 960 × 540.
+priv fn review_span(w: f32,h: f32) -> f32 { clamp((h-182.0)*1.6,1.0,w-36.0) }
+
 priv fn review_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     let .Some(o) = s.review.offer else { return }
     let old = s.review.original
@@ -164,8 +169,7 @@ priv fn review_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
             fit(mut state,w,h)
             canvas(state,w,h,mut v)
         } else {
-            // Leave room for the taller top strip, including at 960 × 540.
-            let span = clamp((h-182.0)*1.6,1.0,w-36.0)
+            let span = review_span(w,h)
             v.col("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
                 v.image("proof",ui.Size { w: span,h: span*0.625 },ui.ImageId.external(if old { SLOT } else { STUDY }))
             }

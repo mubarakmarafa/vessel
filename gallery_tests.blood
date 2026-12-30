@@ -51,18 +51,21 @@ test "gallery thumbnails and motion leave the live Metal feedback texture intact
         let .Some(gpu) = open_gpu() else { assert false; return }
         defer close_gpu(move gpu)
         let zero = std.buf.filled<f32>(1024,0.0)
-        let saved = frame(mut gpu,evaluate(pulse(),1.0),zero,zero,true)
+        let saved = frame(mut gpu,evaluate(pulse(),1.0),zero,zero,true,421)
+        let .Some(history) = gpu.previous else { assert false; return }
         assert saved != 0
         for name in all_presets() {
-            let .Some(img) = gallery_image(mut gpu,zero,name,gallery_time(name),true) else { assert false; return }
+            let .Some(img) = gallery_image(mut gpu,zero,name,gallery_time(name),384) else { assert false; return }
             assert img.raw != saved
             Metal.release(img)
         }
-        let .Some(img) = gallery_image(mut gpu,zero,"Plume",0.75,false) else { assert false; return }
+        let .Some(img) = gallery_image(mut gpu,zero,"Plume",0.75,GRID.width) else { assert false; return }
         assert img.raw != saved
         Metal.release(img)
         let .Some(live) = gpu.previous else { assert false; return }
-        assert live.raw == saved
+        assert live.raw == history.raw && live.raw != saved
+        let .Some(display) = displayed_image(gpu) else { assert false; return }
+        assert gpu.shown_width == 421 && display.raw == saved
     }
 }
 

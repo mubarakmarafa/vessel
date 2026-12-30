@@ -3,7 +3,6 @@ namespace vessel
 // Reserve one external slot for motion and a small private texture per
 // thumbnail. The catalogue costs no rendering time while closed.
 priv const STUDY: ui.ExternalSlot = ui.ExternalSlot { raw: 3 }
-priv const THUMB: Size3 = Size3 { width: 384, height: 240 }
 priv fn thumb_slot(i: u64) -> ui.ExternalSlot { ui.ExternalSlot { raw: 4+i.to_u32() } }
 
 priv struct Gallery {
@@ -25,13 +24,19 @@ priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
 }
 
 // Gallery and review frames never sample or advance the board's history.
-priv fn isolated_frame(mut gpu: Renderer, zero: buf<f32>, plan: Plan) -> Option<Obj> needs { Metal } {
+priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -> Option<Obj> needs { Metal } {
     if plan.count == 0 || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
+    let shown = gpu.shown
+    let last_width = gpu.shown_width
     gpu.previous = .None
-    let _ = frame(mut gpu,plan,zero,zero,true)
-    let result = gpu.previous
+    gpu.shown = .None
+    let _ = frame(mut gpu,plan,zero,zero,true,width)
+    let result = displayed_image(gpu)
+    if gpu.shown.is_some() && gpu.previous is .Some(source) { Metal.release(source) }
     gpu.previous = saved
+    gpu.shown = shown
+    gpu.shown_width = last_width
     result
 }
 
@@ -61,30 +66,10 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
     live
 }
 
-priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, small: bool) -> Option<Obj> needs { Metal } {
+priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width: u64) -> Option<Obj> needs { Metal } {
     let .Some(patch) = preset(name) else { return .None }
     let live = gallery_sample(name,time)
-    let plan = live_plan(patch,time,live)
-    let result = isolated_frame(mut gpu,zero,plan)
-    if !small { return result }
-    let .Some(img) = result else { return .None }
-    defer Metal.release(img)
-    let pool = Metal.push()
-    defer Metal.pop(pool)
-    let .Some(tile) = sized_texture(gpu.device,SHADER_WRITE | SHADER_READ,THUMB) else { return .None }
-    let cb = Metal.buffer(gpu.queue)
-    let c = Metal.compute(cb)
-    Metal.setCompute(c,gpu.post)
-    Metal.bind(c,img,0)
-    Metal.bind(c,img,1)
-    Metal.bind(c,tile,2)
-    Metal.computeParams(c,Uniforms { operation: 98.0,..plan.uniforms },48,0)
-    Metal.dispatch(c,THUMB,Size3 { width: 16,height: 16 })
-    Metal.end(c)
-    Metal.commit(cb)
-    Metal.wait(cb)
-    if Metal.status(cb) != 4 { Metal.release(tile); return .None }
-    .Some(tile)
+    isolated_frame(mut gpu,zero,live_plan(patch,time,live),width)
 }
 
 priv fn gallery_time(name: str) -> f32 {
@@ -98,14 +83,17 @@ priv fn gallery_time(name: str) -> f32 {
     }
 }
 
-priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool) -> bool needs { Metal, ui.MacUnsafeHost, ui.WindowHost } {
+priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool, viewport: Point) -> bool needs { Metal, ui.MacUnsafeHost, ui.WindowHost } {
     let names = preset_names()
+    let pixels = sh.pixel_size()
+    let scale = if viewport.x > 0.0 && pixels.w > 0 { pixels.w.to_f32()/viewport.x } else { 1.0 }
+    let width = filtered_width(gallery_box(viewport.x,viewport.y,names.len()).w*scale)
     // Warm one card per frame. Large graphs never block a menu open on
     // a full set of renders. With the picker idle only the active card animates.
     if g.ready.len() < names.len() {
         let id = g.ready.len()
         let ok = false
-        if gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),true) is .Some(tile) {
+        if gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),width) is .Some(tile) {
             ok = sh.bind_external(thumb_slot(id),.MetalTexture,tile.raw,true)
             if ok { cache.tiles.push(tile) } else { Metal.release(tile) }
         }
@@ -117,7 +105,7 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     else if now-cache.last < 30000000 { return false }
     cache.last = now
     let time = (now-cache.start).to_f32()*0.000000001+gallery_time(names[g.cursor])
-    let .Some(img) = gallery_image(mut gpu,cache.zero,names[g.cursor],time,false) else { return false }
+    let .Some(img) = gallery_image(mut gpu,cache.zero,names[g.cursor],time,width) else { return false }
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
     if cache.preview is .Some(old) { Metal.release(old) }
     cache.preview = .Some(img)

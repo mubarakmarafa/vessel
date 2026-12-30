@@ -34,6 +34,12 @@ priv extern service Metal {
     @objc_class("MTLRenderPipelineDescriptor") fn pipelineClass() -> Obj
     @objc("new") fn newObject(cls: Obj) -> Obj
     @objc_class("MTLDepthStencilDescriptor") fn depthClass() -> Obj
+    @objc("supportsTextureSampleCount:") fn samples(device: Obj, count: u64) -> bool
+    @objc("setRasterSampleCount:") fn rasterSamples(desc: Obj, count: u64)
+    @objc("setTextureType:") fn textureType(desc: Obj, kind: u64)
+    @objc("setSampleCount:") fn sampleCount(desc: Obj, count: u64)
+    @objc("setResolveTexture:") fn resolve(attachment: Obj, tex: Obj)
+    @objc("setDepthResolveFilter:") fn depthFilter(attachment: Obj, filter: u64)
     @objc("setDepthAttachmentPixelFormat:") fn depthFormat(desc: Obj, format: u64)
     @objc("setDepthWriteEnabled:") fn depthWrite(desc: Obj, enabled: bool)
     @objc("setDepthCompareFunction:") fn compare(desc: Obj, mode: u64)
@@ -95,6 +101,7 @@ priv linear struct Renderer {
     device: Obj
     queue: Obj
     vein_pipe: Obj
+    coverage: Option<Coverage>
     shadow_pipe: Obj
     shadow_map: Obj
     solids: Obj
@@ -110,6 +117,8 @@ priv linear struct Renderer {
     pong: Obj
     bevel: Option<Obj>
     previous: Option<Obj> = .None
+    shown: Option<Obj> = .None
+    shown_width: u64 = 0
 }
 
 priv fn texture(device: Obj, usage: u64) -> Option<Obj> needs { Metal } {
@@ -161,7 +170,7 @@ priv fn bevel_indices() -> Vec<u16> {
     ]
 }
 
-priv fn open_gpu() -> Option<Renderer> needs { Metal } {
+priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let device = Metal.device()
@@ -260,6 +269,7 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     let .Some(bloom) = open_bloom(device,lib) else { close_focus(move focus); return .None }
     let indices = bevel_indices()
     .Some(Renderer {
+        coverage: open_coverage(device,desc,v,f,mv,mf,preferred),
         bevel: Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0),
         bloom: move bloom, focus: move focus,
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
@@ -271,7 +281,9 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, vein_pipe, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous } = gpu
+    let Renderer { device, queue, vein_pipe, coverage, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, shown, shown_width: _ } = gpu
+    if shown is .Some(tile) { Metal.release(tile) }
+    if coverage is .Some(aa) { close_coverage(aa) }
     if bevel is .Some(buffer) { Metal.release(buffer) }
     close_bloom(move bloom)
     close_focus(move focus)
@@ -315,17 +327,34 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
 
 priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool) -> bool needs { Metal } {
     let pass = Metal.pass(Metal.passClass())
+    let coverage: Option<Coverage> = if !shadow && has_surface(plan) { gpu.coverage } else { .None }
     if !shadow {
         let color = Metal.item(Metal.colors(pass),0)
-        Metal.target(color,gpu.field)
         Metal.clear(color,ClearColor {})
         Metal.load(color,2)
-        Metal.store(color,1)
+        if coverage is .Some(aa) {
+            Metal.target(color,aa.color)
+            Metal.resolve(color,gpu.field)
+            Metal.store(color,RESOLVE)
+        } else {
+            Metal.target(color,gpu.field)
+            Metal.store(color,1)
+        }
     }
     let z = Metal.depthTarget(pass)
-    Metal.target(z,if shadow { gpu.shadow_map } else { gpu.depth })
     Metal.load(z,2)
-    Metal.store(z,if shadow || keep_depth { 1 } else { 0 })
+    if coverage is .Some(aa) {
+        Metal.target(z,aa.depth)
+        if keep_depth {
+            // The closest covered sample owns the foreground in depth of field.
+            Metal.resolve(z,gpu.depth)
+            Metal.depthFilter(z,1) // MTLMultisampleDepthResolveFilterMin
+        }
+        Metal.store(z,if keep_depth { RESOLVE } else { 0 })
+    } else {
+        Metal.target(z,if shadow { gpu.shadow_map } else { gpu.depth })
+        Metal.store(z,if shadow || keep_depth { 1 } else { 0 })
+    }
     let r = Metal.render(cb,pass)
     defer Metal.end(r)
     Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
@@ -337,10 +366,10 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
         if !solid && shadow { break }
         if solid {
             Metal.setDepth(r,gpu.state)
-            Metal.setRender(r,if shadow { gpu.shadow_pipe } else { gpu.solids })
+            Metal.setRender(r,if shadow { gpu.shadow_pipe } else if coverage is .Some(aa) { aa.solids } else { gpu.solids })
         } else {
             Metal.setDepth(r,gpu.additive)
-            Metal.setRender(r,gpu.points)
+            Metal.setRender(r,if coverage is .Some(aa) { aa.points } else { gpu.points })
         }
         if plan.layers.len() == 0 {
             if (plan.mesh.vertices != 0) == solid && !submit(r,gpu,plan.mesh,plan.count,plan.uniforms,shadow) { return false }
@@ -353,7 +382,7 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
     true
 }
 
-priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool) -> u64 needs { Metal } {
+priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool, display_width: u64 = 0) -> u64 needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
@@ -414,14 +443,16 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
             ping = !ping
         }
     }
+    let small = downsample(gpu,cb,image,display_width)
     Metal.commit(cb)
     Metal.wait(cb)
     if Metal.status(cb) != 4 {
+        if small is .Some(tile) { Metal.release(tile) }
         if Metal.error(cb) is .Some(error) { Metal.report(error.raw) }
         Metal.release(image)
         return 0
     }
     if gpu.previous is .Some(old) { Metal.release(old) }
     gpu.previous = .Some(image)
-    image.raw
+    set_display(mut gpu,small,display_width,image)
 }

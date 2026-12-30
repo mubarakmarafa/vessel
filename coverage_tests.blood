@@ -1,0 +1,75 @@
+namespace vessel
+
+test "display filtering accounts for pixel density, zoom, and letterboxing" {
+    let s = State { patch: Patch { active: 0,nodes: [Node { preview: 530,..node(OUTPUT,0.0,0.0) }] },
+        scale: 0.75,viewport: point(1280.0,540.0) }
+    assert preview_pixels(s,1.0) == 398
+    assert preview_pixels(s,2.0) == 795
+    s.full = true
+    assert preview_pixels(s,1.0) == 864
+    assert preview_pixels(s,2.0) == GRID.width
+    s.viewport = point(1600.0,1000.0)
+    assert preview_pixels(s,2.0) == GRID.width
+    assert filtered_width(0.0) == GRID.width && filtered_width(1.0) == 216
+}
+
+@timeout(ms: 20000)
+test "Metal resolves subpixel coverage on solid silhouettes and keeps history on a paused resize" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        defer Metal.release(device)
+        let p = Patch { active: 2,nodes: [
+            node(CUBE,0.0,0.0),
+            Node { src: 0,..node(RENDER,0.0,0.0) },
+            Node { src: 1,..node(OUTPUT,0.0,0.0) }
+        ] }
+        let plan = evaluate(p,0.0)
+        assert has_surface(plan) && !has_surface(evaluate(starter(),0.0))
+        let zero = std.buf.filled<f32>(1024,0.0)
+        for count in [1u64,2,4] {
+            if count > 1 && !Metal.samples(device,count) { continue }
+            let .Some(gpu) = open_gpu(count) else { assert false; return }
+            defer close_gpu(move gpu)
+            if gpu.coverage is .Some(aa) { assert aa.count == count } else { assert count == 1 }
+            // Read the linear alpha of a narrow band through the cube, before
+            // compositing or display filtering. Binary coverage at 1×, exact
+            // half-float fractions at the sloping edges with MSAA.
+            let desc = Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,GRID.width,GRID.height,false)
+            Metal.storage(desc,0)
+            Metal.usage(desc,RENDER_TARGET | SHADER_READ)
+            let .Some(field) = Metal.texture(gpu.device,desc) else { assert false; return }
+            Metal.release(gpu.field)
+            gpu.field = field
+            let display = frame(mut gpu,plan,zero,zero,true,583)
+            let .Some(linear) = gpu.previous else { assert false; return }
+            assert display != 0 && display != linear.raw
+            let rows: u64 = 32
+            let size = GRID.width*rows
+            let px = std.Vec.filled<u8>(size*8,0)
+            Metal.readback(field,mut px.slice_mut(0,size*8),GRID.width*8,Region { width: GRID.width,y: GRID.height/2,height: rows },0)
+            let full: u64 = 0
+            let partial: u64 = 0
+            let quarter: u64 = 0
+            for i in 0..size {
+                let alpha = px[i*8+7]
+                if alpha == 60 { full += 1 }
+                else if alpha != 0 {
+                    assert alpha == 52 || alpha == 56 || alpha == 58
+                    if alpha != 56 { quarter += 1 }
+                    partial += 1
+                }
+            }
+            assert full > rows*100 && full < size-rows*100
+            if count == 1 { assert partial == 0 } else { assert partial >= rows/2 }
+            if count == 4 { assert quarter > 0 } else { assert quarter == 0 }
+            assert refilter(mut gpu,GRID.width) == linear.raw
+            assert gpu.shown.is_none() && gpu.shown_width == GRID.width
+            assert refilter(mut gpu,347) != 0 && gpu.shown.is_some()
+            let .Some(same) = gpu.previous else { assert false; return }
+            assert same.raw == linear.raw && gpu.shown_width == 347
+        }
+    }
+}
