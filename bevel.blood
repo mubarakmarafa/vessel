@@ -1,0 +1,59 @@
+namespace vessel
+
+// Build the five unit cube topologies once. A 16-bit Metal vertex ID packs
+// three corner signs and two coordinates on the rounded corner's triangular
+// grid. Faces, edge strips and corner patches reuse those exact same samples.
+priv const BEVEL_STEPS: [u64; 5] = [1,2,3,6,12]
+priv fn bevel_count(n: u64) -> u64 { 36+72*n+24*n*n }
+priv fn bevel_offset(n: u64) -> u64 {
+    let start: u64 = 0
+    for steps in BEVEL_STEPS {
+        if steps == n { break }
+        start += bevel_count(steps)
+    }
+    start
+}
+priv fn bevel_id(side: u64,x: u64,y: u64) -> u16 { (side*256+x*16+y).to_u16() }
+priv fn bevel_axis(axis: u64,side: u64,x: u64,y: u64,z: u64) -> u16 {
+    if axis == 0 { return bevel_id((side%4)*2+side/4,z,x) }
+    if axis == 1 { return bevel_id((side%2)*4+side/2,y,z) }
+    bevel_id(side,x,y)
+}
+priv fn bevel_indices() -> Vec<u16> {
+    let indices = std.Vec.with_capacity<u16>(bevel_offset(0))
+    let quad: [u64; 6] = [0,1,3,0,3,2]
+    for n in BEVEL_STEPS {
+        for face in 0..6 {
+            let z = face%2
+            for q in quad {
+                let x: u64 = if q%2 == z { 1 } else { 0 }
+                indices.push(bevel_axis(face/2,x+2*(q/2)+4*z,0,0,n))
+            }
+        }
+        for edge in 0..12 {
+            let flip = edge%2 != (edge/2)%2
+            for i in 0..n {
+                for q in quad {
+                    let z = if flip { 1-q/2 } else { q/2 }
+                    let b = i+q%2
+                    indices.push(bevel_axis(edge/4,edge%4+4*z,n-b,b,0))
+                }
+            }
+        }
+        for side in 0..8 {
+            // Keep outward winding when reflecting an octant across an axis.
+            let flip = (side%2+side/2%2+side/4)%2 == 0
+            for row in 0..n {
+                for i in 0..(row*2+1) {
+                    for j in 0..3 {
+                        let corner = if flip && j != 0 { 3-j } else { j }
+                        let b = i/2+if corner == 2 || (corner == 1 && i%2 == 1) { 1 } else { 0 }
+                        let r = row+if corner == 1 || (corner == 2 && i%2 == 0) { 1 } else { 0 }
+                        indices.push(bevel_id(side,r-b,b))
+                    }
+                }
+            }
+        }
+    }
+    move indices
+}

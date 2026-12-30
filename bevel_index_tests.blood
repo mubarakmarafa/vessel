@@ -1,25 +1,35 @@
 namespace vessel
 
-test "Dense bevel index buffer reuses the face corners as a closed oriented mesh" {
+test "all rounded cube detail levels share exact positions and form closed oriented meshes" {
     let indices = bevel_indices()
-    let dense = Node { detail: 1, ..node(CUBE,0.0,0.0) }
-    assert indices.len() == draw_vertices(dense,bevel_steps(50000))
-    let edges = std.buf.filled<u16>(36*36,0)
-    let used = std.buf.filled<u16>(36,0)
-    for i in 0..indices.len() {
-        let a = indices[i].to_u64()
-        let b = indices[if i%3 == 2 { i-2 } else { i+1 }].to_u64()
-        assert a < 36 && b < 36 && a != b
-        assert std.buf.get(edges,a*36+b) == 0
-        std.buf.set(mut edges,a*36+b,1)
-        std.buf.set(mut used,a,1)
-    }
-    let corners: u64 = 0
-    for a in 0..36 {
-        corners += std.buf.get(used,a).to_u64()
-        for b in 0..36 {
-            assert std.buf.get(edges,a*36+b) == std.buf.get(edges,b*36+a)
+    let cube = Node { detail: 1, ..node(CUBE,0.0,0.0) }
+    let start: u64 = 0
+    for n in BEVEL_STEPS {
+        let size = draw_vertices(cube,n)
+        assert bevel_offset(n) == start && start+size <= indices.len()
+        let used = std.Set.new<u16>()
+        let edges = std.Set.new<u64>()
+        for i in 0..size {
+            let a = indices[start+i]
+            let b = indices[start+if i%3 == 2 { i-2 } else { i+1 }]
+            let code = a.to_u64()
+            assert a != b && code/256 < 8
+            assert (code/16)%16+code%16 <= n
+            let _ = used.insert(a)
+            let key = code*2048+b.to_u64()
+            assert !edges.contains(key)
+            let _ = edges.insert(key)
         }
+        // Every edge has two opposite uses, including the seams between
+        // the six planes, twelve edge strips and eight rounded corners.
+        for i in 0..size {
+            let a = indices[start+i]
+            let b = indices[start+if i%3 == 2 { i-2 } else { i+1 }]
+            assert edges.contains(b.to_u64()*2048+a.to_u64())
+        }
+        assert used.len() == 8*(n+1)*(n+2)/2
+        assert size/3+used.len() == edges.len()/2+2
+        start += size
     }
-    assert corners == 24
+    assert start == indices.len()
 }

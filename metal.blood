@@ -115,7 +115,7 @@ priv linear struct Renderer {
     field: Obj
     ping: Obj
     pong: Obj
-    bevel: Option<Obj>
+    bevel: Obj
     previous: Option<Obj> = .None
     shown: Option<Obj> = .None
     shown_width: u64 = 0
@@ -154,20 +154,6 @@ priv fn cable_pipeline(device: Obj, lib: Obj) -> Option<Obj> needs { Metal } {
     let pipeline = Metal.renderPipeline(device,desc,mut error)
     if pipeline.is_none() && error != 0 { Metal.report(error) }
     pipeline
-}
-
-// With one bevel segment, all 44 triangles reuse the 24 distinct corners
-// of bevelVertex's six face quads. Submit those indices once per renderer.
-priv fn bevel_indices() -> Vec<u16> {
-    [
-        0,1,2,0,2,5,6,7,8,6,8,11,
-        12,13,14,12,14,17,18,19,20,18,20,23,
-        24,25,26,24,26,29,30,31,32,30,32,35,
-        13,25,24,13,24,14,23,29,26,23,26,18,17,31,30,17,30,12,19,35,32,19,32,20,
-        25,1,0,25,0,26,35,5,2,35,2,30,29,7,6,29,6,24,31,11,8,31,8,32,
-        1,13,12,1,12,2,11,17,14,11,14,6,5,19,18,5,18,0,7,23,20,7,20,8,
-        25,13,1,24,6,14,26,0,18,29,23,7,30,2,12,31,17,11,35,19,5,32,8,20
-    ]
 }
 
 priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
@@ -265,12 +251,14 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     defer Metal.release(vein_pipe)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     defer Metal.release(pong)
+    let indices = bevel_indices()
+    let .Some(bevel) = Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0) else { return .None }
+    defer Metal.release(bevel)
     let .Some(focus) = open_focus(device,lib) else { return .None }
     let .Some(bloom) = open_bloom(device,lib) else { close_focus(move focus); return .None }
-    let indices = bevel_indices()
     .Some(Renderer {
         coverage: open_coverage(device,desc,v,f,mv,mf,preferred),
-        bevel: Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0),
+        bevel: Metal.retain(bevel),
         bloom: move bloom, focus: move focus,
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
         solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
@@ -284,7 +272,7 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     let Renderer { device, queue, vein_pipe, coverage, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, shown, shown_width: _ } = gpu
     if shown is .Some(tile) { Metal.release(tile) }
     if coverage is .Some(aa) { close_coverage(aa) }
-    if bevel is .Some(buffer) { Metal.release(buffer) }
+    Metal.release(bevel)
     close_bloom(move bloom)
     close_focus(move focus)
     Metal.release(shadow_pipe)
@@ -319,8 +307,9 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     }
     // Point sprites need one vertex per sample. Keep trail layers in their original order.
     if mesh.vertices == 0 { Metal.draw(r,0,0,count,1) }
-    else if mesh.vertices == 132 && std.buf.get(mesh.data,0) == CUBE.to_f32() && gpu.bevel is .Some(indices) {
-        Metal.indexed(r,3,mesh.vertices,0,indices,0,count)
+    else if std.buf.get(mesh.data,0) == CUBE.to_f32() && std.buf.get(mesh.data,2) > 0.0 {
+        let steps = std.buf.get(mesh.data,11).to_u64()
+        Metal.indexed(r,3,mesh.vertices,0,gpu.bevel,2*bevel_offset(steps),count)
     } else { Metal.draw(r,3,0,mesh.vertices,count) }
     true
 }
