@@ -24,9 +24,13 @@ We followed the green-channel crossing at 123/255 on the lower ribbon in columns
 
 ### Preview 3.1 · stable bevels
 
-Preview 3 could show a few different edge pixels on a repeat render. The Metal shader now keeps roughness, reflectivity, light settings and shading mode constant across each triangle. I got identical PNGs across 300 independent MCP snapshots of Topograph at 0.72 s on an M4 Mac mini. The same check matched 300 times with the post stack bypassed. This checks repeatability on one device. GPU arithmetic can differ across hardware.
+Preview 3 could show a few different edge pixels on a repeat render. The Metal shader now keeps roughness, reflectivity, light settings and shading mode constant across each triangle. On an M4 Mac mini, all 300 MCP snapshots of Topograph at 0.72 s produced identical PNGs. Another 300 matched each other with the post stack bypassed. This checks repeatability on one device. GPU arithmetic can differ across hardware.
 
-The frame timings below were recorded on preview 3 before this correction. Both versions use the same sample count, camera resolution and shadow filter.
+We opened the downloaded build in a native window, checked it through MCP and matched all 75 output images to the source build byte for byte. With two other Vessel windows running on the mini, preview 3.1 averaged 57.51 fps in Topograph, 58.57 in Vellum, 56.02 in Loom and 60.00 in Torque. Each run used 300 warm-up frames and 900 measured submissions. Concurrent windows share GPU time.
+
+### Preview 3 gallery run
+
+The tables below cover the original preview 3 run. Both builds use the same sample count, camera resolution and shadow filter.
 
 Apple M4 Mac mini, macOS 27.2.1 (26B131), 60 Hz display, Blood 0.0.26 (#26b18274), Xcode 27.3. The extracted arm64 app showed the 1360 × 790 editor and live Output. Each run discarded 300 frames, then timed three consecutive batches of 300 submissions. Counts describe candidate sites, so they do not measure the number of vertices or pixels shaded. These are submission averages and include editor work and display pacing. Individual frames can miss the display deadline. This test did not measure a MacBook or a 120 Hz display.
 

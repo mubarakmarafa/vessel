@@ -1,0 +1,27 @@
+#!/bin/bash
+# Render isolated moving artwork for the title sequence. No editor labels,
+# no samples from the user's system and no recording of a live performance.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [ "$#" -eq 0 ]; then
+  set -- Iris Vellum Cardinal Alpenglow Torque Loom Spectrum Keystroke Porcelain Topograph
+fi
+for name in "$@"; do
+  if [[ "$name" = */* || ! -f "examples/$name.vessel" ]]; then
+    echo "Unknown gallery example: $name" >&2
+    exit 2
+  fi
+done
+bash tools/launch/build.sh
+dest=${VESSEL_RUSHES:-.build/trailer/rushes}
+mkdir -p "$dest"
+for name in "$@"; do
+  echo "Rendering $name"
+  .build/launch/frames "$PWD/examples/$name.vessel" plate 1728 60 0 480 bgra 480 |
+    ffmpeg -nostdin -loglevel error -f rawvideo -pixel_format bgra -video_size 1728x1080 -framerate 60 -i pipe:0 \
+      -vf "scale=1728:1080:out_color_matrix=bt709,format=yuv420p" -c:v libx264 -crf 13 -preset fast -g 60 -an \
+      -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart -y "$dest/$name.part.mp4"
+  frames=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 "$dest/$name.part.mp4")
+  test "$frames" = "480"
+  mv "$dest/$name.part.mp4" "$dest/$name.mp4"
+done

@@ -39,7 +39,9 @@ bash tools/launch/build.sh
 .build/launch/frames "$PWD/examples/Torque.vessel" art 1728 60 0 1 png 480 > .build/launch/fin.png
 ```
 
-The arguments are a preset or absolute graph path, shot, pixel width, fps, first frame, frame count, output format and shot duration in frames. Use a width divisible by 16. For a single PNG set the count to 1. The renderer evaluates preceding frames so that motion, drags and feedback start in the right state. The `editor` and `shelf` shots draw the real board and examples picker.
+For clean gallery artwork, run `bash tools/launch/rushes.sh`. Pass one or more names to render just those clips, for example `bash tools/launch/rushes.sh Iris Keystroke`. The default output directory is `.build/trailer/rushes/`. Each eight-second, 60 fps clip contains the rendered picture without the editor, meters, audio or captions. The renderer uses fixed test signals for audio, typing, CPU, agent and repository activity. You can set `VESSEL_RUSHES` to a separate output folder.
+
+The arguments to the frames binary are a preset or absolute graph path, shot, pixel width, fps, first frame, frame count, output format and shot duration in frames. Use a width divisible by 16. For a single PNG set the count to 1. The renderer evaluates preceding frames so that motion, drags and feedback start in the right state. The `editor` and `shelf` shots draw the real board and examples picker.
 
 ## Direction
 
