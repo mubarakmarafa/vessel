@@ -1,0 +1,19 @@
+# The nine examples
+
+Open **Examples** in Vessel. Hover over any of the nine tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
+
+| Board | What to look for |
+| --- | --- |
+| [Vellum](Vellum.vessel) | A strip of paper folds into bands of plum, vermilion and cream. Try the ribbon width before adding bass. |
+| [Iris](Iris.vessel) | Fine gold filaments mark the frequency spectrum. Try **Audio → Test bands**. |
+| [Porcelain](Porcelain.vessel) | A blue and pink glaze moves independently of the turning porcelain. |
+| [Torque](Torque.vessel) | Two waves carry motion and red light around a loop of metal fins. |
+| [Loom](Loom.vessel) | A three-colour weave responds to agent activity and token counts. Try **☰ → Agent activity → Try demo**. |
+| [Spectrum](Spectrum.vessel) | Bass, mids and treble deform a ring of spheres in different ways. Disconnect one band to isolate its motion. |
+| [Keystroke](Keystroke.vessel) | Bursts of typing push trails of copper light outwards. **Count typing** uses the number of presses across apps. |
+| [Topograph](Topograph.vessel) | A new commit on a linked public GitHub repository lifts a field of mint ridges. |
+| [Cardinal](Cardinal.vessel) | Each tool call lights fine threads in a stream of red particles. |
+
+Click **›** on a group to see the nodes behind its controls. Press **N** to leave a note of your own. Choose **Pop out** on Output to put the visualizer in a separate window.
+
+Earlier studies are in the [archive](archive/). Open any of them with **⌘O** or pass the file to the executable. [Pulse](archive/Pulse.vessel) uses live CPU and memory. [Prism](archive/Prism.vessel) follows a number in a local JSON file.

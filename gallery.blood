@@ -37,13 +37,33 @@ priv fn isolated_frame(mut gpu: Renderer, zero: buf<f32>, plan: Plan) -> Option<
 
 // All thumbnails use the same Metal renderer, in a separate history. A
 // gallery visit never samples a private input or overwrites live feedback.
+// Silent previews use local values only. They never start a listener, read
+// the open board or carry a signal or its permissions into a new patch.
+priv fn gallery_sample(name: str,time: f32) -> Signals {
+    let live = Signals { seconds: time }
+    let elapsed = time-gallery_time(name)
+    if name == "Loom" || name == "Cardinal" {
+        live.agents = demo_agents(time)
+    } else if elapsed > 0.0 {
+        let beat = elapsed-2.0*std.f32.floor(elapsed*0.5)
+        if name == "Keystroke" {
+            let age = if beat < 0.23 { 100.0 } else if beat < 0.52 { beat-0.23 } else if beat < 0.98 { beat-0.52 } else { beat-0.98 }
+            live.typing_ready = true
+            live.key_age = age
+            live.typing = std.f32.exp(-age*6.3)
+        } else if name == "Topograph" {
+            live.github_ready = true
+            live.has_github = true
+            live.github_age = beat
+            live.github = ease(beat/0.41)*(1.0-ease((beat-0.41)/1.57))
+        } else { test_bands(mut live,6.0+beat) }
+    }
+    live
+}
+
 priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, small: bool) -> Option<Obj> needs { Metal } {
     let .Some(patch) = preset(name) else { return .None }
-    let live = if name == "Beacon" || name == "Loom" || name == "Cardinal" {
-        Signals { agents: demo_agents(time) }
-    } else if name == "Hop" {
-        Signals { listening: true,bass: 0.74,beat: 0.83,beat_age: 0.03 }
-    } else { Signals {} }
+    let live = gallery_sample(name,time)
     let plan = live_plan(patch,time,live)
     let result = isolated_frame(mut gpu,zero,plan)
     if !small { return result }
@@ -105,7 +125,7 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     true
 }
 
-priv const GALLERY_COLS: u64 = 7
+priv const GALLERY_COLS: u64 = 3
 
 @derive(Copy)
 priv struct GalleryBox { x: f32, y: f32, w: f32, h: f32, rows: u64 }
@@ -113,7 +133,7 @@ priv fn gallery_box(w: f32, h: f32, count: u64) -> GalleryBox {
     let rows = (count+GALLERY_COLS-1)/GALLERY_COLS
     let columns = GALLERY_COLS.to_f32()
     let gaps = 10.0*(columns-1.0)
-    let height = std.f32.floor(clamp((h-98.0)/rows.to_f32()-37.0,60.0,clamp((w-72.0-gaps)/(1.6*columns),60.0,178.0)))
+    let height = std.f32.floor(clamp((h-98.0)/rows.to_f32()-37.0,60.0,clamp((w-72.0-gaps)/(1.6*columns),60.0,224.0)))
     let width = std.f32.floor(height*1.6)
     let x = (w-columns*width-gaps)*0.5
     let y = (h-rows.to_f32()*(height+37.0)+54.0)*0.5
@@ -123,33 +143,12 @@ priv fn gallery_box(w: f32, h: f32, count: u64) -> GalleryBox {
 priv fn example_hint(name: str) -> str {
     match name {
         "Loom" => "Agents"
-        "Hop" => "Bass · Beat"
-        "Torque" => "Bass"
-        "Cardinal" => "Tools"
+        "Cardinal" => "Tool calls"
         "Iris" => "Spectrum"
-        "Beacon" => "Agents"
-        "Prism" => "JSON"
-        "Chime" => "Mids"
         "Topograph" => "GitHub"
-        "Porcelain" => "Bass"
-        "Orrery" => "CPU"
-        "Ripple" => "Bass"
         "Spectrum" => "Audio"
-        "Siren" => "Spectrum · Beat"
         "Keystroke" => "Typing"
-        "Eclipse" => "CPU"
-        "Silk" => "Ribbons"
-        "Transit" => "Metal"
-        "Pulse" => "System · Audio"
-        "Halo" => "Noise"
-        "Spheres" => "Fields"
-        "Switchboard" => "Audio"
-        "Rotor" => "Bass"
-        "Relay" => "Proximity"
-        "Plume" => "Treble"
-        "Ion" => "Mids"
-        "Vellum" => "Bass"
-        _ => "Particles"
+        _ => "Bass"
     }
 }
 
@@ -169,7 +168,7 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         v.col("panel",ui.Box { w: .Hug,h: .Hug,style: panel,pad: ui.Insets.all(16.0),gap: 10.0 }) { v =>
             v.row("top",ui.Box { w: .Fixed((box.w+10.0)*GALLERY_COLS.to_f32()-10.0),h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
                 heading(mut v,"title","Examples",16.0)
-                label(mut v,"tip",if s.paused { "Paused     ↵  Open     Esc  Close" } else { "Hover to play     ↵  Open     Esc  Close" },muted(),12.0)
+                label(mut v,"tip",if s.paused { "Paused     ↵  Open     Esc  Close" } else { if box.w < 182.0 { "Simulated inputs    ↵  Open" } else { "Simulated inputs    ·    Hover to play     ↵  Open     Esc  Close" } },muted(),12.0)
             }
             for row in 0..box.rows {
                 v.row("row$row",ui.Box { gap: 10.0 }) { v =>

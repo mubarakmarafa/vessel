@@ -61,13 +61,13 @@ The server has no tool for running code, exporting files, selecting data feeds, 
 ## Use a file without opening a window
 
 ```sh
-./vessel mcp --file examples/Spheres.vessel
+./vessel mcp --file examples/archive/Spheres.vessel
 ```
 
 Read-only file sessions can preview edits. To let the agent save changes, make a working copy and opt in when launching the server.
 
 ```sh
-cp examples/Spheres.vessel /tmp/MyScene.vessel
+cp examples/archive/Spheres.vessel /tmp/MyScene.vessel
 ./vessel mcp --file /tmp/MyScene.vessel --allow-patch
 ```
 

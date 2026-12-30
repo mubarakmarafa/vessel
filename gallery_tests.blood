@@ -53,7 +53,7 @@ test "gallery thumbnails and motion leave the live Metal feedback texture intact
         let zero = std.buf.filled<f32>(1024,0.0)
         let saved = frame(mut gpu,evaluate(pulse(),1.0),zero,zero,true)
         assert saved != 0
-        for name in preset_names() {
+        for name in all_presets() {
             let .Some(img) = gallery_image(mut gpu,zero,name,gallery_time(name),true) else { assert false; return }
             assert img.raw != saved
             Metal.release(img)
@@ -70,7 +70,7 @@ test "gallery thumbnails and motion leave the live Metal feedback texture intact
 // A wire may run behind its own endpoints but must not cross a third card.
 test "folded example cables clear other cards and their sockets" {
     let checked: u64 = 0
-    for name in preset_names() {
+    for name in all_presets() {
         let .Some(p) = preset(name) else { assert false; return }
         if p.groups.len() == 0 { continue }
         let s = State { patch: move p, pointer: point(-1000.0,-1000.0) }
@@ -107,4 +107,55 @@ test "a 128 by 128 grid remains instanced and respects the shared vertex budget"
     assert heavy.count == 0 && heavy.warning.contains("budget")
     p.nodes[0] = Node { detail: 129,..p.nodes[0] }
     assert decode_patch(encode_patch(p)) is .None
+}
+
+test "the nine featured boards keep captions clear of every other card" {
+    let names = preset_names()
+    assert names.len() == 9 && names[0] == "Vellum"
+    assert gallery_box(1360.0,790.0,names.len()).rows == 3 && GALLERY_COLS == 3
+    let seen = std.Set.new<str>()
+    for name in names {
+        assert !seen.contains(name) && all_presets().contains(name)
+        seen.insert(name.clone())
+        let .Some(p) = preset(name) else { assert false; return }
+        let s = State { patch: move p }
+        fit(mut s,1360.0,790.0)
+        assert on_board(s) && s.scale >= 0.50
+        let captions: u64 = 0
+        for i in 0..s.patch.nodes.len() {
+            let .Some(a) = visible_rect(s,i) else { continue }
+            if s.patch.nodes[i].kind == NOTE {
+                let note = note_at(s.patch,i)
+                assert !note.title.is_empty() && !note.text.is_empty() && note.text.len <= 105
+                captions += 1
+            }
+            for j in 0..i {
+                let .Some(b) = visible_rect(s,j) else { continue }
+                assert a.x+a.w+24.0 <= b.x || b.x+b.w+24.0 <= a.x || a.y+a.h+24.0 <= b.y || b.y+b.h+24.0 <= a.y
+            }
+        }
+        assert captions == 2
+    }
+}
+
+test "preview signals move the featured examples without enabling real inputs" {
+    for name in preset_names() {
+        let s = State { patch: Patch {} }
+        let _ = on(mut s,.Example(name.clone(),1360.0,790.0),ui.Cmds.new<Msg>())
+        let snapshot = std.json.encode(s.live)
+        let responds = false
+        for t in [0.18f32,0.26,0.48,1.57,2.96,4.23,5.51] {
+            let time = gallery_time(name)+t
+            let sample = gallery_sample(name,time)
+            for n in s.patch.nodes {
+                if n.signal != NONE && driven(s.patch,n,sample) != driven(s.patch,n,s.live) { responds = true }
+                if agent_source(n.kind) && agent_sample(sample.agents,n).level > 0.0 { responds = true }
+            }
+            let plan = live_plan(s.patch,time,sample)
+            assert plan.count > 0 && plan.warning == ""
+        }
+        assert responds && std.json.encode(s.live) == snapshot
+        assert s.audio.source == .Off && !s.keys.enabled && !s.activity.enabled && !s.agent_demo
+        assert !s.live.has_github && !s.live.has_data
+    }
 }

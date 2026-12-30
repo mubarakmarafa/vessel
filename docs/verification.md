@@ -10,12 +10,12 @@ The 1360 × 790 editor and its live Output were visible together. The working te
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Iris](../examples/Iris.vessel) · startup | 577 | 1,800 | 30.011998 | 16.67 | 59.98 |
 | [Tidal Orbit](reference/TidalOrbit.vessel) · accepted Codex edit | 64 | 1,800 | 29.998887 | 16.67 | 60.00 |
-| [Pulse](../examples/Pulse.vessel) · CPU, RAM, Glare, Lens Distortion, Grain, Feedback | 50,000 | 1,800 | 30.065684 | 16.70 | 59.87 |
-| [Beacon](../examples/Beacon.vessel) · agent input check | 222 | 1,800 | 30.015373 | 16.68 | 59.97 |
+| [Pulse](../examples/archive/Pulse.vessel) · CPU, RAM, Glare, Lens Distortion, Grain, Feedback | 50,000 | 1,800 | 30.065684 | 16.70 | 59.87 |
+| [Beacon](../examples/archive/Beacon.vessel) · agent input check | 222 | 1,800 | 30.015373 | 16.68 | 59.97 |
 
 These are average rates of successful window submissions. This test does not measure GPU execution time in isolation, ensure every frame hits its deadline or demonstrate 50,000 solid meshes. Pulse uses point sprites. The app stayed close to the original 60 fps target with a live editor and post effects.
 
-Run `blood build -o vessel && ./vessel examples/Pulse.vessel` in Terminal. Leave the window visible and play continuously. Divide 1,800 × 1,000,000,000 by the sum of six elapsed nanosecond counts. The timer resets when the scene changes.
+Run `blood build -o vessel && ./vessel examples/archive/Pulse.vessel` in Terminal. Leave the window visible and play continuously. Divide 1,800 × 1,000,000,000 by the sum of six elapsed nanosecond counts. The timer resets when the scene changes.
 
 <details>
 <summary>Raw batches in nanoseconds</summary>

@@ -32,13 +32,13 @@ Open **Examples** and hover over a tile to see it move. All 28 examples are edit
 | Start with | Try this |
 | --- | --- |
 | [Iris](examples/Iris.vessel) | Choose **Audio → Test bands**. Watch the aperture, filaments and sparks move separately. Switch to **System audio** to use music playing on your Mac. |
-| [Hop](examples/Hop.vessel) | Send bass and beat onsets into a ring of bouncing red spheres. Try rerouting the lift to Treble. |
+| [Hop](examples/archive/Hop.vessel) | Send bass and beat onsets into a ring of bouncing red spheres. Try rerouting the lift to Treble. |
 | [Spectrum](examples/Spectrum.vessel) | Disconnect each band in turn to see how a torus made of spheres expands, folds and scatters. |
 | [Keystroke](examples/Keystroke.vessel) | On Typing, choose **Count typing…** and enable it. Type in another window. Vessel reads a count of key presses, never the characters. |
-| [Beacon](examples/Beacon.vessel) | Choose **☰ → Agent activity → Try demo**. Work, tools and tokens animate the instrument. Its center turns red when an agent is waiting. |
+| [Beacon](examples/archive/Beacon.vessel) | Choose **☰ → Agent activity → Try demo**. Work, tools and tokens animate the instrument. Its center turns red when an agent is waiting. |
 | [Loom](examples/Loom.vessel) | Let Claude Code and Codex activity bend separate strands. [Connect a real session](docs/agent-activity.md) when you’re ready. |
-| [Pulse](examples/Pulse.vessel) | CPU and RAM move 50,000 points. Put Feedback before or after Glare and compare the trails. |
-| [Prism](examples/Prism.vessel) | Connect a number in [your own JSON file](docs/reactivity.md#watch-a-local-json-file) to the glass. [Topograph](examples/Topograph.vessel) can react to commits on a public GitHub repository. |
+| [Pulse](examples/archive/Pulse.vessel) | CPU and RAM move 50,000 points. Put Feedback before or after Glare and compare the trails. |
+| [Prism](examples/archive/Prism.vessel) | Connect a number in [your own JSON file](docs/reactivity.md#watch-a-local-json-file) to the glass. [Topograph](examples/Topograph.vessel) can react to commits on a public GitHub repository. |
 
 Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. System audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
 
@@ -46,7 +46,7 @@ Every connection is yours to change. Drag a signal to more than one control or s
 
 Start a new board with **⌘N**. Press **Tab**, type **Cube** and press Return. Drag from its output into empty space and choose **Render**. Repeat with the Texture socket and choose **Output**. You now have a small scene you can orbit, light and edit.
 
-For a field of spheres, wire **Grid → Instance on Points → Render → Output**. Feed **Ico Sphere** into **Instance**, then connect **Bass** to **Scale**. Start **Test bands**, move the wire to **Midrange**, and try a different primitive. [Spheres](examples/Spheres.vessel) adds a wave that changes the size at each point.
+For a field of spheres, wire **Grid → Instance on Points → Render → Output**. Feed **Ico Sphere** into **Instance**, then connect **Bass** to **Scale**. Start **Test bands**, move the wire to **Midrange**, and try a different primitive. [Spheres](examples/archive/Spheres.vessel) adds a wave that changes the size at each point.
 
 | Action | Shortcut or gesture |
 | --- | --- |

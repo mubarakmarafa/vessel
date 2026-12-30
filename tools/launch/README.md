@@ -24,9 +24,9 @@ With no argument the script builds the film and the page loop. The 60 fps film s
 | 2.67–8.16 s | Ease back to the whole board. Trace the signal paths. Push into the Output. |
 | 8.16–10.70 s | Let the audio test bands move the iris. |
 | 10.70–12.90 s | Synthetic bursts of typing tug [Keystroke](../../examples/Keystroke.vessel). |
-| 12.90–15.10 s | Raise and lower CPU load in [Orrery](../../examples/Orrery.vessel). |
-| 15.10–17.30 s | A changing JSON number pushes particles through [Prism](../../examples/Prism.vessel). |
-| 17.30–20.60 s | Two agents work. One needs attention. [Beacon](../../examples/Beacon.vessel) turns red. |
+| 12.90–15.10 s | Raise and lower CPU load in [Orrery](../../examples/archive/Orrery.vessel). |
+| 15.10–17.30 s | A changing JSON number pushes particles through [Prism](../../examples/archive/Prism.vessel). |
+| 17.30–20.60 s | Two agents work. One needs attention. [Beacon](../../examples/archive/Beacon.vessel) turns red. |
 | 20.60–24.00 s | Reveal the [lettering](../../docs/built-with-blood.svg) over [Cardinal](../../examples/Cardinal.vessel). |
 
 To change the timing, edit the frame counts in [render.sh](render.sh) and its frame-count check. Adjust `follow`, `direct_iris`, `sample_take` and `slate` in the entry point to change the camera, cables, inputs or end card. The film and site share the [Vessel wordmark](../../docs/vessel.svg) and handwritten line.
