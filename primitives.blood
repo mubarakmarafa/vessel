@@ -55,3 +55,19 @@ priv fn site_count(src: Node, segments: u64) -> u64 {
         _ => 0
     }
 }
+
+// Subdivision is a change of sampling density, not a CPU mesh. Resolve
+// driven dimensions first, split each quad and retain shared boundaries.
+// A 513 × 513 surface stays under 1.6 million unindexed draw vertices.
+priv fn split_grid(p: Patch,n: Node,live: Signals) -> Option<Node> {
+    if n.kind != SUBDIVIDE { return .Some(n) }
+    if n.src >= p.nodes.len() || p.nodes[n.src].kind != MESH_GRID { return .None }
+    let grid = p.nodes[n.src]
+    let x = driven(p,grid,live).to_u64()-1
+    let y = primitive_detail(grid).to_u64()-1
+    for i in 0..driven(p,n,live).to_u64() {
+        x = if x >= 256 { 512 } else { x*2 }
+        y = if y >= 256 { 512 } else { y*2 }
+    }
+    .Some(Node { value: (x+1).to_u32(),detail: (y+1).to_u16(),signal: NONE,..grid })
+}

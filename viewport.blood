@@ -11,7 +11,7 @@ priv fn preview_at(s: State, p: Point) -> u64 {
     let a = world(s,p)
     let x = a.x-n.x-12.0
     let y = a.y-n.y-77.0
-    if x >= 0.0 && x < n.preview.to_f32() && y >= 0.0 && y < n.preview.to_f32()*0.625 { return id }
+    if x >= 0.0 && x < n.preview.to_f32() && y >= 0.0 && y < card_picture(n) { return id }
     NONE
 }
 
@@ -33,8 +33,9 @@ priv fn camera_zoom(mut s: State, at: Point, amount: f32) -> bool {
     if id == NONE || s.patch.active != id { return false }
     let n = s.patch.nodes[id]
     let pt = world(s,at)
-    let x = (pt.x-n.x-12.0)*2.0/n.preview.to_f32()-1.0
-    let y = 1.0-(pt.y-n.y-77.0)*3.2/n.preview.to_f32()
+    let size = source_size(n.preview.to_f32(),format_ratio(n.format))
+    let x = ((pt.x-n.x-12.0)*2.0-n.preview.to_f32())/size.w
+    let y = (card_picture(n)-(pt.y-n.y-77.0)*2.0)/size.h
     let t = extra(s.patch,id)
     let next = dolly(t,x,y,amount)
     if t != next {
@@ -59,17 +60,17 @@ priv fn home_view(mut s: State, id: u64) {
 // All extra values share the same hit and scrub model. Only the presentation
 // changes between compact XYZ fields and a full-width row.
 @derive(Copy, Eq)
-priv enum Dial { X, Y, Z, RX, RY, RZ, Spin, Tube, Metalness, Intensity, Shadows }
+priv enum Dial { X, Y, Z, RX, RY, RZ, Spin, Tube, Rest, Metalness, Intensity, Shadows }
 priv fn dial_value(t: Settings, d: Dial) -> f32 {
     match d {
         .X => t.x, .Y => t.y, .Z => t.z, .RX => t.rx, .RY => t.ry, .RZ => t.rz,
-        .Spin => t.spin, .Tube => t.tube, .Metalness => t.metallic, .Intensity => t.light, .Shadows => t.shadow
+        .Spin => t.spin, .Tube => t.tube, .Rest => t.rest, .Metalness => t.metallic, .Intensity => t.light, .Shadows => t.shadow
     }
 }
 priv fn dial_label(d: Dial) -> str {
     match d {
         .X => "X", .Y => "Y", .Z => "Z", .RX => "Elevation", .RY => "Azimuth", .RZ => "Z",
-        .Spin => "Spin", .Tube => "Tube radius", .Metalness => "Metallic", .Intensity => "Intensity", .Shadows => "Shadows"
+        .Spin => "Spin", .Tube => "Tube radius", .Rest => "Rest level", .Metalness => "Metallic", .Intensity => "Intensity", .Shadows => "Shadows"
     }
 }
 priv fn dial_limits(d: Dial) -> (f32,f32) {
@@ -102,6 +103,7 @@ priv fn set_dial(t: Settings, d: Dial, v: f32) -> Settings {
         .RZ => Settings { rz: v, ..t }
         .Spin => Settings { spin: v, ..t }
         .Tube => Settings { tube: v, ..t }
+        .Rest => Settings { rest: v, ..t }
         .Metalness => Settings { metallic: v, ..t }
         .Intensity => Settings { light: v, ..t }
         .Shadows => Settings { shadow: v, ..t }

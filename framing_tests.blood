@@ -1,0 +1,55 @@
+namespace vessel
+
+test "last Aspect Ratio before each Output frames its branch across saves and undo" {
+    let s = State { patch: starter(), mcp_mode: 2 }
+    let id = s.patch.active
+    let first = s.patch.nodes.len()
+    let src = s.patch.nodes[id].src
+    s.patch.nodes.push(Node { src,value: 4,..node(ASPECT,300.0,0.0) })
+    s.patch.nodes.push(Node { src: first,value: 1,..node(ASPECT,540.0,0.0) })
+    s.patch.nodes.push(Node { src: first,..node(OUTPUT,840.0,780.0) })
+    s.patch.nodes[id] = Node { src: first+1,..s.patch.nodes[id] }
+    sync_faces(mut s)
+    let other = s.patch.nodes[first+2]
+    assert other.format == 4 && card_picture(other) == other.preview.to_f32()
+    assert s.patch.nodes[id].format == 1 && picture_ratio(s.patch) == 16.0/9.0
+    let before = encode_patch(s.patch)
+    let .Some(p) = decode_patch(before) else { assert false; return }
+    assert p.nodes[id].format == 1 && p.nodes[first+2].format == 4
+    let edit = r#"{"base_revision":0,"arrange":false,"ops":[{"op":"set_param","id":KEY,"parameter":"value","value":6}]}"#
+    assert !mcp_apply(mut s,edit.replace("KEY","${first+1}")).failed
+    assert s.patch.nodes[id].format == 6 && picture_ratio(s.patch) == 9.0/16.0
+    assert s.patch.nodes[first+2].format == 4
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == before && s.patch.nodes[id].format == 1
+}
+
+test "Fill crops without distortion and Fit keeps every format inside the window" {
+    for preset in 0..7 {
+        let ratio = format_ratio(preset.to_u16())
+        let size = proof_size(ratio)
+        assert size.width <= 864 && size.height <= 540 && (size.width == 864 || size.height == 540)
+        assert std.f32.abs(size.width.to_f32()/size.height.to_f32()-ratio) < 0.004
+        for viewport in [point(280.0,640.0),point(960.0,540.0),point(1800.0,480.0),point(450.0,450.0)] {
+            let fill = viewer_size(viewport.x,viewport.y,true,ratio)
+            let fit = viewer_size(viewport.x,viewport.y,false,ratio)
+            assert fill.w >= viewport.x-0.01 && fill.h >= viewport.y-0.01
+            assert fit.w <= viewport.x+0.01 && fit.h <= viewport.y+0.01
+            assert std.f32.abs(fill.w/fill.h-ratio) < 0.0001
+            let source = source_size(fill.w,ratio)
+            assert source.w >= fill.w-0.01 && source.h >= fill.h-0.01
+            assert std.f32.abs(source.w/source.h-1.6) < 0.0001
+        }
+    }
+}
+
+test "Present and change Fit without resizing or editing the canvas" {
+    let s = State { patch: starter(),controls: true,scale: 0.8,pan: point(128.0,60.0),viewport: point(1200.0,710.0) }
+    let _ = on(mut s,.Screen,ui.Cmds.new<Msg>())
+    assert s.full && !s.controls && !s.stage_fit
+    let _ = on(mut s,.FrameFit,ui.Cmds.new<Msg>())
+    assert s.stage_fit && s.full
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !s.full && s.controls && s.viewport.x == 1200.0 && s.viewport.y == 710.0
+    assert s.scale == 0.8 && s.pan.x == 128.0 && s.pan.y == 60.0 && s.revision == 0
+}

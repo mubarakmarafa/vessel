@@ -3,10 +3,11 @@ namespace vessel
 // The second window borrows the renderer's completed Metal texture. It has
 // its own input queue and scene, never a second graph clock or feedback step.
 @derive(Copy)
-priv enum ViewerMsg { Close, Full, Pause, Float, Escape }
-@derive(Copy)
+priv enum ViewerMsg { Close, Fill, Pause, Float, Escape, Hover(bool), Panel, Page(u64), Slide(u64,ui.DragEvent), History(u8) }
 priv struct ViewerState {
-    full: bool = false
+    panel: RemotePanel = RemotePanel {}
+    fill: bool = true
+    ratio: f32 = 1.6
     close: bool = false
     pause: bool = false
     above: bool = false
@@ -15,37 +16,60 @@ priv struct Viewer {
     window: ui.Window
     scene: ui.Scene<ViewerMsg>
     state: ViewerState = ViewerState {}
+    number: i64 = 0
     image: u64 = 0
     viewport: Point = point(0.0,0.0)
     refresh: u8 = 0
 }
 
-priv fn viewer_size(w: f32,h: f32) -> ui.Size {
-    let span = if w < h*1.6 { w } else { h*1.6 }
-    ui.Size { w: span,h: span*0.625 }
-}
-
 priv fn show_viewer(s: ViewerState,mut v: ui.View<ViewerMsg>) {
-    let bg = v.style(ui.Style { bg: .Some(rgb(0,0,0)) })
-    v.col("viewer",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: bg }) { v =>
-        v.key(.Escape,ui.Mods {},.Escape)
-        v.key(.Char { ch: 119 },ui.Mods { cmd: true },.Close)
-        v.key(.Char { ch: 112 },ui.Mods { cmd: true,shift: true },.Close)
-        v.key(.Char { ch: 112 },ui.Mods { cmd: true },.Pause)
-        v.key(.Char { ch: 112 },ui.Mods { cmd: true,opt: true },.Float)
-        v.key(.Char { ch: 102 },ui.Mods { cmd: true,ctrl: true },.Full)
-        v.image("frame",viewer_size(v.width(),v.height()),ui.ImageId.external(SLOT))
-        v.on_input_masked(ui.InputMask.pointer(),|move ev| {
-            if ev.kind is .Down { clicks,.. } && clicks > 1 { return .Send(.Full) }
-            .Pass
+    let bg = v.style(ui.Style { bg: .Some(rgb(0,0,0)),clip_children: true })
+    let width = v.width()
+    let box = remote_box(s.panel,width,v.height())
+    let visible = remote_visible(s.panel)
+    v.col("output",ui.Box { w: .Fill,h: .Fill }) { v =>
+        v.stack("viewer",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: bg }) { v =>
+            v.key(.Escape,ui.Mods {},.Escape)
+            v.key(.Char { ch: 105 },ui.Mods { cmd: true },.Panel)
+            v.key(.Char { ch: 122 },ui.Mods { cmd: true },.History(1))
+            v.key(.Char { ch: 122 },ui.Mods { cmd: true,shift: true },.History(2))
+            v.key(.Char { ch: 119 },ui.Mods { cmd: true },.Close)
+            v.key(.Char { ch: 112 },ui.Mods { cmd: true,shift: true },.Close)
+            v.key(.Char { ch: 112 },ui.Mods { cmd: true },.Pause)
+            v.key(.Char { ch: 112 },ui.Mods { cmd: true,opt: true },.Float)
+            v.key(.Char { ch: 102 },ui.Mods {},.Fill)
+            v.key(.Char { ch: 102 },ui.Mods { shift: true },.Fill)
+            let size = viewer_size(v.width(),v.height(),s.fill,s.ratio)
+            v.col("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
+                v.col("crop",ui.Box { w: .Fixed(size.w),h: .Fixed(size.h),align: .Center,justify: .Center,style: bg }) { v =>
+                    v.image("frame",source_size(size.w,s.ratio),ui.ImageId.external(SLOT))
+                }
+            }
+            v.on_input_masked(ui.InputMask.of(.Down),|move ev| {
+                if ev.kind is .Down { clicks,.. } && clicks > 1 { return .Send(.Fill) }
+                .Pass
+            })
+            if visible { remote_panel(s,box,mut v) }
+        }
+        v.on_input_masked(ui.InputMask.of(.Move).with(.Leave),|move ev| {
+            if ev.kind is .Leave { return .Send(.Hover(false)) }
+            .Send(.Hover(remote_hot(box,width,ev.x,ev.y,visible)))
         })
     }
 }
 priv fn viewer_on(mut s: ViewerState,move msg: ViewerMsg,move cmds: ui.Cmds<ViewerMsg>) -> ui.Cmds<ViewerMsg> {
     match move msg {
-        .Escape => if s.full { s.full = false; cmds.fullscreen() } else { s.close = true }
+        .Escape => if s.panel.locked { s.panel.locked = false; s.panel.hover = false } else { s.close = true }
         .Close => s.close = true
-        .Full => { s.full = !s.full; cmds.fullscreen() }
+        .Hover(over) => s.panel.hover = over
+        .Panel => { s.panel.locked = !s.panel.locked; s.panel.hover = false }
+        .Page(n) => s.panel.page = n
+        .History(code) => s.panel.history = code
+        .Slide(id,event) => {
+            s.panel.dragging = if event.kind is .End || event.kind is .Cancel { NONE } else { id }
+            s.panel.pending.push(RemoteDrag { id,event })
+        }
+        .Fill => s.fill = !s.fill
         .Pause => s.pause = true
         .Float => s.above = !s.above
     }
@@ -57,10 +81,11 @@ priv fn close_viewer(mut host: Option<Viewer>) needs { ui.WindowHost } {
         out.window.close()
     }
 }
-priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut events: [ui.engine.HostEvent]) -> bool needs { ui.WindowHost,ui.MacUnsafeHost } {
-    if !app.popped || app.patch.active == NONE || app.full {
+priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut events: [ui.engine.HostEvent]) -> bool needs { ui.WindowHost,ui.MacUnsafeHost,Gestures } {
+    if !app.popped || app.patch.active == NONE {
         let restore = app.popped || host.is_some()
         app.popped = false
+        if host is .Some(window) { remote_end(window.state.panel,mut app) }
         if restore { close_viewer(mut host) }
         return restore
     }
@@ -75,9 +100,21 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
         Viewer { window: move window,scene: ui.Scene.open<ViewerMsg>(32,672.0,420.0) }
     }
     let first = out.image == 0
+    let ratio = picture_ratio(app.patch)
+    if out.state.ratio != ratio { out.state.ratio = ratio; out.refresh = 3 }
     let previous = out.state.above
+    let filling = out.state.fill
+    let open = remote_visible(out.state.panel)
+    let page = out.state.panel.page
     let alive = out.window.poll_inputs_with(0,mut events,mut out.scene,mut out.state,ui.OutlineText {},show_viewer,viewer_on)
-    let changed = first || out.state.pause || out.state.above != previous
+    if alive && !out.state.close && !out.state.panel.locked && out.number > 0 {
+        let vp = out.scene.vp()
+        out.state.panel.hover = viewer_hover(out.number,out.state.panel,vp.w,vp.h)
+    }
+    let edited = remote_apply(mut out.state.panel,mut app)
+    let dirty = remote_refresh(mut out.state.panel,app)
+    let changed = first || edited || out.state.pause || out.state.above != previous || out.state.fill != filling
+    if dirty || open != remote_visible(out.state.panel) || out.state.panel.page != page || edited || out.state.fill != filling { out.refresh = 3 }
     if out.state.pause { app.paused = !app.paused; out.state.pause = false }
     if out.state.above != previous { app.above = out.state.above }
     if app.above != previous {
@@ -86,6 +123,7 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
         } else { app.above = previous; out.state.above = previous; app.note = "Could not change window level" }
     }
     if !alive || out.state.close {
+        remote_end(out.state.panel,mut app)
         out.scene.close()
         out.window.close()
         app.popped = false
@@ -93,6 +131,7 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
     }
     if displayed_image(gpu) is .Some(tex) && out.image != tex.raw {
         if !out.window.bind_external(SLOT,.MetalTexture,tex.raw,true) {
+            remote_end(out.state.panel,mut app)
             out.scene.close()
             out.window.close()
             app.popped = false
@@ -122,7 +161,10 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
             let sent = out.window.present(mut out.scene,frame,!app.paused || out.refresh > 1)
             if sent > 0 && out.refresh > 0 { out.refresh -= 1 }
         }
-        if first { out.window.set_visible(true) }
+        if first {
+            out.window.set_visible(true)
+            if Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) { out.number = Gestures.number(win) }
+        }
     }
     host = .Some(move out)
     changed
@@ -133,10 +175,10 @@ priv fn pop_output(mut s: State) {
     s.popped = !s.popped
     s.zoom_id = NONE
 }
-priv fn popped_tile(width: f32,mut v: ui.View<Msg>) {
+priv fn popped_tile(width: f32,h: f32,mut v: ui.View<Msg>) {
     let size = clamp(width/360.0,0.62,1.15)
     let bg = v.style(ui.Style { bg: .Some(rgb(18,18,19)) })
-    v.col("away",ui.Box { w: .Fixed(width),h: .Fixed(width*0.625),justify: .Center,align: .Center,gap: 8.0*size,style: bg }) { v =>
+    v.col("away",ui.Box { w: .Fixed(width),h: .Fixed(h),justify: .Center,align: .Center,gap: 8.0*size,style: bg }) { v =>
         heading(mut v,"state","Popped out",15.0*size)
         label(mut v,"back","Bring back  ↙",muted(),12.5*size)
     }

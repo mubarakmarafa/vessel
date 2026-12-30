@@ -1,0 +1,356 @@
+namespace vessel
+
+priv fn relief_grid_fixture() -> Patch {
+    Patch { active: 6,nodes: [
+        Node { value: 5,detail: 3,..node(MESH_GRID,0.0,0.0) },
+        Node { src: 0,..node(SUBDIVIDE,0.0,0.0) },
+        node(VORONOI,0.0,0.0),
+        node(AUDIO,0.0,0.0),
+        Node { src: 1,field: 2,signal: 3,value: 40,detail: 3,pinned: true,..node(DISPLACE,0.0,0.0) },
+        Node { src: 4,..node(RENDER,0.0,0.0) },
+        Node { src: 5,..node(OUTPUT,0.0,0.0) }
+    ] }
+}
+
+test "surface subdivision doubles cells, shares boundary sites and caps each axis independently" {
+    let p = relief_grid_fixture()
+    assert p.nodes[1].value == 2 && compatible(p,0,1,0) && !compatible(p,2,1,0)
+    let plan = evaluate(p,0.0)
+    assert plan.warning.is_empty() && plan.count == 1 && plan.mesh.vertices == 16*8*6
+    assert std.buf.get(plan.mesh.data,11) == 17.0 && std.buf.get(plan.mesh.data,2) == 9.0
+    assert std.buf.get(plan.mesh.data,MODIFIERS) == DISPLACE.to_f32()
+    assert std.buf.get(plan.mesh.data,MODIFIERS+4) == VORONOI.to_f32()
+    p.nodes.push(Node { src: 1,..node(SOLIDIFY,0.0,0.0) })
+    p.nodes.push(Node { src: 1,field: 7,..node(SCATTER,0.0,0.0) })
+    p.nodes[5] = Node { src: 8,..p.nodes[5] }
+    assert decode_patch(encode_patch(p)).is_some()
+    let copies = evaluate(p,0.0)
+    assert copies.count == 17*9 && copies.mesh.vertices == 12*(16*8+16+8)
+    p.nodes[5] = Node { src: 4,..p.nodes[5] }
+    // Drive the original width and level count once, before splitting.
+    p.nodes[0] = Node { signal: 3,..p.nodes[0] }
+    p.nodes[1] = Node { signal: 3,..p.nodes[1] }
+    let driven_grid = live_plan(p,0.0,Signals { listening: true,audio: 1.0 })
+    assert driven_grid.mesh.vertices == (9*16)*(2*16)*6
+    p.nodes[0] = Node { value: 128,signal: NONE,..p.nodes[0] }
+    p.nodes[1] = Node { value: 6,signal: NONE,..p.nodes[1] }
+    assert evaluate(p,0.0).mesh.vertices == 512*128*6
+    p.nodes[0] = Node { detail: 128,..p.nodes[0] }
+    assert evaluate(p,0.0).mesh.vertices == 512*512*6
+    p.nodes[1] = Node { value: 7,..p.nodes[1] }
+    assert decode_patch(encode_patch(p)).is_none()
+    p.nodes[1] = node(SUBDIVIDE,0.0,0.0)
+    let unplugged = evaluate(p,0.0)
+    assert unplugged.count == 0 && unplugged.warning.contains("Grid")
+}
+
+test "surface displacement Rest survives save and undo and drives the same distance on the GPU and MCP" {
+    let s = State { patch: relief_grid_fixture(),mcp_mode: 2,live: Signals { listening: true,audio: 0.5 } }
+    assert !encode_patch(s.patch).contains("\"rest\"")
+    assert control_value(s.patch,4,Signals {}) == 0.0 && control_value(s.patch,4,s.live) == 20.0
+    let edit = r#"{"base_revision":0,"arrange":false,"ops":[{"op":"set_param","id":4,"parameter":"rest","value":0.25}]}"#
+    assert mcp_apply(mut s,edit.replace("0.25","1.01")).failed && s.revision == 0
+    assert !mcp_apply(mut s,edit).failed
+    let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert extra(p,4).rest == 0.25 && control_value(p,4,Signals {}) == 10.0
+    assert control_value(p,4,s.live) == 25.0
+    let pins = std.json.decode<McpControls>(mcp_controls(s).text)?
+    assert pins.controls.len() == 1 && pins.controls[0].value == 40 && pins.controls[0].driven == 25.0
+    assert std.buf.get(live_plan(p,0.0,s.live).mesh.data,MODIFIERS+2) == 0.25
+    p.nodes[3] = Node { value: 300,..p.nodes[3] }
+    assert control_value(p,4,s.live) == 40.0
+    p.nodes[4] = Node { signal: NONE,..p.nodes[4] }
+    assert control_value(p,4,Signals {}) == 40.0
+    set_extra(mut p,4,Settings { rest: -0.01 })
+    assert decode_patch(encode_patch(p)).is_none()
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert extra(s.patch,4).rest == 0.0 && control_value(s.patch,4,s.live) == 20.0
+}
+
+test "surface field programs keep both Mix operands, scale the factor and bound depth and instruction count" {
+    let p = Patch { nodes: [
+        node(WAVE,0.0,0.0),node(VORONOI,0.0,0.0),node(AUDIO,0.0,0.0),
+        Node { src: 0,field: 1,..node(MIX_FIELDS,0.0,0.0) },
+        Node { src: 1,field: 3,signal: 2,value: 80,detail: 5,..node(MIX_FIELDS,0.0,0.0) }
+    ] }
+    assert p.nodes[3].value == 50 && p.nodes[3].detail == 0
+    assert compatible(p,0,3,0) && compatible(p,1,3,1) && compatible(p,2,4,2)
+    assert !compatible(p,4,3,1) && !compatible(p,1,4,2)
+    let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert saved.nodes[4] == p.nodes[4] && saved.nodes[3] == p.nodes[3]
+    let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+    assert field_program(saved,4,Signals {},0.0,mut data,3)
+    assert std.buf.get(data,RAMP_PROGRAM+1) == 0.0
+    assert field_program(saved,4,Signals { listening: true,audio: 0.5 },0.0,mut data,3)
+    assert std.buf.get(data,RAMP_PROGRAM+1) == 40.0 && std.buf.get(data,RAMP_PROGRAM+2) == 5.0
+    let ops = [MIX_FIELDS.to_f32(),MIX_FIELDS.to_f32(),VORONOI.to_f32(),FIELD_HOLD,WAVE.to_f32(),FIELD_HOLD,VORONOI.to_f32()]
+    assert std.buf.get(data,356) == ops.len().to_f32()
+    for i in 0..ops.len() { assert std.buf.get(data,RAMP_PROGRAM+3*i) == ops[i] }
+    // Only a nested B needs to hold a previous A on the four-deep stack.
+    for i in 0..3 { p.nodes.push(Node { src: 0,field: 4+i,..node(MIX_FIELDS,0.0,0.0) }) }
+    assert field_program(p,6,Signals {},0.0,mut data,3)
+    assert !field_program(p,7,Signals {},0.0,mut data,3)
+    // Ten left-nested mixes use 31 instructions including their holds.
+    let root: u64 = 0
+    for i in 0..10 { root = put(mut p,Node { src: root,field: 1,..node(MIX_FIELDS,0.0,0.0) }) }
+    root = put(mut p,Node { src: root,..node(SINE,0.0,0.0) })
+    std.buf.set(mut data,LIGHT_PROGRAM,321.0)
+    assert field_program(p,root,Signals {},0.0,mut data,3) && std.buf.get(data,356) == 32.0
+    root = put(mut p,Node { src: root,..node(SINE,0.0,0.0) })
+    assert !field_program(p,root,Signals {},0.0,mut data,3)
+    assert std.buf.get(data,LIGHT_PROGRAM) == 321.0
+}
+
+priv fn painted_cube_fixture() -> Patch {
+    Patch { active: 7,nodes: [
+        node(CUBE,0.0,0.0),
+        Node { detail: 3,..node(VORONOI,0.0,0.0) },
+        Node { src: 1,..node(RAMP,0.0,0.0) },
+        Node { src: 2,..node(SURFACE_TEXTURE,0.0,0.0) },
+        Node { src: 0,field: 3,..node(MATERIAL,0.0,0.0) },
+        Node { src: 4,field: 1,..node(BUMP,0.0,0.0) },
+        Node { src: 5,..node(RENDER,0.0,0.0) },
+        Node { src: 6,..node(OUTPUT,0.0,0.0) }
+    ] }
+}
+
+test "surface texture and bump validate their distinct sockets, bounds and mesh requirement" {
+    let p = painted_cube_fixture()
+    assert p.nodes[3].value == 100 && p.nodes[3].detail == 0 && p.nodes[5].value == 25 && p.nodes[5].detail == 0
+    assert compatible(p,1,3,0) && compatible(p,2,3,0) && compatible(p,3,4,1)
+    assert !compatible(p,0,3,0) && !compatible(p,1,4,1) && !compatible(p,3,5,1)
+    assert compatible(p,4,5,0) && compatible(p,1,5,1) && !compatible(p,5,4,0)
+    p.nodes[1] = Node { detail: 5,..p.nodes[1] }
+    p.nodes[3] = Node { value: 150,detail: 2,..p.nodes[3] }
+    p.nodes[5] = Node { detail: 1,..p.nodes[5] }
+    let middle: u32 = 0x123456
+    set_extra(mut p,2,Settings { middle_colour: .Some(middle) })
+    let .Some(loaded) = decode_patch(encode_patch(p)) else { assert false; return }
+    let plan = evaluate(loaded,0.0)
+    assert plan.warning.is_empty() && plan.mesh.vertices == 36
+    let data = plan.mesh.data
+    assert std.buf.get(data,PAINT) == 1.5 && std.buf.get(data,PAINT+1) == 2.0
+    assert std.buf.get(data,PAINT+2) < 0.0 && std.buf.get(data,PAINT+3) == 1.0
+    assert std.buf.get(data,376) == -1.0-middle.to_f32()
+    for start in [RAMP_PROGRAM,draw_size(0)] {
+        assert std.buf.get(data,start) == VORONOI.to_f32() && std.buf.get(data,start+2) == 5.0
+    }
+    for i in [1u64,3,5] {
+        let n = p.nodes[i]
+        p.nodes[i] = Node { detail: n.detail+1,..n }
+        assert decode_patch(encode_patch(p)).is_none()
+        p.nodes[i] = n
+    }
+    p.nodes[0] = node(SPIRAL,0.0,0.0)
+    p.nodes[6] = Node { src: 4,..p.nodes[6] }
+    assert evaluate(p,0.0).warning.contains("mesh")
+    p.nodes[4] = Node { field: 2,..p.nodes[4] }
+    assert evaluate(p,0.0).count == 50000
+    p.nodes[6] = Node { src: 5,..p.nodes[6] }
+    assert evaluate(p,0.0).warning.contains("mesh")
+}
+
+priv fn surface_test_device() -> bool needs { Metal } {
+    let device = Metal.device()
+    if device.raw == 0 { return false }
+    Metal.release(device)
+    true
+}
+
+@timeout(ms: 30000)
+test "Metal surface subdivision and driven displacement match the equivalent authored grids" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p = relief_grid_fixture()
+        set_extra(mut p,4,Settings { rest: 0.25 })
+        let .Some(quiet) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        let .Some(loud) = mcp_image(p,0.0,Signals { listening: true,audio: 1.0 }) else { assert false; return }
+        assert quiet != loud
+        p.nodes[4] = Node { signal: NONE,value: 10,..p.nodes[4] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(quiet)
+        p.nodes[4] = Node { value: 40,..p.nodes[4] }
+        p.nodes[1] = Node { value: 0,..p.nodes[1] }
+        let .Some(coarse) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        assert coarse != loud
+        p.nodes[4] = Node { src: 0,..p.nodes[4] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(coarse)
+        p.nodes[0] = Node { value: 17,detail: 9,..p.nodes[0] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(loud)
+    }
+}
+
+@timeout(ms: 30000)
+test "Metal surface Mix Fields preserves the outer A across a nested B and scales the result with audio" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p = painted_cube_fixture()
+        p.nodes[6] = Node { src: 4,..p.nodes[6] }
+        // Fixed Map Range endpoints give exact quarters. Compare the actual
+        // nested result 0.25 + audio * abs(1 - 0.5) with a direct constant.
+        for v in [25u32,50,75,100] {
+            p.nodes.push(Node { src: 1,value: v,detail: v.to_u16(),..node(MAP_RANGE,0.0,0.0) })
+        }
+        p.nodes.push(Node { src: 11,field: 9,value: 100,detail: 5,..node(MIX_FIELDS,0.0,0.0) })
+        p.nodes.push(Node { src: 8,field: 12,signal: 14,value: 100,detail: 1,..node(MIX_FIELDS,0.0,0.0) })
+        p.nodes.push(node(AUDIO,0.0,0.0))
+        let previous = ""
+        for i in 0..3 {
+            p.nodes[3] = Node { src: i+8,..p.nodes[3] }
+            let .Some(expected) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            assert previous != expected
+            p.nodes[3] = Node { src: 13,..p.nodes[3] }
+            let live = Signals { listening: true,audio: i.to_f32()*0.5 }
+            assert mcp_image(p,0.0,live) == .Some(expected.clone())
+            previous = move expected
+        }
+    }
+}
+
+@timeout(ms: 30000)
+test "Metal surface Mix endpoints exactly match signed and unsigned fields wired straight to the ramp" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p = painted_cube_fixture()
+        p.nodes[6] = Node { src: 4,..p.nodes[6] }
+        p.nodes[1] = node(NOISE_TEXTURE,0.0,0.0)
+        p.nodes.push(node(WAVE,0.0,0.0))
+        p.nodes.push(Node { detail: 3,..node(VORONOI,0.0,0.0) })
+        p.nodes.push(Node { src: 8,field: 9,value: 100,signal: 12,..node(MIX_FIELDS,0.0,0.0) })
+        p.nodes.push(Node { src: 1,field: 10,value: 0,..node(MIX_FIELDS,0.0,0.0) })
+        p.nodes.push(node(AUDIO,0.0,0.0))
+        // Noise and Wave use -1 to 1. Voronoi uses 0 to 1. Neither the
+        // outer mix nor its audio-driven B may change an endpoint's palette.
+        for direct in [1u64,8,9] {
+            let live = Signals { listening: true,audio: if direct == 9 { 1.0 } else { 0.0 } }
+            p.nodes[2] = Node { src: direct,..p.nodes[2] }
+            let .Some(expected) = mcp_image(p,0.0,live) else { assert false; return }
+            p.nodes[2] = Node { src: 11,..p.nodes[2] }
+            p.nodes[11] = Node { value: if direct == 1 { 0 } else { 100 },..p.nodes[11] }
+            assert mcp_image(p,0.0,live) == .Some(expected)
+        }
+        let middle = live_plan(p,0.0,Signals { listening: true,audio: 0.5 })
+        assert std.buf.get(middle.mesh.data,359) == 0.5
+    }
+}
+
+@timeout(ms: 30000)
+test "Metal surface Voronoi varies along Z only in the three volume modes" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p = painted_cube_fixture()
+        // Look straight down X at an unlit cube. A horizontal scan across
+        // this face changes Z only. XY fields must stay flat along that row.
+        p.nodes[3] = Node { src: 1,..p.nodes[3] }
+        p.nodes[5] = Node { src: 4,detail: 3,value: 100,..node(EMISSION,0.0,0.0) }
+        set_extra(mut p,7,Settings { ry: 90.0-0.53/RAD,rx: 0.46/RAD })
+        let frames: Vec<str> = []
+        for mode in 0..6 {
+            p.nodes[1] = Node { value: 100,detail: mode.to_u16(),..p.nodes[1] }
+            let .Some(png) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            assert !frames.contains(png)
+            let bytes = std.enc.base64_decode_vec(png,.Standard)?
+            let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+            let centre = img.h.to_u64()/2*img.w.to_u64()+img.w.to_u64()/2
+            let low: u8 = 255
+            let high: u8 = 0
+            for i in 0..201 {
+                let value = img.pixels[4*(centre-100+i)]
+                if value < low { low = value }
+                if value > high { high = value }
+            }
+            if mode < 3 { assert high-low <= 1 } else { assert high-low > 32 }
+            frames.push(move png)
+        }
+        assert mcp_image(p,0.0,Signals {}) == .Some(frames[5].clone())
+    }
+}
+
+@timeout(ms: 30000)
+test "Metal surface texture preserves legacy ramp sampling and offers distinct object, per-copy and world mapping" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p = painted_cube_fixture()
+        p.nodes.push(Node { value: 5,detail: 3,..node(MESH_GRID,0.0,0.0) })
+        p.nodes.push(Node { src: 8,field: 0,value: 72,..node(SCATTER,0.0,0.0) })
+        p.nodes[4] = Node { src: 9,field: 2,..p.nodes[4] }
+        p.nodes[6] = Node { src: 4,..p.nodes[6] }
+        // Save the original XY graph with no texture or bump nodes at all.
+        p.nodes[1] = node(VORONOI,0.0,0.0)
+        p.nodes[3] = node(NONE,0.0,0.0)
+        p.nodes[5] = node(NONE,0.0,0.0)
+        let .Some(old) = decode_patch(encode_patch(p)) else { assert false; return }
+        let .Some(legacy) = mcp_image(old,0.0,Signals {}) else { assert false; return }
+        assert std.buf.get(evaluate(p,0.0).mesh.data,PAINT) == 0.0
+        p.nodes[3] = Node { src: 2,..node(SURFACE_TEXTURE,0.0,0.0) }
+        p.nodes[4] = Node { field: 3,..p.nodes[4] }
+        let frames: Vec<str> = [legacy.clone()]
+        for mode in 0..3 {
+            p.nodes[3] = Node { detail: mode.to_u16(),..p.nodes[3] }
+            let .Some(frame) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            assert !frames.contains(frame)
+            frames.push(move frame)
+        }
+        p.nodes[4] = Node { field: 2,..p.nodes[4] }
+        let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+        assert mcp_image(saved,0.0,Signals {}) == .Some(legacy)
+    }
+}
+
+@timeout(ms: 30000)
+test "Metal surface bump bypasses at zero and reads height after the final modifier across the 4 KiB boundary" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p = painted_cube_fixture()
+        p.nodes[6] = Node { src: 4,..p.nodes[6] }
+        let .Some(flat) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        p.nodes[6] = Node { src: 5,..p.nodes[6] }
+        p.nodes.push(node(AUDIO,0.0,0.0))
+        p.nodes[5] = Node { signal: 8,..p.nodes[5] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(flat.clone())
+        let .Some(raised) = mcp_image(p,0.0,Signals { listening: true,audio: 1.0 }) else { assert false; return }
+        p.nodes[5] = Node { signal: NONE,detail: 1,..p.nodes[5] }
+        let .Some(carved) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        assert carved != raised && raised != flat && carved != flat
+        // At four stages the vertex block fits exactly, but the fragment
+        // height instructions force both stages onto the shared buffer.
+        assert draw_size(4)*4 == 4096
+        for i in 0..MAX_WARPS {
+            let src = p.nodes[4].src
+            p.nodes[4] = Node { src: p.nodes.len(),..p.nodes[4] }
+            p.nodes.push(Node { src,value: 0,detail: 1,..node(DISPLACE,0.0,0.0) })
+            if i == 2 || i == 3 || i+1 == MAX_WARPS {
+                let plan = evaluate(p,0.0)
+                assert std.buf.get(plan.mesh.data,374) == (i+1).to_f32()
+                assert std.buf.get(plan.mesh.data,draw_size(i+1)) == VORONOI.to_f32()
+                assert mcp_image(p,0.0,Signals {}) == .Some(carved.clone())
+            }
+        }
+        p.nodes[5] = Node { detail: 0,..p.nodes[5] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(raised.clone())
+        // Identity multiplies place the height source at the last legal
+        // instruction in the largest draw, then one beyond it.
+        let height = p.nodes[5].field
+        for i in 0..31 { height = put(mut p,Node { src: height,..node(MATH,0.0,0.0) }) }
+        p.nodes[5] = Node { field: height,..p.nodes[5] }
+        let full = evaluate(p,0.0)
+        assert full.count == 1 && std.buf.get(full.mesh.data,PAINT+3) == 32.0
+        assert std.buf.get(full.mesh.data,DRAW_FLOATS+93) == VORONOI.to_f32()
+        assert mcp_image(p,0.0,Signals {}) == .Some(raised)
+        height = put(mut p,Node { src: height,..node(MATH,0.0,0.0) })
+        p.nodes[5] = Node { field: height,..p.nodes[5] }
+        let overflow = evaluate(p,0.0)
+        assert overflow.count == 0 && overflow.warning.contains("Bump")
+    }
+}

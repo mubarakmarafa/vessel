@@ -3,20 +3,21 @@ namespace vessel
 // The symbols use a 20 pt drawing area and a separate 34 pt hit target.
 // Keyboard shortcuts and VoiceOver use the same action names as the hover hints.
 @derive(Copy, Eq)
-priv enum Tool { Menu, Undo, Redo, Add, Fit, Arrange, Pause, Play, Present, Pin, Copy, Trash, Audio, Group, Ungroup, Fold, Unfold, Ports }
+priv enum Tool { Menu, Undo, Redo, Add, Lasso, Fit, Arrange, Pause, Play, Present, Pin, Copy, Trash, Audio, Group, Ungroup, Fold, Unfold, Ports }
 
-priv fn tool_name(tool: Tool) -> str {
+priv fn tool_name(tool: Tool, selected: bool = false) -> str {
     match tool {
         .Menu => "Project menu"
         .Undo => "Undo   ⌘Z"
         .Redo => "Redo   ⇧⌘Z"
         .Add => "Add node   Tab"
+        .Lasso => if selected { "Exit lasso   L" } else { "Lasso   L    ·    ⌥ drag for one selection" }
         .Fit => "Fit graph   ⌘0    ·    Fit selection   ⌘2"
         .Arrange => "Arrange   ⌘L"
         .Play => "Resume   ⌘P"
         .Pause => "Pause   ⌘P"
-        .Present => "Present   ⌃⌘F"
-        .Pin => "Pin control"
+        .Present => "Present   F     Fit / Fill   ⇧F"
+        .Pin => if selected { "Unpin control" } else { "Pin control" }
         .Copy => "Duplicate   ⌘D"
         .Trash => "Delete"
         .Fold => "Collapse group   ⌘↵"
@@ -51,6 +52,15 @@ priv fn symbol(mut c: ui.canvas.Ctx, tool: Tool, colour: ui.Color) {
             stroke(mut c,line,10.0+sign*2.0,16.0,10.0-sign*2.0,16.0)
         }
         .Add => { stroke(mut c,bold,2.5,10.0,17.5,10.0); stroke(mut c,bold,10.0,2.5,10.0,17.5) }
+        .Lasso => {
+            c.cubic_bezier(ui.canvas.Pt.new(3.7,11.5),ui.canvas.Pt.new(-1.4,7.1),
+                ui.canvas.Pt.new(6.1,1.2),ui.canvas.Pt.new(12.0,2.3),line)
+            c.cubic_bezier(ui.canvas.Pt.new(12.0,2.3),ui.canvas.Pt.new(22.4,3.7),
+                ui.canvas.Pt.new(18.6,14.7),ui.canvas.Pt.new(7.0,13.1),line)
+            c.ring(ui.canvas.Pt.new(5.1,13.0),2.0,0.0,6.284,1.0,line)
+            c.cubic_bezier(ui.canvas.Pt.new(5.7,14.8),ui.canvas.Pt.new(6.4,18.2),
+                ui.canvas.Pt.new(11.5,19.2),ui.canvas.Pt.new(14.1,16.8),line)
+        }
         .Fit | .Present => {
             for i in 0..4 {
                 let x: f32 = if i%2 == 0 { -1.0 } else { 1.0 }
@@ -141,13 +151,13 @@ priv fn symbol(mut c: ui.canvas.Ctx, tool: Tool, colour: ui.Color) {
 }
 
 priv fn tool_button(mut v: ui.View<Msg>, key: str, tool: Tool, move msg: Msg, muted_icon: bool, selected: bool) {
-    let primary = tool == .Add
+    let primary = tool == .Add || (tool == .Lasso && selected)
     let bg = if primary { ink() } else if selected { rgb(63,63,66) } else { rgb(29,29,30) }
     let style = v.style(ui.Style { bg: .Some(bg),hover_bg: .Some(if primary { rgb(214,215,218) } else { rgb(55,55,58) }),
         pressed_bg: .Some(if primary { muted() } else { rgb(73,73,76) }) })
     v.row(key,ui.Box { w: .Fixed(34.0),h: .Fixed(34.0),style,align: .Center,justify: .Center }) { v =>
         v.on_click(move msg)
-        v.describe_click_label(if selected && tool == .Pin { "Unpin control" } else { tool_name(tool) })
+        v.describe_click_label(tool_name(tool,selected))
         v.canvas("glyph",ui.Size { w: 20.0,h: 20.0 }) { mut c,_ =>
             symbol(mut c,tool,if primary { rgb(18,18,19) } else if muted_icon { rgb(108,108,112) } else { ink() })
         }
@@ -172,9 +182,10 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
     if v.is_hovered(edit.child("undo")) { return tool_name(.Undo) }
     if v.is_hovered(edit.child("redo")) { return tool_name(.Redo) }
     if v.is_hovered(edit.child("add")) { return tool_name(.Add) }
+    if v.is_hovered(edit.child("lasso")) { return tool_name(.Lasso,s.lasso_on) }
     if v.is_hovered(edit.child("fit")) { return tool_name(.Fit) }
     if v.is_hovered(edit.child("layout")) { return tool_name(.Arrange) }
-    if v.is_hovered(edit.child("pin")) && selected == 1 && id < s.patch.nodes.len() { return if s.patch.nodes[id].pinned { "Unpin control" } else { tool_name(.Pin) } }
+    if v.is_hovered(edit.child("pin")) && selected == 1 && id < s.patch.nodes.len() { return tool_name(.Pin,s.patch.nodes[id].pinned) }
     if v.is_hovered(edit.child("copy")) { return tool_name(.Copy) }
     if v.is_hovered(edit.child("group")) { return tool_name(.Group) }
     if v.is_hovered(edit.child("fold")) { return tool_name(if folded(s,id) { .Unfold } else { .Fold }) }
@@ -190,10 +201,15 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let group = tool_group(mut v)
     let id = NONE
     let selected: u64 = 0
+    let live: u64 = 0
     let grouped = false
     let same = true
     for i in 0..s.patch.nodes.len() {
-        if s.patch.nodes[i].selected && s.patch.nodes[i].kind != NONE {
+        if s.patch.nodes[i].kind == NONE { continue }
+        if s.patch.nodes[i].selected { live += 1 }
+        // Keep the tools stationary while the live count and card outlines change.
+        let chosen = if s.action == .Lasso { s.lasso.cards[i].initial } else { s.patch.nodes[i].selected }
+        if chosen {
             if selected > 0 && s.patch.nodes[id].group != s.patch.nodes[i].group { same = false }
             if s.patch.nodes[i].group != 0 { grouped = true }
             id = i
@@ -244,8 +260,9 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             }
         }
         v.col("bottom",ui.Box { h: .Hug,align: .Center,gap: 8.0 }) { v =>
-            let hint = tool_tip(mut v,s,selected,id)
-            let message = if hint != "" { hint.clone() } else if s.note != "" { s.note.clone() } else { s.warning.clone() }
+            let hint = if s.action == .Lasso { "Lasso    ·    $live selected    ·    Esc cancel" } else { tool_tip(mut v,s,selected,id) }
+            let message = if hint != "" { hint.clone() } else if s.note != "" { s.note.clone() }
+                else if s.lasso_on { "Lasso    ·    Drag on empty space    ·    ⇧ add    ·    Esc exit" } else { s.warning.clone() }
             if s.menu == 0 && !s.palette && message != "" {
                 v.row("hint",ui.Box { h: .Fixed(28.0),w: .Hug,pad: ui.Insets.xy(10.0,0.0),align: .Center,style: v.style(ui.Style { bg: .Some(rgb(35,35,37)) }) }) { v =>
                     label(mut v,"message",message,ink(),12.0)
@@ -257,6 +274,7 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 divider(mut v,"left")
                 tool_button(mut v,"add",.Add,.Add,false,false)
                 divider(mut v,"right")
+                tool_button(mut v,"lasso",.Lasso,.Lasso,false,s.lasso_on || s.action == .Lasso)
                 tool_button(mut v,"fit",.Fit,.Fit(w,h),false,false)
                 tool_button(mut v,"layout",.Arrange,.Arrange(w,h),false,false)
                 if selected > 0 {

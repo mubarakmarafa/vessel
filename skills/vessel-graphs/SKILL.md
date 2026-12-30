@@ -13,6 +13,10 @@ Use the brief to identify a silhouette, a movement and a control the user can pl
 
 Read `vessel_get_graph`. Keep its revision and unused integer IDs. Inspect the current frame and diagnostics when editing. Preserve existing work, positions and group ownership. Use a separate branch and Output for a new design on a populated board. Adding Output makes it active. Both `preset` and `clear` replace everything.
 
+## Remix an open example
+
+Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and inspect `vessel_get_controls`. Capture the original output and board at a fixed time and input, then compare the same moment after edits. Keep IDs and group positions, edit in place with `arrange=false`, and retain one active Output. Preserve the user's favourite parts. Rename misleading Controls with `set_label`, update short Notes with `set_note`, and keep custom port aliases unless the meaning changes. Avoid loading a preset over their work. When working offline, edit a copy of the file with permission.
+
 ## Design with the installed library
 
 Call `vessel_get_guide` for the installed shelves. Ask for `topic` **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
@@ -20,6 +24,7 @@ Call `vessel_get_guide` for the installed shelves. Ask for `topic` **beads** or 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
 - **Particles** · Spiral Points → Set Position with Noise → Point Sprites → Particle Trails. Try Typing → Envelope for an eased response.
+- **Surfaces** · For a textured object, feed Noise Texture or 3D Voronoi through Colour Ramp and Surface Texture to Set Material. A plain ramp on instances samples each site once. Use Bump for relief in lighting. For actual terrain, try Grid → Subdivide Grid → Displace with Voronoi on Weight and Bass on Distance. Mix Fields can crossfade two patterns from a second signal.
 - **Finish** · A field samples per site. Feed it to Colour Ramp → Set Material before Render. Render turns Geometry into Texture. Follow it with subtle post effects and end at Output. Reserve bright accents for a focal point. Check light against dark at thumbnail size.
 - **Data** · Give the strongest signal an unmistakable change of shape. Leave a good pose at zero. Map Range maps −1…1 to two endpoints, so a zero signal gets their midpoint. Let the user choose capture sources. Never enable an input or grant access on their behalf.
 

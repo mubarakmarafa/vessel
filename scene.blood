@@ -18,6 +18,7 @@ priv struct Branch {
     pose: Pose = Pose {}
     material: u64 = NONE
     emission: u64 = NONE
+    bump: u64 = NONE
     warps: [u16; 16] = [0; 16]
     after: [Pose; 16] = [Pose {}; 16]
     steps: u64 = 0
@@ -77,6 +78,8 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
             b.after[b.steps] = b.pose
             b.steps += 1
             b.pose = Pose {}
+        } else if n.kind == BUMP {
+            if b.bump == NONE { b.bump = b.id }
         } else if n.kind == EMISSION {
             if b.emission == NONE { b.emission = b.id }
         } else if b.material == NONE { b.material = b.id }
@@ -95,14 +98,18 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
 // Flow on Curve reuses the source slots for path type (5), speed (6),
 // spread (301) and path shape (307). 306: emission field length.
 // 378–379: emission strength and mode.
-// 380–475: colour field. 476–571: emission weight. Each following stage
+// 380–475: colour field. 476–571: emission weight. 572–575: texture
+// scale and space, signed bump distance and height program length.
+// An optional height program follows the last populated modifier.
+// Each stage
 // stores its header (4), field (96) and post-transform (12) consecutively.
 // Metal receives only the populated prefix. Up to four stages fit in 4 KiB.
 priv const RAMP_PROGRAM: u64 = 380
 priv const LIGHT_PROGRAM: u64 = RAMP_PROGRAM+96
 priv const LIGHT_SLOT: u64 = 4
 priv const FIRST_WARP: u64 = 5
-priv const MODIFIERS: u64 = LIGHT_PROGRAM+96
+priv const PAINT: u64 = LIGHT_PROGRAM+96
+priv const MODIFIERS: u64 = PAINT+4
 priv const WARP_FLOATS: u64 = 112
 priv const MAX_WARPS: u64 = 16
 priv const DRAW_FLOATS: u64 = MODIFIERS+MAX_WARPS*WARP_FLOATS
@@ -118,7 +125,7 @@ priv fn encode_modifiers(p: Patch, branch: Branch, live: Signals, first: u64, en
         let header = draw_size(slot)
         std.buf.set(mut data,header,n.kind.to_f32())
         std.buf.set(mut data,header+1,n.detail.to_f32())
-        let amount = driven(p,n,live)
+        let amount = control_value(p,unpack(branch.warps[j]),live)
         std.buf.set(mut data,header+2,if n.kind == TWIST || n.kind == ROTATE { amount*RAD } else { amount*0.01 })
         if !field_program(p,n.field,live,live.seconds,mut data,FIRST_WARP+slot) { return false }
         store_pose(mut data,header+100,branch.after[j])
@@ -140,25 +147,79 @@ priv fn set_scene(mut data: buf<f32>, world: Pose, view: Settings, studio: Setti
     std.buf.set(mut data,352,studio.ry*RAD)
     std.buf.set(mut data,354,0.32)
 }
-priv fn set_surface(p: Patch, id: u64, live: Signals, mut u: Uniforms, mut data: buf<f32>) -> bool {
+// Carry the field's native interval through Mix Fields. A branch at either
+// endpoint must look just like a direct connection, even for a nested mix.
+// Called only after the field program fits, which bounds this walk to 32.
+priv fn colour_interval(p: Patch,id: u64,live: Signals) -> f32 {
+    if id == NONE { return 0.0 }
+    let n = p.nodes[id]
+    if n.kind == MIX_FIELDS {
+        let a = colour_interval(p,n.src,live)
+        let b = colour_interval(p,n.field,live)
+        let t = clamp(driven(p,n,live)*0.01,0.0,1.0)
+        let end = match n.detail {
+            0 => b
+            4 => if a < b { a } else { b }
+            5 => 0.0
+            _ => if a > b { a } else { b }
+        }
+        return a+(end-a)*t
+    }
+    let k = n.kind
+    if k == NOISE_TEXTURE || k == SINE || k == HISTORY || k == RAM_HISTORY || k == WAVE || k == VECTOR { 1.0 } else { 0.0 }
+}
+// A plain Colour Ramp retains its per-vertex / per-instance semantics.
+// Inserting Surface Texture moves that same field to the fragment stage.
+// A scalar alone gets a black-to-white ramp, useful for inspecting a mask.
+priv fn set_surface(p: Patch,id: u64,live: Signals,mut u: Uniforms,mut data: buf<f32>) -> bool {
     if id == NONE { return true }
     let n = p.nodes[id]
     std.buf.set(mut data,354,driven(p,n,live)*0.01)
     std.buf.set(mut data,355,extra(p,id).metallic)
     u.tint = render_colour(n)
-    if n.field == NONE { return true }
-    let ramp = p.nodes[n.field]
-    u.tint = render_colour(ramp)
-    let stops = extra(p,n.field)
-    std.buf.set(mut data,357,-1.0-stops.end_colour.to_f32())
-    std.buf.set(mut data,358,driven(p,ramp,live)*0.01)
-    // 0 keeps the original two-colour curve. Negative codes include true black.
-    if stops.middle_colour is .Some(mid) { std.buf.set(mut data,376,-1.0-mid.to_f32()) }
-    if ramp.src == NONE { return true }
-    std.buf.set(mut data,359,if p.nodes[ramp.src].kind == NOISE_TEXTURE || p.nodes[ramp.src].kind == SINE ||
-        p.nodes[ramp.src].kind == HISTORY || p.nodes[ramp.src].kind == RAM_HISTORY || p.nodes[ramp.src].kind == WAVE || p.nodes[ramp.src].kind == VECTOR { 1.0 } else { 0.0 })
-    field_program(p,ramp.src,live,u.time,mut data,3)
+    let pattern = n.field
+    if pattern == NONE { return true }
+    if p.nodes[pattern].kind == SURFACE_TEXTURE {
+        let mapping = p.nodes[pattern]
+        if mapping.src == NONE { return true }
+        std.buf.set(mut data,PAINT,driven(p,mapping,live)*0.01)
+        std.buf.set(mut data,PAINT+1,mapping.detail.to_f32())
+        pattern = mapping.src
+    }
+    let ramp = p.nodes[pattern]
+    let root = pattern
+    if ramp.kind == RAMP {
+        u.tint = render_colour(ramp)
+        let stops = extra(p,pattern)
+        std.buf.set(mut data,357,-1.0-stops.end_colour.to_f32())
+        std.buf.set(mut data,358,driven(p,ramp,live)*0.01)
+        // 0 keeps the original two-colour curve. Negative codes include true black.
+        if stops.middle_colour is .Some(mid) { std.buf.set(mut data,376,-1.0-mid.to_f32()) }
+        root = ramp.src
+    } else {
+        u.tint = -1.0
+        std.buf.set(mut data,357,-16777216.0)
+        std.buf.set(mut data,358,0.5)
+    }
+    if root == NONE { return true }
+    if !field_program(p,root,live,u.time,mut data,3) { return false }
+    std.buf.set(mut data,359,colour_interval(p,root,live))
+    true
 }
+
+priv fn set_bump(p: Patch,id: u64,live: Signals,time: f32,mut data: buf<f32>) -> bool {
+    if id == NONE { return true }
+    let n = p.nodes[id]
+    let amount = driven(p,n,live)
+    if n.field == NONE || amount <= 0.0 { return true }
+    let start = draw_size(std.buf.get(data,374).to_u64())
+    let count: u64 = 0
+    if !write_field(p,n.field,live,time,mut data,start,mut count,0) { return false }
+    std.buf.set(mut data,PAINT+2,amount*if n.detail == 0 { 0.0008 } else { -0.0008 })
+    std.buf.set(mut data,PAINT+3,count.to_f32())
+    true
+}
+
 priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) -> u64 {
     let id = start
     while id != NONE {
@@ -219,7 +280,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             continue
         }
         let u = base
-        let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+        let data = std.buf.filled<f32>(DRAW_FLOATS+96,0.0)
         set_scene(mut data,b.pose,view,studio)
         if live.listening {
             for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
@@ -233,7 +294,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let sites: u64 = 1
         let material = b.material
         let emission = b.emission
-        if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SOLIDIFY || n.kind == SCATTER {
+        let bump = b.bump
+        if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = n.kind != SCATTER
             let model = unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live)
             if model.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
@@ -248,13 +310,15 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 }
                 thickness = driven(p,shell,live)*0.01
             }
-            if proto_id == NONE || !(primitive(p.nodes[proto_id].kind) || curve_sweep(p.nodes[proto_id].kind)) {
+            if proto_id == NONE { warning = "Instance needs a mesh primitive."; continue }
+            let .Some(proto) = split_grid(p,p.nodes[proto_id],live) else { warning = "Connect Grid directly to Subdivide Grid."; continue }
+            if !(primitive(proto.kind) || curve_sweep(proto.kind)) {
                 warning = "Instance needs a mesh primitive."
                 continue
             }
             if material == NONE { material = model.material }
             if emission == NONE { emission = model.emission }
-            let proto = p.nodes[proto_id]
+            if bump == NONE { bump = model.bump }
             let size = driven(p,proto,live)
             std.buf.set(mut data,0,proto.kind.to_f32())
             std.buf.set(mut data,1,if proto.kind == CUBE || proto.kind == ICO { size/100.0 } else { 1.0 })
@@ -271,11 +335,12 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 let source = unwrap_geometry(p,Branch { id: n.src },u.time,live)
                 if source.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
                 let id = point_modifiers(p,source.id,live,mut u)
-                if id == NONE || !(primitive(p.nodes[id].kind) || point_kind(p.nodes[id].kind)) {
+                if id == NONE { warning = "Points needs one mesh or point source."; continue }
+                let .Some(src) = split_grid(p,p.nodes[id],live) else { warning = "Connect Grid directly to Subdivide Grid."; continue }
+                if !(primitive(src.kind) || point_kind(src.kind)) {
                     warning = "Points needs one mesh or point source."
                     continue
                 }
-                let src = p.nodes[id]
                 let cols = driven(p,src,live).to_u64()
                 sites = site_count(src,cols)
                 u.strands = cols.to_f32()
@@ -324,6 +389,11 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if !field_program(p,light.field,live,u.time,mut data,LIGHT_SLOT) { warning = "Limit the emission field to 32 nodes."; continue }
         }
         if !set_surface(p,material,live,mut u,mut data) { warning = "Limit the colour field to 32 nodes."; continue }
+        if !set_bump(p,bump,live,u.time,mut data) { warning = "Bump height exceeds the field limit."; continue }
+        if vertices == 0 && (std.buf.get(data,PAINT) > 0.0 || bump != NONE) {
+            warning = "Surface Texture and Bump need a mesh. Use a Colour Ramp on sprites."
+            continue
+        }
         submitted += sites*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
         if vertices != 0 && studio.shadow > 0.0 { shadows = true }

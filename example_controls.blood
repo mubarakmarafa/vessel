@@ -1,0 +1,86 @@
+namespace vessel
+
+// Each performance slider is a real Signal node in the example. Reuse the
+// target's exposure on the folded group, and keep any live lead accessible.
+priv fn fader(mut p: Patch, target: u64, name: str, initial: u32, maximum: u32, rest: u16 = 0) {
+    let original = p.nodes[target]
+    let channel = p.nodes.len()
+    let source = original.signal
+    let group = original.group
+    p.nodes.push(Node { group,src: source,value: initial,detail: if source == NONE { 60 } else { rest },..node(CONTROL,original.x-246.0,original.y) })
+    store_note(mut p,channel,Note { title: name.clone() })
+    p.nodes[target] = Node { signal: channel,value: maximum,..original }
+    let g = group_index(p,group)
+    if g == NONE { return }
+    let j = portal_index(p.groups[g],target,2)
+    if j == NONE { return }
+    p.groups[g].ports[j] = port(channel,name.clone())
+    if source != NONE && p.nodes[source].group != group {
+        p.groups[g].ports.push(port(channel,title(p.nodes[source].kind),0))
+    }
+}
+
+priv fn performable(mut p: Patch,name: str) {
+    let first = p.nodes.len()
+    for i in 0..first {
+        if p.nodes[i].pinned { p.nodes[i] = Node { pinned: false,..p.nodes[i] } }
+    }
+    match name {
+        "Alpenglow" => {
+            fader(mut p,7,"Peak height",70,40)
+            fader(mut p,22,"Sun size",60,90)
+            fader(mut p,17,"Horizon",60,70)
+            fader(mut p,28,"Glow",64,100)
+        }
+        "Vellum" => {
+            fader(mut p,0,"Speed",50,200)
+            fader(mut p,9,"Width",100,35)
+            fader(mut p,18,"Depth",70,30)
+        }
+        "Iris" => {
+            fader(mut p,0,"Speed",50,200)
+            fader(mut p,36,"Twist",60,85)
+            fader(mut p,45,"Bloom",50,94)
+        }
+        "Torque" => {
+            fader(mut p,0,"Speed",50,200)
+            fader(mut p,15,"Turn",60,170)
+            fader(mut p,10,"Bass lift",60,25)
+        }
+        "Porcelain" => {
+            fader(mut p,14,"Glaze speed",50,200)
+            fader(mut p,1,"Width",100,34)
+            fader(mut p,9,"Turn",50,26)
+        }
+        "Loom" => {
+            fader(mut p,1,"Tempo",50,200)
+            fader(mut p,31,"Jade twist",75,180)
+            fader(mut p,47,"Token lift",50,50)
+        }
+        "Spectrum" => {
+            fader(mut p,1,"Pearl size",90,130)
+            fader(mut p,15,"Bass lift",64,25)
+            fader(mut p,16,"Mid lift",60,40)
+            fader(mut p,17,"High scatter",60,20)
+        }
+        "Keystroke" => {
+            fader(mut p,7,"Speed",100,245)
+            fader(mut p,4,"Trail",60,65)
+            fader(mut p,12,"Key glow",90,100,70)
+        }
+        "Topograph" => {
+            fader(mut p,15,"Speed",50,200)
+            fader(mut p,4,"Height",100,173)
+            fader(mut p,16,"Bloom",50,46)
+        }
+        "Cardinal" => {
+            fader(mut p,1,"Speed",50,200)
+            fader(mut p,11,"Twist",50,596)
+            fader(mut p,89,"Idle glow",50,92)
+        }
+        _ => ()
+    }
+    let added: Vec<u64> = []
+    for i in first..p.nodes.len() { added.push(i) }
+    layout_new_groups(mut p,added)
+}

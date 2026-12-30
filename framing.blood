@@ -1,0 +1,69 @@
+namespace vessel
+
+// The sensor is always 16:10. Apply a centred composition window after the
+// final pass so changing the frame never resets or stretches the feedback.
+priv fn format_ratio(preset: u16) -> f32 {
+    match preset {
+        1 => 16.0/9.0
+        2 => 21.0/9.0
+        3 => 4.0/3.0
+        4 => 1.0
+        5 => 4.0/5.0
+        6 => 9.0/16.0
+        _ => 1.6
+    }
+}
+priv fn format_name(preset: u64) -> str {
+    match preset {
+        1 => "16:9", 2 => "21:9", 3 => "4:3", 4 => "1:1", 5 => "4:5", 6 => "9:16", _ => "16:10"
+    }
+}
+
+// Walk texture inputs only. The last Aspect Ratio before Output wins.
+// Each Output owns its own framing, even on a shared render branch.
+priv fn picture_format(p: Patch,id: u64) -> u16 {
+    let i = id
+    for _ in 0..p.nodes.len() {
+        if i >= p.nodes.len() { break }
+        let n = p.nodes[i]
+        if n.kind == ASPECT { return n.value.to_u16() }
+        if n.kind != OUTPUT && !effect(n.kind) { break }
+        i = n.src
+    }
+    0
+}
+priv fn picture_ratio(p: Patch) -> f32 { format_ratio(picture_format(p,p.active)) }
+
+// This derived field exists only for card dimensions and hit testing.
+// Files, undo and the evaluator always get their settings from the wire.
+priv fn sync_formats(mut p: Patch) {
+    for i in 0..p.nodes.len() {
+        if p.nodes[i].kind != OUTPUT { continue }
+        let ratio = picture_format(p,i)
+        if p.nodes[i].format != ratio { p.nodes[i] = Node { format: ratio,..p.nodes[i] } }
+    }
+}
+priv fn card_picture(n: Node) -> f32 { n.preview.to_f32()/format_ratio(n.format) }
+priv fn group_picture(p: Patch) -> f32 { (GROUP_W-24.0)/picture_ratio(p)+10.0 }
+
+// Fit shows the entire composition. Fill removes the bars by extending
+// either side beyond the window. The image itself always stays undistorted.
+priv fn viewer_size(w: f32,h: f32,fill: bool = true,ratio: f32 = 1.6) -> ui.Size {
+    let span = if (w < h*ratio) != fill { w } else { h*ratio }
+    ui.Size { w: span,h: span/ratio }
+}
+priv fn source_size(w: f32,ratio: f32) -> ui.Size { viewer_size(w,w/ratio,true) }
+
+priv fn proof_size(ratio: f32) -> Size3 {
+    let frame = viewer_size(864.0,540.0,false,ratio)
+    Size3 { width: (frame.w+0.5).to_u64(),height: (frame.h+0.5).to_u64() }
+}
+
+// The board, Present and the comparison UI share the same centred crop.
+// Keep the original texture untouched for feedback and the detached window.
+priv fn picture(mut v: ui.View<Msg>,width: f32,ratio: f32,slot: ui.ExternalSlot,opacity: f32 = 1.0) {
+    let style = v.style(ui.Style { opacity,clip_children: true })
+    v.col("picture",ui.Box { w: .Fixed(width),h: .Fixed(width/ratio),align: .Center,justify: .Center,style }) { v =>
+        if opacity > 0.0 { v.image("content",source_size(width,ratio),ui.ImageId.external(slot)) }
+    }
+}

@@ -353,3 +353,26 @@ test "new cables light the actual port then ease into a stationary bundle" {
     s.pulse_age = 0.64
     assert route(s,5,6,0).a.y == common.a.y
 }
+
+test "arranging Alpenglow keeps the open Sun frame clear and is stable on a second pass" {
+    let .Some(p) = preset("Alpenglow") else { assert false; return }
+    let s = State { patch: move p }
+    fit(mut s,1360.0,790.0)
+    toggle_group(mut s,4)
+    for issue in board_report(s.patch).issues { assert !issue.contains("Cable") && !issue.contains("Overlap") }
+    let before = encode_patch(s.patch)
+    arrange(mut s,1360.0,790.0)
+    let box = for b in group_boxes(s.patch) { if b.group == 4 { break b } } else { SelectionBox {} }
+    assert box.count > 0
+    for i in 0..s.patch.nodes.len() {
+        if s.patch.nodes[i].group == 4 { continue }
+        let .Some(r) = visible_rect(s,i) else { continue }
+        assert r.x+r.w <= box.left || r.x >= box.right || r.y+r.h <= box.top || r.y >= box.bottom
+    }
+    let placed = encode_patch(s.patch)
+    let revision = s.revision
+    arrange(mut s,1360.0,790.0)
+    assert encode_patch(s.patch) == placed && s.revision == revision
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == before
+}

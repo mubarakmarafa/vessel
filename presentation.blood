@@ -9,28 +9,54 @@ priv fn filtered_width(pixels: f32) -> u64 {
     let width = std.f32.floor(pixels+0.5)
     clamp(width,216.0,GRID.width.to_f32()).to_u64()
 }
+// Presentation uses the existing content area and never changes macOS
+// Spaces. Leave a detached monitor on its chosen desktop throughout.
+priv fn toggle_stage(mut s: State) {
+    if s.full {
+        s.full = false
+        s.controls = s.board_controls
+        s.board_controls = false
+        if s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
+        return
+    }
+    if s.patch.active == NONE { s.note = "Connect an Output to present."; return }
+    s.full = true
+    s.board_controls = s.controls
+    s.controls = false
+}
+
 priv fn preview_pixels(s: State,backing: f32) -> u64 {
-    if s.full { return filtered_width(viewer_size(s.viewport.x,s.viewport.y).w*backing) }
+    let ratio = picture_ratio(s.patch)
+    if s.full {
+        let frame = viewer_size(s.viewport.x,s.viewport.y,!s.stage_fit,ratio)
+        return filtered_width(source_size(frame.w,ratio).w*backing)
+    }
     let id = s.patch.active
     if id >= s.patch.nodes.len() { return GRID.width }
     let width = if folded(s,id) { GROUP_W-24.0 } else { s.patch.nodes[id].preview.to_f32() }
-    filtered_width(width*s.scale*backing)
+    filtered_width(source_size(width,ratio).w*s.scale*backing)
 }
 // Agent proofs are independently fitted. Their Output can be a fraction
 // of the size of the picture in the full comparison view.
 priv fn review_pixels(p: Patch,board: bool,viewport: Point,backing: f32) -> u64 {
-    if !board { return filtered_width(review_span(viewport.x,viewport.y)*backing) }
+    if !board {
+        let ratio = picture_ratio(p)
+        return filtered_width(source_size(review_span(viewport.x,viewport.y,ratio),ratio).w*backing)
+    }
     let fitted = State { patch: p.clone() }
     fit(mut fitted,viewport.x,viewport.y)
     preview_pixels(fitted,backing)
 }
 priv fn window_pixels(s: State,sh: ui.Window,viewer: Option<Viewer>) -> u64 needs { ui.WindowHost } {
-    if s.popped && !s.full {
+    let detached: u64 = 0
+    if s.popped {
         if viewer is .Some(out) {
             let pixels = out.window.pixel_size()
-            return filtered_width(viewer_size(pixels.w.to_f32(),pixels.h.to_f32()).w)
-        }
-        return GRID.width
+            let ratio = picture_ratio(s.patch)
+            let frame = viewer_size(pixels.w.to_f32(),pixels.h.to_f32(),out.state.fill,ratio)
+            detached = filtered_width(source_size(frame.w,ratio).w)
+        } else { return GRID.width }
+        if !s.full { return detached }
     }
     let pixels = sh.pixel_size()
     if pixels.w == 0 || s.viewport.x <= 0.0 { return GRID.width }
@@ -38,7 +64,8 @@ priv fn window_pixels(s: State,sh: ui.Window,viewer: Option<Viewer>) -> u64 need
     if s.menu == REVIEW_MENU && s.review.original {
         return review_pixels(s.patch,s.review.board,s.viewport,scale)
     }
-    preview_pixels(s,scale)
+    let stage = preview_pixels(s,scale)
+    if detached > stage { detached } else { stage }
 }
 
 priv fn downsample(gpu: Renderer,cb: Obj,source: Obj,width: u64) -> Option<Obj> needs { Metal } {

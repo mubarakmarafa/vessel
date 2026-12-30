@@ -113,10 +113,10 @@ test "a 128 by 128 grid remains instanced and respects the shared vertex budget"
     assert decode_patch(encode_patch(p)) is .None
 }
 
-test "the nine featured boards keep captions clear of every other card" {
+test "the ten featured boards keep captions clear of every other card" {
     let names = preset_names()
-    assert names.len() == 9 && names[0] == "Vellum"
-    assert gallery_box(1360.0,790.0,names.len()).rows == 3 && GALLERY_COLS == 3
+    assert names.len() == 10 && names[0] == "Vellum" && names.contains("Alpenglow")
+    assert gallery_box(1360.0,790.0,names.len()).rows == 2 && GALLERY_COLS == 5
     let seen = std.Set.new<str>()
     for name in names {
         assert !seen.contains(name) && all_presets().contains(name)
@@ -161,5 +161,44 @@ test "preview signals move the featured examples without enabling real inputs" {
         assert responds && std.json.encode(s.live) == snapshot
         assert s.audio.source == .Off && !s.keys.enabled && !s.activity.enabled && !s.agent_demo
         assert !s.live.has_github && !s.live.has_data
+    }
+}
+
+test "gallery input and keyboard remix agree on the same tile without changing access" {
+    let names = preset_names()
+    for v in [point(960.0,540.0),point(1360.0,790.0),point(2560.0,1300.0)] {
+        let box = gallery_box(v.x,v.y,names.len())
+        for i in 0..names.len() {
+            let x = box.x+(i%GALLERY_COLS).to_f32()*(box.w+10.0)
+            let y = box.y+(i/GALLERY_COLS).to_f32()*(box.h+37.0)
+            assert gallery_at(box,point(x+10.0,y+10.0),names.len()) == i
+            assert gallery_at(box,point(x+box.w-14.0,y+box.h+12.0),names.len()) == i
+            assert gallery_at(box,point(x+box.w+4.0,y+5.0),names.len()) == NONE
+            assert gallery_at(box,point(x+5.0,y+box.h+32.0),names.len()) == NONE
+        }
+    }
+    let scene = ui.Scene.open<Msg>(128,1360.0,790.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let s = State { patch: starter(),paused: true }
+    let _ = on(mut s,.Menu(1),ui.Cmds.new<Msg>())
+    for _ in 0..2 {
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        scene.input_with(mut s,.Key { key: .Right,mods: ui.Mods {} },draw,on)
+    }
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key: .Enter,mods: ui.Mods { opt:true } },draw,on)
+    let .Some(alp) = preset("Alpenglow") else { assert false;return }
+    assert s.menu == 2 && s.prompt == .Remix && s.mcp_mode == 0 && s.paused
+    assert s.undo.len() == 1 && encode_patch(s.patch) == encode_patch(alp)
+}
+
+test "the example catalogue describes every board and its actual pinned controls" {
+    let result = mcp_catalog_call(McpRequest { name:"vessel_list_presets",arguments:"{}" })
+    assert !result.failed && result.text.contains(std.json.encode(preset_names()))
+    for name in preset_names() {
+        assert !example_idea(name).is_empty() && result.text.contains(example_idea(name))
+        let .Some(p) = preset(name) else { assert false; return }
+        for id in pinned_ids(p) { assert result.text.contains(control_name(p,id)) }
     }
 }

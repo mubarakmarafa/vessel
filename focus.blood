@@ -15,21 +15,10 @@ priv fn focus_active(plan: Plan) -> bool {
 priv struct FocusLayers { front: Obj, back: Obj }
 priv linear struct Focus { gather: Obj, resolve: Obj, layers: Option<FocusLayers> = .None }
 
-priv fn focus_pipeline(device: Obj, lib: Obj, name: std.ffi.CStr) -> Option<Obj> needs { Metal } {
-    let .Some(kernel) = Metal.function(lib,Metal.string(Metal.stringClass(),name)) else { return .None }
-    defer Metal.release(kernel)
-    let error: u64 = 0
-    let .Some(pipe) = Metal.computePipeline(device,kernel,mut error) else {
-        if error != 0 { Metal.report(error) }
-        return .None
-    }
-    .Some(pipe)
-}
-
 priv fn open_focus(device: Obj, lib: Obj) -> Option<Focus> needs { Metal } {
-    let .Some(gather) = focus_pipeline(device,lib,c"focusGather") else { return .None }
+    let .Some(gather) = compute_pipeline(device,lib,c"focusGather") else { return .None }
     defer Metal.release(gather)
-    let .Some(resolve) = focus_pipeline(device,lib,c"focusResolve") else { return .None }
+    let .Some(resolve) = compute_pipeline(device,lib,c"focusResolve") else { return .None }
     .Some(Focus { gather: Metal.retain(gather),resolve })
 }
 priv fn close_focus(move focus: Focus) needs { Metal } {

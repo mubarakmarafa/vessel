@@ -22,16 +22,17 @@ test "Pop out, pin and bring back leave the graph, camera and clock unchanged" {
     assert !s.popped
 }
 
-test "the standalone viewer letterboxes portrait or wide windows, and Escape exits fullscreen first" {
-    let tall_window = viewer_size(320.0,560.0)
-    let wide_window = viewer_size(1240.0,450.0)
+test "the standalone viewer fills portrait or wide windows, with Fit available on demand" {
+    let tall_window = viewer_size(320.0,560.0,false)
+    let wide_window = viewer_size(1240.0,450.0,false)
     assert tall_window.w == 320.0 && tall_window.h == 200.0
     assert wide_window.w == 720.0 && wide_window.h == 450.0
     let s = ViewerState {}
-    let _ = viewer_on(mut s,.Full,ui.Cmds.new<ViewerMsg>())
-    assert s.full
-    let _ = viewer_on(mut s,.Escape,ui.Cmds.new<ViewerMsg>())
-    assert !s.full && !s.close
+    assert viewer_size(320.0,560.0,true).w == 896.0
+    assert viewer_size(1240.0,450.0,true).w == 1240.0
+    assert s.fill
+    let _ = viewer_on(mut s,.Fill,ui.Cmds.new<ViewerMsg>())
+    assert !s.fill && !s.close
     let _ = viewer_on(mut s,.Escape,ui.Cmds.new<ViewerMsg>())
     assert s.close
 }
@@ -49,4 +50,26 @@ test "even a folded Output can recall the viewer from the empty tile" {
     assert f.preview
     let a = screen(s,f.x+90.0,f.y+f.height-70.0)
     assert !start(mut s,a,false,1) && !s.popped && s.action == .Idle
+}
+
+test "Present borrows the editor content area and restores the board and separate viewer" {
+    let s = State { patch: starter(),popped: true,controls: true,elapsed: 7870000000,revision: 27 }
+    fit(mut s,1230.0,680.0)
+    let old = encode_patch(s.patch)
+    let _ = on(mut s,.Screen,ui.Cmds.new<Msg>())
+    assert s.full && s.popped && !s.controls && s.board_controls
+    assert s.viewport.x == 1230.0 && s.viewport.y == 680.0
+    assert resize_board(mut s,1080.0,620.0)
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !s.full && s.popped && s.controls && s.fitted && on_board(s)
+    s.pan = point(-78.0,400.0)
+    s.fitted = false
+    let _ = on(mut s,.Screen,ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Screen,ui.Cmds.new<Msg>())
+    assert !s.full && s.pan.x == -78.0 && s.pan.y == 400.0
+    assert s.revision == 27 && s.undo.len() == 0 && s.elapsed == 7870000000
+    assert encode_patch(s.patch) == old
+    s.patch = Patch {}
+    let _ = on(mut s,.Screen,ui.Cmds.new<Msg>())
+    assert !s.full
 }

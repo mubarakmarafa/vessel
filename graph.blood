@@ -82,23 +82,29 @@ priv const AGENT_TOOLS: u64 = 77
 priv const AGENT_TOKENS: u64 = 78
 priv const AGENT_ATTENTION: u64 = 79
 priv const NOTE: u64 = 80
-priv const KINDS: u64 = 81
+priv const SUBDIVIDE: u64 = 81
+priv const MIX_FIELDS: u64 = 82
+priv const SURFACE_TEXTURE: u64 = 83
+priv const BUMP: u64 = 84
+priv const ASPECT: u64 = 85
+priv const CONTROL: u64 = 86
+priv const KINDS: u64 = 87
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
 priv enum Port { Geometry, Field, Texture, Signal, Colour }
 
 priv fn output_type(id: u64) -> Port {
-    if id == RAMP { return .Colour }
+    if id == RAMP || id == SURFACE_TEXTURE { return .Colour }
     if source_kind(id) { return .Signal }
     if id == NOISE || scalar(id) { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
 }
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
-priv fn source_kind(k: u64) -> bool { (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
-priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == SOLIDIFY }
+priv fn source_kind(k: u64) -> bool { k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == ASPECT }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -141,6 +147,7 @@ priv struct Node {
     signal: u64 = NONE
     value: u32
     preview: u16 = 480
+    format: u16 = 0
     group: u16 = 0
     hue: u16 = 0
     saturation: u16 = 0
@@ -206,13 +213,17 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         74 => 0
         75 => 36
         80 => 0
+        81 => 2
+        82 => 50
+        84 => 25
+        85 => 1
         _ => 100
     }
-    let n = Node { kind, x, y, value }
+    let n = Node { kind, x, y, value,pinned: kind == CONTROL }
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
     let detail: u16 = match kind {
-        18 => 4, 23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
+        86 => 60, 18 => 4, 23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
         _ => primitive_detail(n)
     }
     Node { detail, ..n }
@@ -253,7 +264,7 @@ priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
 }
 
 priv fn deformation(k: u64) -> bool { k == DISPLACE || k == TWIST || k == STRETCH || k == ROTATE }
-priv fn wrapper(k: u64) -> bool { k == MATERIAL || k == TRANSFORM || k == EMISSION }
+priv fn wrapper(k: u64) -> bool { k == MATERIAL || k == TRANSFORM || k == EMISSION || k == BUMP }
 priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let from = p.nodes[src].kind
@@ -261,20 +272,23 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
     if field {
         if to == JOIN { return output_type(from) == .Geometry }
-        if to == MATERIAL { return from == RAMP }
+        if to == MATERIAL { return from == RAMP || from == SURFACE_TEXTURE }
         if to == PROXIMITY { return from == TRANSFORM }
-        if to == SCATTER { return from == SOLIDIFY || primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
-        if deformation(to) || to == EMISSION { return scalar(from) || source_kind(from) }
+        if to == SCATTER { return from == SOLIDIFY || from == SUBDIVIDE || primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
+        if deformation(to) || to == EMISSION || to == BUMP || to == MIX_FIELDS { return scalar(from) || source_kind(from) }
         if to == SINE { return from == CLOCK || source_kind(from) }
         return to == POSITION && from == NOISE
     }
     if to == SOLIDIFY { return solidify_input(from) }
+    if to == SUBDIVIDE { return from == MESH_GRID }
+    if to == SURFACE_TEXTURE { return from == RAMP || scalar(from) || source_kind(from) }
     if curve_sweep(to) || to == FLOW { return curve_path(from) }
+    if to == CONTROL { return source_kind(from) && from != CONTROL }
     if to == ENVELOPE { return from == BEAT || from == LFO || from == TYPING || from == GITHUB || agent_source(from) }
     if deformation(to) { return output_type(from) == .Geometry }
     if to == TRAIL { return point_kind(from) || from == POSITION || from == INSTANCE }
     if scalar(to) || to == RAMP { return scalar(from) || source_kind(from) }
-    if to == SCATTER { return primitive(from) || point_kind(from) || from == POSITION || wrapper(from) || deformation(from) }
+    if to == SCATTER { return from == SUBDIVIDE || primitive(from) || point_kind(from) || from == POSITION || wrapper(from) || deformation(from) }
     if to == OUTPUT || effect(to) { return output_type(from) == .Texture }
     if to == RENDER || to == JOIN || wrapper(to) { return output_type(from) == .Geometry }
     point_kind(from) || from == POSITION || from == INSTANCE
@@ -283,7 +297,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
 priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let to = p.nodes[dst].kind
-    if !has_value(to) || source_kind(to) || depends_on(p,src,dst) { return false }
+    if !has_value(to) || to == ASPECT || source_kind(to) || depends_on(p,src,dst) { return false }
     if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) && to < KINDS
 }
@@ -292,22 +306,51 @@ priv fn reading(k: u64, live: Signals) -> f32 {
     reactive_reading(k,live)
 }
 
-// Unplugging restores the manual value. A connected, inactive input on
-// any deformer means no movement, so audio-off does not cause a hit.
-priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
+// With no input a Control is a manual fader. Inserting one in a live
+// connection lets the performer set the peak without unpatching the source.
+// At 100% with no incoming lead, insertion is neutral.
+priv fn peak(p: Patch,n: Node) -> f32 {
     let base = n.value.to_f32()
+    if n.signal == NONE || p.nodes[n.signal].kind != CONTROL { return base }
+    let fader = p.nodes[n.signal].value.to_f32()
+    if fader == 100.0 { return base }
+    if n.kind == STRETCH { return 100.0+(base-100.0)*fader/100.0 }
+    let (lo,hi) = bounds(n.kind)
+    clamp(base*fader/100.0,lo,hi)
+}
+
+priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
+    let base = peak(p,n)
     if n.signal == NONE { return base }
     let src = p.nodes[n.signal]
-    if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY { 0.0 } else { base } }
+    if src.kind == CONTROL {
+        if src.src == NONE { return base }
+        // A performance dial always caps its own travel. This also keeps a
+        // silent audio device and a disconnected device in the same pose.
+        let f = source_level(p,src,live)
+        if n.kind == STRETCH { return 100.0+(base-100.0)*f }
+        let (lo,hi) = bounds(n.kind)
+        return clamp(base*f,lo,hi)
+    }
+    if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == MIX_FIELDS || n.kind == BUMP { 0.0 } else { base } }
     let level = source_value(p,src,live)
     // A deformer sets its peak travel in world units. Sensitivity decides
     // how soon it reaches that limit, never how far a loud transient can jump.
     if n.kind == STRETCH { return 100.0+(base-100.0)*clamp(level,0.0,1.0) }
-    if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == KALEIDOSCOPE { return base*clamp(level,0.0,1.0) }
+    if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == KALEIDOSCOPE || n.kind == MIX_FIELDS || n.kind == BUMP { return base*clamp(level,0.0,1.0) }
     if n.kind == SCATTER { return base * level }
     let (lo,hi) = bounds(n.kind)
     if n.kind == EXPOSURE { return clamp(base+200.0*level,lo,hi) }
     clamp(base * (0.3 + 1.7*level),lo,hi)
+}
+
+// Rest is a fraction of the artist's chosen peak. The same value feeds
+// the GPU, folded controls, the open card and MCP pin readings.
+priv fn control_value(p: Patch,id: u64,live: Signals) -> f32 {
+    let n = p.nodes[id]
+    let value = driven(p,n,live)
+    if n.kind != DISPLACE || n.signal == NONE { return value }
+    value+(peak(p,n)-value)*extra(p,id).rest
 }
 
 priv fn pulse() -> Patch {
@@ -347,7 +390,7 @@ priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
                 u.exposure = value/100.0
                 return scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active))
             }
-            5 => ()
+            5 | 85 => ()
             26 => {
                 // Palette is a render uniform. The closest Colour to Output
                 // selects it and gains multiply at the final tone map.

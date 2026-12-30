@@ -1,0 +1,125 @@
+namespace vessel
+
+// Search only when opening a group would cover another card. Score the
+// cut edges once per candidate, in world space, independent of zoom or drag.
+// Existing member spacing and all unrelated node positions stay untouched.
+@derive(Copy)
+priv struct FrameEdge { src: u64,dst: u64,lane: u64 }
+@derive(Copy)
+priv struct Blocker { id: u64,rect: ui.Rect,inside: bool }
+
+priv fn boundary_cost(probe: State,edges: Vec<FrameEdge>,cards: Vec<Blocker>,d: Point,limit: f32) -> f32 {
+    let cost: f32 = 0.0
+    for e in edges {
+        let path = route(probe,e.src,e.dst,e.lane)
+        let from = cue_id(probe,e.src)
+        let to = cue_id(probe,e.dst)
+        cost += std.f32.abs(path.a.x-path.b.x)+std.f32.abs(path.a.y-path.b.y)
+        let arcs = pieces(path)
+        for j in 1..32 {
+            let p = sample_path(arcs,j.to_f32()/32.0)
+            let hit = for card in cards {
+                if card.id == from || card.id == to { continue }
+                let r = card.rect
+                let at = if card.inside { point(p.x-d.x,p.y-d.y) } else { p }
+                if at.x > r.x-6.0 && at.x < r.x+r.w+6.0 && at.y > r.y-6.0 && at.y < r.y+r.h+6.0 { break true }
+            } else { false }
+            if hit { cost += 6700.0; break }
+        }
+        if cost >= limit { break }
+    }
+    cost
+}
+
+priv fn clearer_frame(s: State,group: u16,box: SelectionBox,first: Point) -> Point {
+    // Bound work on arbitrary files. The nearest safe offset is always valid.
+    if s.patch.nodes.len() > 128 { return first }
+    let edges: Vec<FrameEdge> = []
+    let cards: Vec<Blocker> = []
+    let left: f32 = 10000000.0
+    let right: f32 = -10000000.0
+    let top: f32 = 10000000.0
+    let bottom: f32 = -10000000.0
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if n.kind == NONE { continue }
+        let inside = n.group == group
+        for lane in 0..5 {
+            let src = link(n,lane)
+            if src == NONE || (s.patch.nodes[src].group == group) == inside { continue }
+            edges.push(FrameEdge {src,dst:i,lane})
+        }
+        let .Some(r) = visible_rect(s,i) else { continue }
+        cards.push(Blocker {id:i,rect:r,inside})
+        if inside { continue }
+        if r.x < left { left = r.x }
+        if r.x+r.w > right { right = r.x+r.w }
+        if r.y < top { top = r.y }
+        if r.y+r.h > bottom { bottom = r.y+r.h }
+    }
+    if edges.len() == 0 || edges.len() > 48 { return first }
+    let width = box.right-box.left
+    let height = box.bottom-box.top
+    let candidates: Vec<Point> = [first]
+    let f = s.patch.groups[group_index(s.patch,group)]
+    for j in 0..26 {
+        let dx = std.f32.round(if j == 0 { f.offset_x }
+            else { left-box.left-0.6*width+(right-left+width*0.2)*(j-1).to_f32()/24.0 })
+        let up = f.offset_y
+        let down = f.offset_y
+        for card in cards {
+            let r = card.rect
+            if card.inside || r.x >= box.right+dx+48.0 || r.x+r.w <= box.left+dx-48.0 { continue }
+            if r.y-box.bottom-84.0 < up { up = r.y-box.bottom-84.0 }
+            if r.y+r.h-box.top+96.0 > down { down = r.y+r.h-box.top+96.0 }
+        }
+        candidates.push(point(dx,std.f32.floor(up)))
+        candidates.push(point(dx,std.f32.ceil(down)))
+    }
+    for j in 0..9 {
+        let dy = std.f32.round(top-box.top-height*0.5+(bottom-top)*j.to_f32()/8.0)
+        candidates.push(point(std.f32.floor(left-box.right-96.0),dy))
+        candidates.push(point(std.f32.ceil(right-box.left+96.0),dy))
+    }
+    let probe = State { patch: s.patch.clone(),pan:point(0.0,0.0),scale:1.0 }
+    sync_faces(mut probe)
+    let best = first
+    let score: f32 = 1.0e20
+    for d in candidates {
+        if box.left+d.x < -10000000.0 || box.right+d.x > 10000000.0 || box.top+d.y < -10000000.0 || box.bottom+d.y > 10000000.0 { continue }
+        for i in 0..s.patch.nodes.len() {
+            let n = s.patch.nodes[i]
+            if n.group == group { probe.patch.nodes[i] = Node { x:n.x+d.x,y:n.y+d.y,..n } }
+        }
+        let w = right-left+clamp(left-box.left-d.x,0.0,20000000.0)+clamp(box.right+d.x-right,0.0,20000000.0)
+        let h = bottom-top+clamp(top-box.top-d.y,0.0,20000000.0)+clamp(box.bottom+d.y-bottom,0.0,20000000.0)
+        // Fit uses 860 × 404 available points in a 960 × 600 board preview.
+        // Prefer a readable scale before the graph drops below 28 percent.
+        let span = if w > 2.1*h { w } else { 2.1*h }
+        let base = span*2.0+clamp(span-3050.0,0.0,20000000.0)*2.4
+        if base >= score { continue }
+        let cost = base+boundary_cost(probe,edges,cards,d,score-base)
+        if cost < score { score = cost; best = d }
+    }
+    best
+}
+
+// Arrange can insert an unrelated node between two members of a frame.
+// Reuse the same clearance rules as an interactive expand. Work on a copy
+// so Arranging twice does not create a second history or MCP revision.
+priv fn reserve_open_frames(s: State,mut xy: Vec<Point>) {
+    let open: Vec<u16> = []
+    for g in s.patch.groups { if !g.collapsed { open.push(g.id) } }
+    if open.len() == 0 { return }
+    let stage = State { patch: s.patch.clone() }
+    for i in 0..stage.patch.nodes.len() {
+        let n = stage.patch.nodes[i]
+        stage.patch.nodes[i] = Node { x: xy[i].x,y: xy[i].y,..n }
+    }
+    for i in 0..stage.patch.groups.len() { stage.patch.groups[i].lift = .None }
+    for group in open { unpack_frame(mut stage,group) }
+    for i in 0..stage.patch.nodes.len() {
+        let n = stage.patch.nodes[i]
+        xy[i] = point(n.x,n.y)
+    }
+}

@@ -24,7 +24,8 @@ priv fn mcp_image(p: Patch, time: f32, live: Signals) -> Option<str> needs { Met
     let empty = std.buf.filled<f32>(1024,0.0)
     if frame(mut gpu,plan,empty,empty,true) == 0 { return .None }
     let .Some(src) = gpu.previous else { return .None }
-    let desc = Metal.descriptor(Metal.textureClass(),70,864,540,false) // RGBA8Unorm
+    let size = proof_size(picture_ratio(p))
+    let desc = Metal.descriptor(Metal.textureClass(),70,size.width,size.height,false) // RGBA8Unorm
     Metal.usage(desc,SHADER_WRITE)
     Metal.storage(desc,0)
     let .Some(dst) = Metal.texture(gpu.device,desc) else { return .None }
@@ -36,14 +37,15 @@ priv fn mcp_image(p: Patch, time: f32, live: Signals) -> Option<str> needs { Met
     Metal.bind(c,src,1)
     Metal.bind(c,dst,2)
     Metal.computeParams(c,Uniforms { operation: 99.0, ..plan.uniforms },48,0)
-    Metal.dispatch(c,Size3 { width: 864, height: 540 },Size3 { width: 16, height: 16 })
+    Metal.dispatch(c,size,Size3 { width: 16, height: 16 })
     Metal.end(c)
     Metal.commit(cb)
     Metal.wait(cb)
     if Metal.status(cb) != 4 { return .None }
-    let pixels = std.Vec.filled<u8>(864*540*4,0)
-    Metal.readback(dst,mut pixels.slice_mut(0,864*540*4),864*4,Region { width: 864,height: 540 },0)
-    let bytes = image.png_encode(image.Image { w: 864, h: 540, pixels: move pixels }) ?? return .None
+    let length = size.width*size.height*4
+    let pixels = std.Vec.filled<u8>(length,0)
+    Metal.readback(dst,mut pixels.slice_mut(0,length),size.width*4,Region { width: size.width,height: size.height },0)
+    let bytes = image.png_encode(image.Image { w: size.width.to_u32(), h: size.height.to_u32(), pixels: move pixels }) ?? return .None
     .Some(std.enc.base64_str(bytes.view_range(0,bytes.len()),.Standard))
 }
 

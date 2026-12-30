@@ -14,9 +14,14 @@ priv fn port_name(k: u64, lane: u64) -> str {
     if k == JOIN { return if lane == 0 { "Geometry A" } else { "Geometry B" } }
     if k == MATERIAL && lane == 1 { return "Colour" }
     if k == RAMP { return "Factor" }
+    if k == MIX_FIELDS { return if lane == 0 { "Field A" } else { "Field B" } }
+    if k == SURFACE_TEXTURE { return "Pattern" }
+    if k == BUMP && lane == 1 { return "Height" }
+    if k == SUBDIVIDE { return "Grid" }
     if k == RANDOM_VALUE { return "ID" }
     if k == PROXIMITY && lane == 1 { return "Target" }
     if k == NOISE_TEXTURE || k == VORONOI || k == WAVE || k == PROXIMITY { return "Phase" }
+    if k == CONTROL { return "Input" }
     if k == ENVELOPE { return "Trigger" }
     if curve_sweep(k) || k == FLOW { return "Curve" }
     if (deformation(k) || k == EMISSION) && lane == 1 { return "Weight" }
@@ -109,25 +114,43 @@ priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
 priv fn library(s: State) -> bool { s.pending == NONE && s.query.is_empty() }
 // Note is a separate action in the header. The four shelves contain signal and rendering nodes.
 priv const SHELVED: u64 = KINDS-1
-priv const SHELF_SIZE: u64 = SHELVED/4
+priv const SHELF_SIZE: u64 = 22
+// The shelves match their names even when a section gains a single item.
+priv fn shelf_start(column: u64) -> u64 {
+    match column { 0 => 0, 1 => 21, 2 => 42, 3 => 64, _ => SHELVED }
+}
+priv fn shelf_cursor(index: u64,forward: bool) -> u64 {
+    for i in 0..4 {
+        if index >= shelf_start(i+1) { continue }
+        let column = (i+if forward { 1 } else { 3 })%4
+        let item = shelf_start(column)+(index-shelf_start(i))
+        if item < shelf_start(column+1) { return item }
+        return shelf_start(column+1)-1
+    }
+    0
+}
 priv fn shelf(column: u64) -> str {
     match column { 0 => "Geometry", 1 => "Fields & operations", 2 => "Inputs", _ => "Motion & render" }
 }
 priv fn catalogue() -> Vec<u64> {
     [
-        SPIRAL, GRID_POINTS, RANDOM, CIRCLE, FLOW, MESH_LINE, MESH_CIRCLE, MESH_GRID, CUBE, ICO, CYLINDER, CONE, TORUS,
+        SPIRAL, GRID_POINTS, RANDOM, CIRCLE, FLOW, MESH_LINE, MESH_CIRCLE, MESH_GRID, SUBDIVIDE, CUBE, ICO, CYLINDER, CONE, TORUS,
         HELIX, SPLINE, ARC, RIBBON, CURVE_TUBE, SOLIDIFY, INSTANCE,
         POSITION, SCATTER, TRANSFORM, JOIN, DISPLACE, TWIST, STRETCH, ROTATE, PROXIMITY, WAVE, VECTOR, MATH, NOISE, NOISE_TEXTURE,
-        VORONOI, RANDOM_VALUE, INDEX, SINE, MAP_RANGE, LESS,
-        CPU, RAM, HISTORY, RAM_HISTORY, DATA, GITHUB, TYPING, AGENT_WORK, AGENT_TOOLS, AGENT_TOKENS, AGENT_ATTENTION,
+        VORONOI, MIX_FIELDS, RANDOM_VALUE, INDEX, SINE, MAP_RANGE, LESS,
+        CONTROL, CLOCK, CPU, RAM, HISTORY, RAM_HISTORY, DATA, GITHUB, TYPING, AGENT_WORK, AGENT_TOOLS, AGENT_TOKENS, AGENT_ATTENTION,
         AUDIO, BASS, MID, TREBLE, BEAT, BAND, SPECTRUM, LFO, ENVELOPE,
-        CLOCK, TRAIL, MATERIAL, RAMP, EMISSION, RENDER, FOCUS, BACKDROP, COLOUR, EXPOSURE, GLARE, BLUR, LENS,
-        FLUTED, KALEIDOSCOPE, CHROMATIC, VIGNETTE, GRAIN, FEEDBACK, OUTPUT
+        TRAIL, MATERIAL, RAMP, SURFACE_TEXTURE, BUMP, EMISSION, RENDER, FOCUS, BACKDROP, COLOUR, EXPOSURE, GLARE, BLUR, LENS,
+        FLUTED, KALEIDOSCOPE, CHROMATIC, VIGNETTE, GRAIN, FEEDBACK, ASPECT, OUTPUT
     ]
 }
 
 test "the four shelves and Note button include every node exactly once" {
     let ids = catalogue()
+    for column in 0..4 {
+        assert shelf_start(column+1)-shelf_start(column) <= SHELF_SIZE
+    }
+    assert ids[shelf_start(2)] == CONTROL && ids[shelf_start(3)] == TRAIL
     ids.push(NOTE)
     assert ids.len() == KINDS
     let visited = std.Vec.filled<bool>(KINDS,false)

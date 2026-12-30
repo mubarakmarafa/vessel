@@ -1,0 +1,119 @@
+namespace vessel
+
+test "lasso closes a concave path on a zoomed board and Shift adds to the selection" {
+    let s = State { lasso_on: true,pan: point(53.0,89.0),scale: 0.5,dirty: false,
+        patch: Patch { nodes: [node(CUBE,100.0,100.0),node(NONE,120.0,120.0),node(NOTE,100.0,350.0),
+            Node { selected: true,..node(TORUS,500.0,100.0) }] } }
+    let _ = start(mut s,screen(s,0.0,0.0),false,1)
+    assert s.action == .Lasso
+    // The torus lies in the notch, inside the bounding box. The note
+    // straddles the edge. The cube is completely inside without touching it.
+    for p in [point(900.0,0.0),point(900.0,70.0),point(400.0,70.0),point(400.0,550.0)] {
+        motion(mut s,screen(s,p.x,p.y),false)
+    }
+    motion(mut s,screen(s,0.0,550.0),true)
+    assert s.action == .Idle && s.lasso_on && s.lasso.path.len() == 0
+    assert s.patch.nodes[0].selected && !s.patch.nodes[1].selected && s.patch.nodes[2].selected && !s.patch.nodes[3].selected
+    let _ = start(mut s,screen(s,450.0,80.0),true,1)
+    motion(mut s,screen(s,450.0,380.0),false)
+    motion(mut s,screen(s,700.0,380.0),false)
+    motion(mut s,screen(s,700.0,80.0),true)
+    assert selection_box(s.patch).count == 3
+    assert !s.dirty && s.revision == 0 && s.undo.len() == 0 && s.pan.x == 53.0 && s.scale == 0.5
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !s.lasso_on && selection_box(s.patch).count == 3
+}
+
+test "lasso keeps a final one-point movement and cancels a long stroke on loss of capture" {
+    let s = State { lasso_on: true,patch: Patch { nodes: [node(NOTE,200.0,200.0)] } }
+    let _ = start(mut s,point(100.0,180.0),false,1)
+    motion(mut s,point(199.0,210.0),false)
+    assert !s.patch.nodes[0].selected
+    motion(mut s,point(200.0,210.0),true)
+    assert s.patch.nodes[0].selected
+    let _ = start(mut s,point(0.0,100.0),false,1)
+    for i in 0..300 { motion(mut s,point(i.to_f32()*3.0,100.0),false) }
+    assert !s.patch.nodes[0].selected && s.lasso.path.len() > ui.canvas.CTX_STROKES
+    let event = ui.InputEvent { kind: .Cancel,x: 0.0,y: 0.0,rect: ui.Rect.zero(),mods: ui.Mods {},time_ns: 0 }
+    let _ = on(mut s,.Pointer(move event,1280.0,800.0),ui.Cmds.new<Msg>())
+    assert s.action == .Idle && s.patch.nodes[0].selected && s.lasso.path.len() == 0
+}
+
+test "lasso preview removes provisional hits and Escape restores the exact selection" {
+    let s = State { patch: Patch { nodes: [node(CUBE,300.0,300.0),Node { selected: true,..node(NOTE,700.0,300.0) }] } }
+    let down = ui.InputEvent { kind: .Down { button: .Left,clicks: 1 },x: 100.0,y: 100.0,
+        rect: ui.Rect.new(0.0,0.0,1280.0,800.0),mods: ui.Mods { opt: true },time_ns: 0 }
+    let _ = on(mut s,.Pointer(move down,1280.0,800.0),ui.Cmds.new<Msg>())
+    assert s.action == .Lasso && !s.lasso_on
+    motion(mut s,point(600.0,100.0),false)
+    motion(mut s,point(600.0,600.0),false)
+    assert s.patch.nodes[0].selected && !s.patch.nodes[1].selected
+    motion(mut s,point(700.0,180.0),false)
+    assert selection_box(s.patch).count == 0
+    motion(mut s,point(150.0,630.0),false)
+    assert s.patch.nodes[0].selected
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    motion(mut s,point(150.0,630.0),true)
+    assert s.action == .Idle && !s.lasso_on && !s.patch.nodes[0].selected && s.patch.nodes[1].selected
+    let _ = start(mut s,point(100.0,100.0),true,1)
+    assert s.action == .Box
+    motion(mut s,point(305.0,305.0),true)
+    assert selection_box(s.patch).count == 2
+    let _ = start(mut s,point(100.0,100.0),false,1)
+    assert s.action == .Pan
+}
+
+test "lasso only sees the folded face and leaves node moves and sockets available" {
+    let s = State { lasso_on: true,patch: Patch { nodes: [Node { group: 1,..node(CUBE,50.0,120.0) },
+        Node { group: 1,..node(CUBE,750.0,120.0) },node(TORUS,800.0,450.0)],
+        groups: [NodeGroup { id: 1,name: "Pair",collapsed: true }] } }
+    sync_faces(mut s)
+    let _ = start(mut s,point(10.0,100.0),false,1)
+    motion(mut s,point(260.0,100.0),false)
+    motion(mut s,point(260.0,300.0),false)
+    motion(mut s,point(10.0,300.0),true)
+    assert selection_box(s.patch).count == 0
+    let f = s.faces[0]
+    let _ = start(mut s,point(f.x-20.0,f.y-20.0),false,1)
+    motion(mut s,point(f.x+30.0,f.y-20.0),false)
+    motion(mut s,point(f.x+30.0,f.y),true)
+    assert s.patch.nodes[0].selected && s.patch.nodes[1].selected && !s.patch.nodes[2].selected
+    let _ = start(mut s,point(825.0,468.0),false,1)
+    assert s.action == .Move
+    motion(mut s,point(825.0,468.0),true)
+    let _ = start(mut s,jack_at(s,2,false,false),false,1,true)
+    assert s.action == .FromOutput
+}
+
+test "lasso toolbar, L and Escape route through the native scene and respect text entry" {
+    let scene = ui.Scene.open<Msg>(64,960.0,540.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let s = State { patch: Patch { nodes: [node(CUBE,200.0,200.0)] } }
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let button = ui.key("root").child("hud").child("bottom").child("edit").child("lasso")
+    let .Some(r) = scene.rect_of(button) else { assert false; return }
+    scene.input_with(mut s,.Down { x: r.x+17.0,y: r.y+17.0 },draw,on)
+    scene.input_with(mut s,.Up { x: r.x+17.0,y: r.y+17.0 },draw,on)
+    assert s.lasso_on
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Down { x: 140.0,y: 130.0 },draw,on)
+    scene.input_with(mut s,.Move { x: 450.0,y: 130.0 },draw,on)
+    scene.input_with(mut s,.Move { x: 450.0,y: 405.0 },draw,on)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    assert s.action == .Lasso && s.patch.nodes[0].selected
+    assert scene.rect_of(ui.key("root").child("canvas").child("closure")).is_some()
+    scene.input_with(mut s,.Key { key: .Escape },draw,on)
+    scene.input_with(mut s,.Up { x: 450.0,y: 405.0 },draw,on)
+    assert s.action == .Idle && !s.patch.nodes[0].selected && !s.lasso_on
+    scene.input_with(mut s,.Key { key: .Char { ch: 108 } },draw,on)
+    assert s.lasso_on
+    scene.input_with(mut s,.Key { key: .Char { ch: 108 } },draw,on)
+    assert !s.lasso_on
+    scene.input_with(mut s,.Key { key: .Char { ch: 108 },mods: ui.Mods { cmd: true } },draw,on)
+    assert s.fitted && !s.lasso_on
+    scene.input_with(mut s,.Key { key: .Tab },draw,on)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key: .Char { ch: 108 } },draw,on)
+    assert s.palette && !s.lasso_on
+}

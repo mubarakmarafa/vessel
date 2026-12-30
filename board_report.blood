@@ -24,6 +24,38 @@ priv fn card_name(s: State,id: u64) -> str {
     "node $id"
 }
 
+// These are conservative copy hints for agents. Exact wrapping still
+// belongs to the native font measurement pass in the editor.
+priv fn copy_length(text: str) -> u64 {
+    let at: u64 = 0
+    let units: u64 = 0
+    while at < text.len {
+        let ch = text.decode_char(at)
+        units += if ch.len >= 3 { 2 } else { 1 }
+        at += ch.len
+    }
+    units
+}
+priv fn board_copy(s: State,id: u64) -> str {
+    if folded(s,id) {
+        let g = s.patch.groups[s.faces[id].index]
+        if copy_length(group_name(g)) > 21 { return "Group ${g.id} has a long title. Check the folded heading." }
+        for port in g.ports {
+            let name = portal_label(s.patch.nodes[port.node],port)
+            if copy_length(name) > (if port.lane == 2 { 16u64 } else { 29u64 }) {
+                return "Group ${g.id} has a long port label on node ${port.node}. Use a shorter alias."
+            }
+        }
+    } else if s.patch.nodes[id].kind == NOTE {
+        let note = note_at(s.patch,id)
+        let limit: u64 = if note.title.is_empty() { 166 } else { 132 }
+        if copy_length(note.title) > 29 || copy_length(note.text) > limit {
+            return "Note $id may be cut short on the board. Preview it or tighten the wording."
+        }
+    }
+    ""
+}
+
 priv fn board_report(p: Patch) -> BoardReport {
     let s = State { patch: p.clone(),pointer: point(-500.0,-500.0) }
     fit(mut s,960.0,600.0)
@@ -54,6 +86,11 @@ priv fn board_report(p: Patch) -> BoardReport {
                 if report.issues.len() == 8 { report.truncated = true; return move report }
             }
         }
+    }
+    for id in ids {
+        let copy = board_copy(s,id)
+        if !copy.is_empty() { report.issues.push(copy.clone()) }
+        if report.issues.len() == 8 { report.truncated = true; return move report }
     }
     let wires: u64 = 0
     for dst in 0..p.nodes.len() {

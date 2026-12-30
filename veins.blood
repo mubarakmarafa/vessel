@@ -2,10 +2,11 @@ namespace vessel
 
 // Shared by the dotted board and the transient Metal layer. Both use window
 // points. Zoom or pan can never move a glowing dot away from its base.
+priv const MIN_PITCH: f32 = 20.0
 @derive(Copy)
 priv struct Lattice { x: f32,y: f32,pitch: f32 }
 priv fn lattice(s: State) -> Lattice {
-    let pitch = clamp(if s.scale < 0.65 { 56.0*s.scale } else { 28.0*s.scale },20.0,56.0)
+    let pitch = clamp(if s.scale < 0.65 { 56.0*s.scale } else { 28.0*s.scale },MIN_PITCH,56.0)
     Lattice { pitch,
         x: s.pan.x-std.f32.floor(s.pan.x/pitch)*pitch,
         y: s.pan.y-std.f32.floor(s.pan.y/pitch)*pitch }
@@ -13,7 +14,11 @@ priv fn lattice(s: State) -> Lattice {
 
 // Two float4s per instance, matching Vein in shader.blood. The first pair
 // of distances is negative behind the front and positive ahead of it.
-priv struct Beams { records: Vec<f32> = [] }
+priv struct Beams {
+    records: Vec<f32> = []
+    heads: Vec<f32> = []
+    dt: f32 = 0.0
+}
 priv fn mark(mut batch: Beams,a: Point,b: Point,start: f32,end: f32,strength: f32,kind: f32) {
     if strength < 0.004 || batch.records.len() >= 8*32768 { return }
     batch.records.push(a.x); batch.records.push(a.y)
@@ -22,7 +27,7 @@ priv fn mark(mut batch: Beams,a: Point,b: Point,start: f32,end: f32,strength: f3
     batch.records.push(strength); batch.records.push(kind)
 }
 
-priv fn wire_light(mut batch: Beams, path: Cable, phase: f32, power: f32) {
+priv fn wire_light(mut batch: Beams, path: Cable, phase: f32, power: f32, duration: f32 = TRAVEL) {
     let head = ease(phase)
     let arcs = pieces(path)
     let tip = sample_path(arcs,head)
@@ -41,7 +46,13 @@ priv fn wire_light(mut batch: Beams, path: Cable, phase: f32, power: f32) {
         prev = next
         distance = after
     }
+    if batch.records.len() >= 8*32768 || power < 0.004 { return }
     mark(mut batch,tip,tip,0.0,0.0,power,2.0)
+    let prev_tip = sample_path(arcs,ease(phase-clamp(batch.dt,0.0,0.08)/duration))
+    batch.heads.push(prev_tip.x); batch.heads.push(prev_tip.y)
+    batch.heads.push(tip.x); batch.heads.push(tip.y)
+    batch.heads.push(0.0); batch.heads.push(0.0)
+    batch.heads.push(power); batch.heads.push(2.0)
 }
 
 // Walk a single, continuous rectangle from the receiving socket, clockwise.
@@ -106,7 +117,7 @@ priv fn shine_wire(s: State,mut batch: Beams,from: u64,id: u64,lane: u64) {
     if start >= 0.0 {
         let age = s.build.clock-start
         if age > 0.0 && age < DRAW_WIRE+0.17 {
-            wire_light(mut batch,route(s,from,id,lane),age/DRAW_WIRE,0.88*ease(age/0.065)*(1.0-ease((age-DRAW_WIRE)/0.17)))
+            wire_light(mut batch,route(s,from,id,lane),age/DRAW_WIRE,0.88*ease(age/0.065)*(1.0-ease((age-DRAW_WIRE)/0.17)),DRAW_WIRE)
         }
         return
     }
@@ -120,11 +131,11 @@ priv fn shine_wire(s: State,mut batch: Beams,from: u64,id: u64,lane: u64) {
     let gain = if forced { 1.0 } else { std.f32.sqrt(pulse.peak) }
     let power = gain*ease(age/0.047)*(1.0-ease((age-duration)/tail))
     if power <= 0.004 { return }
-    wire_light(mut batch,route(s,from,id,lane),age/duration,power)
+    wire_light(mut batch,route(s,from,id,lane),age/duration,power,duration)
 }
 
-priv fn highlights(s: State) -> Beams {
-    let batch = Beams {}
+priv fn highlights(s: State,dt: f32 = 0.0) -> Beams {
+    let batch = Beams { dt }
     if s.full || s.menu == REVIEW_MENU || s.menu == 1 { return move batch }
     let tracing = assembling(s.build) || s.pulse_age < s.pulse_end
     if !tracing && (!s.stream.busy || s.stream.revision != s.revision || s.paused || !s.flow_on) { return move batch }
@@ -165,37 +176,103 @@ priv fn highlights(s: State) -> Beams {
 
 // UI sampling can outlive a submission. Retain the most recent texture until
 // the next successful bind and never draw over a surface that is in flight.
-priv linear struct Lighting { image: Option<Obj> = .None }
+// Persist just two float4s per lattice point in GPU-private memory. This
+// history belongs to the editor, never to graph feedback or agent renders.
+priv const DOT_HOLD: f32 = 0.12
+priv const DOT_FADE: f32 = 0.58
+priv linear struct Lighting {
+    image: Option<Obj> = .None
+    cells: Option<Obj> = .None
+    columns: u64 = 0
+    rows: u64 = 0
+    coarse: bool = false
+    remaining: f32 = 0.0
+    revision: u64 = NONE
+    proof: bool = false
+    flow: bool = false
+}
 priv fn close_lighting(move layer: Lighting) needs { Metal } {
-    let Lighting { image } = layer
+    let Lighting { image,cells,columns: _,rows: _,coarse: _,remaining: _,revision: _,proof: _,flow: _ } = layer
     if image is .Some(old) { Metal.release(old) }
+    if cells is .Some(buffer) { Metal.release(buffer) }
 }
 
-priv fn light_board(s: State,mut layer: Lighting,gpu: Renderer,mut sh: ui.Window) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
-    let batch = highlights(s)
-    if batch.records.len() == 0 { return false }
+priv fn wake_grid(s: State,mut layer: Lighting,device: Obj,dt: f32,heads: bool) -> bool needs { Metal } {
+    // Size for the tightest pitch so a continuous pinch never requires
+    // reallocating or dropping the wake. Only a grid subdivision changes IDs.
+    let columns = (s.viewport.x/MIN_PITCH).to_u64()+1
+    let rows = (s.viewport.y/MIN_PITCH).to_u64()+1
+    let coarse = s.scale < 0.65
+    let flow = s.flow_on && !s.paused
+    let resize = columns != layer.columns || rows != layer.rows
+    let keep = !resize && layer.coarse == coarse && layer.remaining > dt &&
+        s.revision == layer.revision && layer.proof == s.proof && layer.flow == flow
+    layer.remaining = if keep { layer.remaining-dt } else { 0.0 }
+    if !heads { return keep }
+    if resize || layer.cells.is_none() {
+        let .Some(buffer) = Metal.scratch(device,columns*rows*32,32) else { return false } // MTLStorageModePrivate
+        if layer.cells is .Some(old) { Metal.release(old) }
+        layer.cells = .Some(buffer)
+        layer.columns = columns
+        layer.rows = rows
+    }
+    layer.coarse = coarse
+    layer.revision = s.revision
+    layer.proof = s.proof
+    layer.flow = flow
+    layer.remaining = DOT_HOLD+DOT_FADE
+    keep
+}
+
+priv fn light_board(s: State,mut layer: Lighting,gpu: Renderer,mut sh: ui.Window,dt: f32) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    let batch = highlights(s,dt)
+    if s.full || s.menu == REVIEW_MENU || s.menu == 1 {
+        layer.remaining = 0.0
+        return false
+    }
+    if batch.records.len() == 0 && layer.remaining <= 0.0 { return false }
     let size = sh.pixel_size()
-    let w = s.viewport.x
-    let h = s.viewport.y
-    if size.w == 0 || size.h == 0 || w <= 0.0 || h <= 0.0 { return false }
+    if size.w == 0 || size.h == 0 || s.viewport.x <= 0.0 || s.viewport.y <= 0.0 { return false }
     let pool = Metal.push()
     defer Metal.pop(pool)
-    let .Some(tex) = render_lights(s,batch,gpu,size.w.to_u64(),size.h.to_u64()) else { return false }
+    let .Some(tex) = render_lights(s,mut layer,move batch,gpu,size.w.to_u64(),size.h.to_u64()) else { return false }
     if !sh.bind_external(LIGHT,.MetalTexture,tex.raw,true) { Metal.release(tex); return false }
     if layer.image is .Some(old) { Metal.release(old) }
     layer.image = .Some(tex)
     true
 }
 
-priv fn render_lights(s: State,batch: Beams,gpu: Renderer,width: u64,height: u64,readable: bool = false) -> Option<Obj> needs { Metal } {
+priv fn render_lights(s: State,mut layer: Lighting,move batch: Beams,gpu: Renderer,width: u64,height: u64,readable: bool = false) -> Option<Obj> needs { Metal } {
+    let n = batch.records.len()
+    let count = batch.heads.len()/8
+    let keep = wake_grid(s,mut layer,gpu.device,batch.dt,count > 0)
+    if n == 0 && layer.remaining <= 0.0 { return .None }
+    // Append head sweeps to the same upload as the cable pieces. When all
+    // heads are gone, Metal fades the dots without uploading any geometry.
+    for v in batch.heads { batch.records.push(v) }
+    let len = batch.records.len()
+    let lines: Option<Obj> = if len > 0 { Metal.drawBuffer(gpu.device,batch.records.items.slice(0,len),len*4,0) } else { .None }
+    if len > 0 && lines.is_none() { layer.remaining = 0.0; return .None }
+    defer { if lines is .Some(buf) { Metal.release(buf) } }
     let desc = Metal.descriptor(Metal.textureClass(),70,width,height,false)
     Metal.usage(desc,SHADER_READ | RENDER_TARGET)
     Metal.storage(desc,if readable { 0 } else { 2 })
-    let n = batch.records.len()
-    let .Some(lines) = Metal.drawBuffer(gpu.device,batch.records.items.slice(0,n),n*4,0) else { return .None }
-    defer Metal.release(lines)
-    let .Some(image) = Metal.texture(gpu.device,desc) else { return .None }
+    let .Some(image) = Metal.texture(gpu.device,desc) else { layer.remaining = 0.0; return .None }
     let cb = Metal.buffer(gpu.queue)
+    let dots = lattice(s)
+    if layer.remaining > 0.0 && layer.cells is .Some(cells) {
+        let params: Vec<f32> = [dots.x,dots.y,dots.pitch,clamp(dots.pitch*2.45,52.0,82.0),
+            batch.dt,DOT_HOLD,DOT_FADE,0.0,count.to_f32(),if keep { 1.0 } else { 0.0 },
+            std.f32.floor(s.pan.x/dots.pitch),std.f32.floor(s.pan.y/dots.pitch)]
+        let c = Metal.compute(cb)
+        Metal.setCompute(c,gpu.wake_pipe)
+        Metal.dataBuffer(c,cells,0,0)
+        if count > 0 && lines is .Some(buf) { Metal.dataBuffer(c,buf,n*4,1) }
+        else { Metal.computeValues(c,params.items.slice(0,8),32,1) }
+        Metal.computeValues(c,params.items.slice(0,12),48,2)
+        Metal.dispatch(c,Size3 { width: layer.columns,height: layer.rows },Size3 { width: 8,height: 8 })
+        Metal.end(c)
+    }
     let pass = Metal.pass(Metal.passClass())
     let color = Metal.item(Metal.colors(pass),0)
     Metal.target(color,image)
@@ -204,16 +281,21 @@ priv fn render_lights(s: State,batch: Beams,gpu: Renderer,width: u64,height: u64
     Metal.store(color,1)
     let enc = Metal.render(cb,pass)
     Metal.setRender(enc,gpu.vein_pipe)
-    let dots = lattice(s)
     let aa = clamp(0.64*s.viewport.x/width.to_f32(),0.27,0.8)
     let uniforms: Vec<f32> = [s.viewport.x,s.viewport.y,cable_width(s.scale),aa,
         dots.x,dots.y,dots.pitch,clamp(dots.pitch*2.45,52.0,82.0)]
     Metal.values(enc,uniforms.items.slice(0,8),32,0)
-    Metal.vertexBuffer(enc,lines,0,1)
-    Metal.draw(enc,3,0,6,n/8)
+    if lines is .Some(buf) {
+        Metal.vertexBuffer(enc,buf,0,1)
+        Metal.draw(enc,3,0,6,n/8)
+    }
+    if layer.remaining > 0.0 && layer.cells is .Some(cells) {
+        Metal.vertexBuffer(enc,cells,0,1)
+        Metal.draw(enc,3,0,6,layer.columns*layer.rows)
+    }
     Metal.end(enc)
     Metal.commit(cb)
     Metal.wait(cb)
-    if Metal.status(cb) != 4 { Metal.release(image); return .None }
+    if Metal.status(cb) != 4 { layer.remaining = 0.0; Metal.release(image); return .None }
     .Some(image)
 }

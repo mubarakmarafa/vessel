@@ -1,0 +1,39 @@
+namespace vessel
+
+@timeout(ms: 20000)
+test "Vellum keeps a clean shadow edge on the shallow gold fold" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(png) = mcp_image(vellum(),2.5,Signals {}) else { assert false; return }
+        let bytes = std.enc.base64_decode_vec(png,.Standard)?
+        let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+        assert img.w == 864 && img.h == 540
+        // Locate the transition from shade to light between pixels, then
+        // measure abrupt changes in slope. A staircase survives a plain
+        // colour blur. The underlying ribbon should still be clearly curved.
+        let last: f32 = 0.0
+        let slope: f32 = 0.0
+        let ripple: f32 = 0.0
+        let crest: f32 = 0.0
+        let start: f32 = 0.0
+        for x in 345..575 {
+            let y: u64 = 441
+            while y < 530 && img.pixels[(y*864+x)*4+1] < 123 { y += 1 }
+            assert y > 442 && y < 530
+            let a = img.pixels[((y-1)*864+x)*4+1].to_f32()
+            let b = img.pixels[(y*864+x)*4+1].to_f32()
+            assert b > a
+            let edge = (y-1).to_f32()+(123.0-a)/(b-a)
+            let change = edge-last-slope
+            if x >= 347 { ripple += change*change }
+            if x == 345 { start = edge }
+            if edge > crest { crest = edge }
+            slope = edge-last
+            last = edge
+        }
+        assert crest > start+25.0
+        assert std.f32.sqrt(ripple/228.0) < 0.12
+    }
+}

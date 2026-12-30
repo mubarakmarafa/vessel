@@ -191,6 +191,7 @@ priv fn inside_group(s: State, a: u64, b: u64) -> bool {
 }
 
 priv fn sync_faces(mut s: State) {
+    sync_formats(mut s.patch)
     s.faces.clear()
     if s.patch.groups.len() == 0 { return }
     let by_group = std.Map.new<u16,u64>()
@@ -204,7 +205,7 @@ priv fn sync_faces(mut s: State) {
         let .Some(j) = by_group.get_cloned(box.group) else { continue }
         let g = s.patch.groups[j]
         let preview = s.patch.active < s.patch.nodes.len() && s.patch.nodes[s.patch.active].group == g.id
-        let height = 80.0+GROUP_ROW*g.ports.len().to_f32()+(if preview { 142.5 } else { 0.0 })
+        let height = 80.0+GROUP_ROW*g.ports.len().to_f32()+(if preview { group_picture(s.patch) } else { 0.0 })
         faces[j] = GroupFace { index: j, count: box.count, preview,height,
             x: (box.left+box.right-GROUP_W)*0.5+g.offset_x, y: (box.top+box.bottom-height)*0.5+g.offset_y }
     }
@@ -384,6 +385,7 @@ priv fn unpack_frame(mut s: State, group: u16) {
         if cost < distance { best = d; distance = cost }
     }
     if distance >= 1.0e20 { return }
+    best = clearer_frame(s,group,box,best)
     if shift_members(mut s.patch,group,best) { s.patch.groups[index].lift = .Some(best) }
 }
 

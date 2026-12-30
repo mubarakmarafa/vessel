@@ -18,6 +18,23 @@ priv struct NotePad {
 }
 priv enum WriteNote { New,Edit(u64),Title(str),Text(str),Save,Cancel }
 
+// Labels and notes share the sparse per-ID text store so changing a
+// caption never puts string ownership in the renderer's numeric Node.
+priv fn editable_text(kind: u64) -> bool { kind == NOTE || kind == CONTROL }
+priv fn control_name(p: Patch,id: u64) -> str {
+    if id < p.notes.len() && !p.notes[id].title.is_empty() { return p.notes[id].title.clone() }
+    "Control ${id+1}"
+}
+priv fn valid_control_name(name: str) -> bool {
+    if !valid_label(name) || name.trim().is_empty() { return false }
+    let i: u64 = 0
+    let count: u64 = 0
+    while i < name.len {
+        i += name.decode_char(i).len
+        count += 1
+    }
+    count <= 24
+}
 priv fn note_at(p: Patch,id: u64) -> Note {
     if id < p.notes.len() { p.notes[id].clone() } else { Note {} }
 }
@@ -26,6 +43,16 @@ priv fn store_note(mut p: Patch,id: u64,move note: Note) {
     if id >= p.notes.len() {
         p.notes.reserve(id+1-p.notes.len())
         while p.notes.len() <= id { p.notes.push(Note {}) }
+    }
+    // Keep a matching group exposure in sync. Custom aliases are independent.
+    if id < p.nodes.len() && p.nodes[id].kind == CONTROL && !p.notes[id].title.is_empty() && p.notes[id].title != note.title {
+        let g = group_index(p,p.nodes[id].group)
+        if g != NONE {
+            let j = portal_index(p.groups[g],id,2)
+            if j != NONE && p.groups[g].ports[j].label == p.notes[id].title {
+                p.groups[g].ports[j].label = note.title.clone()
+            }
+        }
     }
     p.notes[id] = move note
 }
@@ -36,7 +63,7 @@ priv fn valid_note(data: Note) -> bool {
 }
 priv fn note_begin(mut s: State,id: u64) {
     if s.pending != NONE || s.action != .Idle || s.full { return }
-    if id != NONE && (id >= s.patch.nodes.len() || s.patch.nodes[id].kind != NOTE || folded(s,id)) { return }
+    if id != NONE && (id >= s.patch.nodes.len() || !editable_text(s.patch.nodes[id].kind) || folded(s,id)) { return }
     if !s.palette { s.insert_at = s.pointer }
     if id == NONE {
         let x = 18.0+80.0*s.scale
@@ -68,7 +95,8 @@ priv fn write_note(mut s: State,move action: WriteNote) {
                     if s.patch.nodes[i].kind == NOTE && s.patch.nodes[i].selected { id = i; break }
                 }
             } else {
-                if id >= s.patch.nodes.len() || s.patch.nodes[id].kind != NOTE { return }
+                if id >= s.patch.nodes.len() || !editable_text(s.patch.nodes[id].kind) { return }
+                if s.patch.nodes[id].kind == CONTROL && (!valid_control_name(text.title) || !text.text.is_empty()) { return }
                 if note_at(s.patch,id) != text { checkpoint(mut s) }
             }
             if id != NONE { store_note(mut s.patch,id,move text) }
@@ -82,7 +110,7 @@ priv fn selected_note(s: State) -> u64 {
     let id = NONE
     for i in 0..s.patch.nodes.len() {
         if !s.patch.nodes[i].selected { continue }
-        if id != NONE || s.patch.nodes[i].kind != NOTE || folded(s,i) { return NONE }
+        if id != NONE || !editable_text(s.patch.nodes[i].kind) || folded(s,i) { return NONE }
         id = i
     }
     id
@@ -159,7 +187,8 @@ priv fn note_panel(mut v: ui.View<Msg>,note: Note,z: f32,selected: bool,hover: b
 }
 priv fn note_sheet(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     let note = s.pad.draft
-    let good = valid_note(note) && (note.title.trim().len > 0 || note.text.trim().len > 0)
+    let rename = s.pad.id < s.patch.nodes.len() && s.patch.nodes[s.pad.id].kind == CONTROL
+    let good = if rename { valid_control_name(note.title) } else { valid_note(note) && (note.title.trim().len > 0 || note.text.trim().len > 0) }
     v.stack("write",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
         v.key(.Escape,ui.Mods {},.Escape)
         v.key(.Enter,ui.Mods {},.Write(.Save))
@@ -168,12 +197,18 @@ priv fn note_sheet(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
         v.col("shade",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: mask }) { v =>
             let frame = v.style(ui.Style { bg: .Some(rgb(33,33,35)),border_w: 1.0,border: .Some(rgb(74,74,79)) })
             v.col("note",ui.Box { w: .Fixed(480.0),h: .Hug,pad: ui.Insets.all(18.0),style: frame,gap: 14.0 }) { v =>
-                heading(mut v,"name",if s.pad.id == NONE { "Add a note" } else { "Edit note" },16.0)
-                v.field("title","Heading",note.title,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Write(.Title(move q)))
-                v.field("body","Write a short explanation",note.text,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Write(.Text(move q)))
-                v.row("sample",ui.Box { h: .Hug,justify: .Center }) { v =>
-                    note_panel(mut v,if note.title.is_empty() && note.text.is_empty() { Note { title: "Preview" } }
-                        else if valid_note(note) { note.clone() } else { Note { title: "Shorten the note",text: "Use a short heading and a single paragraph." } },1.0,false,false,1.0)
+                if rename {
+                    heading(mut v,"name","Name this control",16.0)
+                    v.field("title","e.g. Swell",note.title,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Write(.Title(move q)))
+                    label(mut v,"hint",if good || note.title.trim().is_empty() { "This name appears on the board and in the Output window." } else { "Use up to 24 characters on one line." },muted(),13.0)
+                } else {
+                    heading(mut v,"name",if s.pad.id == NONE { "Add a note" } else { "Edit note" },16.0)
+                    v.field("title","Heading",note.title,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Write(.Title(move q)))
+                    v.field("body","Write a short explanation",note.text,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Write(.Text(move q)))
+                    v.row("sample",ui.Box { h: .Hug,justify: .Center }) { v =>
+                        note_panel(mut v,if note.title.is_empty() && note.text.is_empty() { Note { title: "Preview" } }
+                            else if valid_note(note) { note.clone() } else { Note { title: "Shorten the note",text: "Use a short heading and a single paragraph." } },1.0,false,false,1.0)
+                    }
                 }
                 v.row("actions",ui.Box { h: .Hug,align: .Center,justify: .End,gap: 8.0 }) { v =>
                     button(mut v,"cancel","Cancel",78.0,.Write(.Cancel),false)

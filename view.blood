@@ -122,7 +122,7 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
             let catch = ease((pass+0.09)/0.09)*(1.0-ease(pass/0.25))
             let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink().mix_srgb(blood_red(),catch*std.f32.sqrt(pulse.peak)) }
             let field = if input {
-                (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane == 0)
+                (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane == 0)
             } else { output_type(n.kind) == .Field }
             let filled = !input || (link(n,lane) != NONE && wire_progress(s,i,lane) >= 1.0)
             if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
@@ -171,12 +171,9 @@ priv fn heading(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
 }
 
 priv fn output_surface(s: State,width: f32,mut v: ui.View<Msg>) {
-    if s.popped && !s.proof { popped_tile(width,mut v); return }
-    let alpha = output_alpha(s)
-    let h = width*0.625
-    v.col("monitor",ui.Box { w: .Fixed(width),h: .Fixed(h),style: v.style(ui.Style { opacity: alpha }) }) { v =>
-        if alpha > 0.0 { v.image("preview",ui.Size { w: width,h },ui.ImageId.external(if s.proof { STUDY } else { SLOT })) }
-    }
+    let ratio = picture_ratio(s.patch)
+    if s.popped && !s.proof { popped_tile(width,width/ratio,mut v); return }
+    picture(mut v,width,ratio,if s.proof { STUDY } else { SLOT },output_alpha(s))
 }
 
 priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
@@ -204,7 +201,14 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(12.0*z, 8.0*z) }) { v =>
                 v.row("header", ui.Box { h: .Fixed(30.0*z), align: .Center, gap: 6.0*z }) { v =>
                     node_icon(s,k,clamp(text,z,1.40*z),mut v)
-                    heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE) && z >= 0.84 { 11.5*z } else { 13.0*text })
+                    if k == CONTROL {
+                        let size = 13.0*line
+                        let name = control_name(s.patch,i)
+                        let caption = note_lines(mut v,name,ui.Font { size_pt: font_stop(size),face: ui.FACE_SEMIBOLD },(CARD-51.0)*z,1)
+                        if caption.len() > 0 { heading(mut v,"title",caption[0],size) }
+                    } else {
+                        heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE) && z >= 0.84 { 11.5*z } else { 13.0*text })
+                    }
                     if k == RENDER && editable {
                         v.rect("space",ui.Box { h: .Fixed(1.0) })
                         label(mut v,"studio",if z < 0.73 { "↗" } else { "Light  ↗" },if hovered == i || s.studio == i { ink() } else { muted() },11.5*text)
@@ -225,7 +229,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                                     label(mut v,"label","Pop out",if over && inset >= 102.0 && inset < 172.0 { ink() } else { muted() },12.0*small)
                                 }
                                 v.row("full",ui.Box { w: .Fixed(88.0*z),justify: .Center }) { v =>
-                                    label(mut v,"label",if z < 0.88 { "Fullscreen" } else { "Fullscreen  ↗" },if over && inset < 102.0 { ink() } else { color },12.0*small)
+                                    label(mut v,"label",if z < 0.88 { "Present" } else { "Present  ↗" },if over && inset < 102.0 { ink() } else { color },12.0*small)
                                 }
                             }
                         }
@@ -235,12 +239,12 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 v.canvas("line",ui.Size { w: span,h: z }) { mut c,_ =>
                     c.line(ui.canvas.Pt.new(0.0,z*0.5),ui.canvas.Pt.new(span,z*0.5),ui.canvas.StrokeStyle { width: z,ink: rgb(56,56,58) })
                 }
-                let part = body(k)
+                let part = node_body(n)
                 if part == .Colour {
                     swatch_row(mut v,n,z,hovered == i || s.picker == i,38.0)
                 } else {
                     v.row("ports", ui.Box { h: .Fixed(38.0*z), align: .Center, justify: .SpaceBetween }) { v =>
-                        let left = if source_kind(k) {
+                        let left = if k == CONTROL { if n.src != NONE { title(s.patch.nodes[n.src].kind) } else if editable && hovered == i && z >= 0.68 { "Rename  ↵" } else { "Input" } } else if source_kind(k) {
                             node_readout(s,n)
                         } else if has_input(k) { port_name(k,0) } else { "" }
                         let right = match k {
@@ -250,15 +254,15 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             3 => "Sprites"
                             19 => "Instances"
                             id if curve_path(id) => "Curve"
-                            id if primitive(id) || curve_sweep(id) || id == SOLIDIFY => "Mesh"
+                            id if primitive(id) || curve_sweep(id) || id == SOLIDIFY || id == SUBDIVIDE => "Mesh"
                             id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }
                             4 => "Texture"
-                            34 | 35 | 36 | 53 | 54 | 55 | 65 | 66 | 68 => "Geometry"
-                            37 => "Colour"
+                            34 | 35 | 36 | 53 | 54 | 55 | 65 | 66 | 68 | 84 => "Geometry"
+                            37 | 83 => "Colour"
                             id if source_kind(id) => "Signal"
                             id if effect(id) => "Texture"
                             _ => if !editable { if s.patch.active != i { "" } else if s.proof { "Preview" } else { "Current" } }
-                                 else if s.patch.active == i { "Live" } else { "Click to activate" }
+                                 else if s.patch.active == i { "Live" } else { "" }
                         }
                         let clear = left == right || (z < 0.7 && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
                         label(mut v,"in",left,muted(),11.5*line)
@@ -268,7 +272,12 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 if k == OUTPUT {
                     if i == s.patch.active {
                         output_surface(s,n.preview.to_f32()*z,mut v)
-                    } else { v.rect("inactive", ui.Box { h: .Fixed(n.preview.to_f32()*0.625*z) }) }
+                    } else {
+                        v.col("inactive",ui.Box { h: .Fixed(card_picture(n)*z),align: .Center,justify: .Center,
+                            style: v.style(ui.Style { bg: .Some(rgb(18,18,19)) }) }) { v =>
+                            label(mut v,"status",if s.proof { "Inactive Output" } else { "Click to activate" },muted(),13.0*line)
+                        }
+                    }
                     if !editable { v.rect("foot",ui.Box { h: .Fixed(22.0*z) }) }
                     else {
                         v.row("resize",ui.Box { h: .Fixed(22.0*z),align: .Center,justify: .SpaceBetween }) { v =>
@@ -302,6 +311,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     }
                 }
                 if part == .Deform { secondary_row(mut v,n,z) }
+                if k == DISPLACE && n.signal != NONE { dial_row(mut v,"rest",extra(s.patch,i),.Rest,z,n.selected) }
                 if k == PROXIMITY { xyz_row(mut v,"offset",extra(s.patch,i),false,z) }
                 if part == .Feed && s.proof {
                     v.row("source",ui.Box { h: .Fixed(30.0*z),align: .Center }) { v =>
@@ -322,8 +332,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 }
                 if has_value(k) {
                     let (lo,hi) = bounds(k)
-                    let value = driven(s.patch,n,s.live)
-                    numeric_row(mut v,"parameter",parameter(k),display(k,value.to_u64()),clamp((value-lo)/(hi-lo),0.0,1.0),z,n.selected,n.signal != NONE)
+                    let value = control_value(s.patch,i,s.live)
+                    numeric_row(mut v,"parameter",parameter(k),display(k,(value+0.5).to_u64()),clamp((value-lo)/(hi-lo),0.0,1.0),z,n.selected,n.signal != NONE)
                 }
             }
         }
@@ -354,7 +364,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         }
         group_backdrops(s,w,h,mut v)
         // Keep each draw below pkg/ui's per-canvas stroke budget.
-        let hovered = hit(s,s.pointer)
+        let hovered = if s.action == .Lasso { NONE } else { hit(s,s.pointer) }
         let (inspect,slot) = inspect_port(s,hovered)
         let count = s.patch.nodes.len()
         let batches = (count + 7) / 8
@@ -370,6 +380,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             let last = if first + 8 < count { first + 8 } else { count }
             v.canvas("ports$batch",size) { mut c, _ => ports(s,first,last,mut c) }
         }
+        if s.action == .Lasso { draw_lasso(s,size,mut v) }
         v.rect("gestures",ui.Box.fixed(w,h))
         v.on_input_masked(ui.InputMask.pointer().with(.Wheel), |move ev| .Send(.Pointer(move ev,w,h)))
         if s.studio != NONE { studio_panel(s,w,h,mut v) }
@@ -389,17 +400,23 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     if s.menu == NOTE_MENU { note_sheet(s,w,h,mut v); return }
     if s.menu == REVIEW_MENU { review_screen(s,w,h,mut v); return }
     if watching(s) { draft_screen(s,w,h,mut v); return }
-    let root = v.style(ui.Style { bg: .Some(rgb(14,15,18)) })
+    let root = v.style(ui.Style { bg: .Some(if s.full { rgb(0,0,0) } else { rgb(14,15,18) }) })
     v.stack("root", ui.Box { h: .Fill, style: root, align: .Center, justify: .Center }) { v =>
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Char { ch: 112 }, ui.Mods { cmd: true }, .Toggle)
-        v.key(.Char { ch: 102 }, ui.Mods { cmd: true, ctrl: true }, .Screen)
+        if !s.palette && s.menu == 0 && s.picker == NONE && s.studio == NONE { v.key(.Char { ch: 102 },ui.Mods {},.Screen) }
         if !s.palette && s.menu != 8 { v.key(.Char { ch: 105 },ui.Mods { cmd: true },.Controls) }
         if s.full {
             v.key(.Tab,ui.Mods {},.Controls)
-            let width = if w < height*1.6 { w } else { height*1.6 }
-            v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                v.image("screen",ui.Size { w: width,h: width/1.6 },ui.ImageId.external(if s.proof { STUDY } else { SLOT }))
+            v.key(.Char { ch: 102 },ui.Mods { shift: true },.FrameFit)
+            v.col("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: v.style(ui.Style { clip_children: true }) }) { v =>
+                let ratio = picture_ratio(s.patch)
+                let size = viewer_size(w,height,!s.stage_fit,ratio)
+                picture(mut v,size.w,ratio,if s.proof { STUDY } else { SLOT })
+                v.on_input_masked(ui.InputMask.pointer(),|move ev| {
+                    if ev.kind is .Down { clicks,.. } && clicks > 1 { return .Send(.Screen) }
+                    .Pass
+                })
             }
         } else {
             if !s.palette && s.picker == NONE && (s.menu == 0 || s.menu == 2 || s.menu == 4) {
@@ -418,6 +435,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Char { ch: 111 },ui.Mods { cmd: true, opt: true },.File(7,w,h))
                 v.key(.Char { ch: 110 },ui.Mods { cmd: true },.New)
                 v.key(.Char { ch: 108 },ui.Mods { cmd: true },.Arrange(w,h))
+                if s.menu == 0 { v.key(.Char { ch: 108 },ui.Mods {},.Lasso) }
                 v.key(.Char { ch: 116 },ui.Mods { cmd: true },.Trace)
                 v.key(.Tab, ui.Mods {}, .Add)
                 v.key(.Char { ch: 110 },ui.Mods {},.Write(.New))
@@ -448,7 +466,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     label(mut v,"help","Double-click anywhere or press Tab to add a node",muted(),13.0)
                     label(mut v,"example","Try Cube  →  Render  →  Output",muted(),13.0)
                     v.rect("space",ui.Box { h: .Fixed(5.0) })
-                    button(mut v,"agent","Build with an agent  ↗",182.0,.Purpose(true),true)
+                    button(mut v,"agent","Build with an agent  ↗",182.0,.Purpose(.Build),true)
                 }
             }
             board_tools(s,w,h,mut v)
@@ -459,8 +477,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Up,ui.Mods {},.Prev)
                 let browsing = library(s)
                 if browsing {
-                    v.key(.Left,ui.Mods {},.Cursor((s.cursor+SHELVED-SHELF_SIZE)%SHELVED))
-                    v.key(.Right,ui.Mods {},.Cursor((s.cursor+SHELF_SIZE)%SHELVED))
+                    v.key(.Left,ui.Mods {},.Cursor(shelf_cursor(s.cursor,false)))
+                    v.key(.Right,ui.Mods {},.Cursor(shelf_cursor(s.cursor,true)))
                 }
                 let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(81,85,95)), border_w: 1.0, radius: 0.0 })
                 v.col("dialog",ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(6,6,7).with_alpha(0.62)) }) }) { v =>
@@ -498,12 +516,14 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         let capacity = columns*if browsing { SHELF_SIZE } else { 11 }
                         let page = (s.cursor/capacity)*capacity
                         let visible = if found.len()-page > capacity { capacity } else { found.len()-page }
-                        let rows = (visible+columns-1)/columns
+                        let rows = if browsing { SHELF_SIZE } else { (visible+columns-1)/columns }
                         for row in 0..rows {
                             v.row("row$row",ui.Box { gap: 8.0 }) { v =>
                                 for column in 0..columns {
-                                    let j = page + row + column*rows
-                                    if j < page+visible {
+                                    let j = if browsing { shelf_start(column)+row } else { page + row + column*rows }
+                                    if browsing && j >= shelf_start(column+1) {
+                                        v.rect("space$column",ui.Box { w: .Fixed(width),h: .Fixed(1.0) })
+                                    } else if j < page+visible {
                                         let k = found[j]
                                         let color = tone(k%KINDS)
                                         let active = s.cursor == j
@@ -511,7 +531,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                             bg: .Some(if active { rgb(61,61,63) } else { rgb(26,26,27) }),
                                             hover_bg: .Some(rgb(53,57,66)), border_w: if active { 1.0 } else { 0.0 }, border: .Some(color) })
                                         let name = choice_name(s,k)
-                                        v.row("result$k",ui.Box { w: .Fixed(width),h: .Fixed(if browsing { clamp((h-148.0)/SHELF_SIZE.to_f32()-row_gap,18.0,31.0) } else if h < 620.0 { 26.0 } else { 31.0 }),style,pad: ui.Insets.xy(9.0,0.0),gap: 9.0,align: .Center }) { v =>
+                                        v.row("result$k",ui.Box { w: .Fixed(width),h: .Fixed(if browsing { clamp((h-148.0)/SHELF_SIZE.to_f32()-row_gap,15.0,31.0) } else if h < 620.0 { 26.0 } else { 31.0 }),style,pad: ui.Insets.xy(9.0,0.0),gap: 9.0,align: .Center }) { v =>
                                             v.on_click(.Insert(k,w,h))
                                             v.describe_click_label(name)
                                             node_icon(s,k%KINDS,1.0,mut v)

@@ -99,10 +99,11 @@ priv fn mcp_output(k: u64) -> Option<str> {
 }
 
 priv fn mcp_unit(k: u64) -> str {
+    if k == ASPECT { return "0=16:10, 1=16:9, 2=21:9, 3=4:3, 4=1:1, 5=4:5, 6=9:16" }
     if point_kind(k) { return "500 points per step" }
     if k == NOISE || k == NOISE_TEXTURE || k == VORONOI { return "tenths" }
     if k == BLUR || k == CHROMATIC || k == FOCUS { return "pixels" }
-    if curve_path(k) || k == WAVE { return "count" }
+    if curve_path(k) || k == WAVE || k == SUBDIVIDE { return "count" }
     if curve_sweep(k) || k == PROXIMITY || k == SOLIDIFY { return "hundredths of a world unit" }
     if k == MATH || k == VECTOR { return "hundredths" }
     if k == TWIST || k == ROTATE || k == KALEIDOSCOPE { return "degrees" }
@@ -153,7 +154,7 @@ priv fn node_usage(k: u64) -> str {
         33 => "Signed 3D noise sampled at a site. Value is frequency in tenths, detail is the seed. Connect Scene Time to animate."
         34 => "Compose translation, rotation in degrees, scale in percent and spin around Y. Use before instancing to transform a prototype."
         35 => "Combine different geometry branches before one Render. Each branch keeps its material."
-        36 => "Choose a base hex colour or connect a Colour Ramp. Metallic ranges from zero to one. Lower Roughness gives sharper highlights."
+        36 => "Choose a base hex colour or connect a Colour Ramp for per-site colour or Surface Texture for detail across a mesh. Metallic ranges from zero to one. Lower Roughness gives sharper highlights."
         37 => "Connect Factor. The first colour is colour. The optional middle_colour sits at the midpoint, followed by end_colour."
         38 => "Low-frequency audio level. Connect to a numeric socket for a beat response or use Displace for motion."
         39 => "Midrange audio level. Use any numeric socket. The level is independent of Bass and Treble."
@@ -168,7 +169,7 @@ priv fn node_usage(k: u64) -> str {
         48 | 49 => "An open 3D path with segments + 1 unique sites. Render bare, place instances, or sweep a Ribbon or Curve Tube."
         50 | 51 => "Sweep a cross section along a Helix, Spline or Arc. Width and radius are in hundredths of a world unit."
         52 => "Signed sine field over position. Phase accepts Scene Time or another field. Around wraps whole cycles around XY."
-        53 => "Offset sites before Instance on Points or deform a mesh directly. Weight is a field. A connected signal modulates distance from zero to the chosen peak."
+        53 => "Offset sites before Instance on Points or deform a mesh directly. Weight is a field. A signal on Distance drives lift. The rest setting (0–1) is the fraction of peak distance at silence."
         54 => "Vary rotation with position along the selected axis, in degrees per unit. Weight accepts a signed field."
         55 => "Add tapered time samples to a moving point source or Point Sprites. Duration is in hundredths of a second."
         56 => "Math on a scalar field, with operand value/100. Divide by zero yields zero. Power retains sign. Absolute also applies gain."
@@ -190,10 +191,16 @@ priv fn node_usage(k: u64) -> str {
         72 => "Reed glass over a texture with chromatic refraction and reflected highlights. Detail sets vertical flute count. Zero refraction bypasses it."
         73 => "Extrude a Grid or Ribbon directly into a closed shell. Insert before material and deformation. Full-circle ribbon twists snap to a half-turn for a seamless closure."
         74 => "Mirror a wedge of the texture around its centre. Detail sets the number of paired sectors. Angle changes the sampled wedge and can follow a signal."
-        75 => "A 2D cellular field on the XY plane. Choose distance, bright edges or a stable random value per cell. Wire Scene Time into Phase to animate."
+        75 => "Cellular distance, bright edges or stable random colour per cell. Modes 0–2 sample XY, 3–5 wrap through a 3D volume. Wire Scene Time into Phase to animate."
         76 => "Sessions doing work, from optional local agent events. One third per session, saturating at three. Select a host with detail."
         77 => "Short pulse when an agent uses a tool. Requires the opt-in activity receiver and events from the selected host."
         78 => "Pulse proportional to reported output tokens per response or turn. Counts arrive in batches, not per token."
+        81 => "Subdivide a Grid before displacement or instancing. Each level doubles the cells in both directions, capped at 512 cells per axis. Start with a 65 × 65 Grid and 2 levels."
+        82 => "Combine fields A and B. Mix crossfades between them. The other modes interpolate from A to the combined result. A signal on Factor moves from A to the chosen amount."
+        83 => "Wrap a Colour Ramp or scalar field across each triangle. Connect this Colour output to Set Material lane 1. Object follows the shape, Per copy offsets the pattern by instance, World fixes it in space. Scale 100 is original size."
+        84 => "Use a field as Height to change lighting without moving vertices. Attach to Geometry, with Set Material and optional Surface Texture for the pattern coordinates. Choose Raised or Carved. Use Displace for a real silhouette."
+        85 => "Centre-crop the final texture to a frame without stretching. Connect after all effects, before Output. The closest Aspect Ratio to Output defines the board and PNG. Reframe with the Output camera."
+        86 => "A slider for the board and Output window. Name it with label on add_node or set_label. Send its 0–100% output to value sockets (lane 2). Optional signal in lane 0, e.g. Bass → Control → Displace. Each target keeps its own maximum. With an input, detail sets Rest level in percent of that peak (default 60). Audio off and silence use the same rest. Starts pinned."
         80 => "An editable canvas annotation without sockets. Supply note with title and text on add_node or set_note. Only the board shows it."
         79 => "Rises when an agent needs attention, falls on work or stop. Requires explicit permission or attention events from an opted-in host."
         _ => ""
@@ -236,7 +243,7 @@ priv fn mcp_catalog_call(call: McpRequest) -> McpAnswer {
     }
     if call.name == "vessel_list_presets" {
         if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
-        return McpAnswer { text: "{\"presets\":${std.json.encode(preset_names())}}" }
+        return example_index()
     }
     let entries: Vec<McpDescription> = []
     let query = std.json.decode<LibraryQuery>(call.arguments) ?? return mcp_error("Use an optional library section.")
@@ -265,10 +272,12 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
+        if n.kind == MIX_FIELDS && n.field == NONE { missing.push("$i Mix Fields needs Field B.") }
+        if n.kind == BUMP && n.field == NONE { missing.push("$i Bump needs Height.") }
         if n.kind == SCATTER && n.field == NONE { missing.push("$i Instance on Points needs Instance.") }
     }
     let info = McpDiagnostics { layout: board_report(p),revision: app.revision, active: optional_id(p.active), missing: move missing,
@@ -340,8 +349,8 @@ priv fn mcp_controls(app: State) -> McpAnswer {
     for id in 0..app.patch.nodes.len() {
         let n = app.patch.nodes[id]
         if n.kind == NONE || !n.pinned { continue }
-        controls.push(McpPinned { id, kind: title(n.kind), parameter: parameter(n.kind),
-            value: n.value.to_u64(), driven: driven(app.patch,n,live) })
+        controls.push(McpPinned { id, kind: title(n.kind), parameter: if n.kind == CONTROL { control_name(app.patch,id) } else { parameter(n.kind) },
+            value: n.value.to_u64(), driven: if n.kind == CONTROL { 100.0*source_value(app.patch,n,live) } else { control_value(app.patch,id,live) } })
     }
     McpAnswer { text: std.json.encode(McpControls { revision: app.revision, controls: move controls }) }
 }
@@ -384,4 +393,37 @@ priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
     if call.name == "vessel_get_diagnostics" { return mcp_diagnostics(app) }
     if call.name == "vessel_get_controls" { return mcp_controls(app) }
     mcp_error("Unknown graph tool.")
+}
+
+// Keep the legacy string array. Add enough context for an agent to suggest
+// a starting point without having to load each example over a user's board.
+@derive(std.Json)
+priv struct ExampleInfo { name: str, driver: str, idea: str, controls: Vec<str> }
+
+priv fn example_idea(name: str) -> str {
+    match name {
+        "Vellum" => "Layers of folded paper, sunset colours and soft cast shadows."
+        "Iris" => "A radial brush of filaments moving with the frequency spectrum."
+        "Alpenglow" => "A displaced mountain landscape under a golden sun. CPU activity lifts the ridges."
+        "Torque" => "A ring of sculpted fins that spread apart on the low end."
+        "Porcelain" => "Twisted ceramic ribbons with a travelling blue and blush glaze."
+        "Keystroke" => "Glowing trails trace a flower. Typing drives the movement."
+        "Loom" => "Three coloured threads show agent work, output tokens and time."
+        "Spectrum" => "Bass, mids and highs move a ring of pearls in different directions."
+        "Topograph" => "A relief of luminous cells driven by repository activity."
+        "Cardinal" => "Red particle plumes with bursts on agent tool calls."
+        _ => ""
+    }
+}
+
+priv fn example_index() -> McpAnswer {
+    let names = preset_names()
+    let examples: Vec<ExampleInfo> = []
+    for name in names {
+        let .Some(p) = preset(name) else { continue }
+        let labels: Vec<str> = []
+        for i in pinned_ids(p) { labels.push(panel_name(p,i,1.0)) }
+        examples.push(ExampleInfo { name: name.clone(),driver: example_hint(name),idea: example_idea(name),controls: move labels })
+    }
+    McpAnswer { text: "{\"presets\":${std.json.encode(names)},\"examples\":${std.json.encode(examples)}}" }
 }

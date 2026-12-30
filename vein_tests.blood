@@ -19,7 +19,9 @@ test "Metal lights nearby dots and the perimeter without painting the card inter
         for z in [1u64,2] {
             let w = z*352
             let h = z*168
-            let .Some(tex) = render_lights(s,batch,gpu,w,h,true) else { assert false; return }
+            let layer = Lighting {}
+            defer close_lighting(move layer)
+            let .Some(tex) = render_lights(s,mut layer,batch.clone(),gpu,w,h,true) else { assert false; return }
             defer Metal.release(tex)
             let px = std.Vec.filled<u8>(w*h*4,0)
             Metal.readback(tex,mut px.slice_mut(0,w*h*4),4*w,Region { width: w,height: h },0)
@@ -71,5 +73,56 @@ test "a backward wire eases through both edges of the routing threshold during a
             previous = path
         }
         assert previous.wrap == 1.0
+    }
+}
+
+// Sample only the transparent editor layer, never the preview texture.
+// The delay and falloff are measured in seconds, independent of refresh rate.
+priv fn dot_pixel(gpu: Renderer,mut lights: Lighting,s: State,move batch: Beams,x: u64,y: u64) -> u8 needs { Metal } {
+    let .Some(image) = render_lights(s,mut lights,move batch,gpu,352,168,true) else { return 0 }
+    defer Metal.release(image)
+    let bytes = std.Vec.filled<u8>(4,0)
+    Metal.readback(image,mut bytes.slice_mut(0,4),4,Region { x,y,width: 1,height: 1 },0)
+    bytes[0]
+}
+
+@timeout(ms: 15000)
+test "a cable leaves a short delayed trail locked to the grid, then releases the overlay" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let s = State { patch: Patch {},viewport: point(352.0,168.0) }
+        let lights = Lighting {}
+        defer close_lighting(move lights)
+        let pulse = Beams {}
+        let cable = direct(point(28.0,70.0),point(196.0,70.0),1.0)
+        wire_light(mut pulse,cable,0.5,1.0)
+        let initial = dot_pixel(gpu,mut lights,s,pulse.clone(),112,56)
+        assert initial > 165
+        // Cross a lattice boundary in each axis. A stationary dot would be dark here.
+        s.pan = point(-36.0,39.0)
+        assert dot_pixel(gpu,mut lights,s,Beams { dt: 0.10 },76,95) == initial
+        let half = dot_pixel(gpu,mut lights,s,Beams { dt: 0.31 },76,95)
+        assert half > 55 && half < 130
+        let tail = dot_pixel(gpu,mut lights,s,Beams { dt: 0.18 },76,95)
+        assert tail > 0 && tail < half
+        assert render_lights(s,mut lights,Beams { dt: 0.12 },gpu,352,168,true).is_none()
+        assert lights.remaining == 0.0
+
+        // Max blending is stable at crossings. New graphs and disabling live
+        // flow must never inherit the tail of the previous graph.
+        s.pan = point(0.0,0.0)
+        wire_light(mut pulse,cable,0.5,0.6)
+        assert dot_pixel(gpu,mut lights,s,pulse.clone(),112,56) == initial
+        s.revision += 1
+        assert dot_pixel(gpu,mut lights,s,Beams { dt: 0.01 },112,56) == 0
+        assert dot_pixel(gpu,mut lights,s,move pulse,112,56) == initial
+        s.flow_on = false
+        assert dot_pixel(gpu,mut lights,s,Beams { dt: 0.01 },112,56) == 0
     }
 }

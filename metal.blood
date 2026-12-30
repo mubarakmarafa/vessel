@@ -47,6 +47,8 @@ priv extern service Metal {
     @objc("depthAttachment") fn depthTarget(pass: Obj) -> Obj
     @objc("setFragmentTexture:atIndex:") fn fragmentTexture(enc: Obj, tex: Obj, index: u64)
     @objc("setDepthStencilState:") fn setDepth(enc: Obj, state: Obj)
+    @objc("setFragmentBytes:length:atIndex:") fn fragmentValues(enc: Obj, @ptr data: [f32], length: u64, index: u64)
+    @objc("setFragmentBuffer:offset:atIndex:") fn fragmentBuffer(enc: Obj, data: Obj, offset: u64, index: u64)
     @objc("setVertexBytes:length:atIndex:") fn values(enc: Obj, @ptr data: [f32], length: u64, index: u64)
     @objc("setVertexFunction:") fn vertex(desc: Obj, f: Obj)
     @objc("setFragmentFunction:") fn fragment(desc: Obj, f: Obj)
@@ -82,12 +84,17 @@ priv extern service Metal {
     fn indexed(enc: Obj, primitive: u64, count: u64, indexType: u64, indices: Obj, offset: u64, instances: u64)
     @objc("endEncoding") fn end(enc: Obj)
     @objc("computeCommandEncoder") fn compute(cb: Obj) -> Obj
+    @objc("newBufferWithLength:options:") fn scratch(device: Obj,length: u64,options: u64) -> Option<Obj>
+    @objc("setBuffer:offset:atIndex:") fn dataBuffer(enc: Obj,buf: Obj,offset: u64,index: u64)
+    @objc("setBytes:length:atIndex:") fn computeValues(enc: Obj,@ptr data: [f32],length: u64,index: u64)
     @objc("setComputePipelineState:") fn setCompute(enc: Obj, pipeline: Obj)
     @objc("setTexture:atIndex:") fn bind(enc: Obj, texture: Obj, index: u64)
     @objc("setBytes:length:atIndex:") fn computeParams(enc: Obj, uniforms: Uniforms, length: u64, index: u64)
     @objc("dispatchThreads:threadsPerThreadgroup:") fn dispatch(enc: Obj, move grid: Size3, move group: Size3)
     @objc("commit") fn commit(cb: Obj)
     @objc("waitUntilCompleted") fn wait(cb: Obj)
+    @objc("GPUStartTime") fn started(cb: Obj) -> f64
+    @objc("GPUEndTime") fn ended(cb: Obj) -> f64
     @objc("status") fn status(cb: Obj) -> u64
 }
 
@@ -101,10 +108,12 @@ priv linear struct Renderer {
     device: Obj
     queue: Obj
     vein_pipe: Obj
+    wake_pipe: Obj
     coverage: Option<Coverage>
     shadow_pipe: Obj
     shadow_map: Obj
     solids: Obj
+    textured: Obj
     depth: Obj
     state: Obj
     additive: Obj
@@ -119,6 +128,7 @@ priv linear struct Renderer {
     previous: Option<Obj> = .None
     shown: Option<Obj> = .None
     shown_width: u64 = 0
+    measured_ns: Option<u64> = .None
 }
 
 priv fn texture(device: Obj, usage: u64) -> Option<Obj> needs { Metal } {
@@ -154,6 +164,17 @@ priv fn cable_pipeline(device: Obj, lib: Obj) -> Option<Obj> needs { Metal } {
     let pipeline = Metal.renderPipeline(device,desc,mut error)
     if pipeline.is_none() && error != 0 { Metal.report(error) }
     pipeline
+}
+
+priv fn compute_pipeline(device: Obj, lib: Obj, name: std.ffi.CStr) -> Option<Obj> needs { Metal } {
+    let .Some(kernel) = Metal.function(lib,Metal.string(Metal.stringClass(),name)) else { return .None }
+    defer Metal.release(kernel)
+    let error: u64 = 0
+    let .Some(pipe) = Metal.computePipeline(device,kernel,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    .Some(pipe)
 }
 
 priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
@@ -207,16 +228,26 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
         return .None
     }
     defer Metal.release(solids)
+    let .Some(paint) = Metal.function(lib,Metal.string(strings,c"textured")) else { return .None }
+    defer Metal.release(paint)
+    Metal.fragment(desc,paint)
+    let .Some(textured) = Metal.renderPipeline(device,desc,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(textured)
     let shadow_desc = Metal.newObject(Metal.pipelineClass())
     defer Metal.release(shadow_desc)
     Metal.vertex(shadow_desc,mv)
-    Metal.depthFormat(shadow_desc,252)
+    Metal.depthFormat(shadow_desc,250) // MTLPixelFormatDepth16Unorm
     let .Some(shadow_pipe) = Metal.renderPipeline(device,shadow_desc,mut error) else {
         if error != 0 { Metal.report(error) }
         return .None
     }
     defer Metal.release(shadow_pipe)
-    let map_desc = Metal.descriptor(Metal.textureClass(),252,1536,1536,false)
+    // 32 MiB for a 4096² key map. The light's 12-unit depth range gives
+    // sub-texel precision at 16 bits. Keep the camera depth at 32 bits.
+    let map_desc = Metal.descriptor(Metal.textureClass(),250,4096,4096,false)
     Metal.usage(map_desc,SHADER_READ | RENDER_TARGET)
     Metal.storage(map_desc,2)
     let .Some(shadow_map) = Metal.texture(device,map_desc) else { return .None }
@@ -249,6 +280,8 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     defer Metal.release(queue)
     let .Some(vein_pipe) = cable_pipeline(device,lib) else { return .None }
     defer Metal.release(vein_pipe)
+    let .Some(wake_pipe) = compute_pipeline(device,lib,c"dotWake") else { return .None }
+    defer Metal.release(wake_pipe)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     defer Metal.release(pong)
     let indices = bevel_indices()
@@ -257,19 +290,20 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     let .Some(focus) = open_focus(device,lib) else { return .None }
     let .Some(bloom) = open_bloom(device,lib) else { close_focus(move focus); return .None }
     .Some(Renderer {
-        coverage: open_coverage(device,desc,v,f,mv,mf,preferred),
+        coverage: open_coverage(device,desc,v,f,mv,mf,paint,preferred),
         bevel: Metal.retain(bevel),
         bloom: move bloom, focus: move focus,
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
-        solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
+        solids: Metal.retain(solids), textured: Metal.retain(textured), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
         ping: Metal.retain(ping), pong: Metal.retain(pong),
         device: Metal.retain(device), queue: Metal.retain(queue), vein_pipe: Metal.retain(vein_pipe),
+        wake_pipe: Metal.retain(wake_pipe),
         points: Metal.retain(points), post: Metal.retain(post), field: Metal.retain(field)
     })
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, vein_pipe, coverage, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, shown, shown_width: _ } = gpu
+    let Renderer { device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, shown, shown_width: _, measured_ns: _ } = gpu
     if shown is .Some(tile) { Metal.release(tile) }
     if coverage is .Some(aa) { close_coverage(aa) }
     Metal.release(bevel)
@@ -278,7 +312,9 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(shadow_pipe)
     Metal.release(shadow_map)
     Metal.release(vein_pipe)
+    Metal.release(wake_pipe)
     Metal.release(solids)
+    Metal.release(textured)
     Metal.release(depth)
     Metal.release(state)
     Metal.release(additive)
@@ -295,14 +331,23 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
 priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) -> bool needs { Metal } {
     if count == 0 || (shadow && mesh.vertices == 0) { return true }
     Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else { u },48,0)
-    let floats = draw_size(std.buf.get(mesh.data,374).to_u64())
+    let height = std.buf.get(mesh.data,PAINT+3).to_u64()
+    let mapped = !shadow && (height > 0 || std.buf.get(mesh.data,PAINT) > 0.0)
+    if !shadow && mesh.vertices > 0 {
+        if gpu.coverage is .Some(aa) {
+            Metal.setRender(r,if mapped { aa.textured } else { aa.solids })
+        } else { Metal.setRender(r,if mapped { gpu.textured } else { gpu.solids }) }
+    }
+    let floats = draw_size(std.buf.get(mesh.data,374).to_u64())+if mapped { height*3 } else { 0 }
     let data = std.buf.slice<f32>(mesh.data,0,floats)
     if floats*4 <= 4096 {
         Metal.values(r,data,floats*4,1)
+        if mapped { Metal.fragmentValues(r,data,floats*4,1) }
     } else {
         // A regular command buffer holds a reference through completion.
         let .Some(storage) = Metal.drawBuffer(gpu.device,data,floats*4,0) else { return false }
         Metal.vertexBuffer(r,storage,0,1)
+        if mapped { Metal.fragmentBuffer(r,storage,0,1) }
         Metal.release(storage)
     }
     // Point sprites need one vertex per sample. Keep trail layers in their original order.
@@ -348,14 +393,20 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
     defer Metal.end(r)
     Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
     Metal.values(r,std.buf.slice<f32>(ram,0,1024),4096,3)
-    if !shadow { Metal.fragmentTexture(r,gpu.shadow_map,0) }
+    if !shadow {
+        Metal.fragmentTexture(r,gpu.shadow_map,0)
+        if has_surface(plan) {
+            Metal.fragmentValues(r,std.buf.slice<f32>(history,0,1024),4096,2)
+            Metal.fragmentValues(r,std.buf.slice<f32>(ram,0,1024),4096,3)
+        }
+    }
     // Points are additive. Draw them after opaque surfaces without writing depth.
     for batch in 0..2 {
         let solid = batch == 0
         if !solid && shadow { break }
         if solid {
             Metal.setDepth(r,gpu.state)
-            Metal.setRender(r,if shadow { gpu.shadow_pipe } else if coverage is .Some(aa) { aa.solids } else { gpu.solids })
+            if shadow { Metal.setRender(r,gpu.shadow_pipe) }
         } else {
             Metal.setDepth(r,gpu.additive)
             Metal.setRender(r,if coverage is .Some(aa) { aa.points } else { gpu.points })
@@ -440,6 +491,10 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
         if Metal.error(cb) is .Some(error) { Metal.report(error.raw) }
         Metal.release(image)
         return 0
+    }
+    if gpu.measured_ns.is_some() {
+        let seconds = Metal.ended(cb)-Metal.started(cb)
+        gpu.measured_ns = .Some(if std.f64.is_finite(seconds) && seconds > 0.0 { (seconds*1000000000.0).to_u64() } else { 0 })
     }
     if gpu.previous is .Some(old) { Metal.release(old) }
     gpu.previous = .Some(image)

@@ -93,6 +93,12 @@ priv fn title(id: u64) -> str {
         78 => "Output Tokens"
         79 => "Attention"
         80 => "Note"
+        81 => "Subdivide Grid"
+        82 => "Mix Fields"
+        83 => "Surface Texture"
+        84 => "Bump"
+        85 => "Aspect Ratio"
+        86 => "Control"
         _ => "Unknown"
     }
 }
@@ -133,6 +139,12 @@ priv fn parameter(id: u64) -> str {
         73 => "Thickness"
         74 => "Angle"
         75 => "Scale"
+        81 => "Levels"
+        82 => "Factor"
+        83 => "Scale"
+        84 => "Strength"
+        85 => "Frame"
+        86 => "Value"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -202,6 +214,11 @@ priv fn bounds(id: u64) -> (f32, f32) {
         74 => (0.0,360.0)
         75 => (1.0,240.0)
         80 => (0.0,0.0)
+        81 => (0.0,6.0)
+        82 | 84 => (0.0,100.0)
+        83 => (1.0,1000.0)
+        85 => (0.0,6.0)
+        86 => (0.0,100.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -212,8 +229,9 @@ priv fn bounds(id: u64) -> (f32, f32) {
 }
 
 priv fn display(id: u64, value: u64) -> str {
+    if id == ASPECT { return format_name(value) }
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
-    if curve_path(id) || id == WAVE { return "$value" }
+    if curve_path(id) || id == WAVE || id == SUBDIVIDE { return "$value" }
     if curve_sweep(id) || id == SOLIDIFY || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
     if id == TWIST || id == ROTATE || id == KALEIDOSCOPE { return "$value°" }
     if id == TRAIL { return "${hundredths(value.to_f32()*0.01)} s" }
@@ -234,10 +252,11 @@ priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Det
 priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
+        86 => .Plain
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
-        9 | 69 | 70 | 71 | 72 | 74 | 75 => .Detail
-        53 | 54 | 64 | 65 | 66 | 68 => .Deform
+        9 | 69 | 70 | 71 | 72 | 74 | 75 | 83 => .Detail
+        53 | 54 | 64 | 65 | 66 | 68 | 82 | 84 => .Deform
         19 => .Instances
         2 | 22 => .Secondary
         26 | 67 => .Colour
@@ -250,13 +269,16 @@ priv fn body(k: u64) -> Body {
         _ => .Plain
     }
 }
+priv fn node_body(n: Node) -> Body {
+    if n.kind == CONTROL && n.src != NONE { .Detail } else { body(n.kind) }
+}
 priv fn tall(n: Node) -> f32 {
     if n.kind == NOTE { return NOTE_H }
-    match body(n.kind) {
-        .Viewer => n.preview.to_f32()*0.625 + 107.0
+    match node_body(n) {
+        .Viewer => card_picture(n) + 107.0
         .Instances => TALL+56.0
         .Plain | .Colour => TALL-24.0
-        .Deform => if n.kind == PROXIMITY { TALL+72.0 } else { TALL+36.0 }
+        .Deform => if n.kind == PROXIMITY || (n.kind == DISPLACE && n.signal != NONE) { TALL+72.0 } else { TALL+36.0 }
         .Detail => if n.kind == TORUS || n.kind == FLOW { TALL+48.0 } else { TALL+12.0 }
         .Join => 112.0
         .Transform => TALL+84.0
@@ -271,7 +293,7 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 }
 
 @derive(Copy, Eq)
-priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
+priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
 priv struct State {
     projects: Projects = Projects {}
     faces: Vec<GroupFace> = []
@@ -288,7 +310,7 @@ priv struct State {
     end_hsv: HSV = HSV { hue: 0.0, saturation: 0.0, brightness: 1.0 }
     menu: u8 = 0
     copy_prompt: u8 = 0
-    build_prompt: bool = true
+    prompt: PromptGoal = .Build
     mcp_mode: u8 = 0
     can_review: bool = false
     review: Review = Review {}
@@ -326,6 +348,8 @@ priv struct State {
     redo: Vec<Patch> = []
     before: Option<Patch> = .None
     action: Action = .Idle
+    lasso_on: bool = false
+    lasso: Lasso = Lasso {}
     origin: Point = Point { x: 0.0, y: 0.0 }
     pointer: Point = Point { x: 610.0, y: 280.0 }
     insert_at: Point = Point { x: 610.0, y: 280.0 }
@@ -352,12 +376,15 @@ priv struct State {
     query: str = ""
     cursor: u64 = 0
     full: bool = false
+    board_controls: bool = false
+    stage_fit: bool = false
     popped: bool = false
     above: bool = false
 }
 
 priv enum Msg {
-    PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    Lasso,
+    PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -502,7 +529,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
     if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
     for i in 0..old.len() {
         let n = old[i]
-        if n.selected { if n.kind == NOTE { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
+        if n.selected { if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
         if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
         s.patch.nodes[i] = Node {
             rotation: surviving(n.rotation,old)
@@ -575,7 +602,7 @@ priv fn hit(s: State, p: Point) -> u64 {
     }
     NONE
 }
-priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
+priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = false) -> bool {
     stop_flow(mut s)
     s.origin = p
     s.pointer = p
@@ -604,12 +631,13 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
     let id = hit(s, p)
     if folded(s,id) { return face_down(mut s,id,p,shift,clicks) }
     if id == NONE {
-        if clicks >= 2 && !shift { palette(mut s,NONE,false); return false }
+        if clicks >= 2 && !shift && !option { palette(mut s,NONE,false); return false }
+        if s.lasso_on || option { begin_lasso(mut s,shift); return false }
         if !shift { select_all(mut s.patch, false) }
         s.action = if shift { .Box } else { .Pan }
     } else {
         let n = s.patch.nodes[id]
-        if n.kind == NOTE && clicks >= 2 && !shift { note_begin(mut s,id); return false }
+        if (n.kind == NOTE || (n.kind == CONTROL && world(s,p).y < n.y+75.0)) && clicks >= 2 && !shift { note_begin(mut s,id); return false }
         let in_view = preview_at(s,p) == id
         if in_view && s.popped && s.patch.active == id { pop_output(mut s); return false }
         if in_view && shift && s.patch.active == id {
@@ -683,6 +711,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         }
         if n.kind == PROXIMITY && y >= 137.0 && y < 167.0 { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
         if (n.kind == TORUS || n.kind == FLOW) && y >= 113.0 && y < 143.0 { begin_dial(mut s,id,.Tube,clicks); return false }
+        if n.kind == DISPLACE && n.signal != NONE && y >= 137.0 && y < 167.0 { begin_dial(mut s,id,.Rest,clicks); return false }
         let metal_y = if n.field == NONE { 137.0 } else { 101.0 }
         if n.kind == MATERIAL && y >= metal_y && y < metal_y+30.0 { begin_dial(mut s,id,.Metalness,clicks); return false }
         let chip = if body(n.kind) == .Colour { 58.0 } else if n.kind == MATERIAL { 119.0 } else { 95.0 }
@@ -703,7 +732,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         }
         s.pin = id
         s.action = if has_value(n.kind) && pos.y-n.y >= port_y(n,2)-15.0 && pos.y-n.y <= port_y(n,2)+15.0 { .Scrub } else { .Move }
-        if (body(n.kind) == .Detail && y >= 77.0 && y <= 107.0) || (body(n.kind) == .Deform && y >= 101.0 && y <= 131.0) { s.action = .Detail }
+        if (node_body(n) == .Detail && y >= 77.0 && y <= 107.0) || (body(n.kind) == .Deform && y >= 101.0 && y <= 131.0) { s.action = .Detail }
         s.before = .Some(s.patch.clone())
     }
     false
@@ -772,6 +801,7 @@ priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
     s.pointer = pos
+    if s.action == .Lasso { trace_lasso(mut s,end); return }
     if s.action == .FromInput || s.action == .FromOutput {
         pull_tip(mut s.cables,s.revision,s.action == .FromInput,delta.x/s.scale,delta.y/s.scale)
     }
@@ -810,7 +840,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     } else if s.before is .Some(old) {
         if s.action == .Orbit || s.action == .Track {
             let t = extra(old,s.pin)
-            let w = old.nodes[s.pin].preview.to_f32()
+            let frame = old.nodes[s.pin]
+            let w = source_size(frame.preview.to_f32(),format_ratio(frame.format)).w
             let next = if s.action == .Orbit { orbit(t,dx,dy) } else {
                 Settings { x: clamp(t.x+2.0*dx/w,-10.0,10.0),y: clamp(t.y-3.2*dy/w,-10.0,10.0), ..t }
             }
@@ -839,8 +870,9 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             s.dirty = true
         } else if s.action == .Resize {
             let n = old.nodes[s.pin]
-            // Project the drag onto the 16:10 diagonal in canvas coordinates.
-            let size = clamp(n.preview.to_f32() + (dx + 0.625*dy)/1.390625, 288.0, 1080.0)
+            // Project the drag onto this frame's diagonal in canvas coordinates.
+            let slope = 1.0/format_ratio(n.format)
+            let size = clamp(n.preview.to_f32() + (dx + slope*dy)/(1.0+slope*slope), 288.0, 1080.0)
             s.patch.nodes[s.pin] = Node { preview: (size+0.5).to_u16(), ..n }
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
@@ -867,12 +899,26 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 }
 
 priv fn cancel(mut s: State) {
+    if s.action == .Lasso { cancel_lasso(mut s); return }
     s.cables = CableMotion {}
-    if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true }
+    if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true; sync_faces(mut s) }
     if s.picker != NONE { s.end_hsv = picker_colour(s); s.hex = hex_colour(s.end_hsv) }
     s.before = .None
     s.action = .Idle
 }
+// Starting a remix loads an ordinary copy and opens the connection sheet.
+// Access is always a separate decision, even on a blank board.
+priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
+    let .Some(p) = preset(name) else { return }
+    checkpoint(mut s)
+    s.patch = move p
+    projects_baseline(mut s)
+    s.controls = false
+    stop_flow(mut s)
+    fit(mut s,w,h)
+    if agent { s.menu = 2 }
+}
+
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if s.menu == NOTE_MENU {
         let before = s.revision
@@ -909,6 +955,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     }
     let revision = s.revision
     let moving = s.action == .Move
+    let lassoing = s.action == .Lasso
     let agent_open = s.menu == 2
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
@@ -920,6 +967,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         s.pending = NONE
     }
     match move msg {
+        .Lasso => s.lasso_on = !s.lasso_on
         .PopOut => pop_output(mut s)
         .FloatViewer => if s.popped { s.above = !s.above }
         .Write(edit) => write_note(mut s,move edit)
@@ -931,7 +979,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if s.menu == 1 { s.gallery.playing = NONE; s.gallery.cursor = 0 }
         }
         .CopyPrompt(host) => s.copy_prompt = host
-        .Purpose(build) => { s.build_prompt = build; s.controls = false; s.menu = 2 }
+        .Purpose(goal) => { s.prompt = goal; s.controls = false; s.menu = 2 }
         .Proposal(action) => review_action(mut s,action)
         .Draft(action) => draft_action(mut s,action)
         .Access(mode) => {
@@ -940,15 +988,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             s.note = match mode { 1 => "MCP can read this session", 2 => "MCP can edit this session  ·  ⌘Z to undo", _ => "MCP off" }
         }
         .Home(id) => home_view(mut s,id)
-        .Example(name,w,h) => {
-            if preset(name) is .Some(p) {
-                s.controls = false
-                checkpoint(mut s)
-                s.patch = move p
-                projects_baseline(mut s)
-                fit(mut s,w,h)
-            }
-        }
+        .Example(name,w,h) => open_example(mut s,name,w,h,false)
+        .RemixExample(name,w,h) => open_example(mut s,name,w,h,true)
         .Pin(id) => {
             if id < s.patch.nodes.len() && has_value(s.patch.nodes[id].kind) {
                 let n = s.patch.nodes[id]
@@ -1022,7 +1063,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                     s.precision = if ev.mods.opt { 0.1 } else if ev.mods.cmd { 3.0 } else { 1.0 }
                     s.pointer = p
                     if s.palette { s.palette = false; s.pending = NONE }
-                    else if start(mut s, p, ev.mods.shift, clicks) { s.full = true; s.controls = false; cmds.fullscreen() }
+                    else if start(mut s,p,ev.mods.shift,clicks,ev.mods.opt && !ev.mods.cmd && !ev.mods.ctrl) { toggle_stage(mut s) }
                 }
                 .Move => { if !s.palette && s.menu != 1 { motion(mut s,p,false) } }
                 .Up => motion(mut s, p, true)
@@ -1044,14 +1085,16 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if s.menu != 0 { s.menu = 0 }
             else if s.studio != NONE { s.studio = NONE }
             else if s.picker != NONE { s.picker = NONE }
-            else if s.full { s.full = false; s.controls = false; cmds.fullscreen() }
+            else if s.full { toggle_stage(mut s) }
             else if s.palette { s.palette = false; s.pending = NONE }
+            else if lassoing || s.lasso_on { s.lasso_on = false }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
         }
         .Trace => trace(mut s,NONE,NONE)
         .Arrange(w,h) => arrange(mut s,w,h)
         .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; projects_baseline(mut s); s.fitted = false; s.scale = 1.0; s.pan = point(0.0,0.0) }
-        .Screen => { s.full = !s.full; s.controls = false; cmds.fullscreen() }
+        .Screen => toggle_stage(mut s)
+        .FrameFit => s.stage_fit = !s.stage_fit
         .Fit(w,h) => fit(mut s, w, h)
         .Focus(w,h) => fit_selection(mut s,w,h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
@@ -1107,7 +1150,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     }
     if s.menu == NOTE_MENU { cmds.focus(ui.key("write").child("shade").child("note").child("title")) }
     if revision != s.revision { s.review = Review {}; s.draft = AgentDraft {}; s.build = Assembly {} }
-    if moving || revision != s.revision { sync_faces(mut s) }
+    if moving || revision != s.revision ||
+       ((s.action == .Slider || s.action == .Scrub) && s.pin < s.patch.nodes.len() && s.patch.nodes[s.pin].kind == ASPECT) { sync_faces(mut s) }
     if s.patch.active == NONE { s.popped = false }
     move cmds
 }

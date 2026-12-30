@@ -12,6 +12,7 @@ priv struct Record {
     field: Option<u64>
     signal: Option<u64>
     @std.Json(omit_empty: true) group: Option<u16>
+    @std.Json(omit_empty: true) label: Option<str>
     @std.Json(omit_empty: true) pinned: Option<bool>
     @std.Json(omit_empty: true) preview: Option<u16>
     @std.Json(omit_empty: true) settings: Option<SavedSettings>
@@ -42,12 +43,13 @@ priv fn patch_document(p: Patch) -> Document {
         if n.kind == NONE { continue }
         nodes.push(Record { note: if n.kind == NOTE { .Some(note_at(p,i)) } else { .None }, id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value.to_u64(),
             group: if n.group != 0 { .Some(n.group) } else { .None }
-            pinned: if n.pinned { .Some(true) } else { .None }
+            label: if n.kind == CONTROL && i < p.notes.len() && !p.notes[i].title.is_empty() { .Some(p.notes[i].title.clone()) } else { .None }
+            pinned: if n.kind == CONTROL || n.pinned { .Some(n.pinned) } else { .None }
             preview: if n.preview == 480 { .None } else { .Some(n.preview) }
             settings: saved_settings(extra(p,i))
             hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
-            detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH) { .None } else { .Some(n.detail) }
+            detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != CONTROL && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH) { .None } else { .Some(n.detail) }
             rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
             mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
             instance: if n.kind == SCATTER { optional_id(n.field) } else { .None }
@@ -79,6 +81,10 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let kind = NONE
         for k in 0..KINDS { if r.kind == title(k) { kind = k; break } }
         if kind == NONE { return .None }
+        if r.label is .Some(name) {
+            if kind != CONTROL || !valid_control_name(name) { return .None }
+            store_note(mut p,r.id,Note { title: name.trim().clone() })
+        }
         if r.note is .Some(note) {
             if kind != NOTE || !valid_note(note) { return .None }
             store_note(mut p,r.id,note.clone())
@@ -105,7 +111,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let preview = if r.preview is .Some(size) { size } else { 480 }
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
-        p.nodes[r.id] = Node { kind, detail, preview, tint, group: if r.group is .Some(g) { g } else { 0 }, pinned: r.pinned is .Some(true), value: r.value.to_u32(), x: r.x, y: r.y }
+        p.nodes[r.id] = Node { kind, detail, preview, tint, group: if r.group is .Some(g) { g } else { 0 }, pinned: r.pinned.unwrap_or(kind == CONTROL), value: r.value.to_u32(), x: r.x, y: r.y }
         if r.hsv is .Some(h) { p.nodes[r.id] = painted(p.nodes[r.id],h) }
     }
     // Install links only after validating all IDs. Incremental insertion keeps
@@ -136,6 +142,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if id >= 4096 { return .None }
         p.nodes[i] = Node { src: id, preview: n.preview, ..node(OUTPUT,n.x+236.0,n.y) }
     }
+    sync_formats(mut p)
     if doc.groups is .Some(groups) { p.groups = groups.clone(); if !valid_groups(p) { return .None } }
     p.active = resolve(doc.active)
     if p.active != NONE && (p.active >= p.nodes.len() || p.nodes[p.active].kind != OUTPUT) { return .None }
@@ -220,6 +227,7 @@ priv struct SavedSettings {
     @std.Json(omit_empty: true) rz: Option<f32> = .None
     @std.Json(omit_empty: true) spin: Option<f32> = .None
     @std.Json(omit_empty: true) tube: Option<f32> = .None
+    @std.Json(omit_empty: true) rest: Option<f32> = .None
     @std.Json(omit_empty: true) metallic: Option<f32> = .None
     @std.Json(omit_empty: true) light: Option<f32> = .None
     @std.Json(omit_empty: true) shadow: Option<f32> = .None
@@ -239,6 +247,7 @@ priv fn saved_settings(t: Settings) -> Option<SavedSettings> {
     if t.rz != d.rz { out.rz = .Some(t.rz) }
     if t.spin != d.spin { out.spin = .Some(t.spin) }
     if t.tube != d.tube { out.tube = .Some(t.tube) }
+    if t.rest != d.rest { out.rest = .Some(t.rest) }
     if t.metallic != d.metallic { out.metallic = .Some(t.metallic) }
     if t.light != d.light { out.light = .Some(t.light) }
     if t.shadow != d.shadow { out.shadow = .Some(t.shadow) }
@@ -257,6 +266,7 @@ priv fn restored_settings(input: SavedSettings) -> Settings {
         rz: input.rz.unwrap_or(d.rz)
         spin: input.spin.unwrap_or(d.spin)
         tube: input.tube.unwrap_or(d.tube)
+        rest: input.rest.unwrap_or(d.rest)
         metallic: input.metallic.unwrap_or(d.metallic)
         light: input.light.unwrap_or(d.light)
         shadow: input.shadow.unwrap_or(d.shadow)

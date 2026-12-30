@@ -1,0 +1,113 @@
+namespace vessel
+
+test "a Control sets the peak of several parameters and keeps a floor even with capture off" {
+    let p = Patch { nodes: [
+        node(BASS,0.0,0.0),
+        Node { src: 0,value: 80,..node(CONTROL,240.0,0.0) },
+        Node { value: 90, signal: 1,..node(ICO,500.0,0.0) },
+        Node { value: 45, signal: 1,..node(GLARE,500.0,240.0) }
+    ] }
+    let quiet = Signals { listening: true }
+    let loud = Signals { listening: true,bass: 1.0 }
+    p.nodes[0] = Node { value: 500,..p.nodes[0] }
+    let ball = p.nodes[2]
+    assert p.nodes[1].pinned && p.nodes[1].detail == 60
+    assert driven(p,ball,Signals {}) == driven(p,ball,quiet)
+    assert std.f32.abs(driven(p,ball,quiet)-43.2) < 0.001
+    assert driven(p,ball,loud) == 72.0 && driven(p,p.nodes[3],loud) == 36.0
+    p.nodes.push(node(CONTROL,720.0,0.0))
+    assert !accepts(p,1,4,false) && accepts(p,0,1,false)
+    p.nodes[1] = Node { detail: 0,..p.nodes[1] }
+    let .Some(restored) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert restored.nodes[1].detail == 0
+    assert driven(restored,ball,quiet) == 1.0 && driven(restored,ball,loud) == 72.0
+    p.nodes[1] = Node { src: NONE,..p.nodes[1] }
+    assert driven(p,ball,quiet) == 72.0 && source_value(p,p.nodes[1],quiet) == 0.8
+    assert tall(restored.nodes[1]) == tall(p.nodes[1])+36.0
+}
+
+priv fn perform_drag(kind: ui.DragKind,id: u64,x: f32) -> RemoteDrag {
+    RemoteDrag { id,event: ui.DragEvent { kind,x,y: 12.0,start_x: 50.0,start_y: 12.0,dx: x-50.0,dy: 0.0,
+        rect: ui.Rect { x: 0.0,y: 0.0,w: 114.0,h: 24.0 } } }
+}
+
+test "pop-out controls appear on hover, share history and cancel a gesture on close" {
+    let s = State { patch: Patch { nodes: [node(CONTROL,0.0,0.0)] },paused: true }
+    let panel = RemotePanel {}
+    assert remote_refresh(mut panel,s)
+    assert panel.knobs.len() == 1 && !remote_visible(panel)
+    let b = remote_box(panel,672.0,420.0)
+    assert remote_hot(b,672.0,645.0,40.0,false) && !remote_hot(b,672.0,360.0,40.0,false)
+    assert remote_hot(b,672.0,b.x+5.0,b.y+50.0,true) && !remote_hot(b,672.0,b.x-20.0,b.y+50.0,true)
+    panel.pending.push(perform_drag(.Start,0,72.0))
+    panel.pending.push(perform_drag(.Move,0,34.0))
+    assert remote_apply(mut panel,mut s) && s.action == .Slider && s.patch.nodes[0].value == 27
+    assert remote_refresh(mut panel,s) && panel.knobs[0].value == 27
+    remote_end(panel,mut s)
+    assert s.action == .Idle && s.patch.nodes[0].value == 100 && s.undo.len() == 0
+    panel.pending.push(perform_drag(.Start,0,97.0))
+    panel.pending.push(perform_drag(.Move,0,75.0))
+    panel.pending.push(perform_drag(.End,0,51.0))
+    assert remote_apply(mut panel,mut s) && panel.owner == NONE && s.action == .Idle
+    assert s.patch.nodes[0].value == 44 && s.undo.len() == 1 && s.dirty
+    // A stale event carrying an ID from an earlier board must not edit it.
+    panel.pending.push(perform_drag(.Start,0,31.0))
+    assert !remote_apply(mut panel,mut s) && s.action == .Idle
+    panel.history = 1
+    assert remote_apply(mut panel,mut s) && s.patch.nodes[0].value == 100 && s.paused
+    panel.history = 2
+    assert remote_apply(mut panel,mut s) && s.patch.nodes[0].value == 44
+}
+
+test "all examples expose three or four named live controls while keeping every connection editable" {
+    let total: u64 = 0
+    for name in preset_names() {
+        let .Some(p) = preset(name) else { assert false; return }
+        let ids = pinned_ids(p)
+        assert ids.len() >= 3 && ids.len() <= 4
+        let names = std.Set.new<str>()
+        for id in ids {
+            assert p.nodes[id].kind == CONTROL
+            let text = note_at(p,id).title
+            assert valid_control_name(text) && !names.contains(text)
+            names.insert(text.clone())
+            let i = group_index(p,p.nodes[id].group)
+            assert i != NONE && portal_index(p.groups[i],id,2) != NONE
+            let wired = false
+            for n in p.nodes { if n.signal == id { wired = true } }
+            assert wired
+            total += 1
+        }
+        let diag = mcp_diagnostics(State { patch: p.clone() })
+        assert !diag.failed && diag.text.contains("\"missing\":[]")
+        assert board_report(p).issues.len() == 0
+    }
+    assert total == 32
+}
+
+test "remixing an example never grants access and a labelled edit is one undoable copy" {
+    let s = State { patch: starter() }
+    let _ = on(mut s,.RemixExample("Alpenglow",1360.0,790.0),ui.Cmds.new<Msg>())
+    let old = encode_patch(s.patch)
+    assert s.menu == 2 && s.prompt == .Remix && s.mcp_mode == 0
+    for host in [true,false] {
+        let .Some(text) = connection_prompt("/tmp/vessel",host,s.prompt) else { assert false; return }
+        assert text.contains("Remix the board") && text.contains("arrange=false") && text.contains("review=true")
+        assert text.contains("Keep stable") || text.contains("Preserve IDs")
+        assert !text.contains("--allow-patch")
+    }
+    assert !guide_answer(r#"{"topic":"remix"}"#).failed
+    let edit = r#"{"base_revision":1,"arrange":false,"ops":[{"op":"set_label","id":55,"label":"Moon size"},{"op":"set_param","id":55,"parameter":"value","value":74}]}"#
+    assert mcp_apply(mut s,edit).failed && encode_patch(s.patch) == old
+    let _ = on(mut s,.Access(2),ui.Cmds.new<Msg>())
+    assert !mcp_apply(mut s,edit).failed && s.revision == 2
+    let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert control_name(p,55) == "Moon size" && p.nodes[55].value == 74
+    assert p.groups[3].ports[1].label == "Moon size" && mcp_controls(s).text.contains("Moon size")
+    let .Some(fresh) = preset("Alpenglow") else { assert false; return }
+    assert encode_patch(fresh) == old
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == old && s.revision == 3
+    let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+    assert s.prompt == .Build
+}

@@ -11,6 +11,35 @@ struct Vein {
     float4 span;     // endpoints in screen space
     float4 light;    // distance from the head at each end, strength, type
 };
+// One persistent record per grid point. A pulse sweeps only the distance it
+// travelled since the last frame. Overlapping paths choose the brighter one.
+kernel void dotWake(device Vein *cells [[buffer(0)]],
+                    device const Vein *heads [[buffer(1)]],
+                    constant float4 *params [[buffer(2)]],
+                    uint2 index [[thread_position_in_grid]],
+                    uint2 dims [[threads_per_grid]]) {
+    float4 grid = params[0], time = params[1], active = params[2];
+    float2 center = grid.xy + float2(index)*grid.z + float2(0,.275);
+    // Wrap indices on the canvas so that panning moves lit dots with the grid.
+    int2 key = int2(index)-int2(active.zw);
+    uint2 p = uint2((key%int2(dims)+int2(dims))%int2(dims));
+    uint slot = p.y*dims.x+p.x;
+    float peak = 0, age = 0, energy = 0;
+    if (active.y > 0 && all(cells[slot].span.zw == float2(key))) {
+        peak = cells[slot].light.x;
+        age = cells[slot].light.y + time.x;
+        energy = peak * (1.0 - smoothstep(time.y,time.y+time.z,age));
+    }
+    for (uint i=0; i<uint(active.x); ++i) {
+        Vein h = heads[i];
+        float2 q = center-h.span.xy;
+        float2 v = h.span.zw-h.span.xy;
+        float t = saturate(dot(q,v)/max(dot(v,v),.0001));
+        float hit = h.light.z * (1.0-smoothstep(3.0,grid.w-3.0,length(q-t*v)));
+        if (hit >= energy) { age = 0; peak = energy = hit; }
+    }
+    cells[slot] = Vein{float4(center,float2(key)),float4(peak,age,energy,4)};
+}
 struct VeinVarying {
     float4 position [[position]];
     float2 xy;
@@ -24,7 +53,9 @@ vertex VeinVarying veinVertex(uint id [[vertex_id]], uint idx [[instance_id]],
                                device const Vein *marks [[buffer(1)]]) {
     Vein m = marks[idx];
     float2 a = m.span.xy, b = m.span.zw;
-    float padding = m.light.w == 2.0 ? view[1].w : (m.light.w == 3.0 ? 18.0 : 6.0);
+    if (m.light.w == 4.0) b = a;
+    float padding = m.light.w == 2.0 ? 32.0 : (m.light.w == 3.0 ? 18.0 : 6.0);
+    if (m.light.z < .004) padding = 0;
     float2 corner = float2(id == 1 || id == 3 || id == 4, id == 2 || id == 4 || id == 5);
     float2 p = mix(min(a,b) - padding, max(a,b) + padding, corner);
     float2 pos = p / view[0].xy * float2(2,-2) + float2(-1,1);
@@ -34,26 +65,20 @@ fragment float4 veinLight(VeinVarying v [[stage_in]]) {
     float2 q = v.xy - v.span.xy;
     float strength = v.light.z;
     float aa = v.style.w;
+    if (v.light.w == 4.0) {
+        float edge = length(q);
+        float radius = 1.0 + .69*strength;
+        float core = 1.0-smoothstep(radius-aa,radius+aa,edge);
+        float heat = strength*(.85*core + .105*exp(-edge*edge*.155));
+        return float4(.96,.034,.054,1)*heat;
+    }
     if (v.light.w >= 2.0) {
         float d2 = dot(q,q);
         float bloom = v.light.w == 3.0
             ? (.23*exp(-d2*.105) + .12*exp(-d2*.016)) * (1.0-smoothstep(100.0,289.0,d2))
-            : .48*exp(-d2*.099) + .19*exp(-d2*.009) + .041*exp(-d2*.0026);
+            : (.48*exp(-d2*.099) + .19*exp(-d2*.009) + .041*exp(-d2*.0026))
+                * (1.0-smoothstep(324.0,961.0,d2));
         float3 ink = float3(1,.019,.033) * bloom;
-        if (v.light.w == 2.0) {
-            // Find the center of the same dot the canvas painted. Measure
-            // influence at the dot, not the fragment, to keep each one round.
-            float2 delta = v.xy - v.grid.xy - float2(0,.275);
-            float2 local = delta - round(delta/v.grid.z)*v.grid.z;
-            float d = length(q-local);
-            float reach = 1.0-smoothstep(3.0, v.grid.w-3.0, d);
-            float radius = 1.0 + .64*reach;
-            float edge = length(local);
-            float dotMask = 1.0-smoothstep(radius-aa, radius+aa, edge);
-            float heat = reach * (.84*dotMask + .09*exp(-edge*edge*.14));
-            ink += float3(.96,.034,.054)*heat;
-            bloom += heat;
-        }
         return float4(min(ink,1.0),min(bloom,1.0))*strength;
     }
     float2 d = v.span.zw - v.span.xy;
@@ -494,13 +519,54 @@ float cellular(float2 site,float frequency,float phase,int mode) {
     return mode==2 ? colour : saturate(sqrt(a)*1.23);
 }
 
+// A volume variant avoids projection seams on the sides of a closed
+// surface. Each feature rotates on a different plane around its cell.
+float volumeCells(float3 site,float frequency,float phase,int mode) {
+    float3 p=site*frequency, local=fract(p);
+    int3 base=int3(floor(p));
+    float a=10,b=10,colour=0;
+    float2 spin=float2(cos(phase),sin(phase));
+    for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++) for(int k=-1;k<=1;k++) {
+        int3 cell=int3(i,j,k);
+        uint3 c=as_type<uint3>(base+cell);
+        uint key=(c.x*73856093u)^(c.y*19349663u)^(c.z*83492791u);
+        float3 shift=float3(fieldRandom(key,35),fieldRandom(key,173),fieldRandom(key,7))-.5;
+        // Rotate about the body diagonal. Limit the jitter radius so the
+        // nearest features fit in a one-cell neighbourhood.
+        float3 axis=float3(.57735027);
+        float3 axial=dot(shift,axis)*axis;
+        shift=axial+(shift-axial)*spin.x+cross(axis,shift)*spin.y;
+        float3 delta=float3(cell)+.5+.46*shift-local;
+        float dist=dot(delta,delta);
+        if(dist<a) { b=a; a=dist; colour=fieldRandom(key,21); }
+        else b=min(b,dist);
+    }
+    if(mode==4) return 1.-smoothstep(0.,.145,sqrt(b)-sqrt(a));
+    return mode==5 ? colour : saturate(sqrt(a)*1.12);
+}
+
 float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 site,
                    constant float* d,constant float* samples,constant float* ram) {
     float v=0;
+    float4 held=0;
     for(int i=int(instructionCount)-1;i>=0;i--) {
         uint ptr=offset+3*i;
         float x=d[ptr+1]*.01;
         switch(int(d[ptr])) {
+            case -1: held=float4(v,held.xyz); v=0; break;
+            case 82: {
+                float a=held.x;
+                held=held.yzww;
+                switch(uint(d[ptr+2])) {
+                    case 1: v=a+v; break;
+                    case 2: v=a*v; break;
+                    case 3: v=min(a,v); break;
+                    case 4: v=max(a,v); break;
+                    case 5: v=abs(a-v); break;
+                }
+                v=clamp(x==1. ? v : mix(a,v,x),-1.e5,1.e5);
+                break;
+            }
             case 20: v=float(id)*x; break;
             case 21: v=time*.78539816*x; break;
             case 22: v=sin(v+d[ptr+2])*x; break;
@@ -508,11 +574,17 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
             case 24: v=2*saturate(samples[id%1024]*x)-1; break;
             case 25: v=v<d[ptr+1]?1:0; break;
             case 32: {
-                uint key=uint(i+1)==instructionCount ? id : uint(int(clamp(floor(v),-1e9,1e9)));
+                uint key=id;
+                if(uint(i+1)<instructionCount && d[ptr+3]>=0) key=uint(int(clamp(floor(v),-1e9,1e9)));
                 v=fieldRandom(key,uint(d[ptr+2]))*x;
                 break;
             }
-            case 75: v=cellular(site.xy,d[ptr+1]*.1,v,int(d[ptr+2])); break;
+            case 75: {
+                int mode=int(d[ptr+2]);
+                if(mode>=3) v=volumeCells(site,d[ptr+1]*.1,v,mode);
+                else v=cellular(site.xy,d[ptr+1]*.1,v,mode);
+                break;
+            }
             case 33: v=volumeNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2])); break;
             case 41: v=2*saturate(ram[id%1024]*x)-1; break;
             case 52: {
@@ -649,7 +721,7 @@ float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d
                     constant float* samples,constant float* ram) {
     if (d[356] == 0) return base;
     float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram);
-    t = saturate(d[359] > 0 ? t*.5+.5 : t);
+    t = saturate((t+d[359])/(1.0+d[359]));
     float m = clamp(d[358],.01,.99);
     if (d[376] < 0) {
         float3 middle = customColor(d[376]);
@@ -721,6 +793,8 @@ struct Surface {
     float4 finish; // roughness, metalness, key power and shadow strength
     float3 shadow;
     float2 emission;
+    float3 pattern [[sample_perspective]];
+    float2 siteTime [[flat]];
 };
 vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
@@ -773,11 +847,14 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     center=transformPosition(d+332,center);
     siteNormal=transformVector(d+332,siteNormal);
     center=deform(center,siteNormal,center,false,0,uint(d[372]),id,u.time,d,samples,ram);
-    if(fieldValue(2,id,u.time,center,d,samples,ram)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0)};
+    if(fieldValue(2,id,u.time,center,d,samples,ram)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
     float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram)*d[3];
     float spin=fieldValue(1,id,u.time,center,d,samples,ram);
     float3 normal;
     float3 localPoint=unitMesh(v,d,normal);
+    // Object space is the prototype before the instance and its modifiers.
+    // Perspective-correct interpolation keeps the ink glued to the shape.
+    float3 pattern=localPoint;
     localPoint=transformPosition(d+320,localPoint*d[1]);
     normal=transformVector(d+320,normal);
     localPoint=deform(localPoint,normal,center,true,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram);
@@ -786,6 +863,9 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     float3 p=transformPosition(d+308,(center+localPoint*scale)*fit);
     normal=transformVector(d+308,normal);
     p=deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram);
+    if(d[$PAINT+1]==1) pattern+=11.*float3(fieldRandom(id,1783),fieldRandom(id,1999),fieldRandom(id,9011));
+    if(d[$PAINT+1]==2) pattern=p;
+    if(d[$PAINT]>0) pattern*=d[$PAINT];
     bool gridView = source==16 && d[353]==0;
     float yaw=gridView ? -.12 : .53;
     float pitch=gridView ? -.43 : -.46;
@@ -797,7 +877,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     key.yz=turn(key.yz,d[351]);
     key.xz=turn(key.xz,d[352]);
     float3 shadow=lightCoords(p,key);
-    if(u.operation<0) return {float4(shadow,1),0,0,0,0,0,0,0,float2(0)};
+    if(u.operation<0) return {float4(shadow,1),0,0,0,0,0,0,0,float2(0),0,0};
     float w=4.5-p.z;
     float3 color=float3(.08,.84,.73);
     switch(int(u.tint)) {
@@ -809,22 +889,39 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     if (u.tint < 0) color = customColor(u.tint);
     float2 clip=4.5*p.xy*float2(.625,1)*d[346]+w*float2(d[344],d[345]);
-    color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram);
+    if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
             float4(d[354],d[355],d[349],d[350]),shadow,
-            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram),d[379])};
+            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram),d[379]),pattern,float2(float(id),u.time)};
 }
 
-float visibility(float3 light,float strength,float cosine,depth2d<float> shadowMap) {
-    if (strength<=0 || any(abs(light.xy)>=1) || light.z<=0 || light.z>=1) return 1;
+// Integrate a smooth, separable footprint. The hardware performs each
+// adjacent pair of depth comparisons in one bilinear lookup.
+float visibility(float3 light,float strength,depth2d<float> shadowMap) {
+    if(strength<=0) return 1;
     constexpr sampler depthSampler(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
+    float size=float(shadowMap.get_width());
     float2 uv=light.xy*float2(.5,-.5)+.5;
-    float depth=light.z-max(.00019,.00065*(1-cosine));
+    // Offset each test to the local receiver plane so a shallow slope
+    // does not start shadowing itself as the filter widens.
+    float3 c=float3(uv*size,light.z);
+    float3 plane=cross(dfdx(c),dfdy(c));
+    float2 dz=abs(plane.z)>1.e-8 ? clamp(-plane.xy/plane.z,-.0025,.0025) : float2(0);
+    if(any(abs(light.xy)>=1) || light.z<=0 || light.z>=1) return 1;
+    float depth=light.z-max(.000045,.000019+.9*(abs(dz.x)+abs(dz.y)));
+    float2 f=fract(c.xy-.5);
+    // The separable [1 3 7 12 15 16 15 12 7 3 1] kernel folds into 6 pairs per axis.
+    float2 w[6]={4.-3.*f,19.-9.*f,31.-4.*f,27.+4.*f,10.+9.*f,1.+3.*f};
+    float2 o[6]={
+        -5.+(3.-2.*f)/w[0]-f,-3.+(12.-5.*f)/w[1]-f,-1.+(16.-f)/w[2]-f,
+         1.+(12.+3.*f)/w[3]-f,3.+(3.+4.*f)/w[4]-f,5.+f/w[5]-f
+    };
     float sum=0;
-    for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
-        sum+=shadowMap.sample_compare(depthSampler,uv+float2(x,y)/float(shadowMap.get_width()),depth);
+    for(int y=0;y<6;y++) for(int x=0;x<6;x++) {
+        float2 d=float2(o[x].x,o[y].y);
+        sum+=w[x].x*w[y].y*shadowMap.sample_compare(depthSampler,uv+d/size,depth+dot(d,dz));
     }
-    return mix(1.0,sum/9.0,strength);
+    return mix(1.0,sum/(92.*92.),strength);
 }
 
 // A broad overhead softbox, a cool strip and a warm, low horizon reflected
@@ -838,17 +935,27 @@ float3 studio(float3 r,float rough) {
     float horizon=exp(-abs(r.y+.54)/(.03+soft));
     return ambient+float3(.9,.94,1)*(2.7*top+4.0*window*strip)+float3(1.7,.92,.55)*horizon;
 }
-fragment float4 surface(Surface s [[stage_in]], depth2d<float> shadowMap [[texture(0)]]) {
+float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height) {
     float3 n=normalize(cross(dfdx(s.view),dfdy(s.view)));
     float3 eye=normalize(float3(0,0,4.5)-s.view);
     if(dot(n,eye)<0) n=-n;
     if(s.smoothness>0) n=normalize(mix(n,normalize(s.normal),s.smoothness));
     if(dot(n,eye)<0) n=-n;
+    if(relief) {
+        // Screen-space derivatives recover the local surface gradient even
+        // on an oblique triangle without a UV map or tangent stream.
+        float3 dx=dfdx(s.view),dy=dfdy(s.view);
+        float3 a=cross(dy,n),b=cross(n,dx);
+        float det=dot(dx,a);
+        float scale=(length(dx)+length(dy))/max(1.e-6,length(dfdx(s.pattern))+length(dfdy(s.pattern)));
+        float3 slope=(dfdx(height)*a+dfdy(height)*b)*scale;
+        if(abs(det)>1.e-12) n=normalize(n-slope/det);
+    }
     float3 key=normalize(s.key);
     float cosine=saturate(dot(n,key));
     float rough=clamp(s.finish.x,.02,1.0);
     float metal=s.finish.y;
-    float power=s.finish.z*visibility(s.shadow,s.finish.w,cosine,shadowMap);
+    float power=s.finish.z*visibility(s.shadow,s.finish.w,shadowMap);
     float rim=pow(1-saturate(dot(n,eye)),3.0);
     float spec=pow(saturate(dot(n,normalize(key+eye))),clamp(4.6/(rough*rough),4.6,512.0));
     float3 matte=s.albedo*(.08+1.5*cosine*power)+float3(.42,.64,.96)*rim+(3.2-3.1*rough)*spec*power;
@@ -858,6 +965,25 @@ fragment float4 surface(Surface s [[stage_in]], depth2d<float> shadowMap [[textu
     float profile=mode==1 ? rim : mode==2 ? saturate(dot(n,eye)) : 1;
     float3 result=mode==3 ? float3(0) : mix(matte,polished,metal);
     return float4(result+s.albedo*s.emission.x*profile,1);
+}
+
+// Keep the ordinary material pipeline free of per-pixel field evaluation.
+fragment float4 surface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]]) {
+    return litSurface(s,shadowMap,false,0);
+}
+fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
+                         constant float* ram [[buffer(3)]]) {
+    uint id=uint(s.siteTime.x);
+    float time=s.siteTime.y;
+    if(d[$PAINT]>0) s.albedo=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram);
+    uint count=uint(d[$PAINT+3]);
+    float h=0;
+    if(count>0) {
+        uint start=$MODIFIERS+uint(d[374])*$WARP_FLOATS;
+        h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram);
+    }
+    return litSurface(s,shadowMap,count>0,h);
 }
 
 // One compute dispatch per pass. Blur runs once per axis. Distances on the 864 × 540
@@ -1076,7 +1202,9 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
         return;
     }
     if(params.operation==99) {
-        float3 rgb = saturate(src.sample(s,2.0*p).rgb);
+        float2 centre=float2(src.get_width(),src.get_height())*.5;
+        float2 crop=centre-float2(dst.get_width(),dst.get_height());
+        float3 rgb = saturate(src.sample(s,2.0*p+crop).rgb);
         float3 srgb = select(1.055*pow(rgb,float3(1.0/2.4))-.055,12.92*rgb,rgb<=.0031308);
         dst.write(float4(srgb,1),pixel);
         return;

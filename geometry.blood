@@ -1,7 +1,7 @@
 namespace vessel
 
 priv fn primitive(k: u64) -> bool { (k >= MESH_GRID && k <= ICO) || (k >= MESH_LINE && k <= TORUS) || curve_path(k) }
-priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI }
+priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI || k == MIX_FIELDS }
 
 // Compact optional links. Zero means unplugged, patch IDs are bounded to 4095.
 priv fn packed(id: u64) -> u16 { if id == NONE { 0 } else { (id+1).to_u16() } }
@@ -11,8 +11,8 @@ priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack
 priv fn inlet(k: u64, lane: u64) -> bool {
     match lane {
         0 => has_input(k)
-        1 => deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL
-        2 => has_value(k) && !source_kind(k)
+        1 => deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL || k == MIX_FIELDS || k == BUMP
+        2 => has_value(k) && k != ASPECT && !source_kind(k)
         _ => k == SCATTER
     }
 }
@@ -51,7 +51,7 @@ priv struct Mesh {
     data: buf<f32> = std.buf.new<f32>()
 }
 
-// First 12 floats describe the draw. Three unary field programs follow, each
+// First 12 floats describe the draw. Three field programs follow, each
 // with up to 32 instructions of (kind, value, phase or seed). Metal reads this at slot 1.
 priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, slot: u64) -> bool {
     let id = root
@@ -62,6 +62,17 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
     let start = if slot == LIGHT_SLOT { LIGHT_PROGRAM } else if slot >= FIRST_WARP { draw_size(slot-FIRST_WARP)+4 } else if slot == 3 { RAMP_PROGRAM } else { 12+slot*96 }
     let length = if slot == LIGHT_SLOT { 306 } else if slot >= FIRST_WARP { start-1 } else if slot == 3 { 356 } else { 8+slot }
     let count: u64 = 0
+    if !write_field(p,id,live,time,mut data,start,mut count,0) { return false }
+    std.buf.set(mut data,length,count.to_f32())
+    true
+}
+
+// Instructions run backwards. A mix encodes [operator, B, hold, A].
+// The hold saves A and starts B with a fresh accumulator. Only nested
+// right operands need stack space. All paths share the 32-word limit.
+priv const FIELD_HOLD: f32 = -1.0
+priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, start: u64, mut count: u64, depth: u64) -> bool {
+    let id = root
     while id != NONE {
         if count >= 32 { return false }
         let n = p.nodes[id]
@@ -93,7 +104,13 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
         let value = if source_kind(n.kind) { source_value(p,n,live)*100.0 } else { driven(p,n,live) }
         std.buf.set(mut data,offset,n.kind.to_f32())
         std.buf.set(mut data,offset+1,value)
-        if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM || n.kind == PROXIMITY || n.kind == VORONOI {
+        if n.kind == MIX_FIELDS {
+            if depth >= 4 { return false }
+            std.buf.set(mut data,offset+2,n.detail.to_f32())
+            count += 1
+            if !write_field(p,n.field,live,time,mut data,start,mut count,depth+1) || count >= 32 { return false }
+            std.buf.set(mut data,start+count*3,FIELD_HOLD)
+        } else if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM || n.kind == PROXIMITY || n.kind == VORONOI {
             std.buf.set(mut data,offset+2,n.detail.to_f32()+if literal { 10.0 } else { 0.0 })
         } else if n.field != NONE {
             let phase = p.nodes[n.field]
@@ -103,7 +120,6 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
         count += 1
         id = if source_kind(n.kind) { NONE } else { n.src }
     }
-    std.buf.set(mut data,length,count.to_f32())
     true
 }
 

@@ -5,6 +5,7 @@ namespace vessel
 priv struct McpOp {
     op: str
     @std.Json(omit_empty: true) group: Option<McpGroup>
+    @std.Json(omit_empty: true) label: Option<str>
     @std.Json(omit_empty: true) note: Option<Note>
     @std.Json(omit_empty: true) id: Option<u64>
     @std.Json(omit_empty: true) kind: Option<str>
@@ -68,6 +69,7 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     if k == RAMP { keys.push("middle_colour"); keys.push("end_colour") }
     if k == TORUS || k == FLOW { keys.push("tube") }
     if k == MATERIAL { keys.push("metallic") }
+    if k == DISPLACE { keys.push("rest") }
     if k == OUTPUT { keys.push("preview") }
     if k == TRANSFORM || k == OUTPUT || k == PROXIMITY { keys.push("x"); keys.push("y"); keys.push("z") }
     if k == TRANSFORM || k == OUTPUT || k == RENDER { keys.push("rx"); keys.push("ry") }
@@ -96,6 +98,7 @@ priv fn mcp_dial(key: str) -> Option<Dial> {
     if key == "spin" { return .Some(.Spin) }
     if key == "tube" { return .Some(.Tube) }
     if key == "metallic" { return .Some(.Metalness) }
+    if key == "rest" { return .Some(.Rest) }
     if key == "light" { return .Some(.Intensity) }
     if key == "shadow" { return .Some(.Shadows) }
     .None
@@ -141,6 +144,7 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
                 if k == ARC { row.label = "Sweep (degrees)" }
                 if k == FLOW { row.label = "Speed (100 = 8 s)" }
                 if k == FOCUS { row.label = "Focus distance (450 = 4.5 units)" }
+                if k == CONTROL { row.label = "Rest level (% of peak with an input, including while the source is off)" }
                 if k == GLARE { row.label = "Radius (0 for local glow, 1–100 for bloom)" }
                 if k == HELIX { row.label = "Turns (tenths)" }
                 if k == RIBBON { row.label = "Twist (degrees)" }
@@ -212,6 +216,10 @@ priv fn mcp_node_count(p: Patch) -> u64 {
 // layout on a cyclic graph, even temporarily between two operations.
 priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     let key = op.op
+    if op.label is .Some(name) {
+        if key != "add_node" && key != "set_label" { return "Use set_label to name a Control." }
+        if !valid_control_name(name) { return "Use a Control label with 1 to 24 characters on one line." }
+    }
     if op.note is .Some(note) {
         if key != "add_node" && key != "set_note" { return "Use set_note to edit a Note." }
         if !valid_note(note) { return "Use a single-line heading up to 96 bytes and a paragraph up to 480 bytes." }
@@ -252,6 +260,10 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
         if stage.patch.nodes[id].kind != NONE { return "ID $id is in use." }
         stage.patch.nodes[id] = node(k,x,y)
         set_extra(mut stage.patch,id,Settings {})
+        if op.label is .Some(label) {
+            if k != CONTROL { return "Only Control nodes take a label." }
+            store_note(mut stage.patch,id,Note { title: label.trim().clone() })
+        }
         if op.note is .Some(note) {
             if k != NOTE { return "Only Note nodes accept note text." }
             store_note(mut stage.patch,id,note.clone())
@@ -264,6 +276,12 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     }
     if id >= stage.patch.nodes.len() || stage.patch.nodes[id].kind == NONE { return "Unknown node ID $id." }
     let n = stage.patch.nodes[id]
+    if key == "set_label" {
+        if n.kind != CONTROL { return "Select a Control node." }
+        let .Some(label) = op.label else { return "Supply a label for the slider." }
+        store_note(mut stage.patch,id,Note { title: label.trim().clone() })
+        return ""
+    }
     if key == "set_note" {
         if n.kind != NOTE { return "Select a Note node." }
         let .Some(note) = op.note else { return "Supply note with title and text." }

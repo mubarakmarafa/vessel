@@ -7,6 +7,7 @@ priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
 pub fn main() -> u8 {
     provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, DataHost, Sound, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
         if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio() }
+        if std.sys.Env.arg(0) is .Some(command) && command == "benchmark" { return benchmark() }
         if std.sys.Env.arg(0) is .Some(command) && command == "activity" { return activity_cli() }
         let sh = ui.Window.open(1360.0, 790.0, "Vessel", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
@@ -14,6 +15,7 @@ pub fn main() -> u8 {
         let pinch = Gestures.init(Gestures.alloc(Gestures.recognizer()), 0, 0)
         defer Metal.release(pinch)
         let attached: Option<Obj> = .None
+        let editor_window: i64 = 0
         defer {
             if attached is .Some(view) {
                 Gestures.detach(view, pinch)
@@ -57,12 +59,13 @@ pub fn main() -> u8 {
         let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
-            if !sh.poll_inputs_with(if app.cables.active { 12 } else if app.paused && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            if !sh.poll_inputs_with(if app.cables.active || app.menu == 1 { 12 } else if app.paused && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             let vp = scene.vp()
             if resize_board(mut app,vp.w,vp.h) { scene.invalidate() }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
                 let view = Gestures.view(win)
                 Gestures.attach(view, pinch)
+                editor_window = Gestures.number(win)
                 attached = .Some(Metal.retain(view))
             }
             let delta = Gestures.delta(pinch)
@@ -140,9 +143,10 @@ pub fn main() -> u8 {
             if app.menu == REVIEW_MENU && review_tick(mut app.review,mut gallery_cache,mut gpu,mut sh,now,app.viewport) {
                 scene.invalidate()
             }
-            if app.menu == 1 && gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused,app.viewport) {
-                scene.invalidate()
-            }
+            if app.menu == 1 {
+                if browse_gallery(mut app.gallery,mut gallery_cache,editor_window,app.viewport) { scene.invalidate() }
+                if gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused,app.viewport) { scene.invalidate() }
+            } else { gallery_cache.pointer = .None }
             let lit = if watching(app) {
                 if app.draft.layout.age < 0.4 { app.draft.layout.age += clamp(dt,0.0,0.055); scene.invalidate() }
                 if step_assembly(mut app.draft.build,dt) { scene.invalidate() }
@@ -150,8 +154,8 @@ pub fn main() -> u8 {
                     if review_tick(mut app.draft.panel,mut gallery_cache,mut gpu,mut sh,now,app.viewport) { scene.invalidate() }
                 }
                 let preview = draft_state(app,vp.w,vp.h)
-                light_board(preview,mut glints,gpu,mut sh)
-            } else { light_board(app,mut glints,gpu,mut sh) }
+                light_board(preview,mut glints,gpu,mut sh,dt)
+            } else { light_board(app,mut glints,gpu,mut sh,dt) }
             if app.lit != lit || lit { scene.invalidate() }
             app.lit = lit
             let was_open = viewer.is_some()
