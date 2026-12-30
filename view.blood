@@ -241,7 +241,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             37 => "Colour"
                             id if source_kind(id) => "Signal"
                             id if effect(id) => "Texture"
-                            _ => if s.patch.active == i { "Live" } else { "Click to activate" }
+                            _ => if s.proof { if s.patch.active == i { "Preview" } else { "" } }
+                                 else if s.patch.active == i { "Live" } else { "Click to activate" }
                         }
                         let clear = left == right || (z < 0.7 && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
                         label(mut v,"in",left,muted(),11.5*line)
@@ -250,7 +251,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 }
                 if k == OUTPUT {
                     if i == s.patch.active {
-                        v.image("preview", ui.Size { w: n.preview.to_f32()*z, h: n.preview.to_f32()*0.625*z }, ui.ImageId.external(SLOT))
+                        v.image("preview", ui.Size { w: n.preview.to_f32()*z, h: n.preview.to_f32()*0.625*z }, ui.ImageId.external(if s.proof { STUDY } else { SLOT }))
                     } else { v.rect("inactive", ui.Box { h: .Fixed(n.preview.to_f32()*0.625*z) }) }
                     v.row("resize",ui.Box { h: .Fixed(22.0*z),align: .Center,justify: .SpaceBetween }) { v =>
                         label(mut v,"tip",if hovered == i || n.selected { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
@@ -283,7 +284,11 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 }
                 if part == .Deform { secondary_row(mut v,n,z) }
                 if k == PROXIMITY { xyz_row(mut v,"offset",extra(s.patch,i),false,z) }
-                if agent_source(k) { activity_row(mut v,s,n,z) }
+                if part == .Feed && s.proof {
+                    v.row("source",ui.Box { h: .Fixed(30.0*z),align: .Center }) { v =>
+                        label(mut v,"mode",if agent_source(k) { detail_value(n.kind,n.detail) } else { "Preview" },muted(),11.5*line)
+                    }
+                } else if agent_source(k) { activity_row(mut v,s,n,z) }
                 else if part == .Feed { feed_row(mut v,s,k,z) }
                 if part == .Surface {
                     if n.field == NONE { swatch_row(mut v,n,z,hovered == i || s.picker == i,36.0) }
@@ -400,6 +405,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let height = v.height()
     let h = height
+    if s.menu == REVIEW_MENU { review_screen(s,w,h,mut v); return }
     let root = v.style(ui.Style { bg: .Some(rgb(14,15,18)) })
     v.stack("root", ui.Box { h: .Fill, style: root, align: .Center, justify: .Center }) { v =>
         v.key(.Escape, ui.Mods {}, .Escape)
@@ -410,7 +416,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.key(.Tab,ui.Mods {},.Controls)
             let width = if w < height*1.6 { w } else { height*1.6 }
             v.col("stage", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
-                v.image("screen",ui.Size { w: width,h: width/1.6 },ui.ImageId.external(SLOT))
+                v.image("screen",ui.Size { w: width,h: width/1.6 },ui.ImageId.external(if s.proof { STUDY } else { SLOT }))
             }
         } else {
             if s.picker != NONE { v.key(.Enter,ui.Mods {},.ApplyHex) }

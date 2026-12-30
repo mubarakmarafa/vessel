@@ -1,11 +1,12 @@
 namespace vessel
 
 @derive(std.Json)
-priv struct McpFrame { graph: str, time: f32, live: Signals }
+priv struct McpFrame { graph: str, time: f32, live: Signals, board: bool = false }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct McpTime {
+    view: Option<str>
     time: Option<f32>
     @std.Json(raw, omit_empty: true) simulate: str = ""
 }
@@ -32,6 +33,7 @@ priv struct McpColour {
 priv struct McpGraph {
     revision: u64
     can_patch: bool
+    can_review: bool
     graph: Document
     wires: Vec<McpWire> = []
     colours: Vec<McpColour> = []
@@ -254,7 +256,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
 }
 
 priv fn mcp_graph(app: State) -> McpGraph {
-    let result = McpGraph { revision: app.revision, can_patch: app.mcp_mode == 2, graph: patch_document(app.patch) }
+    let result = McpGraph { revision: app.revision, can_patch: app.mcp_mode == 2, can_review: app.can_review, graph: patch_document(app.patch) }
     for i in 0..result.graph.nodes.len() {
         let id = result.graph.nodes[i].id
         let n = app.patch.nodes[id]
@@ -323,7 +325,8 @@ priv fn mcp_controls(app: State) -> McpAnswer {
     McpAnswer { text: std.json.encode(McpControls { revision: app.revision, controls: move controls }) }
 }
 
-priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool, simulate: str = "") -> McpAnswer {
+priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool, simulate: str = "", view: str = "output") -> McpAnswer {
+    if view != "output" && view != "board" { return mcp_error("Choose output or board for view.") }
     let time = if requested is .Some(t) { t } else { app.elapsed.to_f32()*0.000000001 }
     if !(time >= 0.0 && time <= 86400.0) { return mcp_error("Time must be between 0 and 86400 seconds.") }
     if p.active == NONE { return mcp_error("No active Output.") }
@@ -340,7 +343,7 @@ priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool
         if app.audio.source == .Test { test_bands_response(mut signals,time,app.audio.attack_ms,app.audio.release_ms) }
         mcp_signals(p,signals)
     }
-    let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: move live }
+    let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: move live, board: view == "board" }
     McpAnswer { text: std.json.encode(frame), frame: true }
 }
 
@@ -348,10 +351,10 @@ priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
     if app.mcp_mode == 0 { return mcp_error("MCP access is off.") }
     if call.arguments.len > 65536 { return mcp_error("Arguments exceed 64 KiB.") }
     if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments) }
-    if call.name == "vessel_preview_patch" { return mcp_preview(app,call.arguments) }
+    if call.name == "vessel_preview_patch" { return mcp_preview(mut app,call.arguments) }
     if call.name == "vessel_render_frame" {
-        let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Expected optional time in seconds and a simulate object.")
-        return mcp_snapshot(app,app.patch,args.time,false,args.simulate)
+        let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Expected optional time in seconds, view and a simulate object.")
+        return mcp_snapshot(app,app.patch,args.time,false,args.simulate,args.view.unwrap_or("output"))
     }
     if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
     if call.name == "vessel_get_graph" {

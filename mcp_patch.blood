@@ -30,6 +30,8 @@ priv struct McpBatch {
 @std.Json(deny_unknown_fields)
 priv struct McpPreview {
     base_revision: u64
+    review: Option<bool>
+    view: Option<str>
     time: Option<f32>
     @std.Json(raw, omit_empty: true) simulate: str = ""
     arrange: Option<bool>
@@ -297,6 +299,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
         return .Err("Revision conflict. Current revision ${app.revision}, ${mcp_node_count(app.patch)} nodes. Read vessel_get_graph and rebase your edit.")
     }
     if edit.ops.len() == 0 || edit.ops.len() > 128 { return .Err("Use 1 to 128 operations per patch.") }
+    if app.menu == REVIEW_MENU { return .Err("Finish reviewing the pending proposal in Vessel first.") }
     if app.action != .Idle || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
         return .Err("Editor busy. Finish the current gesture before patching.")
     }
@@ -321,7 +324,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     let plan = evaluate(checked,0.0)
     if plan.warning != "" { return .Err(plan.warning.clone()) }
     if plan.passes.len() > 12 { return .Err("Use at most 12 compositing passes.") }
-    let changed = !edit.dry_run.unwrap_or(false) && candidate != encode_patch(app.patch)
+    let changed = candidate != encode_patch(app.patch)
     if changed {
         // File validation leaves editor-only selection out of the document.
         // A remote parameter adjustment should not deselect the human's work.
@@ -334,13 +337,50 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     .Ok(McpPrepared { patch: move checked, nodes: count, candidates: plan.count, changed, fit: arrange_all || replaced, moved })
 }
 
-priv fn mcp_preview(app: State, text: str) -> McpAnswer {
-    let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time, simulate or arrange.")
+priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
+    let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time, simulate, view, review or arrange.")
+    let review = req.review.unwrap_or(false)
+    if review && !app.can_review { return mcp_error("In-app review needs a live editor. Omit review in file mode.") }
     let batch = McpBatch { base_revision: req.base_revision, ops: move req.ops, arrange: req.arrange, dry_run: .Some(true) }
-    match move mcp_prepare(app,batch) {
-        .Err(reason) => mcp_error(move reason)
-        .Ok(staged) => mcp_snapshot(app,staged.patch,req.time,true,req.simulate)
+    let staged = match move mcp_prepare(app,batch) {
+        .Err(reason) => return mcp_error(move reason)
+        .Ok(ready) => move ready
     }
+    let reply = mcp_snapshot(app,staged.patch,req.time,true,req.simulate,req.view.unwrap_or("output"))
+    if review && reply.frame && !reply.failed {
+        if !staged.changed { return mcp_error("The proposed graph is unchanged.") }
+        if staged.candidates == 0 { return mcp_error("A proposal needs visible geometry connected to Output.") }
+        let frame = std.json.decode<McpFrame>(reply.text) ?? return mcp_error("Cannot prepare the review frame.")
+        let draft = Proposal { data: move staged, edit: move batch, time: frame.time, inputs: move frame.live, simulated: !req.simulate.is_empty() }
+        app.review = Review { offer: .Some(move draft) }
+    }
+    move reply
+}
+
+// The editor can accept the frozen candidate with one explicit click. This
+// private step changes neither the access level nor any capture permissions.
+priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, reviewed: bool) {
+    app.review = Review {}
+    checkpoint(mut app)
+    if app.keys.enabled {
+        for op in edit.ops {
+            if op.op == "clear" || op.op == "preset" { choose_typing(mut app,false); break }
+        }
+    }
+    app.patch = move staged.patch
+    sync_faces(mut app)
+    app.zoom_id = NONE
+    if staged.fit || (staged.moved && !on_board(app)) { fit(mut app,app.viewport.x,app.viewport.y) }
+    // Use the editor's normal socket landing and downstream pulse for a
+    // single connection, and the active graph trace for a whole batch.
+    let op = edit.ops[0]
+    if edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
+        trace(mut app,id,if op.op == "connect" { op.lane.unwrap_or(0) } else { NONE })
+    } else if app.patch.active != NONE { trace(mut app,NONE,NONE) }
+    else { stop_flow(mut app) }
+    let changes = if edit.ops.len() == 1 { "1 operation" } else { "${edit.ops.len()} operations" }
+    let source = if reviewed { "Proposal accepted" } else { "Patched by MCP" }
+    app.note = "$source  ·  $changes  ·  ⌘Z to undo"
 }
 
 priv fn mcp_apply(mut app: State, text: str) -> McpAnswer {
@@ -350,28 +390,12 @@ priv fn mcp_apply(mut app: State, text: str) -> McpAnswer {
         .Ok(ready) => move ready
     }
     let active = optional_id(staged.patch.active)
-    if staged.changed {
-        checkpoint(mut app)
-        if app.keys.enabled {
-            for op in edit.ops {
-                if op.op == "clear" || op.op == "preset" { choose_typing(mut app,false); break }
-            }
-        }
-        app.patch = move staged.patch
-        sync_faces(mut app)
-        app.zoom_id = NONE
-        if staged.fit || (staged.moved && !on_board(app)) { fit(mut app,app.viewport.x,app.viewport.y) }
-        // Use the editor's normal socket landing and downstream pulse for a
-        // single connection, and the active graph trace for a whole batch.
-        let op = edit.ops[0]
-        if edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
-            trace(mut app,id,if op.op == "connect" { op.lane.unwrap_or(0) } else { NONE })
-        } else if app.patch.active != NONE { trace(mut app,NONE,NONE) }
-        else { stop_flow(mut app) }
-        let changes = if edit.ops.len() == 1 { "1 operation" } else { "${edit.ops.len()} operations" }
-        app.note = "Patched by MCP  ·  $changes  ·  ⌘Z to undo"
+    let nodes = staged.nodes
+    let candidates = staged.candidates
+    if staged.changed && !edit.dry_run.unwrap_or(false) {
+        land_patch(mut app,move staged,edit,false)
     }
     let change = McpChange { revision: app.revision, dry_run: edit.dry_run.unwrap_or(false), changes: edit.ops.len(),
-        nodes: staged.nodes, active, candidates: staged.candidates }
+        nodes, active, candidates }
     McpAnswer { text: std.json.encode(change) }
 }

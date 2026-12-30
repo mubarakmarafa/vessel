@@ -75,10 +75,10 @@ test "MCP preview is independent, validates revisions and matches a single undoa
     let .Some(candidate) = decode_patch(frame.graph) else { assert false; return }
     assert frame.time == 2.5 && candidate.active == 2 && candidate.nodes[0].x < candidate.nodes[2].x
     assert mcp_apply(mut app,batch).failed
-    assert mcp_preview(app,r#"{"base_revision":13,"ops":[{"op":"clear"}]}"#).text == "No active Output."
-    assert mcp_preview(app,r#"{"base_revision":13,"time":-1,"ops":[{"op":"clear"}]}"#).failed
-    assert mcp_preview(app,r#"{"base_revision":13,"dry_run":false,"ops":[{"op":"clear"}]}"#).failed
-    assert mcp_preview(app,r#"{"base_revision":13,"ops":[{"op":"set_param","id":0,"value":9},{"op":"connect","source":1,"id":5}]}"#).failed
+    assert mcp_preview(mut app,r#"{"base_revision":13,"ops":[{"op":"clear"}]}"#).text == "No active Output."
+    assert mcp_preview(mut app,r#"{"base_revision":13,"time":-1,"ops":[{"op":"clear"}]}"#).failed
+    assert mcp_preview(mut app,r#"{"base_revision":13,"dry_run":false,"ops":[{"op":"clear"}]}"#).failed
+    assert mcp_preview(mut app,r#"{"base_revision":13,"ops":[{"op":"set_param","id":0,"value":9},{"op":"connect","source":1,"id":5}]}"#).failed
     app.mcp_mode = 2
     assert mcp_dispatch(mut app,call).text == reply.text
     assert app.revision == 13 && app.note == "untouched" && encode_patch(app.patch) == before
@@ -94,14 +94,14 @@ test "MCP preview is independent, validates revisions and matches a single undoa
 test "Observe previews mask newly connected sources and preserve Test bands at the requested time" {
     let app = State { mcp_mode: 1, live: Signals { data: 0.7, data_ready: true, listening: true, bass: 0.4 } }
     let proposed = r#"{"base_revision":0,"ops":[{"op":"add_node","kind":"JSON Data","id":11},{"op":"connect","source":11,"id":0,"lane":2}]}"#
-    let safe = std.json.decode<McpFrame>(mcp_preview(app,proposed).text)?
+    let safe = std.json.decode<McpFrame>(mcp_preview(mut app,proposed).text)?
     assert !safe.live.data_ready && safe.live.data == 0.0
     app.mcp_mode = 2
-    let connected = std.json.decode<McpFrame>(mcp_preview(app,proposed).text)?
+    let connected = std.json.decode<McpFrame>(mcp_preview(mut app,proposed).text)?
     assert connected.live.data_ready && connected.live.data == 0.7
     app.mcp_mode = 1
     app.audio.source = .Test
-    let bands = std.json.decode<McpFrame>(mcp_preview(app,r#"{"base_revision":0,"time":0.125,"ops":[{"op":"preset","kind":"Spectrum"}]}"#).text)?
+    let bands = std.json.decode<McpFrame>(mcp_preview(mut app,r#"{"base_revision":0,"time":0.125,"ops":[{"op":"preset","kind":"Spectrum"}]}"#).text)?
     let expected = Signals {}
     test_bands(mut expected,0.125)
     assert bands.live.listening && bands.live.bass == expected.bass && app.live.bass == 0.4
@@ -282,7 +282,7 @@ test "MCP startup preserves other listeners and regular files but recovers a sta
 
 @timeout(ms: 15000)
 test "MCP renders distinct, nonempty Halo PNGs without changing the editor when Metal is available" {
-    provide { Metal } {
+    provide { Metal,ui.WindowHost,ui.MacUnsafeHost } {
         let pool = Metal.push()
         defer Metal.pop(pool)
         let device = Metal.device()
@@ -310,7 +310,7 @@ test "MCP renders distinct, nonempty Halo PNGs without changing the editor when 
         }
         assert app.elapsed == 500000000 && app.revision == 42 && encode_patch(app.patch) == original
         let batch = r#"{"base_revision":42,"ops":[{"op":"preset","kind":"Spheres"}]}"#
-        let preview = mcp_result(mcp_preview(app,batch))
+        let preview = mcp_result(mcp_preview(mut app,batch))
         assert !preview.is_error() && app.undo.len() == 0 && encode_patch(app.patch) == original
         app.mcp_mode = 2
         assert !mcp_apply(mut app,batch).failed && app.undo.len() == 1

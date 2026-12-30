@@ -1,0 +1,172 @@
+namespace vessel
+
+priv const REVIEW_TORQUE: str = r#"{"base_revision":0,"review":true,"time":1.25,"simulate":{"bass":0.8},"ops":[{"op":"preset","kind":"Torque"}]}"#
+
+test "Observe keeps a reviewed candidate separate until a local click" {
+    let s = State { patch: Patch {}, mcp_mode: 1, can_review: true }
+    let start = encode_patch(s.patch)
+    let live = std.json.encode(s.live)
+    let clean = REVIEW_TORQUE.replace("\"review\":true,","")
+    let preview = mcp_preview(mut s,clean)
+    assert preview.frame && !offer_ready(s) && s.menu == 0
+    let offer = mcp_preview(mut s,REVIEW_TORQUE)
+    assert offer.frame && offer_ready(s) && s.menu == 0 && preview.text == offer.text
+    let frame = std.json.decode<McpFrame>(offer.text)?
+    assert frame.live.bass == 0.8 && frame.time == 1.25
+    assert frame.graph == std.json.encode(patch_document(torque()))
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert s.revision == 0 && offer_ready(s) && s.undo.len() == 0
+    assert mcp_apply(mut s,REVIEW_TORQUE).failed
+    assert mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Torque"}]}"#).failed
+    let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert s.menu == REVIEW_MENU && s.revision == 0
+    s.review.failed = true
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert offer_ready(s) && encode_patch(s.patch) == start
+    s.review.failed = false
+    s.review.rendered = true
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert s.revision == 1 && s.undo.len() == 1 && s.mcp_mode == 1
+    assert s.menu == 0 && !offer_ready(s)
+    assert encode_patch(s.patch) == encode_patch(torque())
+    assert std.json.encode(s.live) == live && !s.keys.enabled && !s.activity.enabled
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert s.revision == 1
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == start && s.mcp_mode == 1
+}
+
+test "an open comparison locks its proposal against a second client or a stray shortcut" {
+    let s = State { patch: iris(), can_review: true, mcp_mode: 2 }
+    let before = encode_patch(s.patch)
+    assert mcp_preview(mut s,REVIEW_TORQUE).frame
+    let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+    s.review.rendered = true
+    let _ = on(mut s,.Proposal(.Original),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Delete,ui.Cmds.new<Msg>())
+    assert s.menu == REVIEW_MENU && s.review.original
+    assert mcp_preview(mut s,REVIEW_TORQUE.replace("Torque","Beacon")).failed
+    assert mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"clear"}]}"#).failed
+    let _ = on(mut s,.Proposal(.Proposed),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Proposal(.Output),ui.Cmds.new<Msg>())
+    assert !s.review.board && !s.review.original
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.menu == 0 && offer_ready(s)
+    let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+    assert !s.review.rendered && s.review.board
+    let _ = on(mut s,.Proposal(.Discard),ui.Cmds.new<Msg>())
+    assert !offer_ready(s) && s.menu == 0 && s.revision == 0 && s.undo.len() == 0
+    assert encode_patch(s.patch) == before
+}
+
+test "a proposal cannot outlive its revision, access session or application" {
+    let s = State { patch: iris(), mcp_mode: 1 }
+    assert !mcp_graph(s).can_review && mcp_preview(mut s,REVIEW_TORQUE).failed
+    s.can_review = true
+    assert mcp_graph(s).can_review && mcp_preview(mut s,REVIEW_TORQUE).frame
+    let _ = on(mut s,.Access(0),ui.Cmds.new<Msg>())
+    assert s.review.offer.is_none()
+    let _ = on(mut s,.Access(2),ui.Cmds.new<Msg>())
+    assert mcp_preview(mut s,REVIEW_TORQUE).frame
+    let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+    assert !offer_ready(s) && s.review.offer.is_none() && s.revision == 1
+    assert mcp_preview(mut s,REVIEW_TORQUE).failed
+    let updated = REVIEW_TORQUE.replace("revision\":0","revision\":1")
+    assert mcp_preview(mut s,updated).frame
+    let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+    s.review.rendered = true
+    s.revision += 1
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert empty_patch(s.patch) && !offer_ready(s) && s.menu == 0 && s.revision == 2
+}
+
+test "a rejected or ordinary preview never changes an existing proposal" {
+    let s = State { patch: beacon(), can_review: true, mcp_mode: 2 }
+    assert mcp_preview(mut s,REVIEW_TORQUE).frame
+    let other = REVIEW_TORQUE.replace("Torque","Iris")
+    assert mcp_preview(mut s,other.replace("true","false")).frame
+    assert mcp_preview(mut s,other.replace("0.8","1.1")).failed
+    assert mcp_preview(mut s,other.replace("1.25","-1")).failed
+    assert mcp_preview(mut s,other.replace("Iris","Beacon")).failed
+    assert mcp_preview(mut s,other.replace("Iris","Unknown")).failed
+    let .Some(o) = s.review.offer else { assert false; return }
+    assert encode_patch(o.data.patch) == encode_patch(torque()) && o.simulated
+    assert replacing(o) && proposal_summary(s,o).contains("Replaces the board")
+    assert !mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"clear"}]}"#).failed
+    assert !offer_ready(s) && s.review.offer.is_none() && empty_patch(s.patch)
+}
+
+test "preview meters label simulated levels even with local inputs disabled" {
+    let preview = State { proof: true, live: Signals { listening: true,bass: 0.75 } }
+    let n = node(BASS,0.0,0.0)
+    assert node_readout(preview,n) == "Preview 75%"
+    assert node_readout(State {},n) == "Off"
+    assert mcp_patch_schema(true).contains("\"review\"")
+    assert !mcp_patch_schema(false).contains("\"review\"")
+}
+
+test "reviewing a fitted diagram does not edit the document and optional layout travels with approval" {
+    let s = State { patch: iris(), can_review: true, mcp_mode: 1 }
+    let before = encode_patch(s.patch)
+    let proposal = r#"{"base_revision":0,"arrange":false,"review":true,"view":"board","ops":[{"op":"preset","kind":"Torque"},{"op":"set_layout","id":0,"x":-3800,"y":950}]}"#
+    assert mcp_preview(mut s,proposal.replace("board","screen")).failed && !offer_ready(s)
+    let answer = mcp_preview(mut s,proposal)
+    assert answer.frame && !answer.failed && offer_ready(s)
+    assert std.json.decode<McpFrame>(answer.text)?.board
+    assert mcp_patch_schema(true).contains("\"view\"") && !mcp_patch_schema(false).contains("\"view\"")
+    review_action(mut s,.Open)
+    review_action(mut s,.Arrange)
+    assert s.review.layout.is_none()
+    s.review.rendered = true
+    review_action(mut s,.Arrange)
+    let .Some(new) = s.review.layout else { assert false; return }
+    let accepted = encode_patch(new)
+    let .Some(sent) = s.review.offer else { assert false; return }
+    assert encode_patch(sent.data.patch) != accepted && encode_patch(s.patch) == before
+    review_action(mut s,.Arrange)
+    assert s.review.layout.is_none() && s.undo.len() == 0
+    review_action(mut s,.Arrange)
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.revision == 0 && encode_patch(s.patch) == before
+    review_action(mut s,.Open)
+    assert s.review.layout.is_some()
+    s.review.rendered = true
+    review_action(mut s,.Apply)
+    assert s.revision == 1 && s.mcp_mode == 1 && s.undo.len() == 1
+    assert encode_patch(s.patch) == accepted && s.review.layout.is_none()
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == before
+}
+
+@timeout(ms: 15000)
+test "MCP can inspect a board on a private surface with the same patch and revision" {
+    provide { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let app = State { mcp_mode: 1, patch: hop(), revision: 13 }
+        let original = encode_patch(app.patch)
+        let bad = mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame", arguments: r#"{"view":"window"}"# })
+        assert bad.failed
+        let args = r#"{"time":1.25,"view":"board","simulate":{"bass":0.95}}"#
+        let reply = mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame", arguments: args })
+        let result = mcp_result(move reply)
+        assert !result.is_error() && result.content.len() == 1
+        let .Image { data_base64, mime_type } = result.content[0] else { assert false; return }
+        assert mime_type == "image/png"
+        let bytes = std.enc.base64_decode_vec(data_base64,.Standard)?
+        let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+        assert img.w == 1920 && img.h == 1200
+        let lit: u64 = 0
+        for i in 0..(1920*1200) {
+            if img.pixels[i*4] > 150 { lit += 1 }
+        }
+        assert lit > 10000 && lit < 1920*1200/2
+        assert app.revision == 13 && encode_patch(app.patch) == original && app.live.bass == 0.0
+    }
+}

@@ -33,7 +33,7 @@ test "MCP simulated frames isolate real measurements and Test bands without chan
 test "MCP simulation accepts twelve explicit bins or four bins per broad band" {
     let app = State { mcp_mode: 1 }
     let text = r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Spectrum"}],"simulate":{"bass":0.8,"mid":0.2,"treble":0.4}}"#
-    let broad = std.json.decode<McpFrame>(mcp_preview(app,text).text)?
+    let broad = std.json.decode<McpFrame>(mcp_preview(mut app,text).text)?
     for i in 0..SPECTRUM_BINS {
         let expected: f32 = if i < 4 { 0.8 } else if i < 8 { 0.2 } else { 0.4 }
         assert spectrum_bin(broad.live,i) == expected
@@ -80,10 +80,10 @@ test "MCP refuses malformed simulations and never accepts one for a commit or dr
         assert rejected.failed && !rejected.frame
     }
     let preview = r#"{"base_revision":3,"simulate":{"cpu":0.1},"ops":[{"op":"set_param","id":0,"value":35}]}"#
-    assert mcp_preview(app,preview).frame && mcp_apply(mut app,preview).failed
+    assert mcp_preview(mut app,preview).frame && mcp_apply(mut app,preview).failed
     assert mcp_apply(mut app,preview.replace("{\"base_revision\"","{\"dry_run\":true,\"base_revision\"")).failed
-    assert mcp_preview(app,preview.replace("0.1","-1")).failed
-    assert mcp_preview(app,preview.replace("3,","2,")).text.starts_with("Revision conflict.")
+    assert mcp_preview(mut app,preview.replace("0.1","-1")).failed
+    assert mcp_preview(mut app,preview.replace("3,","2,")).text.starts_with("Revision conflict.")
     assert app.revision == 3 && app.undo.len() == 0 && encode_patch(app.patch) == original
     app.mcp_mode = 0
     assert mcp_dispatch(mut app,McpRequest { name: "vessel_preview_patch",arguments: preview.clone() }).failed

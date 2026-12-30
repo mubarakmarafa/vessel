@@ -46,3 +46,46 @@ priv fn mcp_image(p: Patch, time: f32, live: Signals) -> Option<str> needs { Met
     let bytes = image.png_encode(image.Image { w: 864, h: 540, pixels: move pixels }) ?? return .None
     .Some(std.enc.base64_str(bytes.view_range(0,bytes.len()),.Standard))
 }
+
+// Rebuild only the graph on a private surface. Never capture a display,
+// another window, file picker, activity history or the contents of the UI.
+priv fn proof_canvas(s: State,mut v: ui.View<Msg>) {
+    canvas(s,v.width(),v.height(),mut v)
+}
+
+priv fn mcp_board_png(p: Patch,time: f32,live: Signals) -> Option<str> needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let w: f32 = 960.0
+    let h: f32 = 600.0
+    let sh = ui.Window.open(w,h,"Vessel",.Dark,.Headless { scale: .Retina2x })
+    if !sh.is_open() { return .None }
+    defer sh.close()
+    let size = sh.pixel_size()
+    if size.w != 1920 || size.h != 1200 { return .None }
+    let .Some(gpu) = open_gpu() else { return .None }
+    defer close_gpu(move gpu)
+    let zero = std.buf.filled<f32>(1024,0.0)
+    let plan = live_plan(p,time,live)
+    if plan.count == 0 || plan.warning != "" { return .None }
+    let tex = frame(mut gpu,plan,zero,zero,true)
+    if tex == 0 || !sh.bind_external(STUDY,.MetalTexture,tex,true) { return .None }
+    let s = State { patch: p.clone(), live: live.clone(), proof: true, icons: load_icons(mut sh),
+        pointer: point(-500.0,-500.0), paused: true,flow_on: false }
+    s.live.seconds = time
+    fit(mut s,w,h)
+    let scene = ui.Scene.open<Msg>(64,w,h)
+    defer scene.close()
+    let kind = scene.step_host_with(s,mut sh,proof_canvas)
+    if sh.present_offscreen(mut scene,kind,true) == 0 { return .None }
+    let length: u64 = 1920*1200*4
+    let rgba = std.Vec.filled<u8>(length,0)
+    if sh.read_pixels(mut rgba.slice_mut(0,length)) != length { return .None }
+    for i in 0..(length/4) {
+        let b = rgba[i*4]
+        rgba[i*4] = rgba[i*4+2]
+        rgba[i*4+2] = b
+    }
+    let bytes = image.png_encode(image.Image { w: 1920,h: 1200,pixels: move rgba }) ?? return .None
+    .Some(std.enc.base64_str(bytes.view_range(0,bytes.len()),.Standard))
+}

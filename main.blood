@@ -33,7 +33,7 @@ pub fn main() -> u8 {
         defer stop_feeds(mut feeds)
         let tap = Tap {}
         defer stop_audio(mut tap)
-        let app = State { patch: iris(), icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
+        let app = State { can_review: true,patch: iris(), icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
         projects_start(mut app)
         defer projects_finish(mut app)
         if std.sys.Env.arg(0) is .Some(path) && path.ends_with(".vessel") {
@@ -72,6 +72,7 @@ pub fn main() -> u8 {
                     scene.invalidate()
                 }
             }
+            if expire_offer(mut app) { scene.invalidate() }
             if mcp_tick(mut bridge,mut app) { scene.invalidate() }
             if app.copy_prompt != 0 { copy_agent_prompt(mut app,sh); scene.invalidate() }
             if app.io != 0 {
@@ -120,6 +121,9 @@ pub fn main() -> u8 {
                 let tex = frame(mut gpu, plan, history, ram_history, app.dirty)
                 app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }
+                scene.invalidate()
+            }
+            if app.menu == REVIEW_MENU && review_tick(mut app.review,mut gallery_cache,mut gpu,mut sh,now) {
                 scene.invalidate()
             }
             if app.menu == 1 && gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused) {

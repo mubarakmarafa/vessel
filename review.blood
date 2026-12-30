@@ -1,0 +1,208 @@
+namespace vessel
+
+// The live editor can hold one explicit proposal. A preview does not
+// overwrite the working patch, its history, its revision or the input modes.
+// The user reviews the exact staged patch. Never replay untrusted operations
+// on a newer version of the document, even if the node IDs still exist.
+priv const REVIEW_MENU: u8 = 10
+priv struct Proposal {
+    data: McpPrepared
+    edit: McpBatch
+    inputs: Signals
+    time: f32
+    simulated: bool
+}
+priv struct Review {
+    offer: Option<Proposal> = .None
+    layout: Option<Patch> = .None
+    board: bool = true
+    original: bool = false
+    playing: bool = false
+    rendered: bool = false
+    failed: bool = false
+    age: f32 = 0.0
+    last: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum ReviewAction { Open, Board, Output, Original, Proposed, Arrange, Play, Discard, Apply }
+
+priv fn offer_ready(s: State) -> bool {
+    s.can_review && s.mcp_mode != 0 && s.review.offer is .Some(o) && o.edit.base_revision == s.revision
+}
+
+priv fn expire_offer(mut s: State) -> bool {
+    if s.review.offer.is_none() || offer_ready(s) { return false }
+    if s.menu == REVIEW_MENU { s.menu = 0 }
+    s.review = Review {}
+    true
+}
+
+priv fn review_action(mut s: State, action: ReviewAction) {
+    if !offer_ready(s) { let _ = expire_offer(mut s); return }
+    if action == .Open {
+        if s.menu == REVIEW_MENU || s.full || s.io != 0 || s.action != .Idle { return }
+        s.menu = REVIEW_MENU
+        s.controls = false
+        s.review = Review { offer: s.review.offer.take(),layout: s.review.layout.take(),playing: !s.paused }
+        return
+    }
+    if s.menu != REVIEW_MENU { return }
+    match action {
+        .Open => ()
+        .Board => s.review.board = true
+        .Output => s.review.board = false
+        .Original => { if s.patch.active != NONE { s.review.original = true } }
+        .Proposed => { s.review.original = false; s.review.last = 0 }
+        .Arrange => {
+            if s.review.original || !s.review.board || !s.review.rendered || s.review.failed { return }
+            if s.review.layout.is_some() { s.review.layout = .None; return }
+            let .Some(o) = s.review.offer else { return }
+            let copy = State { patch: o.data.patch.clone() }
+            sync_faces(mut copy)
+            layout_positions(mut copy,false)
+            s.review.layout = .Some(move copy.patch)
+        }
+        .Play => { s.review.playing = !s.review.playing; s.review.last = 0 }
+        .Discard => { s.review = Review {}; s.menu = 0 }
+        .Apply => {
+            if s.review.original || !s.review.rendered || s.review.failed { return }
+            let .Some(accepted) = s.review.offer.take() else { return }
+            if s.review.layout.take() is .Some(tidy) {
+                accepted.data.patch = move tidy
+                accepted.data.fit = true
+            }
+            s.menu = 0
+            land_patch(mut s,move accepted.data,accepted.edit,true)
+        }
+    }
+}
+
+// The gallery and this screen are mutually exclusive. Share the display
+// texture but never the live feedback buffer. Input values are a snapshot
+// from the requested frame, even while Scene Time advances.
+priv fn review_tick(mut r: Review,mut cache: GalleryGPU,mut gpu: Renderer,mut sh: ui.Window,now: u64) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    if r.failed || r.original || (r.rendered && !r.playing) { return false }
+    let .Some(o) = r.offer else { return false }
+    if r.last != 0 {
+        if now-r.last < 32000000 { return false }
+        r.age += (now-r.last).to_f32()*0.000000001
+    }
+    r.last = now
+    let time = o.time+r.age
+    let live = o.inputs.clone()
+    live.seconds = time
+    let .Some(tex) = isolated_frame(mut gpu,cache.zero,live_plan(o.data.patch,time,live)) else { r.failed = true; return true }
+    if !sh.bind_external(STUDY,.MetalTexture,tex.raw,true) {
+        Metal.release(tex)
+        r.failed = true
+        return true
+    }
+    if cache.preview is .Some(old) { Metal.release(old) }
+    cache.preview = .Some(tex)
+    r.rendered = true
+    true
+}
+
+priv fn replacing(o: Proposal) -> bool {
+    let key = o.edit.ops[0].op
+    key == "clear" || key == "preset"
+}
+
+priv fn proposal_summary(s: State,o: Proposal) -> str {
+    let current = mcp_node_count(s.patch)
+    let removed = if replacing(o) { current } else { 0 }
+    if !replacing(o) { for op in o.edit.ops { if op.op == "remove_node" { removed += 1 } } }
+    let change = if removed == 0 { "" }
+        else if replacing(o) { "Replaces the board    ·    " }
+        else if removed == 1 { "Removes 1 node    ·    " }
+        else { "Removes $removed nodes    ·    " }
+    let ops = if o.edit.ops.len() == 1 { "1 edit" } else { "${o.edit.ops.len()} edits" }
+    "${change}$current → ${o.data.nodes} nodes    ·    $ops"
+}
+
+priv fn review_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
+    let .Some(o) = s.review.offer else { return }
+    let old = s.review.original
+    let board = s.review.board
+    let ready = s.review.rendered && !s.review.failed
+    let style = v.style(ui.Style { bg: .Some(rgb(9,9,10)) })
+    v.stack("review",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style }) { v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Tab,ui.Mods {},.Proposal(if old { .Proposed } else { .Original }))
+        if !ready {
+            heading(mut v,"status",if s.review.failed { "Unable to render this proposal" } else { "Rendering proposal…" },16.0)
+        } else if board {
+            let board_patch = if old { s.patch.clone() }
+                else if s.review.layout is .Some(layout) { layout.clone() }
+                else { o.data.patch.clone() }
+            let state = State { patch: move board_patch, proof: !old,
+                icons: s.icons.clone(), pointer: point(-500.0,-500.0), live: if old { s.live.clone() } else { o.inputs.clone() },
+                viewport: point(w,h),paused: true,flow_on: false }
+            if old {
+                state.audio = s.audio.clone()
+                state.agent_demo = s.agent_demo
+                state.activity = s.activity.clone()
+                state.keys = s.keys
+            } else {
+                state.live.seconds = o.time+s.review.age
+            }
+            fit(mut state,w,h)
+            canvas(state,w,h,mut v)
+        } else {
+            let span = clamp((h-146.0)*1.6,1.0,w)
+            v.col("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
+                v.image("proof",ui.Size { w: span,h: span*0.625 },ui.ImageId.external(if old { SLOT } else { STUDY }))
+            }
+        }
+        let group = tool_group(mut v)
+        v.col("review-tools",ui.Box { w: .Fill,h: .Fill,justify: .SpaceBetween,pad: ui.Insets { top: 34.0,left: 18.0,bottom: 18.0,right: 18.0 } }) { v =>
+            v.row("top",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+                v.row("status",group) { v =>
+                    v.rect("a",ui.Box.fixed(6.0,1.0))
+                    heading(mut v,"title","Agent proposal",13.0)
+                    divider(mut v,"sep")
+                    label(mut v,"count",proposal_summary(s,o),muted(),12.5)
+                    v.rect("b",ui.Box.fixed(6.0,1.0))
+                }
+                v.row("mode",group) { v =>
+                    if board && !old && ready {
+                        button(mut v,"layout",if s.review.layout.is_some() { "Undo layout" } else { "Arrange" },94.0,.Proposal(.Arrange),s.review.layout.is_some())
+                        divider(mut v,"layout-cut")
+                    }
+                    if s.patch.active != NONE {
+                        button(mut v,"old","Current",78.0,.Proposal(.Original),old)
+                        button(mut v,"new","Proposed",84.0,.Proposal(.Proposed),!old)
+                        divider(mut v,"cut")
+                    }
+                    button(mut v,"board","Graph",62.0,.Proposal(.Board),board)
+                    button(mut v,"out","Output",70.0,.Proposal(.Output),!board)
+                }
+            }
+            v.row("bottom",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+                v.row("input",group) { v =>
+                    if !old && ready {
+                        tool_button(mut v,"motion",if s.review.playing { .Pause } else { .Play },.Proposal(.Play),false,false)
+                        divider(mut v,"tick")
+                    }
+                    label(mut v,"info",if old { "Current board" } else if o.simulated { "Test inputs    ·    Preview only" } else { "Preview    ·    Fixed input levels" },muted(),12.5)
+                    v.rect("end",ui.Box.fixed(7.0,1.0))
+                }
+                v.row("choices",group) { v =>
+                    button(mut v,"back","Back   Esc",90.0,.Escape,false)
+                    divider(mut v,"cut")
+                    button(mut v,"discard","Discard",80.0,.Proposal(.Discard),false)
+                    let action = if replacing(o) && !empty_patch(s.patch) { "Replace board" } else { "Apply edit" }
+                    if old || !ready {
+                        v.row("disabled",ui.Box { w: .Fixed(126.0),h: .Fixed(32.0),align: .Center,justify: .Center }) { v =>
+                            label(mut v,"name",action,muted(),13.0)
+                        }
+                    } else {
+                        v.button_box("apply",action,.Fixed(126.0),.Fixed(32.0),
+                            v.style(ui.Style { bg: .Some(ink()),color: .Some(rgb(20,20,21)),hover_bg: .Some(rgb(255,255,255)),pressed_bg: .Some(rgb(205,205,208)),font: ui.Font { size_pt: 13.0,align: .Center,face: ui.FACE_SEMIBOLD } }),.Proposal(.Apply))
+                    }
+                }
+            }
+        }
+    }
+}
