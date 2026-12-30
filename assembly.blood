@@ -1,0 +1,140 @@
+namespace vessel
+
+// Only the view plays a sequence. The evaluator, MCP and undo always see the
+// complete validated graph, including while a new wire is still being drawn.
+priv const DRAW_WIRE: f32 = 0.31
+priv const SHOW_CARD: f32 = 0.19
+
+@derive(Copy)
+priv struct Cue {
+    show: f32 = -1.0
+    light: f32 = -1.0
+    lane: u64 = OUTLET
+    wires: [f32; 5] = [-1.0; 5]
+}
+priv struct Assembly {
+    cues: Vec<Cue> = []
+    clock: f32 = 0.0
+    end: f32 = 0.0
+    ready: f32 = 0.0
+    reveal: bool = false
+}
+priv fn assembling(a: Assembly) -> bool { a.clock < a.end }
+priv fn step_assembly(mut a: Assembly,dt: f32) -> bool {
+    if !assembling(a) { return false }
+    a.clock += clamp(dt,0.0,0.055)
+    if !assembling(a) { a = Assembly {} }
+    true
+}
+priv fn cue_id(s: State,id: u64) -> u64 {
+    if folded(s,id) { s.faces[id].leader } else { id }
+}
+priv fn same_node(before: Patch,p: Patch,id: u64) -> bool {
+    id < before.nodes.len() && before.nodes[id].kind == p.nodes[id].kind && before.nodes[id].group == p.nodes[id].group
+}
+priv fn new_wire(before: Patch,s: State,id: u64,lane: u64) -> bool {
+    let from = link(s.patch.nodes[id],lane)
+    from != NONE && !inside_group(s,from,id) &&
+        (!same_node(before,s.patch,id) || !same_node(before,s.patch,from) || link(before.nodes[id],lane) != from)
+}
+
+// A collapsed group enters just once. Topological order reads from sources
+// to Output. Folding a noncontiguous selection can introduce a visual cycle,
+// so include any remaining cards in stable ID order as well.
+priv fn assemble(before: Patch,s: State,prior: Assembly,delay: f32 = 0.0) -> Assembly {
+    let n = s.patch.nodes.len()
+    let a = Assembly { cues: std.Vec.filled<Cue>(n,Cue {}),clock: prior.clock,end: prior.end,ready: prior.ready }
+    let cards = layout_cards(s.patch,s.faces)
+    let order = card_order(cards)
+    let seen = std.Vec.filled<bool>(n,false)
+    for id in order.ids { seen[id] = true }
+    for id in 0..n {
+        if !seen[id] && cards[id].width > 0.0 { order.ids.push(id) }
+    }
+    let fresh = std.Vec.filled<bool>(n,false)
+    let touch = std.Vec.filled<bool>(n,false)
+    let incoming = std.Vec.filled<bool>(n,false)
+    for i in 0..n {
+        let node_now = s.patch.nodes[i]
+        if node_now.kind == NONE { continue }
+        let id = cue_id(s,i)
+        if !same_node(before,s.patch,i) { fresh[id] = true }
+        else {
+            if i < prior.cues.len() { a.cues[i] = prior.cues[i] }
+            let old = before.nodes[i]
+            // Layout, selection and rewritten coordinates do not light up a card.
+            if (Node { x: old.x,y: old.y,selected: old.selected,..node_now }) != old || extra(s.patch,i) != extra(before,i) { touch[id] = true }
+        }
+        for k in 0..5 {
+            if new_wire(before,s,i,k) { incoming[id] = true }
+        }
+    }
+    let count: u64 = 0
+    for id in order.ids { if fresh[id] || incoming[id] { count += 1 } }
+    let spacing = clamp(2.7/(count.to_f32()+1.0),0.0,0.205)
+    let active = s.patch.active
+    a.reveal = prior.reveal || (active != NONE && (active != before.active || fresh[cue_id(s,active)]))
+    let next = a.clock+delay
+    let slots = std.Vec.filled<f32>(n,-1.0)
+    for id in order.ids {
+        if fresh[id] || incoming[id] {
+            slots[id] = next
+            if fresh[id] { a.cues[id] = Cue { show: next } }
+            next += spacing
+        }
+        if !incoming[id] && (fresh[id] || touch[id]) {
+            let stamp = if fresh[id] { slots[id]+0.08 } else { a.clock }
+            a.cues[id].light = stamp
+            a.cues[id].lane = OUTLET
+            if stamp+0.54 > a.end { a.end = stamp+0.54 }
+        }
+    }
+    // Keep a wire's start time across rapid append-only drafts or commits.
+    // Repeated snapshots at other times therefore never restart the drawing.
+    for i in 0..n {
+        if s.patch.nodes[i].kind == NONE { continue }
+        let id = cue_id(s,i)
+        for k in 0..5 {
+            let from = link(s.patch.nodes[i],k)
+            if from == NONE || inside_group(s,from,i) { a.cues[i].wires[k] = -1.0; continue }
+            if !new_wire(before,s,i,k) { continue }
+            let src = cue_id(s,from)
+            let start = slots[id]+0.04
+            if start < a.cues[src].show+0.13 { start = a.cues[src].show+0.13 }
+            if start < a.cues[id].show+0.05 { start = a.cues[id].show+0.05 }
+            a.cues[i].wires[k] = start
+            let arrival = start+DRAW_WIRE
+            if arrival > a.cues[id].light { a.cues[id].light = arrival; a.cues[id].lane = k }
+            if arrival > a.ready { a.ready = arrival }
+            if arrival+0.54 > a.end { a.end = arrival+0.54 }
+        }
+    }
+    if a.end <= a.clock { return Assembly {} }
+    move a
+}
+priv fn card_alpha(s: State,id: u64) -> f32 {
+    if !assembling(s.build) { return 1.0 }
+    let i = cue_id(s,id)
+    if i >= s.build.cues.len() || s.build.cues[i].show < 0.0 { return 1.0 }
+    ease((s.build.clock-s.build.cues[i].show)/SHOW_CARD)
+}
+priv fn wire_start(s: State,id: u64,k: u64) -> f32 {
+    if id >= s.build.cues.len() || !assembling(s.build) { return -1.0 }
+    s.build.cues[id].wires[k]
+}
+priv fn wire_progress(s: State,id: u64,k: u64) -> f32 {
+    let at = wire_start(s,id,k)
+    if at < 0.0 { return 1.0 }
+    ease((s.build.clock-at)/DRAW_WIRE)
+}
+priv fn assembly_head(s: State,id: u64) -> Pulse {
+    if id >= s.build.cues.len() || cue_id(s,id) != id { return Pulse {} }
+    let cue = s.build.cues[id]
+    if cue.light < 0.0 { return Pulse {} }
+    Pulse { age: s.build.clock-cue.light,lane: cue.lane,peak: 0.80 }
+}
+priv fn output_alpha(s: State) -> f32 {
+    if s.no_frame { return 0.0 }
+    if !assembling(s.build) || !s.build.reveal || s.build.ready <= 0.0 { return 1.0 }
+    ease((s.build.clock-s.build.ready)/0.28)
+}

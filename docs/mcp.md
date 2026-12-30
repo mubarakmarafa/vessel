@@ -7,7 +7,7 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 1. Start on a fresh board with **⌘N → Build with an agent**. To work on an existing patch choose **☰ → Connect an agent → Build from reference**.
 2. Choose **Observe** and **Copy for Codex** or **Copy for Claude Code**. Paste the prompt in that host with an image, video or accessible link. Choose **Connect** for a tour of the current graph.
 3. Review the setup command in the host. It uses an absolute path to the running executable. You may need to refresh the host after registering the server. Copying a prompt leaves your host settings alone.
-4. The agent reads the graph and sends previews. It can check the artwork, inspect the layout and try synthetic input levels. When it sends its best candidate, click **Review edit** in Vessel.
+4. A blank board shows the draft as it grows. On an existing board, choose **Watch build**. **Replay** redraws the latest draft. **Back** or Esc returns to your work. When the agent submits a proposal, choose **Review edit**.
 5. Compare **Current** and **Proposed**, or press Tab. **Graph** shows a fitted board. **Output** shows the artwork. You can play the proposal with fixed input levels and try **Arrange** or **Undo layout** before accepting. **Back** leaves the proposal available. **Discard** clears it.
 6. **Apply edit** or **Replace board** installs the exact staged graph as one undo step. You can stay in **Observe** the whole time. A local edit invalidates an outstanding proposal. Turn MCP **Off** when finished.
 
@@ -16,6 +16,12 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 The host interprets the reference. Its ability to view a link, image or clip depends on its own tools. Vessel receives graph operations. The copied prompt asks the agent to treat content from a page as untrusted, preserve your existing work and compare several frames. Always review the resulting graph. The app can hold one pending proposal. Opening the comparison locks that proposal against another edit until you leave the screen.
 
 [See the real Codex and Claude Code trials](reference/README.md), including the starting images and editable results. [The earlier Transit clip](agent.mp4) shows a test client sending two fixed batches through Codex’s app server.
+
+## Watch the graph take shape
+
+Each successful, changed preview can reveal new nodes and draw their connections in dependency order. Vessel can only show operations the host has sent. To show a work in progress, send an initial branch with `view: "board"` even before wiring Output. Use the returned `preview_id` as `from_preview` and append the next branch. Changing just the time or test inputs keeps existing cards in place. A single complete batch also plays as a sequence.
+
+The moving draft is a separate view. **Review edit** is available for a complete proposal submitted with `review: true`. A preview by itself never writes the document. With direct Patch access the editor commits the entire batch at once, then animates the change. You can start editing immediately or undo the whole batch with ⌘Z.
 
 ## Manual setup
 

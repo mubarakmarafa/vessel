@@ -351,13 +351,17 @@ priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
         .Err(reason) => return mcp_error(move reason)
         .Ok(ready) => move ready
     }
-    let reply = mcp_snapshot(app,staged.patch,req.time,true,req.simulate,req.view.unwrap_or("output"))
-    if review && reply.frame && !reply.failed {
-        if !staged.changed { return mcp_error("The proposed graph is unchanged.") }
-        if staged.candidates == 0 { return mcp_error("A proposal needs visible geometry connected to Output.") }
-        let frame = std.json.decode<McpFrame>(reply.text) ?? return mcp_error("Cannot prepare the review frame.")
-        let draft = Proposal { data: move staged, edit: move batch, time: frame.time, inputs: move frame.live, simulated: !req.simulate.is_empty() }
-        app.review = Review { offer: .Some(move draft) }
+    let view = req.view.unwrap_or("output")
+    let reply = mcp_snapshot(app,staged.patch,req.time,true,req.simulate,view)
+    if reply.frame && !reply.failed && app.can_review {
+        if review && !staged.changed { return mcp_error("The proposed graph is unchanged.") }
+        if review && staged.candidates == 0 { return mcp_error("A proposal needs visible geometry connected to Output.") }
+        if staged.changed && (staged.candidates > 0 || view == "board") {
+            let frame = std.json.decode<McpFrame>(reply.text) ?? return mcp_error("Cannot prepare the review frame.")
+            let draft = Proposal { data: move staged, edit: move batch, time: frame.time, inputs: move frame.live, simulated: !req.simulate.is_empty() }
+            if review { app.review = Review { offer: .Some(draft.clone()) } }
+            show_draft(mut app,move draft,review)
+        }
     }
     move reply
 }
@@ -366,6 +370,7 @@ priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
 // private step changes neither the access level nor any capture permissions.
 priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, reviewed: bool) {
     app.review = Review {}
+    app.draft = AgentDraft {}
     checkpoint(mut app)
     if app.keys.enabled {
         for op in edit.ops {
@@ -376,13 +381,16 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
     sync_faces(mut app)
     app.zoom_id = NONE
     if staged.fit || (staged.moved && !on_board(app)) { fit(mut app,app.viewport.x,app.viewport.y) }
-    // Use the editor's normal socket landing and downstream pulse for a
-    // single connection, and the active graph trace for a whole batch.
+    stop_flow(mut app)
     let op = edit.ops[0]
-    if edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
+    if app.can_review && !app.full {
+        let prior = std.mem.replace(mut app.build,Assembly {})
+        let replace = op.op == "clear" || op.op == "preset"
+        app.build = if replace { assemble(Patch {},app,Assembly {}) }
+            else { assemble(app.undo[app.undo.len()-1],app,prior) }
+    } else if !app.full && edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
         trace(mut app,id,if op.op == "connect" { op.lane.unwrap_or(0) } else { NONE })
-    } else if app.patch.active != NONE { trace(mut app,NONE,NONE) }
-    else { stop_flow(mut app) }
+    }
     let changes = if edit.ops.len() == 1 { "1 operation" } else { "${edit.ops.len()} operations" }
     let source = if reviewed { "Proposal accepted" } else { "Patched by MCP" }
     app.note = "$source  ·  $changes  ·  ⌘Z to undo"

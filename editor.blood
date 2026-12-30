@@ -289,6 +289,7 @@ priv struct State {
     mcp_mode: u8 = 0
     can_review: bool = false
     review: Review = Review {}
+    draft: AgentDraft = AgentDraft {}
     proof: bool = false
     revision: u64 = 0
     picker: u64 = NONE
@@ -305,6 +306,8 @@ priv struct State {
     stream: Circulation = Circulation {}
     flow_on: bool = true
     lit: bool = false
+    no_frame: bool = false
+    build: Assembly = Assembly {}
     pulse_dst: u64 = NONE
     pulse_lane: u64 = 0
     pulse_age: f32 = 1.0
@@ -347,7 +350,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Proposal(ReviewAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -847,13 +850,28 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         }
         return move cmds
     }
+    if watching(s) {
+        match move msg {
+            .Draft(action) => draft_action(mut s,action)
+            .Escape => draft_action(mut s,.Back)
+            .Proposal(.Open) => {
+                if s.draft.submitted {
+                    draft_action(mut s,.Back)
+                    review_action(mut s,.Open)
+                }
+            }
+            .Access(0) => { s.mcp_mode = 0; s.review = Review {}; s.draft = AgentDraft {} }
+            _ => ()
+        }
+        return move cmds
+    }
     let revision = s.revision
     let moving = s.action == .Move
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
     if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
-    if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
+    if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
         s.pending = NONE
@@ -869,8 +887,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .CopyPrompt(host) => s.copy_prompt = host
         .Purpose(reference) => { s.reference = reference; s.controls = false; s.menu = 2 }
         .Proposal(action) => review_action(mut s,action)
+        .Draft(action) => draft_action(mut s,action)
         .Access(mode) => {
-            if mode != s.mcp_mode { s.review = Review {} }
+            if mode != s.mcp_mode { s.review = Review {}; s.draft = AgentDraft {} }
             s.mcp_mode = mode
             s.note = match mode { 1 => "MCP can read this session", 2 => "MCP can edit this session  ·  ⌘Z to undo", _ => "MCP off" }
         }
@@ -951,6 +970,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             let _ = resize_board(mut s,w,h)
             let p = point(ev.x, ev.y)
             let was_open = s.palette
+            if !(ev.kind is .Move) { s.build = Assembly {} }
             match ev.kind {
                 .Down { clicks, .. } => {
                     s.precision = if ev.mods.opt { 0.1 } else if ev.mods.cmd { 3.0 } else { 1.0 }
@@ -1035,7 +1055,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Insert(k,w,h) => insert_visible(mut s,k,w,h)
         .Choose(w,h) => { if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) } }
     }
-    if revision != s.revision { s.review = Review {} }
+    if revision != s.revision { s.review = Review {}; s.draft = AgentDraft {}; s.build = Assembly {} }
     if moving || revision != s.revision { sync_faces(mut s) }
     move cmds
 }

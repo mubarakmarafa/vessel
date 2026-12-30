@@ -1,0 +1,106 @@
+namespace vessel
+
+priv const PARTIAL_DRAFT: str = r#"{"base_revision":0,"view":"board","arrange":true,"ops":[{"op":"add_node","id":0,"kind":"Cube"},{"op":"add_node","id":1,"kind":"Render"},{"op":"connect","source":0,"id":1}]}"#
+priv const WHOLE_DRAFT: str = r#"{"base_revision":0,"view":"board","arrange":true,"ops":[{"op":"add_node","id":0,"kind":"Cube"},{"op":"add_node","id":1,"kind":"Render"},{"op":"connect","source":0,"id":1},{"op":"add_node","id":2,"kind":"Output"},{"op":"connect","source":1,"id":2}]}"#
+
+test "Observe reveals a partial board, extends the current take and never edits the document" {
+    let s = State { patch: Patch {},mcp_mode: 1,can_review: true,paused: true,dirty: false }
+    assert !watching(s) && !mcp_preview(mut s,PARTIAL_DRAFT.replace("board","output")).frame
+    assert mcp_preview(mut s,PARTIAL_DRAFT).frame && watching(s) && !offer_ready(s)
+    assert !s.dirty && s.undo.len() == 0 && s.revision == 0 && empty_patch(s.patch)
+    let p = draft_state(s,s.viewport.x,s.viewport.y)
+    assert card_alpha(p,1) == 0.0 && output_alpha(p) == 0.0
+    assert wire_progress(p,1,0) == 0.0
+    for _ in 0..8 { assert step_assembly(mut s.draft.build,0.05) }
+    let mid = draft_state(s,s.viewport.x,s.viewport.y)
+    let progress = wire_progress(mid,1,0)
+    assert progress > 0.0 && progress < 1.0 && highlights(mid).records.len() > 0
+    assert mcp_preview(mut s,WHOLE_DRAFT).frame
+    let continued = draft_state(s,s.viewport.x,s.viewport.y)
+    assert wire_progress(continued,1,0) == progress && card_alpha(continued,0) == 1.0
+    assert wire_progress(continued,2,0) == 0.0 && output_alpha(continued) == 0.0
+    assert s.draft.layout.age == 0.0 && continued.scale == mid.scale
+    assert near(screen(continued,continued.patch.nodes[1].x,continued.patch.nodes[1].y),screen(mid,mid.patch.nodes[1].x,mid.patch.nodes[1].y))
+    for _ in 0..55 { let _ = step_assembly(mut s.draft.build,0.05) }
+    assert !assembling(s.draft.build)
+    assert mcp_preview(mut s,WHOLE_DRAFT.replace("\"arrange\"","\"time\":4.0,\"arrange\"")).frame
+    assert !assembling(s.draft.build) && s.undo.len() == 0 && !s.dirty && s.revision == 0
+    let _ = on(mut s,.Draft(.Replay),ui.Cmds.new<Msg>())
+    assert assembling(s.draft.build)
+    let _ = on(mut s,.Delete,ui.Cmds.new<Msg>())
+    assert watching(s) && s.revision == 0
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !watching(s) && has_draft(s)
+    assert mcp_preview(mut s,WHOLE_DRAFT.replace("\"arrange\"","\"review\":true,\"arrange\"")).frame
+    assert offer_ready(s) && !watching(s)
+    let _ = on(mut s,.Draft(.Watch),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+    assert !watching(s) && s.menu == REVIEW_MENU && s.revision == 0
+    s.review.rendered = true
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert s.revision == 1 && s.undo.len() == 1 && !has_draft(s)
+    assert s.patch.active == 2 && assembling(s.build)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.revision == 2 && empty_patch(s.patch) && !assembling(s.build)
+}
+
+test "a working canvas stays in place and an unrelated draft cannot accept another offer" {
+    let s = State { patch: iris(),can_review: true,mcp_mode: 1 }
+    let original = encode_patch(s.patch)
+    assert mcp_preview(mut s,REVIEW_TORQUE).frame && !watching(s) && has_draft(s)
+    assert mcp_preview(mut s,REVIEW_TORQUE.replace("Torque","Beacon").replace("true","false")).frame
+    assert !s.draft.submitted && offer_ready(s)
+    let _ = on(mut s,.Draft(.Watch),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+    assert watching(s) && s.menu == 0
+    let _ = on(mut s,.Access(0),ui.Cmds.new<Msg>())
+    assert !has_draft(s) && !offer_ready(s) && s.mcp_mode == 0
+    assert encode_patch(s.patch) == original && s.revision == 0
+    s.can_review = false
+    s.mcp_mode = 1
+    assert mcp_preview(mut s,REVIEW_TORQUE.replace("true","false")).frame && s.draft.panel.offer.is_none()
+}
+
+test "a direct agent commit reveals cards and their own wires without delaying evaluation or undo" {
+    let s = State { patch: Patch {},can_review: true,mcp_mode: 2 }
+    let patch = WHOLE_DRAFT.replace("\"view\":\"board\",","")
+    assert !mcp_apply(mut s,patch.replace("\"arrange\"","\"dry_run\":true,\"arrange\"")).failed
+    assert !assembling(s.build) && !has_draft(s)
+    assert !mcp_apply(mut s,patch).failed
+    assert assembling(s.build) && card_alpha(s,2) == 0.0 && evaluate(s.patch,0.0).count == 1
+    assert s.build.cues[0].show < s.build.cues[1].show && s.build.cues[1].show < s.build.cues[2].show
+    assert s.undo[0].nodes.len() == 0
+    s.build.clock = s.build.cues[1].wires[0]+DRAW_WIRE*0.5
+    assert std.f32.abs(wire_progress(s,1,0)-0.5) < 0.001 && wire_progress(s,2,0) == 0.0
+    assert mcp_apply(mut s,patch).failed && s.revision == 1 && s.undo.len() == 1
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert !assembling(s.build) && empty_patch(s.patch)
+}
+
+test "collapsed cards share one reveal, with no artificial wire inside a group" {
+    let s = grouped_pair()
+    toggle_group(mut s,1)
+    s.build = assemble(Patch {},s,Assembly {})
+    assert assembling(s.build) && s.build.end < 4.0
+    assert folded(s,4) && folded(s,5)
+    assert wire_start(s,5,0) < 0.0 && wire_start(s,4,0) >= 0.0
+    for _ in 0..55 {
+        assert card_alpha(s,4) == card_alpha(s,5)
+        let _ = step_assembly(mut s.build,0.04)
+    }
+}
+
+test "MCP can return a board PNG before any Output exists" {
+    provide { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let s = State { patch: Patch {},can_review: true,mcp_mode: 1 }
+        let image_result = mcp_result(mcp_preview(mut s,PARTIAL_DRAFT))
+        assert !image_result.is_error() && image_result.content[0] is .Image
+        assert mcp_preview(mut s,PARTIAL_DRAFT.replace("\"arrange\"","\"review\":true,\"arrange\"")).failed
+        assert !offer_ready(s) && empty_patch(s.patch)
+    }
+}

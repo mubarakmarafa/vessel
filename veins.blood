@@ -85,6 +85,7 @@ priv fn outline(mut batch: Beams, rect: ui.Rect, start: Point, right: bool, age:
 }
 
 priv fn flow_head(s: State,id: u64) -> Pulse {
+    if assembling(s.build) { return assembly_head(s,id) }
     let at = arrival(s,id)
     if at < 0.0 { return stream_at(s,id) }
     let lane = OUTLET
@@ -101,6 +102,14 @@ priv fn flow_head(s: State,id: u64) -> Pulse {
 }
 
 priv fn shine_wire(s: State,mut batch: Beams,from: u64,id: u64,lane: u64) {
+    let start = wire_start(s,id,lane)
+    if start >= 0.0 {
+        let age = s.build.clock-start
+        if age > 0.0 && age < DRAW_WIRE+0.17 {
+            wire_light(mut batch,route(s,from,id,lane),age/DRAW_WIRE,0.88*ease(age/0.065)*(1.0-ease((age-DRAW_WIRE)/0.17)))
+        }
+        return
+    }
     let explicit = wire_age(s,id,lane)
     let pulse = stream_at(s,from)
     let forced = explicit >= 0.0
@@ -117,7 +126,7 @@ priv fn shine_wire(s: State,mut batch: Beams,from: u64,id: u64,lane: u64) {
 priv fn highlights(s: State) -> Beams {
     let batch = Beams {}
     if s.full || s.menu == REVIEW_MENU || s.menu == 1 { return move batch }
-    let tracing = s.pulse_age < s.pulse_end
+    let tracing = assembling(s.build) || s.pulse_age < s.pulse_end
     if !tracing && (!s.stream.busy || s.stream.revision != s.revision || s.paused || !s.flow_on) { return move batch }
     // A collapsed group may contain many steps, but it has only one border.
     let caught = std.Vec.filled<bool>(s.patch.groups.len(),false)

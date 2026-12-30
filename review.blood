@@ -32,7 +32,9 @@ priv fn offer_ready(s: State) -> bool {
 }
 
 priv fn expire_offer(mut s: State) -> bool {
-    if s.review.offer.is_none() || offer_ready(s) { return false }
+    let stale = s.draft.panel.offer.is_some() && !has_draft(s)
+    if stale { s.draft = AgentDraft {} }
+    if s.review.offer.is_none() || offer_ready(s) { return stale }
     if s.menu == REVIEW_MENU { s.menu = 0 }
     s.review = Review {}
     true
@@ -64,7 +66,7 @@ priv fn review_action(mut s: State, action: ReviewAction) {
             s.review.layout = .Some(move copy.patch)
         }
         .Play => { s.review.playing = !s.review.playing; s.review.last = 0 }
-        .Discard => { s.review = Review {}; s.menu = 0 }
+        .Discard => { s.review = Review {}; s.draft = AgentDraft {}; s.menu = 0 }
         .Apply => {
             if s.review.original || !s.review.rendered || s.review.failed { return }
             let .Some(accepted) = s.review.offer.take() else { return }

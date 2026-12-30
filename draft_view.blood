@@ -1,0 +1,144 @@
+namespace vessel
+
+// The client can request many speculative pictures under Observe. Keep the
+// latest one in a private view, separate from the proposal that can be approved.
+// Both use the scrubbed inputs returned to that client, never the live GPU slot.
+// Pan, zoom and existing card coordinates ease to an updated layout.
+// Only the throwaway proof moves. Incoming operations keep their real IDs.
+priv struct DraftLayout {
+    from: Vec<Point> = []
+    pan: Point = Point { x: 0.0,y: 0.0 }
+    scale: f32 = 1.0
+    age: f32 = 1.0
+}
+
+priv struct AgentDraft {
+    layout: DraftLayout = DraftLayout {}
+    panel: Review = Review {}
+    build: Assembly = Assembly {}
+    open: bool = false
+    hidden: bool = false
+    submitted: bool = false
+    generation: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum DraftAction { Watch, Replay, Back }
+
+priv fn has_draft(s: State) -> bool {
+    s.can_review && s.mcp_mode > 0 && s.draft.panel.offer is .Some(o) && o.edit.base_revision == s.revision
+}
+priv fn watching(s: State) -> bool {
+    s.draft.open && has_draft(s) && !s.full && !s.palette && s.menu == 0 && s.io == 0 && s.action == .Idle
+}
+
+priv fn show_draft(mut s: State,move draft: Proposal,submitted: bool) {
+    let initial = !has_draft(s)
+    let open = !s.full && (s.draft.open || (initial && !s.draft.hidden && empty_patch(s.patch) && !s.controls))
+    let stage = State { patch: draft.data.patch.clone() }
+    sync_faces(mut stage)
+    let layout = DraftLayout {}
+    let build = if !initial && s.draft.panel.offer is .Some(last) {
+        if watching(s) {
+            let old = draft_state(s,s.viewport.x,s.viewport.y)
+            fit(mut stage,s.viewport.x,s.viewport.y)
+            let changed = false
+            let kept = false
+            for i in 0..stage.patch.nodes.len() {
+                let n = stage.patch.nodes[i]
+                if n.kind != NONE && same_node(old.patch,stage.patch,i) {
+                    let was = old.patch.nodes[i]
+                    layout.from.push(point(was.x,was.y))
+                    if was.x != n.x || was.y != n.y { changed = true }
+                    kept = true
+                } else { layout.from.push(point(n.x,n.y)) }
+            }
+            if kept && (changed || old.scale != stage.scale || old.pan.x != stage.pan.x || old.pan.y != stage.pan.y) {
+                layout.scale = old.scale
+                layout.pan = old.pan
+                layout.age = 0.0
+            } else { layout.from.clear() }
+        }
+        let update = assemble(last.data.patch,stage,s.draft.build,if layout.age == 0.0 { 0.27 } else { 0.0 })
+        if last.data.candidates == 0 && draft.data.candidates > 0 { update.reveal = true }
+        move update
+    } else if replacing(draft) { assemble(Patch {},stage,Assembly {}) }
+    else { assemble(s.patch,stage,Assembly {}) }
+    let ready = submitted || (s.draft.submitted && s.review.offer is .Some(offer) &&
+        encode_patch(draft.data.patch) == encode_patch(offer.data.patch))
+    let panel = Review { offer: .Some(move draft),playing: !s.paused }
+    s.draft = AgentDraft { layout: move layout,panel: move panel,build: move build,open,hidden: s.draft.hidden,
+        submitted: ready,generation: s.draft.generation+1 }
+}
+
+priv fn draft_action(mut s: State,action: DraftAction) {
+    if !has_draft(s) || s.menu != 0 || s.action != .Idle || s.full { return }
+    if action == .Back {
+        s.draft.open = false
+        s.draft.hidden = true
+        return
+    }
+    let .Some(o) = s.draft.panel.offer else { return }
+    let stage = State { patch: o.data.patch.clone() }
+    sync_faces(mut stage)
+    // An explicit replay starts with an empty surface, even for a small diff.
+    if action == .Replay || !assembling(s.draft.build) {
+        s.draft.build = assemble(Patch {},stage,Assembly {})
+    }
+    s.draft.layout = DraftLayout {}
+    s.draft.open = true
+    s.draft.panel.rendered = false
+    s.draft.panel.failed = false
+    s.draft.panel.playing = !s.paused
+    s.draft.panel.last = 0
+    s.draft.panel.age = 0.0
+}
+
+priv fn draft_state(s: State,w: f32,h: f32) -> State {
+    let .Some(o) = s.draft.panel.offer else { return State { patch: Patch {} } }
+    let view = State { patch: o.data.patch.clone(),build: s.draft.build.clone(),
+        icons: s.icons.clone(),live: o.inputs.clone(),proof: true,no_frame: !s.draft.panel.rendered,
+        pointer: point(-500.0,-500.0),flow_on: false,paused: true,lit: s.lit }
+    view.live.seconds = o.time+s.draft.panel.age
+    fit(mut view,w,h)
+    let start = s.draft.layout
+    if start.age < 0.4 && start.from.len() == view.patch.nodes.len() && w == s.viewport.x && h == s.viewport.y {
+        let blend = ease(start.age/0.4)
+        view.scale = start.scale+(view.scale-start.scale)*blend
+        view.pan = blend_point(start.pan,view.pan,blend)
+        for i in 0..start.from.len() {
+            let n = view.patch.nodes[i]
+            let p = blend_point(start.from[i],point(n.x,n.y),blend)
+            view.patch.nodes[i] = Node { x: p.x,y: p.y,..n }
+        }
+        sync_faces(mut view)
+    }
+    move view
+}
+
+priv fn draft_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
+    let .Some(o) = s.draft.panel.offer else { return }
+    let preview = draft_state(s,w,h)
+    let review = s.draft.submitted && offer_ready(s)
+    let title = if review { "Draft ready" } else { "Agent draft" }
+    let status = if s.draft.panel.failed { "Output unavailable" }
+        else if o.data.candidates == 0 { "Waiting for Output" } else { "Preview only" }
+    let count = if o.data.nodes == 1 { "1 node" } else { "${o.data.nodes} nodes" }
+    v.stack("agent-preview",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        canvas(preview,w,h,mut v)
+        let strip = tool_group(mut v)
+        v.col("tools",ui.Box { w: .Fill,h: .Fill,justify: .End,align: .Center,pad: ui.Insets { bottom: 18.0 } }) { v =>
+            v.row("draft",strip) { v =>
+                v.rect("start",ui.Box.fixed(7.0,1.0))
+                heading(mut v,"title",title,13.0)
+                divider(mut v,"left")
+                label(mut v,"status","$count    ·    $status",muted(),12.5)
+                divider(mut v,"right")
+                button(mut v,"replay","Replay",70.0,.Draft(.Replay),false)
+                button(mut v,"back","Back   Esc",90.0,.Draft(.Back),false)
+                if review { button(mut v,"review","Review edit",100.0,.Proposal(.Open),true) }
+            }
+        }
+    }
+}
