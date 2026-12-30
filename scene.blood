@@ -247,9 +247,11 @@ priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) ->
 
 priv fn flow_path(p: Patch, id: u64, mut data: buf<f32>) -> bool {
     let n = p.nodes[id]
+    if n.kind == SVG_PATH { return pack_ink(p,id,INK_SITES,mut data) }
     if n.kind != FLOW { return true }
     if n.src >= p.nodes.len() || !curve_path(p.nodes[n.src].kind) { return false }
     let path = p.nodes[n.src]
+    if path.kind==SVG_PATH && !pack_ink(p,n.src,INK_SITES,mut data) {return false}
     std.buf.set(mut data,5,path.kind.to_f32())
     std.buf.set(mut data,6,n.detail.to_f32())
     std.buf.set(mut data,301,extra(p,id).tube)
@@ -260,6 +262,7 @@ priv fn flow_path(p: Patch, id: u64, mut data: buf<f32>) -> bool {
 priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings) -> Plan {
     let stack: Vec<Branch> = [Branch { id: start }]
     let layers: Vec<Draw> = []
+    let ink_space=for entry in p.nodes { if entry.kind == SVG_PATH { break true } } else { false }
     let count: u64 = 0
     let submitted: u64 = 0
     let joined = false
@@ -296,7 +299,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             continue
         }
         let u = base
-        let data = std.buf.filled<f32>(DRAW_FLOATS+96,0.0)
+        let data = std.buf.filled<f32>(if ink_space {INK_END} else {DRAW_FLOATS+96},0.0)
         set_scene(mut data,b.pose,view,studio)
         if live.listening {
             for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
@@ -342,8 +345,13 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
             std.buf.set(mut data,300,extra(p,proto_id).tube)
             if curve_path(proto.kind) || curve_sweep(proto.kind) {
+                let path_id=if curve_sweep(proto.kind) {proto.src} else {proto_id}
+                if path_id<p.nodes.len() && p.nodes[path_id].kind==SVG_PATH && !pack_ink(p,path_id,INK_SHAPE,mut data) {
+                    warning = "This SVG path has no length."
+                    continue
+                }
                 vertices = curve_mesh(p,proto,live,mut data)
-                if vertices == 0 { warning = "Connect a Helix, Spline or Arc to the sweep."; continue }
+                if vertices == 0 { warning = "Connect a Helix, Spline, Arc or SVG Path to the sweep."; continue }
             }
             store_pose(mut data,320,model.pose)
             store_pose(mut data,332,Pose {})

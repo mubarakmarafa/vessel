@@ -11,6 +11,7 @@ priv struct Gallery {
     playing: u64 = NONE
 }
 priv struct GalleryGPU {
+    active_patch: Option<Patch> = .None
     tiles: Vec<Obj> = []
     preview: Option<Obj> = .None
     pointer: Option<Point> = .None
@@ -84,6 +85,7 @@ priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width
 priv fn gallery_time(name: str) -> f32 {
     match name {
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
+        "After Hours" => 3.4
         "Cumulus" => 2.5
         "Iris" => 1.7, "Beacon" => 5.8, "Nebula" => 1.7, "Porcelain" => 0.0, "Ripple" => 2.0
         "Prism" => 1.7, "Chime" => 1.7, "Topograph" => 1.7, "Orrery" => 0.875
@@ -111,11 +113,17 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
         return true
     }
     if g.cursor >= names.len() || paused { return false }
-    if g.playing != g.cursor { cache.start = now }
-    else if now-cache.last < 30000000 { return false }
+    // Build the editable board once per hover. The graph stays immutable
+    // while we animate it, including embedded artwork and its layer index.
+    if g.playing != g.cursor || cache.active_patch.is_none() {
+        cache.start = now
+        cache.active_patch = preset(names[g.cursor])
+    } else if now-cache.last < 30000000 { return false }
     cache.last = now
-    let time = (now-cache.start).to_f32()*0.000000001+gallery_time(names[g.cursor])
-    let .Some(img) = gallery_image(mut gpu,cache.zero,names[g.cursor],time,width) else { return false }
+    let name=names[g.cursor]
+    let time = (now-cache.start).to_f32()*0.000000001+gallery_time(name)
+    let .Some(active) = cache.active_patch else {return false}
+    let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(active,time,gallery_sample(name,time)),width) else { return false }
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
     if cache.preview is .Some(old) { Metal.release(old) }
     cache.preview = .Some(img)
@@ -123,7 +131,7 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     true
 }
 
-priv const GALLERY_COLS: u64 = 5
+priv const GALLERY_COLS: u64 = 4
 
 @derive(Copy)
 priv struct GalleryBox { x: f32, y: f32, w: f32, h: f32, rows: u64 }
@@ -171,6 +179,7 @@ priv fn example_hint(name: str) -> str {
         "Alpenglow" => "Clock + CPU"
         "Loom" => "Agents"
         "Cardinal" => "Tool calls"
+        "After Hours" => "SVG + audio"
         "Cumulus" => "Microphone"
         "Iris" => "Spectrum"
         "Nebula" => "Treble"

@@ -64,16 +64,29 @@ priv fn deck_position(s: State, w: f32, h: f32, width: f32) -> Point {
     point(right,bottom)
 }
 
+priv fn deck_width(n:u64,page:u64,w:f32) -> f32 {
+    if n==0 {return 264.0}
+    let left=n-if page*4<n {page*4} else {0}
+    let count=if left>4 {4} else {left}
+    74.0+(if n>4 {72.0} else {0.0})+count.to_f32()*(clamp(w*0.15-36.0,108.0,176.0)+10.0)
+}
+
+priv fn over_deck(s:State,at:Point,w:f32,h:f32) -> bool {
+    if !s.controls {return false}
+    let width=deck_width(pinned_ids(s.patch).len(),s.page,w)
+    let p=deck_position(s,w,h,width)
+    at.x>=p.x && at.x<=p.x+width && at.y>=p.y && at.y<=p.y+66.0
+}
+
 priv fn performance(s: State, mut v: ui.View<Msg>) {
     let ids = pinned_ids(s.patch)
     let page = if s.page*4 < ids.len() { s.page } else { 0 }
     let pages = (ids.len()+3)/4
     let page_size = if ids.len()-page*4 > 4 { 4 } else { ids.len()-page*4 }
-    let nav: f32 = if ids.len() > 4 { 72.0 } else { 0.0 }
     let w = v.width()
     let h = v.height()
     let cell = clamp(w*0.15-36.0,108.0,176.0)
-    let width = if ids.len() == 0 { 264.0 } else { 74.0+nav+page_size.to_f32()*(cell+10.0) }
+    let width = deck_width(ids.len(),page,w)
     let at = deck_position(s,w,h,width)
     let panel = v.style(ui.Style { bg: .Some(rgb(32,32,33)),border: .Some(rgb(74,74,78)),border_w: 1.0 })
     v.col("controls",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { v =>

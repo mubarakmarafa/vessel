@@ -88,12 +88,12 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `volumes`, `beads` or `trails`. The last three include worked patches. |
-| `vessel_list_nodes` | Discover the 90 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
+| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `illustrations`, `volumes`, `beads` or `trails`. The last four include worked patches. |
+| `vessel_list_nodes` | Discover the 108 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
-| `vessel_list_presets` | Read the ten gallery names under `presets`. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_list_presets` | Read the eleven gallery names under `presets`. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
@@ -179,8 +179,25 @@ A board preview includes a `layout` report. Use the card bounds, fit percentage 
 
 The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted levels in a simulation are zero. The clock defaults to 17:00. Simulated inputs, `time`, `view` and `review` never carry over to another request.
 
-- Numbers from 0 to 1 are valid for `cpu`, `ram`, `audio`, `microphone`, `bass`, `mid`, `treble`, `beat`, `typing`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
+- Numbers from 0 to 1 are valid for `cpu`, `ram`, `audio`, `microphone`, `bass`, `mid`, `treble`, `beat`, `typing`, `cursor_x`, `cursor_y`, `cursor_speed`, `cursor_acceleration`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
 - `spectrum` takes exactly 12 levels in order from low to high. Without it, each broad band supplies four bins. Synthetic agent levels apply to any host selection.
+
+### Illustrations and pointer inputs
+
+Call `vessel_get_guide` with `{"topic":"illustrations"}` for a complete skyline and string of lights. Preview those operations on an empty board first. On an existing board, request `vessel_get_graph`. The `graph.artwork` array gives local IDs, basenames, formats and SVG layer names. The original image bytes are omitted. Extracted path points and rendered frames are visible to an authorized agent.
+
+For example, on the bundled After Hours board, the following **individual operations** reuse artwork already in the file. Verify IDs against the current graph before editing. The first example assumes a new SVG Layer with ID 75. The second copies the original cord into the existing SVG Path, which would replace any hand edits to that curve.
+
+```json
+[
+  { "op": "set_artwork", "id": 75, "asset": 1, "layer": 2 },
+  { "op": "set_path", "id": 6, "asset": 1, "layer": 12, "contour": 0 }
+]
+```
+
+Supply exactly one of `asset` and `artwork`. Inline input uses `{"name":"Sky.svg","svg":"<svg …>…</svg>"}` or `{"name":"Moon.png","png_base64":"…"}`. Filesystem paths are rejected. SVG layer 0 means all artwork. Layer numbers index the returned `layers` list. Use `set_path` with `path` alone for explicit normalized Bézier points. Include an initial anchor followed by triples of outgoing handle, incoming handle and next anchor. See [format limits](illustrations.md#format-limits).
+
+For the [Night Shift board](illustrations.md#drive-it-from-another-display), compare `{"time":2,"simulate":{"cursor_x":0.2,"cursor_y":0.1}}` against the same time with only `cursor_x` increased to 1. Test `cursor_speed` and `cursor_acceleration` separately. Only the user can enable the cursor. Live desktop position and motion are excluded from MCP readings, including pinned controls.
 
 ### Preview a microphone
 
@@ -213,6 +230,8 @@ Check the MCP result’s `isError` field and read its text before continuing. A 
 | `set_output` | The `id` of the Output to activate. |
 | `set_group` | `group` with integer `id` (1–65535), `members` (at least two IDs on creation), optional `name`, `collapsed` and ordered `ports`. Omitted ports are inferred on creation. Lane 2 exposes a numeric control, lane 5 an output. |
 | `ungroup` | `group` containing only its `id`. Keeps the member nodes and their wires. |
+| `set_artwork` | Target an SVG Layer or Image with `id`. Use a board-local `asset` or inline `artwork`. An SVG accepts a `layer` index. |
+| `set_path` | Target an SVG Path with `id`. Supply an editable `path` or extract from SVG artwork with `layer` and `contour`. |
 | `clear` or `preset` | First operation only. Both replace the graph. For `preset`, pass a `kind` from `vessel_list_presets`. |
 
 Use raw whole numbers for `value`, `detail` and `preview`. A Spiral Points value of 100 means 50,000 points. A Noise Texture value of 30 means 3.0. Rotation uses degrees, spin uses turns in eight seconds, and Output's `z` is log₂ zoom. `set_layout` moves a node on the board. `set_param` with `x`, `y` or `z` changes geometry or the camera. Including a node without coordinates automatically arranges the graph unless the batch specifies `"arrange": false`.
@@ -235,7 +254,7 @@ To revise it, send `{"op":"set_note","id":0,"note":{"title":"Follow the kick","t
 
 ## Current limits
 
-- One stdio message fits in 64 KiB. Each patch accepts 1–512 operations after expansion, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
+- An entire stdio message or expanded preview can use up to 8 MiB. Each patch accepts 1–512 operations after expansion, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
 - Incomplete graphs are valid while editing. Use diagnostics to find missing inputs. A frame requires a renderable active Output and Metal on the Mac.
 - A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals unless you provide `simulate`.
 - Live readings can change between preview and commit. In **Observe**, a preview can use only readings already connected to the original active Output. Newly connected feeds use default values. In **Patch**, previews can sample the proposal’s connected sources. Previewing a wire never starts a feed.

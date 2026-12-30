@@ -122,6 +122,15 @@ priv fn title(id: u64) -> str {
         96 => "Volume Material"
         97 => "Volumetric Light"
         98 => "Multiple Scattering"
+        99 => "SVG Layer"
+        100 => "Image"
+        101 => "SVG Path"
+        102 => "Layer Transform"
+        103 => "Path Lights"
+        104 => "Cursor X"
+        105 => "Cursor Y"
+        106 => "Cursor Speed"
+        107 => "Cursor Acceleration"
         76 => "Agent Work"
         77 => "Tool Calls"
         78 => "Output Tokens"
@@ -138,6 +147,10 @@ priv fn title(id: u64) -> str {
 }
 
 priv fn parameter(id: u64) -> str {
+    if artwork_source(id) { return "Opacity" }
+    if id == SVG_PATH { return "Points" }
+    if id == LAYER_TRANSFORM { return "Amount" }
+    if id == PATH_LIGHTS { return "Light" }
     match id {
         k if point_kind(k) => "Points"
         1 => "Frequency"
@@ -217,6 +230,9 @@ priv fn parameter(id: u64) -> str {
 }
 
 priv fn bounds(id: u64) -> (f32, f32) {
+    if artwork_source(id) || id == LAYER_TRANSFORM { return (0.0,100.0) }
+    if id == SVG_PATH { return (2.0,512.0) }
+    if id == PATH_LIGHTS { return (0.0,300.0) }
     match id {
         k if point_kind(k) => (2.0, 200.0)
         16 => (2.0,128.0)
@@ -301,7 +317,7 @@ priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
         86 | 90 => .Plain
-        92 | 96 | 97 => .Deform
+        92 | 96 | 97 | 102 | 103 => .Deform
         93 | 94 | 98 => .Detail
         95 => .Secondary
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
@@ -315,7 +331,7 @@ priv fn body(k: u64) -> Body {
         35 => .Join
         36 => .Surface
         37 => .Ramp
-        42 | 43 | 63 | 76 | 77 | 78 | 79 | 91 => .Feed
+        42 | 43 | 63 | 76 | 77 | 78 | 79 | 91 | 104 | 105 | 106 | 107 => .Feed
         id if source_kind(id) => .Meter
         _ => .Plain
     }
@@ -328,7 +344,7 @@ priv fn tall(n: Node) -> f32 {
     match node_body(n) {
         .Viewer => if n.preview == 0 { BODY_START+4.0 } else { BODY_START+card_picture(n)+FOOT }
         .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER
-        .Plain | .Colour => MAIN_H
+        .Plain | .Colour => MAIN_H+if artwork_source(n.kind) || n.kind == SVG_PATH {STRIDE*2.0} else {0.0}
         .Meter => MAIN_H+STRIP
         .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE
         .Detail => MAIN_H+if n.kind == TORUS || n.kind == FLOW || n.kind == VOLUME_NOISE { STRIDE*2.0 } else { STRIDE }
@@ -337,6 +353,8 @@ priv fn tall(n: Node) -> f32 {
         .Join => BODY_START+SOCKET_ROW+10.0
         .Secondary => SECOND_START+ROW_H+GUTTER
         .Deform => {
+            if n.kind == LAYER_TRANSFORM {return SECOND_START+ROW_H+GUTTER+STRIDE*4.0}
+            if n.kind == PATH_LIGHTS {return SECOND_START+ROW_H+GUTTER+STRIDE*2.0}
             if n.kind == VOLUME_MATERIAL || n.kind == VOLUME_LIGHT {
                 return SECOND_START+ROW_H+GUTTER+STRIDE*if n.kind == VOLUME_LIGHT { 5.0 } else { 4.0 }
             }
@@ -360,7 +378,7 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 priv fn row_hit(y: f32, top: f32) -> bool { y >= top && y < top+ROW_H }
 priv fn chip_y(k: u64) -> f32 {
     if body(k) == .Colour { JACK }
-    else if k == VOLUME_MATERIAL || k == VOLUME_LIGHT { SECOND_START+STRIDE+ROW_H*0.5 }
+    else if k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == PATH_LIGHTS { SECOND_START+STRIDE+ROW_H*0.5 }
     else if k == MATERIAL { SECOND_START+ROW_H*0.5 }
     else { BODY_START+ROW_H*0.5 }
 }
@@ -368,6 +386,7 @@ priv fn chip_y(k: u64) -> f32 {
 @derive(Copy, Eq)
 priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
 priv struct State {
+    art_pad:ArtPad=ArtPad {}
     projects: Projects = Projects {}
     picker_projects: ProjectPicker = ProjectPicker {}
     faces: Vec<GroupFace> = []
@@ -398,6 +417,7 @@ priv struct State {
     live: Signals = Signals {}
     viewport: Point = Point { x: 1220.0, y: 564.0 }
     io: u64 = 0
+    mouse: CursorMeter = CursorMeter {}
     keys: TypingMeter = TypingMeter {}
     activity: Activity = Activity {}
     agent_demo: bool = false
@@ -457,15 +477,16 @@ priv struct State {
     full: bool = false
     board_controls: bool = false
     stage_fit: bool = false
+    framing: FrameDrag = FrameDrag {}
     canvas_output: bool = false
     popped: bool = false
     above: bool = false
 }
 
 priv enum Msg {
-    Lasso,
+    Art(ArtAction),OpenArt(u64),Lasso,
     CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
+    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -557,7 +578,7 @@ priv fn checkpoint(mut s: State) {
 }
 priv fn put(mut p: Patch, n: Node) -> u64 {
     for i in 0..p.nodes.len() {
-        if p.nodes[i].kind == NONE { p.nodes[i] = n; set_extra(mut p,i,Settings {}); return i }
+        if p.nodes[i].kind == NONE { p.nodes[i] = n; set_extra(mut p,i,Settings {}); clear_ink(mut p,i); return i }
     }
     p.nodes.push(n)
     p.nodes.len() - 1
@@ -600,7 +621,7 @@ priv fn add(mut s: State, option: u64) {
     s.palette = false
     s.pending = NONE
 }
-priv fn edit_selection(mut s: State, duplicate: bool) {
+priv fn edit_selection(mut s: State, duplicate: bool,compact_assets:bool = true) {
     if duplicate { duplicate_nodes(mut s); return }
     let selected: u64 = 0
     for n in s.patch.nodes { if n.selected { selected += 1 } }
@@ -611,7 +632,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
     if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
     for i in 0..old.len() {
         let n = old[i]
-        if n.selected { if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
+        if n.selected { clear_ink(mut s.patch,i); if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
         if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
         s.patch.nodes[i] = Node {
             rotation: surviving(n.rotation,old)
@@ -623,6 +644,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
         }
     }
     prune_groups(mut s.patch)
+    if compact_assets {prune_art(mut s.patch)}
     sync_faces(mut s)
 }
 
@@ -769,6 +791,10 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         }
         let x = pos.x-n.x
         let y = pos.y-n.y
+        if artwork_source(n.kind) || n.kind==SVG_PATH {
+            if row_hit(y,BODY_START) {s.art_pad=ArtPad {id};s.io=ART_FILE;return false}
+            if row_hit(y,BODY_START+STRIDE) {show_art(mut s,id);return false}
+        }
         if n.kind == RENDER && x >= CARD-80.0 && y < CAP {
             if open_studio == id { return false }
             s.studio = id
@@ -792,6 +818,10 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 if opening { s.menu = 3; s.controls = false }
                 return false
             }
+            if cursor_source(n.kind) {
+                if s.mouse.enabled {choose_cursor(mut s,false)} else {s.menu=CURSOR_MENU}
+                return false
+            }
             if n.kind == TYPING {
                 if s.keys.enabled { choose_typing(mut s,false) } else { s.menu = 7 }
                 return false
@@ -803,6 +833,14 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
             let dial: Dial = if y < BODY_START+2.0*STRIDE { axis_dial(x,y>=BODY_START+STRIDE) } else { .Spin }
             begin_dial(mut s,id,dial,clicks)
             return false
+        }
+        if n.kind == LAYER_TRANSFORM {
+            for j in 0..3 {
+                if row_hit(y,SECOND_START+STRIDE*(1.0+j.to_f32())) {
+                    begin_dial(mut s,id,layer_dial(j,x>=CARD*0.5),clicks)
+                    return false
+                }
+            }
         }
         if n.kind == PROXIMITY && row_hit(y,SECOND_START+STRIDE) { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
         if n.kind == VOLUME_NOISE && row_hit(y,BODY_START+STRIDE) { begin_dial(mut s,id,.Seed,clicks); return false }
@@ -954,7 +992,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         if s.action == .Orbit || s.action == .Track {
             let t = extra(old,s.pin)
             let frame = old.nodes[s.pin]
-            let w = source_size(frame.preview.to_f32(),format_ratio(frame.format)).w
+            let w = source_size(frame.preview.to_f32(),format_ratio(frame.format.to_u16())).w
             let next = if s.action == .Orbit { orbit(t,dx,dy) } else {
                 Settings { x: clamp(t.x+2.0*dx/w,-10.0,10.0),y: clamp(t.y-3.2*dy/w,-10.0,10.0), ..t }
             }
@@ -963,7 +1001,9 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         } else if s.action == .Dial {
             let t = extra(old,s.pin)
             let shift = (if s.studio == NONE { dx } else { pos.x-s.origin.x })*s.precision
-            set_extra(mut s.patch,s.pin,dial_move(t,s.dial,shift))
+            let settings=dial_move(t,s.dial,shift)
+            if old.nodes[s.pin].kind==LAYER_TRANSFORM {settings.z=clamp(settings.z,-4.0,4.0)}
+            set_extra(mut s.patch,s.pin,settings)
             s.dirty = true
         } else if s.action == .Move {
             for i in 0..old.nodes.len() {
@@ -986,7 +1026,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         } else if s.action == .Resize {
             let n = old.nodes[s.pin]
             // Project the drag onto this frame's diagonal in canvas coordinates.
-            let slope = 1.0/format_ratio(n.format)
+            let slope = 1.0/format_ratio(n.format.to_u16())
             let size = clamp(n.preview.to_f32() + (dx + slope*dy)/(1.0+slope*slope), 288.0, 1080.0)
             s.patch.nodes[s.pin] = Node { preview: (size+0.5).to_u16(), ..n }
         } else if s.action == .Scrub {
@@ -1020,6 +1060,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 }
 
 priv fn cancel(mut s: State) {
+    s.framing = FrameDrag {}
     s.splice = .None
     if s.action == .Lasso { cancel_lasso(mut s); return }
     s.cables = CableMotion {}
@@ -1042,6 +1083,15 @@ priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
 }
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.menu==ART_MENU {
+        match move msg {
+            .Escape=>art_action(mut s,.Cancel)
+            .Art(action)=>art_action(mut s,action)
+            .Pointer(ev,w,h)=>knot_input(mut s.art_pad,ev,w,h)
+            _=>()
+        }
+        return move cmds
+    }
     if s.menu == PROJECTS_MENU {
         match move msg {
             .Escape => project_command(mut s,.Close)
@@ -1089,6 +1139,17 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         }
         return move cmds
     }
+    if msg is .Pointer(ev,w,h) {
+        // A second window can still produce hover events during a drag.
+        if s.framing.surface == DETACHED { return move cmds }
+        if s.full {
+            let _ = resize_board(mut s,w,h)
+            if camera_event(ev) is .Some(input) {
+                let _ = frame_input(mut s,input,w,h,!s.stage_fit,PRESENT)
+            }
+            return move cmds
+        }
+    }
     let revision = s.revision
     let moving = s.action == .Move
     let was_idle = s.action == .Idle
@@ -1104,7 +1165,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         s.pending = NONE
     }
     match move msg {
-        .Project(_) => ()
+        .Project(_) | .Art(_) => ()
+        .OpenArt(id) => if id!=NONE && selected_art(s)==id {show_art(mut s,id)}
         .Lasso => s.lasso_on = !s.lasso_on
         .CanvasOutput => toggle_canvas_output(mut s)
         .PopOut => pop_output(mut s)
@@ -1243,6 +1305,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Focus(w,h) => fit_selection(mut s,w,h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
+        .CursorAccess(allow) => choose_cursor(mut s,allow)
         .StopTyping => choose_typing(mut s,false)
         .AgentMode(mode) => choose_activity(mut s,mode)
         .Response(control,ev) => {
@@ -1260,6 +1323,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .AudioMode(mode) => choose_audio(mut s,mode)
         .ToggleMic => toggle_mic(mut s)
         .File(action,w,h) => {
+            s.art_pad=ArtPad {}
             if action == 6 && selection_box(s.patch).count == 0 { s.note = "Select nodes to save first" }
             else { s.io = action; s.viewport = point(w,h) }
         }

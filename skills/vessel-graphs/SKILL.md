@@ -25,7 +25,7 @@ Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and 
 
 ## Design with the installed library
 
-Call `vessel_get_guide` for the installed shelves. Ask for `topic` **volumes**, **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
+Call `vessel_get_guide` for the installed shelves. Ask for `topic` **illustrations**, **volumes**, **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
@@ -39,6 +39,13 @@ Call `vessel_get_guide` for the installed shelves. Ask for `topic` **volumes**, 
 - **Data** · Give the strongest signal an unmistakable change of shape. Leave a good pose at zero. Map Range maps −1…1 to two endpoints, so a zero signal gets their midpoint. Let the user choose capture sources. Never enable an input or grant access on their behalf.
 
 A wire names the destination and its lane. For example, `{"op":"connect","source":1,"id":3,"lane":1}` feeds 1 into the second inlet of 3. Assign each additional parameter in its own `set_param` operation. Use `hex` for colours and `enabled` for pins.
+
+### Illustrations and pointer motion
+
+- Ask `vessel_get_guide` for `{"topic":"illustrations"}`. After Hours is an editable example. Read `graph.artwork` for board-local asset IDs and layer names. Zero means the whole SVG. Reuse an asset with `set_artwork`. Read fresh IDs after edits. Keep original assets outside the app too.
+- For a new illustration, give named groups a common viewBox. Prefer explicit paths, fills, strokes and linear gradients. Flatten unsupported filters, masks and type to a transparent PNG. Pass an inline `artwork` object containing a plain `name` plus `svg` or `png_base64`, never a path. The entire message must fit in 8 MiB. A PNG is limited to 4 MiB and an SVG to 1 MiB. For larger messages, use artwork already imported by the user.
+- Feed SVG Layer or Image into Layer Transform before Composite. Use Image detail 1 for pixel art. For an editable curve, add SVG Path, then `set_path` from an asset, layer and zero-based contour. Preview with Path Lights, Ribbon, Curve Tube or Instance on Points. Preserve document registration and keep the visible illustration stack within 24 layers.
+- Cursor X goes left to right across the whole desktop. Cursor Y goes top to bottom. Use Cursor Speed for sustained movement or Cursor Acceleration for a flick. Compare fixed-time `simulate` values `cursor_x`, `cursor_y`, `cursor_speed` and `cursor_acceleration` in 0–1. Live readings stay local. Only the user can choose **Use cursor…** and enable it for the board.
 
 ### Clouds, smoke and fog
 

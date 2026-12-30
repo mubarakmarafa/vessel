@@ -100,13 +100,23 @@ priv const SMOOTH_UNION: u64 = 95
 priv const VOLUME_MATERIAL: u64 = 96
 priv const VOLUME_LIGHT: u64 = 97
 priv const MULTIPLE_SCATTER: u64 = 98
-priv const KINDS: u64 = 99
+priv const SVG_LAYER: u64 = 99
+priv const PNG_IMAGE: u64 = 100
+priv const SVG_PATH: u64 = 101
+priv const LAYER_TRANSFORM: u64 = 102
+priv const PATH_LIGHTS: u64 = 103
+priv const CURSOR_X:u64=104
+priv const CURSOR_Y:u64=105
+priv const CURSOR_SPEED:u64=106
+priv const CURSOR_ACCEL:u64=107
+priv const KINDS: u64 = 108
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
 priv enum Port { Geometry, Field, Texture, Signal, Colour }
 
 priv fn output_type(id: u64) -> Port {
+    if artwork_source(id) || id == PATH_LIGHTS { return .Texture }
     if id == VOLUME_NOISE || id == CURL_NOISE { return .Field }
     if id == RAMP || id == SURFACE_TEXTURE { return .Colour }
     if source_kind(id) { return .Signal }
@@ -115,11 +125,11 @@ priv fn output_type(id: u64) -> Port {
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
-priv fn source_kind(k: u64) -> bool { k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
-priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
+priv fn source_kind(k: u64) -> bool { cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn effect(k: u64) -> bool { k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -140,9 +150,10 @@ priv struct Uniforms {
 }
 
 @derive(Copy)
-priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0 }
+priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0, motion: ArtMotion = ArtMotion {} }
 
 priv struct Plan {
+    art: Vec<ArtTile> = []
     medium: Option<Medium> = .None
     branches: Vec<Plan> = []
     blend: Pass = Pass { kind: 0, value: 0.0 }
@@ -165,7 +176,8 @@ priv struct Node {
     signal: u64 = NONE
     value: u32
     preview: u16 = 480
-    format: u16 = 0
+    asset: u8 = 0
+    format: u8 = 0
     group: u16 = 0
     hue: u16 = 0
     saturation: u16 = 0
@@ -179,6 +191,8 @@ priv struct Node {
 }
 
 priv struct Patch {
+    art: Vec<Artwork> = []
+    inks: Vec<InkPath> = []
     groups: Vec<NodeGroup> = []
     nodes: Vec<Node> = []
     settings: Vec<Settings> = []
@@ -215,7 +229,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         53 => 45
         54 => 120
         55 => 28
-        56 | 57 | 60 | 62 | 63 => 100
+        56 | 57 | 60 | 62 | 63 | 104 | 105 | 106 | 107 => 100
         58 => 25
         59 => 390
         61 => 750
@@ -241,9 +255,11 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         94 => 35
         95 => 24
         98 => 70
+        101 => 13
         _ => 100
     }
     let n = Node { kind, x, y, value,pinned: kind == CONTROL }
+    if kind == PATH_LIGHTS { return painted(n,HSV { hue: 0.093,saturation: 0.76,brightness: 1.0 }) }
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
     let detail: u16 = match kind {
@@ -298,6 +314,8 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
+    if to == PATH_LIGHTS { return if field { source_kind(from) } else { from == SVG_PATH } }
+    if to == LAYER_TRANSFORM { return if field { source_kind(from) } else { output_type(from) == .Texture } }
     // A 3D coordinate warp, a density pattern and a scalar are distinct.
     // Combining media happens before shading. Transform Geometry can sit
     // on either side of a union, and Render can mix media and opaque draws.
@@ -383,6 +401,9 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
     if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == KALEIDOSCOPE || n.kind == COMPOSITE || n.kind == MIX_FIELDS || n.kind == BUMP { return base*clamp(level,0.0,1.0) }
     if n.kind == SCATTER { return base * level }
     let (lo,hi) = bounds(n.kind)
+    if artwork_source(n.kind) || n.kind == LAYER_TRANSFORM || n.kind == PATH_LIGHTS || n.kind == SVG_PATH {
+        return clamp(base*level,lo,hi)
+    }
     if n.kind == EXPOSURE { return clamp(base+200.0*level,lo,hi) }
     clamp(base * (0.3 + 1.7*level),lo,hi)
 }
@@ -424,6 +445,7 @@ priv fn evaluate(p: Patch, time: f32) -> Plan { live_plan(p, time, Signals {}) }
 @derive(Copy)
 priv struct ImageBudget {
     scenes: u64 = 1
+    images: u64 = 0
     passes: u64 = 0
     draws: u64 = 0
     vertices: u64 = 0
@@ -451,6 +473,21 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
     while cursor != NONE {
         let n = p.nodes[cursor]
         let value = driven(p,n,live)
+        if art_leaf(p,cursor)!=NONE || (n.kind==COMPOSITE && art_leaf(p,n.field)!=NONE) {
+            let tiles=art_stack(p,cursor,live)
+            if tiles.len()>0 {
+                budget.images+=tiles.len()
+                if budget.images>ART_LAYER_LIMIT {return Plan {count:0,uniforms:u,warning:"Limit artwork to 24 layers per Output."}}
+                for op in passes {
+                    if op.kind==FOCUS && op.value>0.0 {return Plan {count:0,uniforms:u,warning:"Depth of Field needs a geometry Render branch."}}
+                }
+                let count=tiles.len()
+                return Plan {count,art:move tiles,uniforms:u,passes:move passes}
+            }
+        }
+        if artwork_source(n.kind) || n.kind==PATH_LIGHTS {
+            return Plan {count:0,uniforms:u,warning:if n.kind==PATH_LIGHTS {"Connect SVG Path to Path Lights."} else {"Choose an illustration on the source card."}}
+        }
         if effect(n.kind) && n.kind != COLOUR && n.kind != ASPECT {
             budget.passes += 1
             if budget.passes > 32 { return Plan { count: 0, uniforms: u, warning: "Limit compositing to 32 passes." } }
@@ -507,7 +544,9 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                 u.gain = clamp(u.gain * value / 100.0,0.0,64.0)
             }
             k if effect(k) => {
-                if k == FOCUS {
+                if k == LAYER_TRANSFORM {
+                    passes.push(Pass {kind:k,value,motion:art_motion(p,cursor,live)})
+                } else if k == FOCUS {
                     passes.push(Pass { kind: k, value, gamma: n.detail.to_f32()*0.01 })
                 } else if k == KALEIDOSCOPE {
                     passes.push(Pass { kind: k, value: value*RAD, gamma: n.detail.to_f32() })

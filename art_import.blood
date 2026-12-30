@@ -1,0 +1,208 @@
+namespace vessel
+
+priv const ART_FILE:u64 = 9
+priv const ART_MENU:u8 = 13
+@derive(Copy,Eq)
+priv enum ArtPage { Layers, Paths, Knots }
+@derive(Copy)
+priv enum ArtAction { Cancel, Apply, Choose(u64), Previous, Next, Extract, Back, Add, Remove, Revert, ClosePath, NewLayer }
+
+priv struct ArtPad {
+    id:u64=NONE
+    page:ArtPage=.Layers
+    index:u64=0
+    layer:u16=0
+    preview:Option<ui.ImageId>=.None
+    refresh:bool=false
+    paths:Vec<InkPath>=[]
+    draft:InkPath=InkPath {}
+    original:InkPath=InkPath {}
+    selected:u64=NONE
+    drag:u64=NONE
+    hint:str=""
+}
+
+priv fn illustration_path(path:str) -> bool {
+    let lower=std.text.ascii_lower_str(path)
+    lower.ends_with(".svg") || lower.ends_with(".png")
+}
+
+priv fn art_file(path:str) -> Option<Artwork> needs {std.sys.Fs} {
+    let lower=std.text.ascii_lower_str(path)
+    if lower.ends_with(".svg") {
+        let .Some(text)=project_read(path,ART_SVG_BYTES) else {return .None}
+        return svg_source(path,text)
+    }
+    if !lower.ends_with(".png") {return .None}
+    let data=std.sys.Fs.read_regular_bounded_nofollow(path,ART_PNG_BYTES) ?? return .None
+    png_source(path,data.view_of())
+}
+
+priv fn artwork_done(mut s:State,id:u64,refit:bool) {
+    s.menu=0
+    s.review=Review {}
+    s.draft=AgentDraft {}
+    s.art_pad=ArtPad {}
+    sync_faces(mut s)
+    if refit {fit(mut s,s.viewport.x,s.viewport.y)}
+    trace(mut s,id,NONE)
+}
+
+priv fn show_paths(mut s:State,id:u64,art:Artwork,layer:u16) {
+    let choices=svg_contours(art,layer)
+    if choices.len()==0 {
+        let hint="No editable paths here. Choose a layer with a shorter contour."
+        if s.menu==ART_MENU {s.art_pad.hint=hint} else {s.note=hint}
+        return
+    }
+    s.art_pad=ArtPad {id,page:.Paths,layer,paths:move choices}
+    s.menu=ART_MENU
+}
+
+// Return edits the selected artwork card, matching notes and controls.
+priv fn selected_art(s:State) -> u64 {
+    let id=NONE
+    for j in 0..s.patch.nodes.len() {
+        let n=s.patch.nodes[j]
+        if !n.selected {continue}
+        if id!=NONE || !(n.kind==SVG_PATH || artwork_source(n.kind)) || folded(s,j) {return NONE}
+        id=j
+    }
+    id
+}
+
+priv fn show_art(mut s:State,id:u64) {
+    let n=s.patch.nodes[id]
+    if n.kind==SVG_PATH {
+        let path=ink_path(s.patch,id)
+        s.art_pad=ArtPad {id,page:.Knots,draft:path.clone(),original:move path}
+        s.menu=ART_MENU
+    } else if n.asset==0 {s.art_pad=ArtPad {id};s.io=ART_FILE}
+    else if n.kind==PNG_IMAGE {
+        checkpoint(mut s)
+        s.patch.nodes[id]=Node {detail:1-n.detail,..n}
+        artwork_done(mut s,id,false)
+    } else {
+        s.art_pad=ArtPad {id,index:n.detail.to_u64(),refresh:true}
+        s.menu=ART_MENU
+    }
+}
+
+// Place an import beside the selection without rearranging the live graph.
+// A new board gets an immediate preview. Never steal a connected Output.
+priv fn art_position(p:Patch,k:u64) -> Option<Point> {
+    let trial=Patch {nodes:[node(k,0.0,0.0)]}
+    insertion_offset(p,trial)
+}
+
+priv fn attach_art(mut s:State,id:u64,art:Artwork) {
+    let fresh=id==NONE
+    if !fresh && id>=s.patch.nodes.len() {return}
+    let k=if art.png {PNG_IMAGE} else {SVG_LAYER}
+    if !fresh && s.patch.nodes[id].kind==SVG_PATH && !art.png {
+        show_paths(mut s,id,art,0)
+        return
+    }
+    if !fresh && s.patch.nodes[id].kind!=k {
+        s.note=if s.patch.nodes[id].kind==PNG_IMAGE {"Choose a PNG file."} else {"Choose an SVG file."}
+        return
+    }
+    let blank=empty_patch(s.patch)
+    let board=s.patch.clone()
+    let target=id
+    if fresh {
+        if !room(mut s,if blank {3} else {1}) {return}
+        let .Some(at)=art_position(board,k) else {s.note="No space to import on this board.";return}
+        select_all(mut board,false)
+        target=put(mut board,Node {selected:true,..node(k,at.x,at.y)})
+    }
+    let key=remember_art(mut board,art)
+    let n=board.nodes[target]
+    board.nodes[target]=Node {asset:key,detail:if k==PNG_IMAGE {n.detail} else {0},..n}
+    prune_art(mut board)
+    if !art_budget(board) {s.note="Keep embedded artwork below 8 MiB and 64 files.";return}
+    if blank {
+        let doc=working_project(s.projects)
+        if doc.key=="" && doc.title=="Untitled" && illustration_path(art.name) {
+            let title=project_title(short_title(art.name[0..art.name.len-4].clone(),48))
+            if !title.is_empty() {s.projects.sessions[s.projects.current].title=title}
+        }
+        let src=target
+        for j in 1..7 {
+            if std.f32.abs(format_ratio(j.to_u16())-art.w.to_f32()/art.h.to_f32())<0.003 {
+                src=put(mut board,Node {src:target,value:j.to_u32(),..node(ASPECT,304.0,32.0)})
+                break
+            }
+        }
+        let out=put(mut board,Node {src,preview:620,..node(OUTPUT,if src==target {304.0} else {608.0},0.0)})
+        board.active=out
+    } else if board.active<board.nodes.len() && board.nodes[board.active].src==NONE {
+        board.nodes[board.active].src=target
+    }
+    checkpoint(mut s)
+    s.patch=move board
+    s.note="Embedded ${art.name}"
+    artwork_done(mut s,target,fresh)
+}
+
+priv fn import_art(mut s:State,path:str,id:u64) needs {std.sys.Fs} {
+    let .Some(art)=art_file(path) else {
+        s.note="Choose a readable SVG (1 MiB) or PNG (4 MiB, up to 8 MP)."
+        return
+    }
+    attach_art(mut s,id,art)
+}
+
+priv fn art_count(s:State) -> u64 {
+    let a=s.art_pad
+    if a.page==.Paths {return a.paths.len()}
+    if a.page!=.Layers || a.id>=s.patch.nodes.len() {return 0}
+    let n=s.patch.nodes[a.id]
+    if n.asset==0 || !valid_art_node(s.patch,n) {return 0}
+    1+s.patch.art[n.asset.to_u64()-1].parts.len()
+}
+
+priv fn preview_art(mut s:State,mut cached:Option<ui.ImageId>,mut sh:ui.Window) -> bool needs {ui.WindowHost} {
+    let open=s.menu==ART_MENU && s.art_pad.page==.Layers
+    if open && !s.art_pad.refresh {return false}
+    if cached is .Some(old) {sh.release_image(old);cached=.None}
+    if !open {return false}
+    s.art_pad.refresh=false
+    s.art_pad.preview=.None
+    if s.art_pad.index>=art_count(s) {return true}
+    let n=s.patch.nodes[s.art_pad.id]
+    let art=s.patch.art[n.asset.to_u64()-1]
+    let .Some(doc)=layer_svg(art,s.art_pad.index.to_u16()) else {return true}
+    let ratio=art.w.to_f32()/art.h.to_f32()
+    let w=clamp(500.0*ratio,1.0,800.0).to_u64()
+    let h=clamp(800.0/ratio,1.0,500.0).to_u64()
+    let .Some(surface)=artwork_surface(doc,w,h) else {return true}
+    // One-time preview matte. Keep holes and dark ink legible on a dark UI.
+    let light:u64=0
+    let coverage:u64=0
+    for j in 0..(w*h) {
+        let a=surface.pixels[j*4+3].to_u64()
+        coverage+=a
+        light+=a*(surface.pixels[j*4].to_u64()+surface.pixels[j*4+1].to_u64()*2+surface.pixels[j*4+2].to_u64())
+    }
+    let thin=coverage<26*w*h
+    let grey:u32=if thin {if light>=coverage*4*102 {53} else {124}} else {86}
+    for y in 0..h {
+        for x in 0..w {
+            let i=(y*w+x)*4
+            let alpha=surface.pixels[i+3].to_u32()
+            if alpha==255 {continue}
+            let bg=if (x/18+y/18)%2==0 {grey} else {grey+8}
+            for j in 0..3 {
+                let value=surface.pixels[i+j].to_u32()
+                let matte=if j==2 {bg+5} else {bg}
+                surface.pixels[i+j]=((alpha*value+(255-alpha)*matte+127)/255).to_u8()
+            }
+            surface.pixels[i+3]=255
+        }
+    }
+    let id=sh.upload_image(surface.pixels.view_range(0,surface.pixels.len()),w,h)
+    cached=.Some(id)
+    s.art_pad.preview=.Some(id)
+    true
+}

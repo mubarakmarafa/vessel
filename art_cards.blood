@@ -1,0 +1,61 @@
+namespace vessel
+
+priv fn art_caption(text:str,limit:u64) -> str {
+    let i:u64=0
+    let count:u64=0
+    while i<text.len {
+        if count>=limit {
+            let head = text[0..i]
+            return "${head}…"
+        }
+        let size=text.decode_char(i).len
+        i+=size
+        count+=if size>2 {2} else {1}
+    }
+    text.clone()
+}
+
+priv fn artwork_rows(p:Patch,id:u64,z:f32,hot:bool,mut v:ui.View<Msg>) {
+    let n=p.nodes[id]
+    let path=n.kind==SVG_PATH
+    let first=if path { "Load SVG" } else if n.asset==0 {"Choose file"} else { source_title(p,n) }
+    let lower=if path {
+        if id<p.inks.len() && !p.inks[id].name.is_empty() && p.inks[id].name!="Bézier" {
+            "Edit ${p.inks[id].name}"
+        } else { "Edit path" }
+    } else { piece_title(p,n) }
+    let glyph=if path { "↗" } else if n.kind==PNG_IMAGE { "⇄" } else { "⌄" }
+    let small=clamp(type_scale(z),z,1.22*z)
+    for j in 0..2 {
+        let style=v.style(ui.Style {bg:.Some(if hot {rgb(49,49,52)} else {rgb(25,25,27)})})
+        v.row("art$j",ui.Box {w:.Fixed(INNER*z),h:.Fixed(ROW_H*z),align:.Center,justify:.SpaceBetween,style,pad:ui.Insets.xy(10.0*z,0.0)}) {v =>
+            label(mut v,"name",art_caption(if j==0 {first} else {lower},if z<0.8 {14} else {18}),if j==0 && n.asset>0 {muted()} else {ink()},12.0*small)
+            label(mut v,"icon",if j==0 {"…"} else {glyph},muted(),13.0*z)
+        }
+        v.rect("artGap$j",ui.Box {h:.Fixed(ROW_SPACE*z)})
+    }
+}
+
+priv fn layer_dial(row:u64,right:bool) -> Dial {
+    if row==0 { if right {.Y} else {.X} }
+    else if row==1 { if right {.RZ} else {.Z} }
+    else {.Spin}
+}
+
+priv fn layer_rows(t:Settings,mode:u16,z:f32,selected:bool,mut v:ui.View<Msg>) {
+    for row in 0..2 {
+        v.row("dims$row",ui.Box {h:.Fixed(ROW_H*z),align:.Center,gap:4.0*z}) {v =>
+            for col in 0..2 {
+                let d=layer_dial(row,col==1)
+                let tag=if mode==10 || mode==11 {match d { .X=>"Pin X",.Y=>"Pin Y",.Z=>"Ratio",_=>"Turn" }} else {match d { .X=>"X", .Y=>"Y", .Z=>"Zoom", _=>"Turn" }}
+                let style=v.style(ui.Style {bg:.Some(rgb(22,22,23))})
+                v.row("axis$col",ui.Box {w:.Fixed((INNER-4.0)*0.5*z),h:.Fixed(ROW_H*z),justify:.SpaceBetween,align:.Center,style,pad:ui.Insets.xy(6.0*z,0.0)}) {v =>
+                    label(mut v,"axis",tag,muted(),11.0*z)
+                    label(mut v,"number",dial_text(t,d),ink(),11.0*z)
+                }
+            }
+        }
+        v.rect("dimsGap$row",ui.Box {h:.Fixed(ROW_SPACE*z)})
+    }
+    dial_row(mut v,"rate",t,.Spin,z,selected)
+}

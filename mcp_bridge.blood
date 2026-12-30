@@ -2,8 +2,11 @@ namespace vessel
 
 // A single newline-delimited request per connection. The CLI owns MCP framing.
 // Only the opted-in app listens. No socket is created when MCP is off.
-priv const MCP_MAX_REQUEST: u64 = 131072
-priv const MCP_MAX_REPLY: u64 = 4194304
+// An inline PNG uses up to 5.34 MiB as base64. JSON-encoding the
+// arguments string again for the socket can double its size.
+priv const MCP_MESSAGE_BYTES: u64 = 8388608
+priv const MCP_MAX_REQUEST: u64 = 2*MCP_MESSAGE_BYTES+4096
+priv const MCP_MAX_REPLY: u64 = 41943040
 priv const MCP_TIMEOUT_NS: u64 = 5000000000
 
 @derive(std.Json)
@@ -141,9 +144,17 @@ priv fn mcp_accept(mut bridge: McpBridge) -> bool needs { std.sys.Unix, std.sys.
 priv fn mcp_step(fd: std.os.Fd, mut io: McpExchange, mut app: State) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     if std.sys.Clock.now()-io.start > MCP_TIMEOUT_NS { return true }
     if io.tx.len() == 0 {
-        let n = std.sys.Net.recv_upto(fd,mut io.rx,MCP_MAX_REQUEST+1-io.rx.len())?
-        if n == 0 || io.rx.len() > MCP_MAX_REQUEST { return true }
-        if io.rx.byte(io.rx.len()-1) != '\n' { return false }
+        // A paused editor might otherwise poll only one short socket
+        // read per frame. Drain queued chunks without blocking or taking
+        // more than 512 KiB in a single event loop turn.
+        let start=io.rx.len()
+        loop {
+            let left=MCP_MAX_REQUEST+1-io.rx.len()
+            let n=std.sys.Net.recv_upto(fd,mut io.rx,if left<65536 {left} else {65536})?
+            if n==0 || io.rx.len()>MCP_MAX_REQUEST {return true}
+            if io.rx.byte(io.rx.len()-1)=='\n' {break}
+            if io.rx.len()-start>=524288 {return false}
+        }
         let request = std.json.decode_bytes<McpRequest>(io.rx.view_of()) ?? return true
         let answer = mcp_dispatch(mut app,request)
         let text = std.json.encode(answer)
@@ -190,7 +201,7 @@ priv fn mcp_forward(call: McpRequest) -> McpAnswer needs { std.sys.Unix, std.sys
     let tx = std.bytes.Bytes.new()
     tx.push_str(std.json.encode(call))
     tx.push_byte('\n')
-    if tx.len() > MCP_MAX_REQUEST { return mcp_error("Request exceeds 128 KiB.") }
+    if tx.len() > MCP_MAX_REQUEST { return mcp_error("Request too large. Import artwork locally and reuse its asset ID.") }
     let rx = std.bytes.Bytes.new()
     let start = std.sys.Clock.now()
     let sent: u64 = 0
@@ -203,7 +214,7 @@ priv fn mcp_forward(call: McpRequest) -> McpAnswer needs { std.sys.Unix, std.sys
         } else {
             match try std.sys.Net.recv_upto(fd,mut rx,MCP_MAX_REPLY+1-rx.len()) {
                 .Ok(n) => {
-                    if rx.len() > MCP_MAX_REPLY { return mcp_error("Response exceeds 4 MiB.") }
+                    if rx.len() > MCP_MAX_REPLY { return mcp_error("Response exceeds 40 MiB.") }
                     if n == 0 { return std.json.decode_bytes<McpAnswer>(rx.view_of()) ?? mcp_error("Editor disconnected. Re-read the graph before retrying.") }
                     continue
                 }

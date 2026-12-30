@@ -1,0 +1,119 @@
+namespace vessel
+
+// A stack of Image → Transform → Composite nodes fits one Metal dispatch.
+// Use the normal texture planner at branch boundaries so a stack can also
+// receive filters, additional transforms, feedback and actual 3D renders.
+@derive(Copy)
+priv struct ArtMotion {
+    mode: u16 = 0
+    amount: f32 = 0.0
+    shade: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    zoom: f32 = 0.0
+    angle: f32 = 0.0
+    spin: f32 = 0.0
+}
+
+priv struct ArtTile {
+    source: str = ""
+    kind: u64
+    detail: u16 = 0
+    opacity: f32 = 1.0
+    blend: u16 = 0
+    amount: f32 = 1.0
+    ratio: f32 = 1.6
+    motion: ArtMotion = ArtMotion {}
+    camera: Settings = Settings {}
+    tint: f32 = 0.0
+    sway: f32 = 0.0
+    points: Vec<Point> = []
+}
+
+priv fn layer_signal(p:Patch,n:Node,live:Signals) -> f32 {
+    if n.field>=p.nodes.len() {return 0.0}
+    clamp(source_value(p,p.nodes[n.field],live),0.0,1.0)
+}
+
+priv fn art_motion(p:Patch,id:u64,live:Signals) -> ArtMotion {
+    let n=p.nodes[id]
+    let t=extra(p,id)
+    ArtMotion { mode:n.detail,amount:0.01*driven(p,n,live),shade:layer_signal(p,n,live),
+        x:t.x,y:t.y,zoom:t.z,angle:t.rz*RAD,spin:t.spin }
+}
+
+priv fn art_leaf(p:Patch,id:u64) -> u64 {
+    if id>=p.nodes.len() {return NONE}
+    let n=p.nodes[id]
+    let leaf=if n.kind==LAYER_TRANSFORM {n.src} else {id}
+    if leaf>=p.nodes.len() {return NONE}
+    let k=p.nodes[leaf].kind
+    if artwork_source(k) || k==PATH_LIGHTS { leaf } else { NONE }
+}
+
+priv fn coordinate_string(pos:Point,ratio:f32) -> str {
+    let x=std.f32.round(pos.x*ratio*7200.0).to_i64()
+    let y=std.f32.round(pos.y*7200.0).to_i64()
+    "$x $y "
+}
+
+priv fn stroke_source(path:InkPath) -> str {
+    let ratio=path.ratio
+    let width=std.f32.round(ratio*7200.0).to_i64()
+    let d=std.bytes.Bytes.new()
+    d.push_bytes("M")
+    d.push_bytes(coordinate_string(path.points[0],ratio))
+    d.push_bytes("C")
+    for j in 1..path.points.len() {d.push_bytes(coordinate_string(path.points[j],ratio))}
+    let curve=d.to_str() ?? return ""
+    """
+<svg viewBox="0 0 $width 7200"><path d="$curve" stroke="white" stroke-linecap="round" stroke-width="28" fill="none"/></svg>
+"""
+}
+
+priv fn make_tile(p:Patch,id:u64,live:Signals) -> Option<ArtTile> {
+    let index=art_leaf(p,id)
+    if index==NONE {return .None}
+    let n=p.nodes[index]
+    let tile=ArtTile {camera:extra(p,p.active),kind:n.kind,detail:n.detail,opacity:driven(p,n,live)*0.01}
+    if index!=id {tile.motion=art_motion(p,id,live)}
+    if n.kind==PATH_LIGHTS {
+        if n.src>=p.nodes.len() || p.nodes[n.src].kind!=SVG_PATH {return .None}
+        let path=ink_path(p,n.src)
+        let count=driven(p,p.nodes[n.src],live).to_u64()
+        tile.ratio=path.ratio
+        tile.tint=render_colour(n)
+        tile.sway=layer_signal(p,n,live)
+        tile.source=stroke_source(path)
+        if n.detail!=2 { tile.points=ink_samples(path,if count>128 {128} else {count},true) }
+    } else {
+        if n.asset==0 || !valid_art_node(p,n) {return .None}
+        let file=p.art[n.asset.to_u64()-1]
+        tile.source=file.payload.clone()
+        tile.ratio=file.w.to_f32()/file.h.to_f32()
+    }
+    .Some(move tile)
+}
+
+// Only the foreground can be folded directly into its parent. An arbitrary
+// sub-composite has its own opacity and must be resolved in isolation.
+priv fn art_stack(p:Patch,root:u64,live:Signals) -> Vec<ArtTile> {
+    let reverse:Vec<ArtTile>=[]
+    let id=root
+    for _ in 0..ART_LAYER_LIMIT {
+        if id>=p.nodes.len() {return []}
+        let n=p.nodes[id]
+        if n.kind!=COMPOSITE {
+            let .Some(tile)=make_tile(p,id,live) else {return []}
+            let order:Vec<ArtTile>=[move tile]
+            while reverse.try_pop() is .Some(over) { order.push(move over) }
+            return move order
+        }
+        let .Some(front)=make_tile(p,n.field,live) else {return []}
+        front.amount=driven(p,n,live)*0.01
+        front.blend=n.detail
+        reverse.push(move front)
+        id=n.src
+    }
+    []
+}

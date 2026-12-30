@@ -7,6 +7,11 @@ priv struct WindowPoint { x: f64,y: f64 }
 // pkg/ui forwards wheel deltas but doesn't expose magnification. Read and
 // consume the recognizer's cumulative delta once per app event batch.
 priv extern service Gestures {
+    @objc("windows") fn windows(app:Obj) -> Obj
+    @objc("count") fn count(list:Obj) -> u64
+    @objc("objectAtIndex:") fn item(list:Obj,index:u64) -> Obj
+    @objc("title") fn title(win:Obj) -> Obj
+    @objc("isEqualToString:") fn same(title:Obj,value:Obj) -> bool
     @objc_class("NSWindow") fn windowClass() -> Obj
     @objc("windowNumber") fn number(win: Obj) -> i64
     @objc("windowWithWindowNumber:") fn named(app: Obj,number: i64) -> Option<Obj>
@@ -24,4 +29,21 @@ priv extern service Gestures {
     @objc("removeGestureRecognizer:") fn detach(view: Obj, gesture: Obj)
     @objc("magnification") fn delta(gesture: Obj) -> f64
     @objc("setMagnification:") fn clear(gesture: Obj, value: f64)
+}
+
+priv fn pinch_position(number:i64,h:f32,fallback:Point) -> Point needs {Gestures} {
+    let .Some(win)=Gestures.named(Gestures.app(Gestures.appClass()),number) else {return fallback}
+    let at=Gestures.cursor(win)
+    point(at.x.to_f32(),h-at.y.to_f32())
+}
+
+// The key window may still be the editor, especially for a floating Output.
+priv fn output_window() -> Option<Obj> needs {Gestures,Metal} {
+    let list=Gestures.windows(Gestures.app(Gestures.appClass()))
+    let title=Metal.string(Metal.stringClass(),c"Vessel — Output")
+    for i in 0..Gestures.count(list) {
+        let win=Gestures.item(list,i)
+        if Gestures.same(Gestures.title(win),title) {return .Some(win)}
+    }
+    .None
 }

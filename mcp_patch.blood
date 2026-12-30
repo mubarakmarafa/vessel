@@ -4,6 +4,11 @@ namespace vessel
 @std.Json(deny_unknown_fields)
 priv struct McpOp {
     op: str
+    @std.Json(omit_empty: true) asset: Option<u64> = .None
+    @std.Json(omit_empty: true) layer: Option<u64> = .None
+    @std.Json(omit_empty: true) contour: Option<u64> = .None
+    @std.Json(omit_empty: true) artwork: Option<SavedArt> = .None
+    @std.Json(omit_empty: true) path: Option<InkPath> = .None
     @std.Json(omit_empty: true) group: Option<McpGroup>
     @std.Json(omit_empty: true) label: Option<str>
     @std.Json(omit_empty: true) note: Option<Note>
@@ -75,9 +80,9 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     if k == VOLUME_LIGHT { keys.push("rx"); keys.push("ry"); keys.push("haze") }
     if k == DISPLACE { keys.push("rest") }
     if k == OUTPUT { keys.push("preview") }
-    if k == TRANSFORM || k == OUTPUT || k == PROXIMITY { keys.push("x"); keys.push("y"); keys.push("z") }
+    if k == LAYER_TRANSFORM || k == TRANSFORM || k == OUTPUT || k == PROXIMITY { keys.push("x"); keys.push("y"); keys.push("z") }
     if k == TRANSFORM || k == OUTPUT || k == RENDER { keys.push("rx"); keys.push("ry") }
-    if k == TRANSFORM { keys.push("rz"); keys.push("spin") }
+    if k == LAYER_TRANSFORM || k == TRANSFORM { keys.push("rz"); keys.push("spin") }
     if k == RENDER { keys.push("light"); keys.push("shadow") }
     move keys
 }
@@ -133,11 +138,11 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
             row.label = "Optional midpoint colour. Set hex to add or edit, or enabled=false alone to remove."
         }
         else if mcp_dial(key) is .Some(d) {
-            let (lo,hi): (f32,f32) = if k == OUTPUT && d == .Z { (-4.0,4.0) } else { dial_limits(d) }
+            let (lo,hi): (f32,f32) = if (k == OUTPUT || k == LAYER_TRANSFORM) && d == .Z { (-4.0,4.0) } else { dial_limits(d) }
             row.minimum = .Some(lo)
             row.maximum = .Some(hi)
             row.initial = .Some(dial_value(Settings {},d))
-            row.label = if k == OUTPUT && d == .Z { "Zoom (log2)" } else if d == .Spin { "Turns per 8 seconds" }
+            row.label = if (k == OUTPUT || k == LAYER_TRANSFORM) && d == .Z { "Zoom (log2)" } else if d == .Spin { "Turns per 8 seconds" }
                 else if k == VOLUME_LIGHT && (d == .RX || d == .RY) { "${dial_label(d)} (degrees)" }
                 else if d == .RX || d == .RY || d == .RZ { "Rotation (degrees)" } else { dial_label(d) }
         } else {
@@ -162,7 +167,7 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
                 if k == ENVELOPE { row.label = "Attack (ms)" }
                 if k == BAND { row.label = "From (Hz, cutoff order is interchangeable)" }
                 if k == CUBE || k == MAP_RANGE || (k >= MESH_LINE && k <= CONE) || k == SPLINE { row.label = "${detail_name(k)} (%)" }
-                if lo == 0.0 && hi <= 7.0 {
+                if lo == 0.0 && (hi <= 7.0 || k==LAYER_TRANSFORM) {
                     for j in 0..(hi.to_u64()+1) { row.label = "${row.label}  $j ${detail_value(k,j.to_u16())}" }
                 }
             }
@@ -205,6 +210,9 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
     if key == "value" || key == "detail" || key == "preview" {
         let (min,max) = mcp_integer_bounds(n.kind,key)
         if !(v >= min && v <= max && std.f32.floor(v) == v) { return "Expected a whole number in $min to $max." }
+        if key=="detail" && n.kind==SVG_LAYER && !valid_art_node(p,Node {detail:v.to_u16(),..n}) {
+            return "Choose a layer from this SVG. Use set_artwork to attach one first."
+        }
         p.nodes[id] = if key == "value" { Node { value: v.to_u32(), ..n } }
             else if key == "detail" { Node { detail: v.to_u16(), ..n } }
             else { Node { preview: v.to_u16(), ..n } }
@@ -223,10 +231,59 @@ priv fn mcp_node_count(p: Patch) -> u64 {
     count
 }
 
+// Artwork operations can use only a board asset or an inline document.
+// File picking stays in the native window. Do not interpret a name as a path.
+priv fn mcp_art(mut p:Patch,id:u64,op:McpOp) -> str {
+    let n=p.nodes[id]
+    let curve=op.op=="set_path"
+    if curve && n.kind!=SVG_PATH {return "set_path requires an SVG Path node."}
+    if !curve && !artwork_source(n.kind) {return "set_artwork requires an SVG Layer or Image."}
+    if op.path is .Some(path) {
+        if op.asset.is_some() || op.artwork.is_some() || op.layer.is_some() || op.contour.is_some() {
+            return "Supply path alone, or extract a contour from artwork."
+        }
+        if !valid_ink(path) {return "Use a start anchor and 1 to 256 cubic triples, as normalized x,y points."}
+        set_ink(mut p,id,path.clone())
+        return ""
+    }
+    if op.asset.is_some()==op.artwork.is_some() {return "Choose one asset ID or an inline artwork object."}
+    let art=if op.asset is .Some(key) {
+        if key==0 || key>p.art.len() {return "Unknown asset. Read vessel_get_graph for current IDs."}
+        p.art[key-1].clone()
+    } else {
+        let .Some(item)=op.artwork else {return "Supply artwork."}
+        if item.id.is_some() || item.format.is_some() || item.layers.is_some() || item.name.is_empty() ||
+            item.name!=art_name(item.name) || item.name.contains("\\") {
+            return "Use a filename without a path and either svg text or png_base64."
+        }
+        let .Some(file)=restore_art(item) else {return "Invalid or oversized artwork. Use static SVG or a PNG encoded in base64."}
+        move file
+    }
+    if (n.kind==PNG_IMAGE)!=art.png {return "The image format does not match this node."}
+    let layer=op.layer.unwrap_or(0)
+    if layer>art.parts.len() || (art.png && op.layer.is_some()) {return "Select an SVG layer from artwork.layers, or 0 for the whole illustration."}
+    if curve {
+        let contours=svg_contours(art,layer.to_u16())
+        let index=op.contour.unwrap_or(0)
+        if index>=contours.len() {return "This layer has ${contours.len()} editable contours. Indices start at 0."}
+        set_ink(mut p,id,contours[index].clone())
+    } else {
+        if p.art.len()>=255 {return "Too many temporary artwork IDs. Split this batch."}
+        let asset=remember_art(mut p,art)
+        p.nodes[id]=Node {asset,detail:if art.png {n.detail} else {layer.to_u16()},..n}
+    }
+    ""
+}
+
+
 // All operations run on a private copy. Never call the evaluator, trace or
 // layout on a cyclic graph, even temporarily between two operations.
 priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     let key = op.op
+    if key!="set_path" && (op.path.is_some() || op.contour.is_some()) {return "Use set_path for curve data."}
+    if key!="set_path" && key!="set_artwork" && (op.asset.is_some() || op.layer.is_some() || op.artwork.is_some()) {
+        return "Use set_artwork or set_path for embedded artwork."
+    }
     if op.label is .Some(name) {
         if key != "add_node" && key != "set_label" { return "Use set_label to name a Control." }
         if !valid_control_name(name) { return "Use a Control label with 1 to 24 characters on one line." }
@@ -287,6 +344,7 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     }
     if id >= stage.patch.nodes.len() || stage.patch.nodes[id].kind == NONE { return "Unknown node ID $id." }
     let n = stage.patch.nodes[id]
+    if key=="set_artwork" || key=="set_path" {return mcp_art(mut stage.patch,id,op)}
     if key == "set_label" {
         if n.kind != CONTROL { return "Select a Control node." }
         let .Some(label) = op.label else { return "Supply a label for the slider." }
@@ -302,7 +360,8 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     if key == "remove_node" {
         select_all(mut stage.patch,false)
         stage.patch.nodes[id] = Node { selected: true, ..n }
-        edit_selection(mut stage,false)
+        // Keep base-revision artwork IDs stable across removals in this batch.
+        edit_selection(mut stage,false,false)
         stage.undo.clear()
         return ""
     }
@@ -348,7 +407,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     }
     if edit.ops.len() == 0 || edit.ops.len() > MCP_OP_LIMIT { return .Err("Use 1 to $MCP_OP_LIMIT operations per patch.") }
     if app.menu == REVIEW_MENU { return .Err("Finish reviewing the pending proposal in Vessel first.") }
-    if app.action != .Idle || app.menu == PROJECTS_MENU || app.menu == NOTE_MENU || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
+    if app.action != .Idle || app.menu == PROJECTS_MENU || app.menu == ART_MENU || app.menu == NOTE_MENU || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
         return .Err("Editor busy. Finish the current gesture before patching.")
     }
     let stage = State { patch: app.patch.clone() }
@@ -370,7 +429,10 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
         if unplaced.len() > 0 { layout_new_groups(mut stage.patch,unplaced) }
         arrange(mut stage,app.viewport.x,app.viewport.y)
     }
+    prune_art(mut stage.patch)
+    if !art_budget(stage.patch) {return .Err("Limit embedded artwork to 8 MiB and 64 files.")}
     let candidate = encode_patch(stage.patch)
+    if candidate.len>PROJECT_LIMIT {return .Err("Board exceeds the 16 MiB project limit.")}
     let .Some(checked) = decode_patch(candidate) else { return .Err("Graph failed validation. No changes applied.") }
     let plan = evaluate(checked,0.0)
     if plan.warning != "" { return .Err(plan.warning.clone()) }
@@ -424,10 +486,11 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
     app.draft = AgentDraft {}
     before_agent(mut app)
     checkpoint(mut app)
-    if app.keys.enabled || mic_selected(app) {
+    if app.keys.enabled || app.mouse.enabled || mic_selected(app) {
         for op in edit.ops {
             if op.op == "clear" || op.op == "preset" {
                 if app.keys.enabled { choose_typing(mut app,false) }
+                if app.mouse.enabled { choose_cursor(mut app,false) }
                 stop_mic(mut app)
                 break
             }

@@ -1,12 +1,13 @@
-# The ten examples
+# The eleven examples
 
-Open **Examples** in Vessel. Hover over any of the ten tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
+Open **Examples** in Vessel. Hover over any of the eleven tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
 
 | Board | What to look for |
 | --- | --- |
 | [Vellum](Vellum.vessel) | A strip of paper folds into bands of plum, vermilion and cream. Try the ribbon width before adding bass. |
 | [Iris](Iris.vessel) | Fine gold filaments mark the frequency spectrum. Try **Audio → Test bands**. |
 | [Alpenglow](Alpenglow.vessel) | Local time moves the sun and moon. CPU load lifts the peaks. Drag Time to preview an hour, then click Go live. |
+| [After Hours](After%20Hours.vessel) | Follow the last train, edit the SVG cord and change the lamp glow with treble. [Try it with your cursor](../docs/illustrations.md). |
 | [Nebula](Nebula.vessel) | A layer of 12,500 stars reacts to treble over drifting copper and blue dust. Try the Composite slider and press B. |
 | [Torque](Torque.vessel) | Two waves carry motion and red light around a loop of metal fins. |
 | [Cumulus](Cumulus.vessel) | Press **⌘I** and nudge Sun from 55% to 60%. Adjust Gusts or enable Microphone to stir the cloud. [How it works](../docs/volumes.md). |

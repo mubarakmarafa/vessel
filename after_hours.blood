@@ -1,0 +1,124 @@
+namespace vessel
+
+// Each visible element is an ordinary layer. The plate, opacity and motion
+// can all be replaced independently, including from the agent protocol.
+priv fn plate(mut p:Patch,part:u16,amount:u32=100,signal:u64=NONE) -> u64 {
+    put(mut p,Node {asset:1,detail:part,value:amount,signal,..node(SVG_LAYER,0.0,0.0)})
+}
+
+priv fn animate_plate(mut p:Patch,src:u64,mode:u16,shade:u64=NONE,signal:u64=NONE,pose:Settings=Settings {},amount:u32=100) -> u64 {
+    let id=put(mut p,Node {src,detail:mode,field:shade,signal,value:amount,..node(LAYER_TRANSFORM,0.0,0.0)})
+    set_extra(mut p,id,pose)
+    id
+}
+
+priv fn overlay(mut p:Patch,back:u64,front:u64,blend:u16=0) -> u64 {
+    put(mut p,Node {src:back,field:front,detail:blend,..node(COMPOSITE,0.0,0.0)})
+}
+
+priv fn plate_group(mut p:Patch,name:str,first:u64,exposed:Vec<Portal>,control:u64=NONE) {
+    let ids:Vec<u64>=[]
+    if control!=NONE {ids.push(control)}
+    for i in first..p.nodes.len() {ids.push(i)}
+    section(mut p,name.clone(),ids,exposed.clone())
+}
+
+priv fn after_hours() -> Patch {
+    let .Some(art)=svg_source("After Hours.svg",listening_room()) else {return Patch {}}
+    let contours=svg_contours(art,12)
+    if contours.len()!=1 {return Patch {}}
+    let p=Patch {art:[move art],nodes:[
+        Node {value:4,..node(LFO,40.0,116.0)},
+        Node {value:175,..node(BASS,513.0,915.0)},
+        Node {value:240,..node(TREBLE,46.0,810.0)},
+        Node {src:0,value:100,detail:0,..node(CONTROL,0.0,0.0)},
+        Node {src:1,value:94,detail:12,..node(CONTROL,0.0,0.0)},
+        Node {src:2,value:85,detail:32,..node(CONTROL,0.0,0.0)},
+        node(SVG_PATH,46.0,475.0)
+    ]}
+    set_ink(mut p,6,contours[0].clone())
+    store_note(mut p,3,Note {title:"Nightfall"})
+    store_note(mut p,4,Note {title:"Bass response"})
+    store_note(mut p,5,Note {title:"Lamp glow"})
+
+    let sky=plate(mut p,3)
+    let sun=plate(mut p,4)
+    let sinking=animate_plate(mut p,sun,0,NONE,3,Settings {x:0.05,y:0.414})
+    let image=overlay(mut p,sky,sinking)
+    let night=plate(mut p,1,100,3)
+    image=overlay(mut p,image,night)
+    let moon=plate(mut p,2)
+    let reveal=animate_plate(mut p,moon,12,NONE,3)
+    image=overlay(mut p,image,reveal)
+    let clouds=plate(mut p,5,60)
+    let wind=animate_plate(mut p,clouds,5,3)
+    image=overlay(mut p,image,wind)
+    let town=plate(mut p,6)
+    let dusk=animate_plate(mut p,town,0,3)
+    image=overlay(mut p,image,dusk)
+    let windows=plate(mut p,7,98,3)
+    image=overlay(mut p,image,windows)
+    let water=plate(mut p,8,87)
+    let current=animate_plate(mut p,water,9,3)
+    image=overlay(mut p,image,current)
+    let sunset=plate(mut p,9,52)
+    let gold=animate_plate(mut p,sunset,0,3)
+    image=overlay(mut p,image,gold,1)
+    let train=plate(mut p,10)
+    let travel=animate_plate(mut p,train,8)
+    image=overlay(mut p,image,travel)
+    let bridge=plate(mut p,11)
+    let beams=animate_plate(mut p,bridge,0,3)
+    image=overlay(mut p,image,beams)
+    plate_group(mut p,"Night train",sky,[port(3,"Day cycle",0),port(3,"Nightfall"),port(wind,"Breeze"),port(image,"Skyline",OUTLET)],3)
+
+    let lights=put(mut p,Node {src:6,field:2,signal:5,value:230,..node(PATH_LIGHTS,0.0,0.0)})
+    let festoon=overlay(mut p,image,lights)
+    image=festoon
+    let desk=plate(mut p,14)
+    let wood=animate_plate(mut p,desk,0,3)
+    image=overlay(mut p,image,wood)
+    let leaves=plate(mut p,15)
+    let breeze=animate_plate(mut p,leaves,6,3)
+    image=overlay(mut p,image,breeze)
+    let mug=plate(mut p,16)
+    let books=animate_plate(mut p,mug,0,3)
+    image=overlay(mut p,image,books)
+    let steam=plate(mut p,17,88)
+    let drift=animate_plate(mut p,steam,7)
+    image=overlay(mut p,image,drift)
+    plate_group(mut p,"Window seat",lights,[port(festoon,"Skyline",0),port(lights,"Cord",0),port(5,"Highs",0),port(5,"Lamp glow"),port(drift,"Steam"),port(image,"Room",OUTLET)],5)
+
+    let stereo=plate(mut p,18)
+    let finish=animate_plate(mut p,stereo,0,3)
+    let mix=overlay(mut p,image,finish)
+    image=mix
+    let record=plate(mut p,19)
+    let spin=animate_plate(mut p,record,10,3,NONE,Settings {x: -0.2136875,y:0.0687708,z: -1.662,spin:4.48})
+    image=overlay(mut p,image,spin)
+    let arm=plate(mut p,20)
+    image=overlay(mut p,image,arm)
+    let left=plate(mut p,21)
+    let low=animate_plate(mut p,left,11,NONE,4,Settings {x: -0.2325156,y:0.3080972,rz:73.0})
+    image=overlay(mut p,image,low)
+    let right=plate(mut p,22)
+    let high=animate_plate(mut p,right,11,NONE,5,Settings {x: -0.1572031,y:0.3080972,rz:73.0})
+    image=overlay(mut p,image,high)
+    let warmth=plate(mut p,23,53)
+    image=overlay(mut p,image,warmth,1)
+    let kick=plate(mut p,24,95,4)
+    image=overlay(mut p,image,kick,1)
+    plate_group(mut p,"Turntable",stereo,[port(mix,"Room",0),port(4,"Low end",0),port(4,"Bass response"),port(spin,"Record speed"),port(image,"Mix",OUTLET)],4)
+
+    let glow=put(mut p,Node {src:image,value:8,detail:36,..node(GLARE,0.0,0.0)})
+    let edges=put(mut p,Node {src:glow,value:29,..node(VIGNETTE,0.0,0.0)})
+    let film=put(mut p,Node {src:edges,value:21,..node(GRAIN,0.0,0.0)})
+    let format=put(mut p,Node {src:film,value:1,..node(ASPECT,0.0,0.0)})
+    plate_group(mut p,"Film",glow,[port(glow,"Mix",0),port(glow,"Bloom"),port(film,"Grain"),port(format,"16:9",OUTLET)])
+    let out=put(mut p,Node {src:format,preview:940,..node(OUTPUT,1442.0,224.0)})
+    p.active=out
+    sync_formats(mut p)
+    caption(mut p,1046.0,54.0,"Dusk on repeat","Nightfall trades sun for stars. Edit the cord on SVG Path or unfold Night train to change the sky.")
+    caption(mut p,1428.0,916.0,"Drop the needle","Play music and enable System audio. Bass swings one needle. Highs lift the other and light the cord.")
+    position_groups("",move p,[point(432.0,56.0),point(408.0,462.0),point(764.0,458.0),point(1108.0,458.0)])
+}

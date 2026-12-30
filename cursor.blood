@@ -1,0 +1,123 @@
+namespace vessel
+
+// The desktop is one continuous space in AppKit points. It can extend
+// above or to the left of the display with the menu bar.
+@derive(Copy)
+@repr(C)
+priv struct ScreenFrame { x:f64,y:f64,w:f64,h:f64 }
+
+priv extern service Desktop {
+    @objc_class("NSEvent") fn eventClass() -> Obj
+    @objc("mouseLocation") fn position(cls:Obj) -> WindowPoint
+    @objc_class("NSScreen") fn screenClass() -> Obj
+    @objc("screens") fn screens(cls:Obj) -> Obj
+    @objc("frame") fn frame(screen:Obj) -> ScreenFrame
+}
+
+priv const CURSOR_MENU:u8=14
+priv fn cursor_source(k:u64) -> bool {k>=CURSOR_X && k<=CURSOR_ACCEL}
+
+@derive(Copy,Eq)
+priv struct DesktopArea {
+    left:f32=0.0
+    bottom:f32=0.0
+    right:f32=0.0
+    top:f32=0.0
+}
+
+priv fn include_screen(area:DesktopArea,screen:ScreenFrame) -> DesktopArea {
+    if screen.w<=0.0 || screen.h<=0.0 {return area}
+    let left=screen.x.to_f32()
+    let right=(screen.x+screen.w).to_f32()
+    let bottom=screen.y.to_f32()
+    let top=(screen.y+screen.h).to_f32()
+    if area.right<=area.left {return DesktopArea {left,right,bottom,top}}
+    DesktopArea {left:if left<area.left {left} else {area.left},bottom:if bottom<area.bottom {bottom} else {area.bottom},
+        right:if right>area.right {right} else {area.right},top:if top>area.top {top} else {area.top}}
+}
+
+priv fn desktop_area() -> DesktopArea needs {Gestures,Desktop} {
+    let list=Desktop.screens(Desktop.screenClass())
+    let area=DesktopArea {}
+    for i in 0..Gestures.count(list) {area=include_screen(area,Desktop.frame(Gestures.item(list,i)))}
+    area
+}
+
+// Only the last position and smoothed velocity are needed to differentiate.
+// These never enter a project, a proposal, a frame request or undo history.
+@derive(Copy)
+priv struct CursorMeter {
+    enabled:bool=false
+    area:DesktopArea=DesktopArea {}
+    previous:Option<Point>=.None
+    velocity:Point=point(0.0,0.0)
+    refresh:f32=0.0
+}
+@derive(std.Json,Copy)
+priv struct CursorLevels {
+    ready:bool=false
+    x:f32=0.0
+    y:f32=0.0
+    speed:f32=0.0
+    acceleration:f32=0.0
+}
+
+priv fn has_cursor(p:Patch) -> bool {
+    for n in p.nodes {if cursor_source(n.kind) {return true}}
+    false
+}
+priv fn choose_cursor(mut s:State,enable:bool) {
+    s.mouse=CursorMeter {enabled:enable && has_cursor(s.patch)}
+    s.live.mouse=CursorLevels {}
+    s.dirty=true
+}
+priv fn cursor_length(x:f32,y:f32) -> f32 {std.f32.sqrt(x*x+y*y)}
+priv fn cursor_sample(mut meter:CursorMeter,mut levels:CursorLevels,p:Point,dt:f32) {
+    let a=meter.area
+    if a.right<=a.left || a.top<=a.bottom || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) {
+        meter.previous=.None
+        levels=CursorLevels {}
+        return
+    }
+    levels.x=clamp((p.x-a.left)/(a.right-a.left),0.0,1.0)
+    levels.y=clamp((a.top-p.y)/(a.top-a.bottom),0.0,1.0)
+    levels.ready=true
+    let prev=meter.previous
+    meter.previous=.Some(p)
+    if prev is .Some(q) && dt>0.0001 && dt<0.25 {
+        let v=meter.velocity
+        // Differentiate the smoothed vector, not its length. A reversal
+        // still kicks at constant speed. Release lingers after a short flick.
+        let mix=1.0-std.f32.exp(-dt/0.045)
+        let vx=v.x+mix*((p.x-q.x)/dt-v.x)
+        let vy=v.y+mix*((p.y-q.y)/dt-v.y)
+        meter.velocity=point(vx,vy)
+        let speed=clamp(cursor_length(vx,vy)/1550.0,0.0,1.0)
+        let kick=clamp((cursor_length(vx-v.x,vy-v.y)/dt-440.0)/21500.0,0.0,1.0)
+        let decay=std.f32.exp(-dt/0.14)
+        levels.speed=if speed<0.001 {0.0} else {speed}
+        let tail=levels.acceleration*decay
+        levels.acceleration=if kick>=tail {kick} else if tail<0.001 {0.0} else {tail}
+    } else {
+        meter.velocity=point(0.0,0.0)
+        levels.speed=0.0
+        levels.acceleration=0.0
+    }
+}
+
+priv fn cursor_tick(mut s:State,dt:f32) needs {Desktop,Gestures,Metal} {
+    if !s.mouse.enabled {return}
+    if !has_cursor(s.patch) {choose_cursor(mut s,false);return}
+    if s.paused {s.mouse.previous=.None;return}
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    s.mouse.refresh-=dt
+    if s.mouse.refresh<=0.0 || s.mouse.previous.is_none() {
+        let area=desktop_area()
+        if area!=s.mouse.area {s.mouse.previous=.None}
+        s.mouse.area=area
+        s.mouse.refresh=0.5
+    }
+    let p=Desktop.position(Desktop.eventClass())
+    cursor_sample(mut s.mouse,mut s.live.mouse,point(p.x.to_f32(),p.y.to_f32()),dt)
+}

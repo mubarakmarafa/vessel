@@ -1,0 +1,178 @@
+namespace vessel
+
+priv fn sheet_point(p:Point) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x,p.y) }
+priv fn ink_line_on(mut c:ui.canvas.Ctx,a:Point,b:Point,width:f32,col:ui.Color) {
+    c.line(sheet_point(a),sheet_point(b),ui.canvas.StrokeStyle {ink:col,width})
+}
+
+priv fn draw_knots(mut c:ui.canvas.Ctx,path:InkPath,box:InkBox,editing:bool,selected:u64,samples:u64) {
+    let a0=point(box.x,box.y)
+    let b0=point(box.x+box.w,box.y+box.h)
+    if !editing {
+        for pt in path.points {
+            let p=knot_screen(box,pt)
+            if p.x<a0.x {a0.x=p.x}
+            if p.y<a0.y {a0.y=p.y}
+            if p.x>b0.x {b0.x=p.x}
+            if p.y>b0.y {b0.y=p.y}
+        }
+    }
+    for i in 0..11 {
+        let x=a0.x+(b0.x-a0.x)*i.to_f32()/10.0
+        let y=a0.y+(b0.y-a0.y)*i.to_f32()/10.0
+        let col=if i==0 || i==10 {rgb(83,83,86)} else {rgb(35,35,38)}
+        ink_line_on(mut c,point(x,a0.y),point(x,b0.y),1.0,col)
+        ink_line_on(mut c,point(a0.x,y),point(b0.x,y),1.0,col)
+    }
+    let style=ui.canvas.StrokeStyle {ink:ink(),width:2.0,caps:ui.CAP_ROUND}
+    for k in 0..(path.points.len()/3) {
+        let i=k*3
+        let a=knot_screen(box,path.points[i])
+        let b=knot_screen(box,path.points[i+1])
+        let d=knot_screen(box,path.points[i+2])
+        let e=knot_screen(box,path.points[i+3])
+        if editing {
+            ink_line_on(mut c,a,b,1.25,rgb(177,68,77))
+            ink_line_on(mut c,d,e,1.25,rgb(177,68,77))
+        }
+        draw_arc(mut c,Cubic {a,b,c:d,d:e},style,1.0)
+    }
+    if !editing && samples<=128 {
+        for pt in ink_samples(path,samples,true) {
+            c.ring(sheet_point(knot_screen(box,pt)),1.6,0.0,6.284,1.0,ui.canvas.StrokeStyle {width:3.2,ink:rgb(248,82,89)})
+        }
+    }
+    if editing {
+        for i in 0..path.points.len() {
+            let here=knot_screen(box,path.points[i])
+            let anchor=i%3==0
+            let colour=if anchor {ink()} else {rgb(238,89,96)}
+            if anchor {jack(mut c,here,colour,i==selected,if i==selected {1.32} else {1.0})}
+            else {diamond(mut c,here,colour,true,if i==selected {1.18} else {0.83})}
+        }
+    }
+}
+
+priv fn art_list(s:State,rows:u64,h:f32,mut v:ui.View<Msg>) {
+    let a=s.art_pad
+    let n=s.patch.nodes[a.id]
+    let count=art_count(s)
+    let first=(a.index/rows)*rows
+    v.col("layers",ui.Box {w:.Fixed(200.0),h:.Fixed(h),gap:3.0}) {v =>
+        for j in 0..rows {
+            let i=first+j
+            if i>=count {break}
+            let current=i==a.index
+            let name=if a.page==.Paths {a.paths[i].name.clone()} else {piece_title(s.patch,Node {detail:i.to_u16(),..n})}
+            let style=v.style(ui.Style {bg:.Some(if current {rgb(67,67,71)} else {rgb(39,39,42)}),hover_bg:.Some(rgb(57,57,61))})
+            v.row("entry$i",ui.Box {w:.Fill,h:.Fixed(31.0),style,pad:ui.Insets.xy(10.0,0.0),align:.Center,justify:.SpaceBetween}) {v =>
+                v.on_click(.Art(.Choose(i)))
+                v.describe_click_label(name)
+                label(mut v,"name",art_caption(name,18),if current {ink()} else {rgb(201,201,206)},13.0)
+                label(mut v,"index",if a.page==.Layers && i==0 {"∗"} else if a.page==.Paths {"${i+1}"} else {"$i"},muted(),11.0)
+            }
+        }
+        v.rect("pad",ui.Box {h:.Fill})
+        v.row("pages",ui.Box {w:.Fill,h:.Fixed(30.0),align:.Center,justify:.SpaceBetween}) {v =>
+            if count>1 {button(mut v,"prev","←",40.0,.Art(.Previous),false)}
+            else {v.rect("lhs",ui.Box {w:.Fill})}
+            let where=if a.page==.Layers {
+                if a.index==0 {"${count-1} layers"} else {"${a.index}  /  ${count-1}"}
+            } else if count==1 {"1 contour"} else {"${a.index+1}  /  $count"}
+            label(mut v,"count",where,muted(),12.0)
+            if count>1 {button(mut v,"next","→",40.0,.Art(.Next),false)}
+            else {v.rect("rhs",ui.Box {w:.Fill})}
+        }
+    }
+}
+
+priv fn art_sheet(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
+    let a=s.art_pad
+    let edit=a.page==.Knots
+    let layers=a.page==.Layers
+    let n=s.patch.nodes[a.id]
+    let width=clamp(w-84.0,590.0,844.0)
+    let height=clamp(h-245.0,265.0,398.0)
+    let area=width-40.0-if edit {0.0} else {216.0}
+    let rows=((height-34.0)/34.0).to_u64()
+    let name=if layers {"SVG layers"} else if edit {"Edit path"} else {"Extract a path"}
+    let subtitle=if edit {a.draft.name.clone()} else if n.asset==0 {"SVG Path"} else {source_title(s.patch,n)}
+    v.stack("artwork",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Enter,ui.Mods {},.Art(.Apply))
+        if edit {
+            v.key(.Delete,ui.Mods {},.Art(.Remove))
+            v.key(.Backspace,ui.Mods {},.Art(.Remove))
+            v.key(.Char {ch:105},ui.Mods {},.Art(.Add))
+        } else {
+            if layers {
+                v.key(.Char {ch:120},ui.Mods {},.Art(.Extract))
+                v.key(.Enter,ui.Mods {shift:true},.Art(.NewLayer))
+            } else if n.kind==SVG_LAYER {v.key(.Backspace,ui.Mods {},.Art(.Back))}
+            v.key(.Up,ui.Mods {},.Art(.Previous))
+            v.key(.Down,ui.Mods {},.Art(.Next))
+            v.key(.Right,ui.Mods {},.Art(.Next))
+            v.key(.Left,ui.Mods {},.Art(.Previous))
+        }
+        canvas(s,w,h,mut v)
+        let mask=v.style(ui.Style {bg:.Some(rgb(5,5,6).with_alpha(0.78))})
+        v.col("shade",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center,style:mask}) {v =>
+            let frame=v.style(ui.Style {bg:.Some(rgb(31,31,34)),border_w:1.0,border:.Some(rgb(74,74,79))})
+            v.col("panel",ui.Box {w:.Fixed(width),h:.Hug,pad:ui.Insets.all(20.0),style:frame,gap:16.0}) {v =>
+                v.row("header",ui.Box {w:.Fill,h:.Fixed(25.0),align:.Center,justify:.SpaceBetween}) {v =>
+                    heading(mut v,"name",name,17.0)
+                    label(mut v,"source",art_caption(subtitle,38),muted(),13.0)
+                }
+                v.row("body",ui.Box {w:.Fill,h:.Fixed(height),gap:16.0}) {v =>
+                    if !edit {art_list(s,rows,height,mut v)}
+                    let matte=v.style(ui.Style {bg:.Some(rgb(16,16,19))})
+                    v.stack("surface",ui.Box {w:.Fixed(area),h:.Fixed(height),align:.Center,justify:.Center,style:matte}) {v =>
+                        if layers {
+                            if a.preview is .Some(image) {
+                                let asset=s.patch.art[n.asset.to_u64()-1]
+                                let ratio=asset.w.to_f32()/asset.h.to_f32()
+                                let iw=clamp((height-22.0)*ratio,1.0,area-22.0)
+                                let edge=v.style(ui.Style {border_w:1.0,border:.Some(rgb(114,114,120))})
+                                // Stack children are pinned to its origin. Centre the artboard
+                                // in a fixed child so narrow and portrait layers share one frame.
+                                v.col("centre",ui.Box {w:.Fixed(area),h:.Fixed(height),align:.Center,justify:.Center}) {v =>
+                                    v.col("artboard",ui.Box {style:edge,pad:ui.Insets.all(1.0),w:.Fixed(iw+2.0),h:.Fixed(iw/ratio+2.0)}) {v =>
+                                        v.image("image",ui.Size {w:iw,h:iw/ratio},image)
+                                    }
+                                }
+                            } else {label(mut v,"empty",if a.refresh {"Loading…"} else {"No preview"},muted(),13.0)}
+                        } else {
+                            let path=if edit {a.draft} else {a.paths[a.index]}
+                            let box=ink_box(if edit {a.original} else {path},area,height)
+                            v.canvas("curve",ui.Size {w:area,h:height}) {mut c,_ =>
+                                draw_knots(mut c,path,box,edit,a.selected,if n.kind==SVG_PATH {n.value.to_u64()} else {13})
+                            }
+                            if edit {
+                                v.rect("gesture",ui.Box.fixed(area,height))
+                                v.on_input_masked(ui.InputMask.pointer(),|move ev| .Send(.Pointer(move ev,area,height)))
+                            }
+                        }
+                    }
+                }
+                let hint=if !a.hint.is_empty() {a.hint.clone()} else if edit {"Drag an anchor or handle. Double-click the line to split it."}
+                    else if layers {"↑ ↓   Select a layer       X   Extract a path       ⇧ Return   Add as new"}
+                    else {"Each contour becomes an independent, editable Bézier path."}
+                label(mut v,"hint",hint,muted(),13.0)
+                v.row("actions",ui.Box {w:.Fill,h:.Fixed(30.0),align:.Center,gap:6.0}) {v =>
+                    if edit {
+                        button(mut v,"add","Split",59.0,.Art(.Add),false)
+                        button(mut v,"delete","Remove",75.0,.Art(.Remove),false)
+                        if !ink_closed(a.draft) {button(mut v,"join","Close path",87.0,.Art(.ClosePath),false)}
+                        button(mut v,"reset","Reset",62.0,.Art(.Revert),false)
+                    } else if layers {
+                        button(mut v,"extract","Extract path…",112.0,.Art(.Extract),false)
+                        button(mut v,"new","Add as new layer",139.0,.Art(.NewLayer),false)
+                    } else if n.kind==SVG_LAYER {button(mut v,"back","←  Layers",88.0,.Art(.Back),false)}
+                    v.rect("pad",ui.Box {w:.Fill})
+                    button(mut v,"cancel","Cancel",72.0,.Escape,false)
+                    button(mut v,"apply",if edit {"Apply"} else if layers {"Use layer"} else if n.kind==SVG_LAYER {"Add path"} else {"Use path"},94.0,.Art(.Apply),true)
+                }
+            }
+        }
+    }
+}

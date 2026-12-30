@@ -228,7 +228,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         let caption = note_lines(mut v,name,ui.Font { size_pt: font_stop(size),face: ui.FACE_SEMIBOLD },(INNER-30.0)*z,1)
                         if caption.len() > 0 { heading(mut v,"title",caption[0],size) }
                     } else {
-                        heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE) && z >= 0.84 { 13.0*z } else { 14.0*text })
+                        heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE || k==CURSOR_ACCEL) && z >= 0.84 { 13.0*z } else { 14.0*text })
                     }
                     if k == RENDER && editable {
                         v.rect("space",ui.Box { h: .Fixed(1.0) })
@@ -280,7 +280,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             id if curve_path(id) => "Curve"
                             id if primitive(id) || curve_sweep(id) || id == SOLIDIFY || id == SUBDIVIDE => "Mesh"
                             id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }
-                            4 => "Texture"
+                            4 | 99 | 100 | 103 => "Texture"
                             34 | 35 | 36 | 53 | 54 | 55 | 65 | 66 | 68 | 84 => "Geometry"
                             37 | 83 => "Colour"
                             id if source_kind(id) => "Signal"
@@ -320,6 +320,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             }
                         }
                     }
+                } else if artwork_source(k) || k == SVG_PATH {
+                    artwork_rows(s.patch,i,z,hovered == i,mut v)
                 } else if part == .Detail {
                     secondary_row(mut v,n,z)
                     if k == VOLUME_NOISE { dial_row(mut v,"seed",extra(s.patch,i),.Seed,z,n.selected) }
@@ -344,7 +346,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 }
                 if part == .Deform || part == .Secondary || part == .Surface { v.rect("fieldGap",ui.Box { h: .Fixed(6.0*z) }) }
                 if part == .Deform { secondary_row(mut v,n,z) }
-                if medium_rows(k) > 0 {
+                if k == LAYER_TRANSFORM {layer_rows(extra(s.patch,i),n.detail,z,n.selected,mut v)}
+                if medium_rows(k) > 0 || k == PATH_LIGHTS {
                     swatch_row(mut v,n,z,hovered == i || s.picker == i,ROW_H)
                     v.rect("chipGap",ui.Box { h: .Fixed(ROW_SPACE*z) })
                     for j in 0..medium_rows(k) {
@@ -470,6 +473,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let height = v.height()
     let h = height
+    if s.menu==ART_MENU {art_sheet(s,w,h,mut v);return}
     if s.menu == PROJECTS_MENU { projects_screen(s,w,h,mut v); return }
     if s.menu == NOTE_MENU { note_sheet(s,w,h,mut v); return }
     if s.menu == REVIEW_MENU { review_screen(s,w,h,mut v); return }
@@ -482,14 +486,17 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         if !s.palette && s.menu != 8 { v.key(.Char { ch: 105 },ui.Mods { cmd: true },.Controls) }
         if s.full {
             v.key(.Tab,ui.Mods {},.Controls)
+            v.key(.Char { ch: 48 },ui.Mods {},.Home(s.patch.active))
+            v.key(.Char { ch: 122 },ui.Mods { cmd: true },.Undo)
+            v.key(.Char { ch: 122 },ui.Mods { cmd: true,shift: true },.Redo)
             v.key(.Char { ch: 102 },ui.Mods { shift: true },.FrameFit)
             v.col("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: v.style(ui.Style { clip_children: true }) }) { v =>
                 let ratio = picture_ratio(s.patch)
                 let size = viewer_size(w,height,!s.stage_fit,ratio)
                 picture(mut v,size.w,ratio,if s.proof { STUDY } else { SLOT })
-                v.on_input_masked(ui.InputMask.pointer(),|move ev| {
+                v.on_input_masked(ui.InputMask.pointer().with(.Wheel),|move ev| {
                     if ev.kind is .Down { clicks,.. } && clicks > 1 { return .Send(.Screen) }
-                    .Pass
+                    .Send(.Pointer(move ev,w,height))
                 })
             }
         } else {
@@ -521,6 +528,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 if s.popped { v.key(.Char { ch: 112 },ui.Mods { cmd: true,opt: true },.FloatViewer) }
                 let memo = selected_note(s)
                 if memo != NONE { v.key(.Enter,ui.Mods {},.Write(.Edit(memo))) }
+                else {
+                    let art=selected_art(s)
+                    if art!=NONE {v.key(.Enter,ui.Mods {},.OpenArt(art))}
+                }
                 v.key(.Backspace, ui.Mods {}, .Delete)
                 v.key(.Delete, ui.Mods {}, .Delete)
                 v.key(.Char { ch: 97 }, ui.Mods { cmd: true }, .All)

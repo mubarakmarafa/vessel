@@ -32,7 +32,7 @@ On an empty board, `vessel_get_guide` with `{"topic":"volumes"}` returns a worki
 
 ## Two more boards
 
-Open these downloads with **⌘O**. They are separate projects so the gallery stays at ten examples. [Loom](../examples/archive/Loom.vessel) is still available in the archive.
+Open these downloads with **⌘O**. They are separate projects so you can experiment without changing the gallery. [Loom](../examples/archive/Loom.vessel) is still available in the archive.
 
 | [Daylight](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Daylight.vessel) | [Confluence](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Confluence.vessel) |
 | --- | --- |

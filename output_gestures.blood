@@ -1,0 +1,84 @@
+namespace vessel
+
+// All windows edit the active Output's camera. Keep the drag origin in
+// the initiating window and the framing in the 16:10 sensor's coordinates.
+priv const PRESENT:u8=1
+priv const DETACHED:u8=2
+@derive(Copy)
+priv struct FrameDrag {
+    surface:u8=0
+    start:Point=point(0.0,0.0)
+    span:f32=1.0
+}
+@derive(Copy)
+priv enum CameraInput { Begin(Point,bool), Travel(Point,bool), Zoom(Point,f32), Abort, Reset }
+
+priv fn camera_event(ev:ui.InputEvent) -> Option<CameraInput> {
+    let p=point(ev.x,ev.y)
+    match ev.kind {
+        .Down {..} => .Some(.Begin(p,ev.mods.shift))
+        .Move => .Some(.Travel(p,false))
+        .Up => .Some(.Travel(p,true))
+        .Cancel => .Some(.Abort)
+        .Wheel {dy,..} => .Some(.Zoom(p,-dy*0.009))
+        _ => .None
+    }
+}
+
+// A control strip and the margins of a fitted frame are never camera targets.
+priv fn frame_target(s:State,p:Point,w:f32,h:f32,fill:bool,surface:u8) -> f32 {
+    if w<=0.0 || h<=0.0 || (surface==PRESENT && over_deck(s,p,w,h)) {return 0.0}
+    let ratio=picture_ratio(s.patch)
+    let box=viewer_size(w,h,fill,ratio)
+    if p.x*2.0<w-box.w || p.y*2.0<h-box.h || p.x*2.0>w+box.w || p.y*2.0>h+box.h {return 0.0}
+    source_size(box.w,ratio).w
+}
+
+priv fn frame_input(mut s:State,input:CameraInput,w:f32,h:f32,fill:bool,surface:u8) -> bool {
+    let id=s.patch.active
+    let drag=s.framing
+    if drag.surface!=0 && drag.surface!=surface {return false}
+    if input is .Abort || id>=s.patch.nodes.len() || s.menu!=0 || watching(s) || s.proof || s.palette {
+        if drag.surface==surface {cancel(mut s);return true}
+        return false
+    }
+    if input is .Travel(p,end) {
+        if drag.surface!=surface {return false}
+        if s.pin!=id || (s.action!=.Orbit && s.action!=.Track) {cancel(mut s);return true}
+        let .Some(old)=s.before else {cancel(mut s);return true}
+        let t=extra(old,id)
+        let dx=p.x-drag.start.x
+        let dy=p.y-drag.start.y
+        let next=if s.action==.Orbit {orbit(t,dx,dy)} else {
+            Settings { x:clamp(t.x+2.0*dx/drag.span,-10.0,10.0),y:clamp(t.y-3.2*dy/drag.span,-10.0,10.0),..t }
+        }
+        if next!=extra(s.patch,id) {set_extra(mut s.patch,id,next);s.dirty=true}
+        if end {
+            if t!=next {save(mut s,old.clone())}
+            s.before=.None
+            s.action=.Idle
+            s.framing=FrameDrag {}
+        }
+        return true
+    }
+    if s.action!=.Idle {return false}
+    if input is .Begin(p,track) {
+        let span=frame_target(s,p,w,h,fill,surface)
+        if span<=0.0 {return false}
+        s.zoom_id=NONE
+        s.pin=id
+        s.before=.Some(s.patch.clone())
+        s.action=if track {.Track} else {.Orbit}
+        s.framing=FrameDrag {surface,start:p,span}
+        return true
+    }
+    if input is .Zoom(p,amount) {
+        let span=frame_target(s,p,w,h,fill,surface)
+        if span<=0.0 || amount==0.0 {return false}
+        let _=zoom_output(mut s,id,(p.x*2.0-w)/span,(h-p.y*2.0)*1.6/span,amount)
+    } else if input is .Reset {
+        s.zoom_id=NONE
+        home_view(mut s,id)
+    } else {return false}
+    true
+}

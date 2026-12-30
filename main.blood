@@ -5,7 +5,7 @@ priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, Files, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
         if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio() }
         if std.sys.Env.arg(0) is .Some(command) && command == "benchmark" { return benchmark() }
         if std.sys.Env.arg(0) is .Some(command) && command == "activity" { return activity_cli() }
@@ -44,12 +44,18 @@ pub fn main() -> u8 {
             let absolute = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.cwd() ?? ".",path) }
             open_project(mut app,absolute)
             if app.note == "Patch opened" { app.note = "" }
+        } else if std.sys.Env.arg(0) is .Some(image_path) && illustration_path(image_path) {
+            app.patch=Patch {}
+            app.projects.sessions[app.projects.current].title="Untitled"
+            import_art(mut app,image_path,NONE)
+            if app.patch.active!=NONE {app.note=""}
         } else { let _ = projects_resume(mut app) }
         fit(mut app,1360.0,790.0)
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
         defer close_gpu(move gpu)
         gpu.measured_ns = .Some(0)
+        let art_preview:Option<ui.ImageId>=.None
         let gallery_cache = GalleryGPU {}
         defer close_gallery(move gallery_cache)
         let glints = Lighting {}
@@ -62,7 +68,7 @@ pub fn main() -> u8 {
         let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
-            if !sh.poll_inputs_with(if app.cables.active || app.menu == 1 { 12 } else if app.paused && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            if !sh.poll_inputs_with(if bridge.peer.is_some() { 2 } else if app.cables.active || app.menu == 1 { 12 } else if app.paused && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             let vp = scene.vp()
             if resize_board(mut app,vp.w,vp.h) { scene.invalidate() }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
@@ -74,10 +80,14 @@ pub fn main() -> u8 {
             let delta = Gestures.delta(pinch)
             if delta != 0.0 {
                 Gestures.clear(pinch, 0.0)
-                if !app.full && !app.palette && app.menu == 0 && app.action == .Idle && !watching(app) {
-                    app.picker = NONE
-                    let anchor = app.pointer
-                    if !camera_zoom(mut app,anchor,delta.to_f32()*1.44) { zoom(mut app, 1.0 + delta.to_f32(), anchor) }
+                if !app.palette && app.menu == 0 && app.action == .Idle && !watching(app) {
+                    let anchor = pinch_position(editor_window,vp.h,app.pointer)
+                    if app.full {
+                        let _=frame_input(mut app,.Zoom(anchor,delta.to_f32()*1.44),vp.w,vp.h,!app.stage_fit,PRESENT)
+                    } else if !over_deck(app,anchor,vp.w,vp.h) {
+                        app.picker = NONE
+                        if !camera_zoom(mut app,anchor,delta.to_f32()*1.44) { zoom(mut app, 1.0 + delta.to_f32(), anchor) }
+                    }
                     scene.invalidate()
                 }
             }
@@ -86,6 +96,7 @@ pub fn main() -> u8 {
             if app.copy_prompt != 0 { copy_agent_prompt(mut app,sh); scene.invalidate() }
             if app.io != 0 {
                 if app.keys.enabled { app.keys.previous = .None }
+                app.mouse.previous=.None
                 if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) } else { file_dialog(mut app) }
                 scene.invalidate()
                 last = std.perf.now_ns()
@@ -100,6 +111,7 @@ pub fn main() -> u8 {
             app.zoom_time += dt
             feed_tick(mut feeds,mut app,now,dt)
             typing_tick(mut app,dt)
+            cursor_tick(mut app,dt)
             if sample_agents(mut app,mut activity_bridge,now,dt) { scene.invalidate() }
             let phase = app.audio.phase
             let mic_phase = app.mic.phase
@@ -153,6 +165,7 @@ pub fn main() -> u8 {
                 scene.invalidate()
             }
             if blank && app.menu == 5 && !app.paused { scene.invalidate() }
+            if preview_art(mut app,mut art_preview,mut sh) {scene.invalidate()}
             if app.menu == PROJECTS_MENU && project_preview(mut app.picker_projects,mut gallery_cache,mut gpu,mut sh) { scene.invalidate() }
             if app.menu == REVIEW_MENU && review_tick(mut app.review,mut gallery_cache,mut gpu,mut sh,now,app.viewport) {
                 scene.invalidate()

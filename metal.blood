@@ -17,6 +17,7 @@ priv struct Size3 { width: u64, height: u64, depth: u64 = 1 }
 priv struct ClearColor { r: f64 = 0.0, g: f64 = 0.0, b: f64 = 0.0, a: f64 = 0.0 }
 
 priv extern service Metal {
+    @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn upload(tex: Obj,move area: Region,mip: u64,@ptr data: [u8],stride: u64)
     @objc("setClearColor:") fn clear(color: Obj, move rgba: ClearColor)
     @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn readback(tex: Obj, @ptr mut pixels: [u8], stride: u64, move area: Region, mip: u64)
     fn report(error: u64) = "CFShow"
@@ -108,6 +109,7 @@ priv const RENDER_TARGET: u64 = 4
 
 priv linear struct Renderer {
     library: Obj
+    art: Illustrator = Illustrator {}
     media: Option<MediumGPU> = .None
     device: Obj
     queue: Obj
@@ -343,7 +345,8 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { library, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { library, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    close_illustrator(art)
     if media is .Some(resources) { close_medium(resources) }
     Metal.release(library)
     if shown is .Some(tile) { Metal.release(tile) }
@@ -385,6 +388,7 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
         } else { Metal.setRender(r,if gas { gpu.scatter } else if mapped { gpu.textured } else { gpu.solids }) }
     }
     let floats = draw_size(std.buf.get(mesh.data,374).to_u64())+if mapped { height*3 } else { 0 }
+    if std.buf.len(mesh.data) == INK_END {floats=INK_END}
     let data = std.buf.slice<f32>(mesh.data,0,floats)
     if floats*4 <= 4096 {
         Metal.values(r,data,floats*4,1)
@@ -510,7 +514,10 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
     // A disabled pass may skip its write, so it still needs a final copy.
     let direct = path != 1 && uniforms.exposure == 1.0 && uniforms.gain == 1.0 &&
                  (total == 0 || (plan.passes[0].kind != FOCUS && plan.passes[0].kind != FLUTED))
-    if plan.branches.len() == 2 {
+    if plan.art.len()>0 {
+        if direct && total==0 {input=image}
+        if !encode_art(mut gpu,cb,plan.art,.None,input,uniforms.time) {return false}
+    } else if plan.branches.len() == 2 {
         let .Some(back) = texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET) else { return false }
         defer Metal.release(back)
         if !encode_layer(mut gpu,cb,plan.branches[0],history,ram,back,path*2,reset,mut next) { return false }
@@ -567,7 +574,10 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
                 }
                 auxiliary = fog
             }
-            filter_pass(gpu,cb,input,auxiliary,target,uniforms)
+            if op.kind==LAYER_TRANSFORM {
+                let art:Vec<ArtTile>=[ArtTile {kind:LAYER_TRANSFORM,motion:op.motion}]
+                if !encode_art(mut gpu,cb,art,.Some(input),target,uniforms.time) {return false}
+            } else {filter_pass(gpu,cb,input,auxiliary,target,uniforms)}
             input = target
             ping = !ping
         }
@@ -580,6 +590,7 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
 priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool, display_width: u64 = 0) -> u64 needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
+    trim_illustrator(mut gpu.art)
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
     let .Some(image) = texture(gpu.device, SHADER_READ | SHADER_WRITE) else { return 0 }
     let cb = Metal.buffer(gpu.queue)

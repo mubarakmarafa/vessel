@@ -1,0 +1,176 @@
+namespace vessel
+
+// The retained textures belong to this renderer. Keys compare the source,
+// never its filename or board-local asset ID. Changing a file, selecting a
+// different group or moving a path handle therefore invalidates just one tile.
+priv struct ArtBitmap {
+    payload: str
+    part: u16
+    kind: u64
+    texture: Obj
+    left: f32, top: f32, w: f32, h: f32
+    age: u8 = 0
+    bytes: u64
+}
+
+priv struct Illustrator {
+    pipe: Option<Obj> = .None
+    tiles: Vec<ArtBitmap> = []
+}
+
+priv fn close_illustrator(cache:Illustrator) needs {Metal} {
+    if cache.pipe is .Some(pipe) {Metal.release(pipe)}
+    for item in cache.tiles { Metal.release(item.texture) }
+}
+
+priv fn trim_illustrator(mut cache:Illustrator) needs {Metal} {
+    let count=cache.tiles.len()
+    // Main, gallery and agent previews can interleave their submissions.
+    // Retain recent art across that gap instead of decoding it on every
+    // preview. Bound idle storage even for many distinct high-res PNGs.
+    let idle:u64=0
+    for k in 0..count {
+        let i=count-1-k
+        let t=cache.tiles[i]
+        if t.age==0 || (t.age<12 && idle+t.bytes<=100663296) {
+            if t.age>0 {idle+=t.bytes}
+            cache.tiles[i].age+=1
+            continue
+        }
+        let old=cache.tiles.remove(i) ?? return
+        Metal.release(old.texture)
+    }
+}
+
+priv fn raster_art(tile:ArtTile) -> Option<svg.Surface> {
+    if tile.kind==PNG_IMAGE {
+        let bytes=std.enc.base64_decode_vec(tile.source,.Standard) ?? return .None
+        let .Some(img)=decode_art_png(bytes.view_range(0,bytes.len())) else {return .None}
+        let image.Image {pixels,w,h}=move img
+        return .Some(svg.Surface {width:w.to_u64(),height:h.to_u64(),pixels:move pixels})
+    }
+    let source=tile.source.clone()
+    if tile.kind==SVG_LAYER && tile.detail!=0 {
+        let .Some(parts)=index_svg(source) else {return .None}
+        let file=Artwork {name:"",payload:source.clone(),png:false,w:1,h:1,parts:move parts}
+        let .Some(doc)=layer_svg(file,tile.detail) else {return .None}
+        source=move doc
+    }
+    let w=if tile.ratio>=1.6 {GRID.width} else {(GRID.height.to_f32()*tile.ratio+0.5).to_u64()}
+    let h=if tile.ratio<=1.6 {GRID.height} else {(GRID.width.to_f32()/tile.ratio+0.5).to_u64()}
+    artwork_surface(source,w,h)
+}
+
+priv fn bitmap_part(tile:ArtTile) -> u16 { if tile.kind==SVG_LAYER {tile.detail} else {0} }
+
+// Trim transparent margins once on upload. Filtering straight RGBA at a
+// coloured silhouette introduces a dark fringe, so premultiply first.
+priv fn upload_art(device:Obj,tile:ArtTile,move surface:svg.Surface) -> Option<ArtBitmap> needs {Metal} {
+    let svg.Surface {width,height,pixels}=move surface
+    let left=width
+    let right:u64=0
+    let top=height
+    let bottom:u64=0
+    for y in 0..height {
+        for x in 0..width {
+            let at=4*(y*width+x)
+            let a=pixels[at+3].to_u32()
+            if a==0 { if tile.kind==PNG_IMAGE { pixels[at]=0; pixels[at+1]=0; pixels[at+2]=0 }; continue }
+            if x<left {left=x}
+            if x+1>right {right=x+1}
+            if y<top {top=y}
+            bottom=y+1
+            if a==255 {continue}
+            for k in 0..3 { pixels[at+k]=((pixels[at+k].to_u32()*a+127)/255).to_u8() }
+        }
+    }
+    if right==0 {left=0;right=1;top=0;bottom=1}
+    let w=right-left
+    let h=bottom-top
+    let desc=Metal.descriptor(Metal.textureClass(),70,w,h,false)
+    Metal.storage(desc,0)
+    Metal.usage(desc,SHADER_READ)
+    let .Some(tex)=Metal.texture(device,desc) else {return .None}
+    let offset=(top*width+left)*4
+    Metal.upload(tex,Region {width:w,height:h},0,pixels.view_range(offset,pixels.len()),width*4)
+    .Some(ArtBitmap {payload:tile.source.clone(),part:bitmap_part(tile),kind:tile.kind,texture:tex,bytes:w*h*4+tile.source.len,
+        left:left.to_f32()/width.to_f32(),top:top.to_f32()/height.to_f32(),w:w.to_f32()/width.to_f32(),h:h.to_f32()/height.to_f32()})
+}
+
+priv fn cache_art(device:Obj,mut cache:Illustrator,tile:ArtTile) -> u64 needs {Metal} {
+    for i in 0..cache.tiles.len() {
+        let entry=cache.tiles[i]
+        if entry.kind==tile.kind && entry.part==bitmap_part(tile) && entry.payload==tile.source {
+            cache.tiles[i].age=0
+            return i
+        }
+    }
+    let .Some(img)=raster_art(tile) else {return NONE}
+    let .Some(uploaded)=upload_art(device,tile,move img) else {return NONE}
+    cache.tiles.push(move uploaded)
+    cache.tiles.len()-1
+}
+
+priv const ART_HEADER:u64=12
+priv const ART_STRIDE:u64=280
+priv fn paint_tile(mut data:buf<f32>,i:u64,tile:ArtTile,origin:Point,extent:Point) {
+    let t=tile.motion
+    let row=ART_HEADER+i*ART_STRIDE
+    let values=[tile.kind.to_f32(),tile.detail.to_f32(),tile.opacity,tile.blend.to_f32(),tile.amount,tile.ratio,
+        origin.x,origin.y,extent.x,extent.y,t.mode.to_f32(),t.amount,t.shade,t.x,t.y,t.zoom,t.angle,t.spin,
+        tile.tint,tile.sway,tile.points.len().to_f32()]
+    for j in 0..21 {std.buf.set(mut data,row+j,values[j])}
+    let ymin:f32=10.0
+    let ymax:f32= -10.0
+    for j in 0..tile.points.len() {
+        let q=tile.points[j]
+        std.buf.set(mut data,row+24+2*j,q.x)
+        std.buf.set(mut data,row+25+2*j,q.y)
+        if q.y<ymin {ymin=q.y}
+        if q.y>ymax {ymax=q.y}
+    }
+    std.buf.set(mut data,row+21,ymin)
+    std.buf.set(mut data,row+22,ymax)
+}
+
+// An ordinary texture graph can also use Layer Transform. Supply its
+// already-linear render as the only tile and leave the cache untouched.
+priv fn encode_art(mut gpu:Renderer,cb:Obj,tiles:Vec<ArtTile>,input:Option<Obj>,output:Obj,time:f32) -> bool needs {Metal} {
+    if tiles.len()==0 || tiles.len()>ART_LAYER_LIMIT {return false}
+    if gpu.art.pipe.is_none() {gpu.art.pipe=compute_pipeline(gpu.device,gpu.library,c"illustrate")}
+    let .Some(pipe)=gpu.art.pipe else {return false}
+    let total=ART_HEADER+ART_STRIDE*tiles.len()
+    let params=std.buf.filled<f32>(total,0.0)
+    std.buf.set(mut params,0,time)
+    std.buf.set(mut params,1,tiles.len().to_f32())
+    let view=tiles[0].camera
+    if view.x!=0.0 || view.y!=0.0 || view.z!=0.0 || view.rx!=0.0 || view.ry!=0.0 {
+        let lens=[view.x,view.y,std.f32.exp2(-view.z),std.f32.cos(view.rx*RAD),std.f32.sin(view.rx*RAD),
+            std.f32.cos(view.ry*RAD),std.f32.sin(view.ry*RAD)]
+        for i in 0..7 {std.buf.set(mut params,2+i,lens[i])}
+    }
+    let textures:Vec<Obj>=[]
+    for i in 0..tiles.len() {
+        let tile=tiles[i]
+        if input is .Some(source) {
+            paint_tile(mut params,i,tile,point(0.0,0.0),point(1.0,1.0))
+            textures.push(source)
+        } else {
+            let j=cache_art(gpu.device,mut gpu.art,tile)
+            if j==NONE {return false}
+            let item=gpu.art.tiles[j]
+            paint_tile(mut params,i,tile,point(item.left,item.top),point(item.w,item.h))
+            textures.push(item.texture)
+        }
+    }
+    let .Some(storage)=Metal.drawBuffer(gpu.device,std.buf.slice<f32>(params,0,total),total*4,0) else {return false}
+    defer Metal.release(storage)
+    let c=Metal.compute(cb)
+    Metal.setCompute(c,pipe)
+    for j in 0..ART_LAYER_LIMIT { Metal.bind(c,textures[if j<textures.len() {j} else {0}],j) }
+    Metal.bind(c,output,ART_LAYER_LIMIT)
+    Metal.dataBuffer(c,storage,0,0)
+    Metal.dispatch(c,GRID,Size3 {width:16,height:16})
+    Metal.end(c)
+    true
+}

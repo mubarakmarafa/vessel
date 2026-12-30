@@ -185,6 +185,10 @@ priv fn node_usage(k: u64) -> str {
         60 => "Onset envelope. Audio is chosen locally. BPM is an estimate shown in the audio monitor."
         61 => "Combine power in a user-defined frequency range using fractional overlap with 12 fixed bands. Either cutoff can be higher."
         62 => "Sample 12 audio bands by spatial position or repeating site index. Silent when no audio source is selected."
+        104 => "Desktop pointer left to right across displays (0–1). User opt-in. Preview with simulate.cursor_x. Live readings stay local."
+        105 => "Desktop pointer top to bottom across displays (0–1). User opt-in. Preview with simulate.cursor_y. Live readings stay local."
+        106 => "Pointer speed (0–1). Sustain motion while moving across apps. User opt-in. Preview with simulate.cursor_speed."
+        107 => "Pointer acceleration magnitude (0–1). Flicks, stops and reversals cause a short pulse. User opt-in. Preview with simulate.cursor_acceleration."
         63 => "Local macOS typing intensity. Session opt-in only. Snapshots and agent controls omit typing activity."
         64 => "Soft 0–1 falloff. Optional Target follows the pivot of Transform Geometry, including nested transforms. XYZ offsets the centre. Disc XY ignores height. Radius is value/100. Grid sites use fitted world units here (height 1.72 for a square grid). Phase in radians moves an orbit, sweeping plane, ring or figure eight. Centre measures distance to the origin."
         65 => "Scale one axis or all axes to value/100. Optional Weight blends from unchanged at zero to full stretch at one. Stretch a prototype with a field to vary the proportions of individual instances."
@@ -203,6 +207,11 @@ priv fn node_usage(k: u64) -> str {
         95 => "Merge two volumes before shading. Blend radius is in hundredths of a world unit. Offset one with Transform Geometry. Up to four Volume leaves per Render."
         96 => "Tint, extinction and emission for a volume. Scattering is the fraction of light scattered instead of absorbed. Anisotropy 90 is isotropic, 145 gives a bright forward halo. Use after Smooth Union."
         97 => "Directional sun, internal shadows and optional sky. rx is elevation and ry is azimuth in degrees from −Z. Haze reveals shafts. Set detail to 0 for transparency, 1 for sky or 2 for wisps of high cirrus. The second input adds 90 degrees per unit of signal to elevation."
+        99 => "A local SVG or one named layer as a transparent texture. Use set_artwork with inline svg or an existing asset. Detail 0 means all artwork. Other indices match the layers in vessel_get_graph. Signal scales opacity."
+        100 => "Embedded PNG with transparency. Use set_artwork with png_base64 or an existing asset. Detail 0 samples smoothly, 1 preserves hard pixel edges."
+        101 => "An editable cubic Bézier path. Use set_path with coordinates or a named SVG layer. Points sets the number of evenly spaced samples for Instance on Points or Path Lights. Also works with Ribbon, Curve to Tube and Flow on Curve."
+        102 => "Offset X and Y in image widths and heights. Zoom z is log2 scale. Rotate with rz. Signal controls Amount, lane 1 adds cool night shading. Motion adds procedural movement. Spin controls its rate in turns per eight seconds. Platter and Pivot interpret X/Y relative to the centre and z as log2 vertical squeeze. Reveal fades in as Amount rises from 29 to 71. Use before Composite."
+        103 => "Follow an SVG Path with lights or a stroke. Connect a signal to Sway, or Light to scale brightness. Works as a transparent overlay through Composite."
         98 => "Approximate indirect illumination in a volume with one to four orders of wider, more weakly shadowed scattering. Bounce controls the contribution."
         91 => "Microphone loudness. Connect to a value socket or a Control. Preview with simulate.microphone (0–1). Only the user can start the mic. Real mic levels and mic-driven bands stay local."
         90 => "Local clock as a 0–1 signal. Midnight = 0, noon = 0.5, then it wraps at midnight. Use 1440 for live time or 0–1439 to hold a minute. Unlike Scene Time, animation speed and looping do not change it. Preview live mode with simulate.hour."
@@ -306,7 +315,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
 }
 
 priv fn mcp_graph(app: State) -> McpGraph {
-    let result = McpGraph { revision: app.revision, can_patch: app.mcp_mode == 2, can_review: app.can_review, graph: patch_document(app.patch) }
+    let result = McpGraph { revision: app.revision, can_patch: app.mcp_mode == 2, can_review: app.can_review, graph: patch_document(app.patch,true) }
     for i in 0..result.graph.nodes.len() {
         let id = result.graph.nodes[i].id
         let n = app.patch.nodes[id]
@@ -340,9 +349,9 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
         if id >= p.nodes.len() || seen[id] { continue }
         seen[id] = true
         let n = p.nodes[id]
-        // Keep typing cadence, mic levels and mic-derived bands out of the
+        // Keep cursor motion, typing, mic levels and mic-derived bands out of the
         // companion process, including the beat age used by Envelope.
-        if n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
+        if cursor_source(n.kind) || n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
         if (n.kind == SPECTRUM || n.kind == BAND) && live.listening { out.spectrum = live.spectrum; out.listening = true }
         if source_kind(n.kind) && signal_available(n.kind,live) {
             if n.kind == BEAT { out.beat = live.beat; out.bpm = live.bpm; out.beat_age = live.beat_age }
@@ -368,7 +377,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
-    let live = Signals { agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
+    let live = Signals { mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
     if live.mic_bands { clear_audio(mut live) }
     live.mic_ready = false
     live.microphone = 0.0
@@ -411,7 +420,7 @@ priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool
 
 priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
     if app.mcp_mode == 0 { return mcp_error("MCP access is off.") }
-    if call.arguments.len > 65536 { return mcp_error("Arguments exceed 64 KiB.") }
+    if call.arguments.len > MCP_MESSAGE_BYTES { return mcp_error("Arguments exceed 8 MiB.") }
     if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments) }
     if call.name == "vessel_preview_patch" { return mcp_preview(mut app,call.arguments) }
     if call.name == "vessel_render_frame" {
@@ -435,6 +444,7 @@ priv struct ExampleInfo { name: str, driver: str, idea: str, controls: Vec<str> 
 priv fn example_idea(name: str) -> str {
     match name {
         "Vellum" => "Layers of folded paper, sunset colours and soft cast shadows."
+        "After Hours" => "An evening listening room, built from editable SVG layers. A record turns as a train crosses the city. Bass and treble move the needles and warm the lamps."
         "Cumulus" => "Wind rolls through a backlit cloud. Microphone stirs the edges. The Sun dial moves and brightens the light."
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."
         "Alpenglow" => "Sun, moon and stars follow local Time of Day. Scrub the hour to preview the light. CPU activity lifts the ridges."

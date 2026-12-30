@@ -1,0 +1,76 @@
+namespace vessel
+
+test "cursor axes stay continuous on offset displays, including negative coordinates" {
+    let area=include_screen(DesktopArea {},ScreenFrame {x:0.0,y:0.0,w:1440.0,h:900.0})
+    area=include_screen(area,ScreenFrame {x: -1920.0,y: -180.0,w:1920.0,h:1080.0})
+    let m=CursorMeter {enabled:true,area}
+    let a=CursorLevels {}
+    cursor_sample(mut m,mut a,point(-1920.0,900.0),0.016)
+    assert a.ready && a.x==0.0 && a.y==0.0 && a.speed==0.0 && a.acceleration==0.0
+    cursor_sample(mut m,mut a,point(-240.0,360.0),0.5)
+    assert a.x==0.5 && a.y==0.5 && a.speed==0.0 && a.acceleration==0.0
+    cursor_sample(mut m,mut a,point(1441.0,-180.0),1.0)
+    assert a.x==1.0 && a.y==1.0 && a.speed==0.0
+}
+
+test "cursor speed holds, acceleration reacts to turns, and both settle without a phantom wake event" {
+    let rates:Vec<u64>=[30,60,120]
+    for hz in rates {
+        let m=CursorMeter {enabled:true,area:DesktopArea {right:1800.0,top:1080.0}}
+        let a=CursorLevels {}
+        let dt=1.0/hz.to_f32()
+        for j in 0..hz+1 {cursor_sample(mut m,mut a,point(100.0+j.to_f32()*dt*1000.0,42.0),dt)}
+        assert a.speed>0.64 && a.speed<0.65 && a.acceleration<0.01
+        cursor_sample(mut m,mut a,point(1100.0-dt*1000.0,42.0),dt)
+        assert a.acceleration>0.8 && a.speed<0.65
+        for _ in 0..(hz*2) {cursor_sample(mut m,mut a,point(1100.0-dt*1000.0,42.0),dt)}
+        assert a.ready && a.acceleration==0.0 && a.speed==0.0
+        cursor_sample(mut m,mut a,point(0.0,800.0),0.5)
+        assert a.acceleration==0.0 && a.speed==0.0
+    }
+}
+
+test "cursor opt-in is scoped to a board, its four sources are searchable, and the graph contains no samples" {
+    let s=State {patch:starter(),query:"mouse"}
+    for k in CURSOR_X..KINDS {
+        assert output_type(k)==.Signal && !signal_available(k,s.live)
+        assert matches(s).contains(k) && node(k,0.0,0.0).value==100
+    }
+    choose_cursor(mut s,true)
+    assert !s.mouse.enabled
+    let id=put(mut s.patch,node(CURSOR_X,200.0,100.0))
+    s.patch.nodes[3].signal=id
+    let src=point(210.0,100.0+METER_END+4.0)
+    let _=start(mut s,src,false,1)
+    assert s.menu==CURSOR_MENU && !s.mouse.enabled
+    let _=on(mut s,.CursorAccess(true),ui.Cmds.new<Msg>())
+    assert s.menu==0 && s.mouse.enabled
+    let saved=encode_patch(s.patch)
+    s.live.mouse=CursorLevels {ready:true,x:0.673}
+    assert signal_available(CURSOR_X,s.live)
+    assert source_value(s.patch,s.patch.nodes[id],s.live)>0.67
+    assert saved==encode_patch(s.patch) && !saved.contains("0.673")
+    let _=on(mut s,.New,ui.Cmds.new<Msg>())
+    assert !s.mouse.enabled && !s.live.mouse.ready
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert !s.mouse.enabled && s.patch.nodes[id].kind==CURSOR_X
+}
+
+test "cursor agent previews can use synthetic motion only" {
+    let s=State {mcp_mode:2,patch:starter()}
+    let id=put(mut s.patch,node(CURSOR_X,0.0,0.0))
+    s.patch.nodes[3].signal=id
+    s.patch.nodes[3].pinned=true
+    let controls=mcp_controls(s).text
+    choose_cursor(mut s,true)
+    s.live.mouse=CursorLevels {ready:true,x:0.85,y:0.752,speed:0.91,acceleration:0.56}
+    assert mcp_controls(s).text==controls
+    let local=std.json.decode<McpFrame>(mcp_dispatch(mut s,McpRequest {name:"vessel_render_frame",arguments:"{}"}).text)?
+    assert !local.live.mouse.ready && local.live.mouse.x==0.0
+    let json=r#"{"simulate":{"cursor_x":0.12,"cursor_y":0.25,"cursor_speed":0.5,"cursor_acceleration":0.75}}"#
+    let test_frame=std.json.decode<McpFrame>(mcp_dispatch(mut s,McpRequest {name:"vessel_render_frame",arguments:json}).text)?
+    let a=test_frame.live.mouse
+    assert a.ready && a.x==0.12 && a.y==0.25 && a.speed==0.5 && a.acceleration==0.75
+    assert s.live.mouse.x==0.85 && s.undo.len()==0 && s.mouse.enabled
+    assert mcp_simulated(s.patch,r#"{"cursor_speed":2}"#) is .Err
+}

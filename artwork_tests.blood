@@ -1,0 +1,213 @@
+namespace vessel
+
+priv const PAPER: str = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 200 100">
+  <defs><linearGradient id="sun"><stop stop-color="red"/><stop offset="1" stop-color="orange"/></linearGradient></defs>
+  <g id="sky"><rect x="10" y="20" width="200" height="100" fill="blue"/></g>
+  <g id="city" transform="translate(10,20)">
+    <rect width="32" height="100" fill="green"/>
+    <g id="wire" transform="scale(2)">
+      <path d="M0 10 C30 40 70 40 100 10" fill="none" stroke="url(#sun)" stroke-width="2"/>
+    </g>
+    <g id="bay"><circle cx="100" cy="50" r="20" fill="white"/></g>
+  </g>
+</svg>
+"""
+priv fn paper_board() -> Patch {
+    let .Some(art)=svg_source("Paper.svg",PAPER) else {assert false;return Patch {}}
+    let p=Patch { art:[move art],active:3,nodes:[
+        Node {asset:1,detail:1,..node(SVG_LAYER,0.0,0.0)},
+        Node {asset:1,detail:3,..node(SVG_LAYER,0.0,240.0)},
+        Node {src:0,field:1,..node(COMPOSITE,280.0,40.0)},
+        Node {src:2,..node(OUTPUT,540.0,40.0)}
+    ] }
+    move p
+}
+
+test "SVG isolation preserves the root, definitions and nested group transforms" {
+    let p=paper_board()
+    let art=p.art[0]
+    assert art.parts.len()==4 && art.parts[2].name=="wire" && art.parts[0].top && !art.parts[2].top
+    let .Some(wire)=layer_svg(art,3) else {assert false;return}
+    assert wire.contains("linearGradient") && !wire.contains("<rect") && !wire.contains("<circle")
+    let doc=svg.render(wire,200,100)?
+    assert doc.pixels[3]==0 && doc.pixels[(65*200+100)*4]>180
+    let curves=svg_contours(art,3)
+    assert curves.len()==1
+    let xy=ink_samples(curves[0],13,true)
+    assert xy.len()==13 && std.f32.abs(xy[6].x-0.5)<0.001 && std.f32.abs(xy[6].y-0.65)<0.001
+    assert svg_contours(art,2).len()==3
+    assert svg_contours(art,4).len()==1
+    assert layer_svg(art,5).is_none()
+}
+
+test "SVG subpaths are sampled independently and support quadratic, line and arc commands" {
+    let .Some(a)=svg_source("/private/drawing.svg",r#"<svg viewBox="0 0 200 100"><path d="M0 50 L200 50M0 0Q100 75 200 0ZM30 60a20 20 0 1 1 40 0"/></svg>"#) else {assert false;return}
+    assert a.name=="drawing.svg"
+    let paths=svg_contours(a,0)
+    assert paths.len()==3 && !ink_closed(paths[0]) && ink_closed(paths[1])
+    let samples=ink_samples(paths[0],9,false)
+    for i in 0..9 {assert std.f32.abs(samples[i].x-i.to_f32()/8.0)<0.0001}
+    assert !valid_ink(InkPath {points:[point(0.0,0.0)]})
+    assert !valid_ink(InkPath {points:std.Vec.filled<Point>(4,point(0.1,0.1))})
+}
+
+test "artwork and editable curves survive duplication, copy, save, undo and ID reuse" {
+    let s=State {patch:paper_board()}
+    let id=put(mut s.patch,node(SVG_PATH,0.0,512.0))
+    let items=svg_contours(s.patch.art[0],3)
+    set_ink(mut s.patch,id,items[0].clone())
+    let original=encode_patch(s.patch)
+    let .Some(opened)=decode_patch(original) else {assert false;return}
+    assert opened.art.len()==1 && opened.inks[id].points.len()==4 && encode_patch(opened)==original
+    assert !std.json.encode(mcp_graph(s)).contains("linearGradient")
+    s.patch.nodes[0].selected=true
+    s.patch.nodes[id].selected=true
+    duplicate_nodes(mut s)
+    assert s.patch.art.len()==1 && s.patch.nodes.len()==7
+    s.patch.inks[6].points[1].x=0.77
+    assert s.patch.inks[id].points[1].x != 0.77
+    let clip=selected_patch(s.patch)
+    assert clip.nodes.len()==2 && clip.art.len()==1 && ink_path(clip,1).points[1].x==0.77
+    assert encode_patch(s.undo[0].patch)==original
+    select_all(mut s.patch,true)
+    edit_selection(mut s,false)
+    assert s.patch.art.len()==0
+    assert put(mut s.patch,node(SVG_PATH,0.0,0.0))==0 && ink_path(s.patch,0).name=="Bézier"
+}
+
+test "inline PNGs retain alpha and reject untrusted payloads before rendering" {
+    let png=image.png_encode(image.Image {w:2,h:1,pixels:[255,42,5,255,123,55,0,0]})?
+    let .Some(art)=png_source("Two.png",png.view_range(0,png.len())) else {assert false;return}
+    let p=Patch {art:[move art],nodes:[Node {asset:1,detail:1,..node(PNG_IMAGE,0.0,0.0)}]}
+    let .Some(copy)=decode_patch(encode_patch(p)) else {assert false;return}
+    assert copy.art[0].w==2 && copy.art[0].h==1 && copy.nodes[0].detail==1
+    assert !std.json.encode(mcp_graph(State {patch:p.clone()})).contains("iVBOR")
+    assert decode_patch(encode_patch(p).replace("iVBOR","XXBOR")).is_none()
+    p.nodes[0].asset=2
+    assert decode_patch(encode_patch(p)).is_none()
+    assert svg_source("invalid","<svg><path></g>").is_none()
+    assert svg_source("active","<svg><script/><rect/></svg>").is_none()
+}
+
+
+test "illustration guide drives a real stack and a safe, atomic MCP remix" {
+    let reply=guide_answer(r#"{"topic":"illustrations"}"#)
+    assert !reply.failed
+    let lesson=std.json.decode<PatchLesson>(reply.text)?
+    let ops=std.json.decode<Vec<McpOp>>(lesson.ops)?
+    let s=State {patch:Patch {},mcp_mode:2,revision:34}
+    let batch=McpBatch {base_revision:34,dry_run:.Some(false),arrange:.Some(true),ops:move ops}
+    let result=mcp_apply(mut s,std.json.encode(batch))
+    assert !result.failed && s.revision==35 && s.undo.len()==1
+    assert s.patch.art.len()==1 && s.patch.nodes[0].asset==1 && s.patch.nodes[0].detail==1
+    assert s.patch.inks[1].name=="Cord" && s.patch.inks[1].points.len()==4
+    let graph=std.json.encode(mcp_graph(s))
+    assert graph.contains("All artwork") && graph.contains("Sky.svg") && graph.contains("Cord")
+    assert !graph.contains("viewBox") && !graph.contains("fill=")
+    let pic=evaluate(s.patch,0.0)
+    assert pic.art.len()==2 && pic.art[1].points.len()==11 && pic.warning==""
+    let before=encode_patch(s.patch)
+    let invalid=[
+        r#"{"op":"set_artwork","id":0,"asset":0}"#,
+        r#"{"op":"set_artwork","id":0,"asset":1,"layer":3}"#,
+        r#"{"op":"set_artwork","id":0,"artwork":{"name":"/tmp/not-a-file.svg","svg":"<svg><rect/></svg>"}}"#,
+        r#"{"op":"set_artwork","id":0,"artwork":{"name":"a.svg","svg":"<svg><script/><path/></svg>"}}"#,
+        r#"{"op":"set_artwork","id":0,"artwork":{"name":"a.png","png_base64":"AAAA"}}"#,
+        r#"{"op":"set_path","id":1,"asset":1,"layer":2,"contour":99}"#,
+        r#"{"op":"set_path","id":0,"asset":1,"layer":1}"#,
+        r#"{"op":"set_path","id":1,"path":{"points":[{"x":1,"y":1}]}}"#,
+        r#"{"op":"set_param","id":0,"parameter":"detail","value":3}"#,
+        r#"{"op":"remove_node","id":0,"asset":1}"#
+    ]
+    for bad in invalid {
+        let payload="""
+{"base_revision":35,"ops":[{"op":"set_param","id":0,"value":40},$bad]}
+"""
+        assert mcp_apply(mut s,payload).failed
+    }
+    assert encode_patch(s.patch)==before && s.revision==35 && s.undo.len()==1
+    let valid="""
+{"base_revision":35,"ops":[{"op":"set_path","id":1,"path":{"name":"Loop","ratio":1.6,"points":[{"x":0.3,"y":0.4},{"x":0.8,"y":0.2},{"x":0.2,"y":0.8},{"x":0.3,"y":0.4}]}}]}
+"""
+    s.menu=ART_MENU
+    assert mcp_apply(mut s,valid).failed
+    s.menu=0
+    assert !mcp_apply(mut s,valid).failed && s.revision==36 && ink_closed(ink_path(s.patch,1))
+    assert s.patch.art.len()==1 && s.patch.inks[1].name=="Loop"
+}
+
+test "embedded artwork IDs survive a removal until the end of a patch" {
+    let s=State {patch:paper_board(),mcp_mode:2,revision:1}
+    let .Some(other)=svg_source("New.svg",PAPER.replace("blue","cyan")) else {assert false;return}
+    s.patch.nodes[1].asset=remember_art(mut s.patch,other)
+    let edit="""
+{"base_revision":1,"ops":[{"op":"remove_node","id":0},{"op":"add_node","id":0,"kind":"SVG Layer"},{"op":"set_artwork","id":0,"asset":2,"layer":1},{"op":"connect","source":0,"id":2}]}
+"""
+    assert !mcp_apply(mut s,edit).failed
+    assert s.patch.art.len()==1 && s.patch.art[0].name=="New.svg"
+    assert s.patch.nodes[0].asset==1 && s.patch.nodes[1].asset==1
+    assert s.patch.nodes[0].detail==1 && s.patch.nodes[1].detail==3
+}
+
+test "layer selection, extract, split and drag are separate undoable operations" {
+    let s=State {patch:paper_board(),viewport:point(1360.0,790.0)}
+    fit(mut s,1360.0,790.0)
+    s.patch.nodes[0].selected=true
+    let initial=encode_patch(s.patch)
+    let _=on(mut s,.OpenArt(0),ui.Cmds.new<Msg>())
+    assert s.menu==ART_MENU && art_count(s)==5 && s.art_pad.index==1
+    art_action(mut s,.Choose(3))
+    art_action(mut s,.Extract)
+    assert s.art_pad.page==.Paths && s.art_pad.paths.len()==1
+    art_action(mut s,.Back)
+    assert s.art_pad.index==3 && s.art_pad.page==.Layers
+    art_action(mut s,.Cancel)
+    assert s.undo.len()==0 && encode_patch(s.patch)==initial
+    show_art(mut s,0)
+    art_action(mut s,.Choose(3))
+    art_action(mut s,.NewLayer)
+    assert s.patch.nodes[4].detail==3 && s.patch.nodes[4].asset==1 && s.patch.art.len()==1
+    show_art(mut s,4)
+    art_action(mut s,.Extract)
+    art_action(mut s,.Apply)
+    assert selected_art(s)==5 && s.patch.nodes[5].kind==SVG_PATH && s.patch.nodes[4].kind==SVG_LAYER
+    let prior=encode_patch(s.patch)
+    show_art(mut s,5)
+    let orig=ink_path(s.patch,5)
+    let old=ink_samples(orig,13,false)
+    art_action(mut s,.Add)
+    let new=ink_samples(s.art_pad.draft,13,false)
+    assert s.art_pad.selected==3 && s.art_pad.draft.points.len()==7
+    for i in 0..13 {assert ink_distance(old[i],new[i],1.0)<0.002}
+    let box=ink_box(s.art_pad.original,804.0,398.0)
+    let click=knot_screen(box,s.art_pad.draft.points[3])
+    edit_knot(mut s.art_pad,click,box,1)
+    assert s.art_pad.drag==3
+    let prev=s.art_pad.draft.points[2]
+    move_knot(mut s.art_pad.draft,3,point(0.7,0.55))
+    assert std.f32.abs(s.art_pad.draft.points[2].x-prev.x-0.2)<0.0001
+    art_action(mut s,.Apply)
+    assert s.undo.len()==3 && encode_patch(s.undo[2].patch)==prior
+    assert s.menu==0 && s.patch.art[0].payload==PAPER && s.patch.inks[5].points.len()==7
+    show_art(mut s,5)
+    art_action(mut s,.ClosePath)
+    assert ink_closed(s.art_pad.draft)
+    move_knot(mut s.art_pad.draft,0,point(0.3,0.5))
+    assert ink_closed(s.art_pad.draft)
+    art_action(mut s,.Cancel)
+    assert !ink_closed(ink_path(s.patch,5)) && s.undo.len()==3
+}
+
+test "SVG lighting fallback keeps radial fills visible without changing source or hard stops" {
+    let source="""
+<svg viewBox="0 0 20 10"><defs>
+<radialGradient id="light"><stop stop-color="#ffc000"/><stop offset="1" stop-color="#400000"/></radialGradient>
+</defs><rect width="20" height="10" fill="url(#light)"/></svg>
+"""
+    let .Some(a)=svg_source("Light.svg",source) else {assert false;return}
+    let .Some(surface)=artwork_surface(a.payload,20,10) else {assert false;return}
+    assert surface.pixels[4*110+3]==255 && surface.pixels[4*110]>210
+    assert surface.pixels[4*100]<120 && surface.pixels[4*119]<120
+    assert a.payload==source && svg_paint(PAPER)==PAPER
+}

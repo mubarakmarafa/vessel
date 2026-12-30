@@ -307,7 +307,24 @@ float3 unitSlope(float3 v,float3 dv) {
     float3 unit=normalize(v);
     return (dv-unit*dot(dv,unit))/length(v);
 }
-PathFrame pathFrame(int kind,float t,float shape) {
+PathFrame pathFrame(int kind,float t,float shape,constant float* data,uint offset) {
+    if(kind==101) {
+        constant float* xy=data+offset+2;
+        float x=saturate(t)*256.;
+        int i=min(255,int(x)), j=i+1;
+        bool loop=data[offset]>0.;
+        int prev=i==0 ? (loop?255:0) : i-1, next=j==256 ? (loop?1:256) : j+1;
+        float2 a=float2(xy[2*i],xy[2*i+1]), b=float2(xy[2*j],xy[2*j+1]);
+        float2 u=a-float2(xy[2*prev],xy[2*prev+1]), v=float2(xy[2*next],xy[2*next+1])-b;
+        if(prev==i) u=b-a;
+        if(next==j) v=b-a;
+        float2 speed=128.*(b-a+mix(u,v,x-i));
+        if(dot(speed,speed)<1e-12) speed=float2(.0001,0.);
+        float2 accel=32768.*(v-u);
+        float3 side=float3(-speed.y,speed.x,0);
+        return {float3(mix(a,b,x-i),0),float3(speed,0),float3(accel,0),
+                normalize(side),unitSlope(side,float3(-accel.y,accel.x,0))};
+    }
     if(kind==70) {
         float sweep=shape*.01745329252;
         float angle=shape==360 && t==1 ? 0 : t*sweep;
@@ -348,7 +365,7 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
         uint q=order[v%6];
         uint row=cap ? (end ? segments : 0) : v/6/sides+(q&1);
         uint column=cap ? (v-body)/3%sides+uint((v%3==2)==end) : v/6%sides+(q>>1);
-        PathFrame f=pathFrame(int(d[302]),float(row)/float(segments),d[2]);
+        PathFrame f=pathFrame(int(d[302]),float(row)/float(segments),d[2],d,${INK_SHAPE});
         float3 tangent=normalize(f.velocity);
         float2 radial=ringPoint(column,sides);
         float3 rim=radial.x*f.side+radial.y*cross(tangent,f.side);
@@ -358,10 +375,10 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
     constexpr uint order[6]={0,1,3,0,3,2};
     uint q=order[v%6], strips=uint(d[305]);
     float t=float(v/6/strips+(q&1))/float(segments);
-    PathFrame f=pathFrame(int(d[302]),t,d[2]);
+    PathFrame f=pathFrame(int(d[302]),t,d[2],d,${INK_SHAPE});
     float3 tangent=normalize(f.velocity);
     float offset=(float(v/6%strips+(q>>1))/float(strips)-.5)*d[303];
-    if(d[0]==48 || d[0]==49 || d[0]==70) {
+    if(d[0]==48 || d[0]==49 || d[0]==70 || d[0]==101) {
         // Keep the fine path preview legible edge-on. A real Ribbon follows
         // its own twist and is independent of the viewing direction.
         float yaw=.53+d[348], pitch=-.46+d[347];
@@ -415,7 +432,7 @@ float3 solidVertex(uint v,constant float* d,thread float3& normal) {
     }
     // Sweep a centred rectangle in the moving path frame. Differentiating
     // both axes preserves the highlights as the ribbon bends and twists.
-    PathFrame f=pathFrame(int(d[302]),t,d[2]);
+    PathFrame f=pathFrame(int(d[302]),t,d[2],d,${INK_SHAPE});
     float3 tangent=normalize(f.velocity);
     float3 up=cross(tangent,f.side);
     float3 upSlope=cross(unitSlope(f.velocity,f.acceleration),f.side)+cross(tangent,f.sideSlope);
@@ -432,7 +449,7 @@ float3 solidVertex(uint v,constant float* d,thread float3& normal) {
 }
 float3 unitMesh(uint v,constant float* d,thread float3& normal) {
     if(d[0]==73) return solidVertex(v,d,normal);
-    if((d[0]>=48 && d[0]<=51) || d[0]==70) return pathVertex(v,d,normal);
+    if((d[0]>=48 && d[0]<=51) || d[0]==70 || d[0]==101) return pathVertex(v,d,normal);
     normal=float3(0,0,1);
     if(d[0]==17 && d[2]>0) return bevelVertex(v,uint(d[11]),d[2]*.01,normal);
     if(d[0]==18) {
@@ -467,7 +484,7 @@ float meshSmoothness(float kind, float detail) {
     if(kind==73) return 1.0;
     if(kind==17 && detail>0) return 1.0;
     if(kind==18) return detail>=3 ? 1. : .78;
-    if((kind>=48 && kind<=51) || kind==70) return 1.0;
+    if((kind>=48 && kind<=51) || kind==70 || kind==101) return 1.0;
     return kind>=29 && kind<=31 ? 1.0 : 0.0;
 }
 
@@ -481,7 +498,7 @@ float4 curveParticle(uint id,Params u,constant float* d,thread float &life) {
     float progress=u.time*(d[6]*.00125);
     float phase=fieldRandom(id,19);
     float t=fract(phase+progress+.027*sin(18.8495559*phase));
-    PathFrame f=pathFrame(int(d[5]),t,d[307]);
+    PathFrame f=pathFrame(int(d[5]),t,d[307],d,${INK_SITES});
     float3 tangent=normalize(f.velocity);
     float turn=6.2831853*(fieldRandom(id,29)+progress);
     float lane=6.2831853*fieldRandom(id%7,3);
@@ -493,7 +510,7 @@ float4 curveParticle(uint id,Params u,constant float* d,thread float &life) {
     float2 crossSection=sway*float2(cos(curl+lane),sin(curl+lane));
     crossSection+=scatter*float2(cos(turn),sin(turn))*(.82+.38*cos(curl));
     crossSection+=u.amount*.42*float2(noise,sin(turn+curl));
-    bool closed=d[5]==70 && d[307]==360;
+    bool closed=(d[5]==70 && d[307]==360) || (d[5]==101 && d[${INK_SITES}]>0.);
     life=closed ? 1. : smoothstep(0.,.055,min(t,1.-t));
     float3 delta=(f.side*crossSection.x+cross(tangent,f.side)*crossSection.y);
     return float4(f.point+radius*delta,fieldRandom(id,31));
@@ -898,8 +915,9 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         float life=1;
         center=curveParticle(id,u,d,life).xyz;
         spacing=life*.38/sqrt(d[7]);
-    } else if(source==48 || source==49 || source==70) {
-        PathFrame f=pathFrame(source,float(id)/d[5],d[6]);
+    } else if(source==48 || source==49 || source==70 || source==101) {
+        float spans=source==101 && d[${INK_SITES}]==0. ? max(1.,d[5]-1.) : d[5];
+        PathFrame f=pathFrame(source,float(id)/spans,d[6],d,${INK_SITES});
         center=f.point;
         siteNormal=f.side;
         spacing=min(.14,.45*length(f.velocity)/d[5]);
@@ -1457,5 +1475,6 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     dst.write(float4(clamp(light,-65504.0,65504.0),params.operation==0 ? 1. : coverage),pixel);
 }
 ${volume_shader()}
+${illustration_shader()}
 """
 }

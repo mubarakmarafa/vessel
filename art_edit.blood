@@ -1,0 +1,196 @@
+namespace vessel
+
+// Keep the viewport fixed while handles move. Fit off-page tangents too.
+@derive(Copy)
+priv struct InkBox {x:f32,y:f32,w:f32,h:f32}
+
+priv fn ink_box(path:InkPath,w:f32,h:f32) -> InkBox {
+    let lo=point(0.0,0.0)
+    let hi=point(1.0,1.0)
+    for pos in path.points {
+        if pos.x<lo.x {lo.x=pos.x}
+        if pos.y<lo.y {lo.y=pos.y}
+        if pos.x>hi.x {hi.x=pos.x}
+        if pos.y>hi.y {hi.y=pos.y}
+    }
+    let scale=(h-38.0)/(hi.y-lo.y)
+    let max_scale=(w-38.0)/((hi.x-lo.x)*path.ratio)
+    if max_scale<scale {scale=max_scale}
+    InkBox {x:(w-(hi.x+lo.x)*scale*path.ratio)*0.5,y:(h-(hi.y+lo.y)*scale)*0.5,w:scale*path.ratio,h:scale}
+}
+priv fn knot_screen(box:InkBox,p:Point) -> Point {point(box.x+box.w*p.x,box.y+box.h*p.y)}
+
+priv fn split_ink(mut pad:ArtPad,index:u64,t:f32) {
+    let ps=pad.draft.points
+    if ps.len()>=769 || index+3>=ps.len() {return}
+    let (a,b)=split_arc(Cubic {a:ps[index],b:ps[index+1],c:ps[index+2],d:ps[index+3]},t)
+    let result:Vec<Point>=[]
+    for i in 0..(index+1) {result.push(ps[i])}
+    result.push(a.b)
+    result.push(a.c)
+    result.push(a.d)
+    result.push(b.b)
+    result.push(b.c)
+    for i in (index+3)..ps.len() {result.push(ps[i])}
+    pad.draft.points=move result
+    pad.selected=index+3
+    pad.drag=NONE
+}
+
+priv fn delete_knot(mut pad:ArtPad) {
+    let i=pad.selected
+    if pad.draft.points.len()<4 {return}
+    let end=pad.draft.points.len()-1
+    if i>=end || i==0 || i%3!=0 || end<=3 {pad.hint="Select an interior anchor to remove.";return}
+    let result:Vec<Point>=[]
+    for j in 0..(end+1) {
+        if j+1<i || j>i+1 {result.push(pad.draft.points[j])}
+    }
+    pad.draft.points=move result
+    pad.selected=NONE
+    pad.drag=NONE
+}
+
+priv fn offset_knot(mut path:InkPath,i:u64,delta:Point) {
+    let pt=path.points[i]
+    path.points[i]=point(clamp(pt.x+delta.x,-8.0,9.0),clamp(pt.y+delta.y,-8.0,9.0))
+}
+priv fn move_knot(mut path:InkPath,i:u64,to:Point) {
+    if i>=path.points.len() {return}
+    let last=path.points.len()-1
+    let closed=ink_closed(path)
+    let before=path.points[i]
+    let delta=point(to.x-before.x,to.y-before.y)
+    offset_knot(mut path,i,delta)
+    if i%3!=0 {return}
+    if i>0 {offset_knot(mut path,i-1,delta)}
+    if i<last {offset_knot(mut path,i+1,delta)}
+    if closed && (i==0 || i==last) {
+        path.points[last-i]=path.points[i]
+        offset_knot(mut path,if i==0 {last-1} else {1},delta)
+    }
+}
+priv fn edit_knot(mut pad:ArtPad,pos:Point,box:InkBox,clicks:u64) {
+    pad.hint=""
+    let best:f32=11.0
+    let index=NONE
+    for i in 0..pad.draft.points.len() {
+        let d=ink_distance(pos,knot_screen(box,pad.draft.points[i]),1.0)
+        if d<best {best=d;index=i}
+    }
+    pad.selected=index
+    pad.drag=index
+    if index!=NONE || clicks<2 {return}
+    let at:f32=0.5
+    let ps=pad.draft.points
+    for segment in 0..(ps.len()/3) {
+        let k=segment*3
+        for step in 1..64 {
+            let t=step.to_f32()/64.0
+            let pt=curve(ps[k],ps[k+1],ps[k+2],ps[k+3],t)
+            let d=ink_distance(pos,knot_screen(box,pt),1.0)
+            if d<best {best=d;index=k;at=t}
+        }
+    }
+    if index!=NONE {split_ink(mut pad,index,at)}
+}
+
+priv fn knot_input(mut pad:ArtPad,ev:ui.InputEvent,w:f32,h:f32) {
+    if pad.page!=.Knots {return}
+    let box=ink_box(pad.original,w,h)
+    match ev.kind {
+        .Down {clicks,..} => edit_knot(mut pad,point(ev.x,ev.y),box,clicks.to_u64())
+        .Move => if pad.drag!=NONE {
+            let p=point((clamp(ev.x,6.0,w-6.0)-box.x)/box.w,(clamp(ev.y,6.0,h-6.0)-box.y)/box.h)
+            move_knot(mut pad.draft,pad.drag,p)
+        }
+        .Up | .Cancel => pad.drag=NONE
+        _ => ()
+    }
+}
+
+priv fn next_art(mut s:State,index:u64) {
+    if index>=art_count(s) || index==s.art_pad.index {return}
+    s.art_pad.index=index
+    s.art_pad.hint=""
+    s.art_pad.refresh=true
+}
+
+priv fn apply_art(mut s:State,new_layer:bool) {
+    let id=s.art_pad.id
+    let n=s.patch.nodes[id]
+    if s.art_pad.page==.Layers {
+        if s.art_pad.index>=art_count(s) {return}
+        let part=s.art_pad.index.to_u16()
+        if new_layer {
+            if !room(mut s,1) {return}
+            let .Some(pos)=art_position(s.patch,SVG_LAYER) else {return}
+            checkpoint(mut s)
+            select_all(mut s.patch,false)
+            let placed=put(mut s.patch,Node {asset:n.asset,detail:part,selected:true,..node(SVG_LAYER,pos.x,pos.y)})
+            artwork_done(mut s,placed,true)
+        } else {
+            if n.detail!=part {
+                checkpoint(mut s)
+                s.patch.nodes[id].detail=part
+            }
+            artwork_done(mut s,id,false)
+        }
+        return
+    }
+    let path=if s.art_pad.page==.Paths {s.art_pad.paths[s.art_pad.index].clone()} else {s.art_pad.draft.clone()}
+    if !valid_ink(path) {s.art_pad.hint="A curve needs at least two distinct points.";return}
+    if n.kind==SVG_PATH {
+        checkpoint(mut s)
+        set_ink(mut s.patch,id,move path)
+        artwork_done(mut s,id,false)
+    } else {
+        if !room(mut s,1) {return}
+        let .Some(pos)=art_position(s.patch,SVG_PATH) else {return}
+        checkpoint(mut s)
+        select_all(mut s.patch,false)
+        let target=put(mut s.patch,Node {selected:true,..node(SVG_PATH,pos.x,pos.y)})
+        set_ink(mut s.patch,target,move path)
+        artwork_done(mut s,target,true)
+    }
+}
+
+priv fn art_action(mut s:State,action:ArtAction) {
+    let id=s.art_pad.id
+    if id>=s.patch.nodes.len() || action is .Cancel {s.menu=0;s.art_pad=ArtPad {};return}
+    let n=s.patch.nodes[id]
+    let count=art_count(s)
+    let i=s.art_pad.index
+    if s.art_pad.page!=.Knots && count==0 {s.menu=0;return}
+    s.art_pad.hint=""
+    match action {
+        .Cancel => ()
+        .Choose(j) => next_art(mut s,j)
+        .Previous => if count>0 {next_art(mut s,(i+count-1)%count)}
+        .Next => if count>0 {next_art(mut s,(i+1)%count)}
+        .Apply => apply_art(mut s,false)
+        .NewLayer => if s.art_pad.page==.Layers {apply_art(mut s,true)}
+        .Back => if n.kind==SVG_LAYER {
+            s.art_pad=ArtPad {id,index:s.art_pad.layer.to_u64(),refresh:true}
+        }
+        .Extract => if s.art_pad.page==.Layers && i<count {
+            let art=s.patch.art[n.asset.to_u64()-1].clone()
+            show_paths(mut s,id,art,i.to_u16())
+        }
+        .Add => if s.art_pad.page==.Knots {
+            let j=s.art_pad.selected
+            let index=if j==NONE || j>=s.art_pad.draft.points.len()-1 {s.art_pad.draft.points.len()-4} else {j/3*3}
+            split_ink(mut s.art_pad,index,0.5)
+        }
+        .Remove => if s.art_pad.page==.Knots {delete_knot(mut s.art_pad)}
+        .Revert => {
+            s.art_pad.draft=s.art_pad.original.clone()
+            s.art_pad.selected=NONE
+            s.art_pad.drag=NONE
+        }
+        .ClosePath => if s.art_pad.page==.Knots && !ink_closed(s.art_pad.draft) && s.art_pad.draft.points.len()<769 {
+            let p=s.art_pad.draft.points[0]
+            ink_line(mut s.art_pad.draft,p)
+        }
+    }
+}

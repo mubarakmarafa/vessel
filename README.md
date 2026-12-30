@@ -4,13 +4,19 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 4.60 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 5.13 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 99 node types, ten editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 108 node types, eleven editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 **Updating?** Press **⌘S** to save each open board to a new `.vessel` file before quitting. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-7.md#keep-your-board).
 
-**New in [Preview 8](docs/volumes.md)** · Open **Examples → Cumulus** and press **⌘I**. Move **Sun** from 55% to 60% to catch the light along the edge of the cloud. The breeze moves on its own. Enable **Microphone** to stir the wisps with your voice. [Watch eight seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Cumulus.mp4).
+**New in [Preview 9](docs/illustrations.md)** · Open **Examples → After Hours**. Reshape the string lights, move the meters with bass and treble, or bring in your own SVG layers and pixel art.
+
+[![After Hours, a record player beside a rooftop window at sunset. Watch the 25-second film.](docs/after-hours.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/After-Hours.mp4)
+
+[Watch the film](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/After-Hours.mp4) · [Get the layered SVG](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/After-Hours.svg) · [Try the cursor-driven version](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/Night-Shift.vessel)
+
+**[Volumetric clouds](docs/volumes.md)** · Open **Examples → Cumulus** and press **⌘I**. Move **Sun** from 55% to 60% to catch the light along the edge of the cloud. The breeze moves on its own. Enable **Microphone** to stir the wisps with your voice. [Watch eight seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Cumulus.mp4).
 
 ![Nebula in the native Vessel editor. Two layers of gas and stars feed Composite, with the result behind the nodes.](docs/nebula.png)
 
@@ -39,15 +45,16 @@ make run
 
 ## Pick something to watch
 
-Hover over any of the ten examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
+Hover over any of the eleven examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
 
-![The ten examples in the native gallery, including Alpenglow, Cumulus and Spectrum.](docs/examples.png)
+![The eleven examples in the native gallery, including Alpenglow, Cumulus and Spectrum.](docs/examples.png)
 
 | Start with | Try this |
 | --- | --- |
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
 | [Alpenglow](examples/Alpenglow.vessel) | Watch local time carry the sun and moon across a sky of shifting colour. CPU load lifts the ridges. [Remix the moon](docs/remix.md). |
+| [After Hours](examples/After%20Hours.vessel) | Listen to an illustrated city. Drag Nightfall, edit the string of lamps or swing the needles with music. |
 | [Nebula](examples/Nebula.vessel) | Fade the star layer with Composite, then let treble brighten the points while the dust keeps drifting. |
 | [Torque](examples/Torque.vessel) | Raise Bass lift on Fin array to push the fins apart. |
 | [Cumulus](examples/Cumulus.vessel) | Thin the core with Density, then drag Sun until the light breaks through. [Try two other volume studies](docs/volumes.md#two-more-boards). |
@@ -61,6 +68,10 @@ Hover over any of the ten examples to preview it with simulated inputs. Open one
 Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. Microphone, system audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
 
 The [archive](examples/archive/) keeps the older projects, including [Loom](examples/archive/Loom.vessel) for agent activity, [Pulse](examples/archive/Pulse.vessel) for CPU and memory and [Prism](examples/archive/Prism.vessel) for [local JSON data](docs/reactivity.md#watch-a-local-json-file). Open the files with **⌘O**.
+
+## Play with the pointer
+
+Search for `cursor` with **Tab**. **Cursor X** and **Cursor Y** follow the pointer across the whole desktop. **Cursor Speed** responds to steady movement. **Cursor Acceleration** responds to flicks, stops and turns. Choose **Use cursor…** on one node and enable it for this board. Move the popped-out picture to another display and keep using your Mac. The grant ends when you switch projects or quit. [Try Night Shift](docs/illustrations.md#drive-it-from-another-display).
 
 ## Make a patch
 
@@ -94,7 +105,8 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Copy, cut or paste in Vessel | ⌘C, ⌘X, ⌘V |
 | Save or insert a reusable selection | ⌥⌘S, ⌥⌘O |
 | Arrange, trace, show pins | ⌘L, ⌘T, ⌘I |
-| Move the camera | Drag inside Output to orbit. Shift-drag to pan. Pinch to zoom |
+| Import an illustration | **Import artwork…** or ⌘O on an SVG or PNG. Return on its node opens the layer picker or switches PNG sampling |
+| Move the camera | Drag to orbit and Shift-drag to pan in Output, Present or the pop-out. Pinch or use the mouse wheel to zoom. Press 0 to reset in either large view |
 | Pause or present | ⌘P pauses. F presents in the editor window. F, Esc or a double-click returns to the board. Tab toggles controls while presenting |
 | Show the picture behind your nodes | **Canvas** on Output or B. Esc restores the dot grid |
 | Frame the picture | ⇧F switches Fill and Fit while presenting. In a detached window use F or double-click |
@@ -137,10 +149,10 @@ Ask the agent to benchmark complex drafts before you accept. It can compare the 
 
 ## Under the hood
 
-- **99 node types** cover geometry, fields, volumes, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **108 node types** cover geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
 - Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
-- A scene supports eight Render layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
+- A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 
 ```sh
 make check                 # blood check, blood lint, blood test
@@ -149,6 +161,6 @@ blood build -o vessel
 make package               # verified arm64 archive and checksum in .build/
 ```
 
-Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/volumes.md#checks) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
+Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/illustrations.md#checks) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
 
 Vessel’s code is [MIT licensed](LICENSE). Separate terms cover the [trailer soundtrack](tools/launch/README.md#sound) and the [48 embedded Central icons](docs/icons.md). Builds need no key. Check the license or replace that artwork for an independent product.

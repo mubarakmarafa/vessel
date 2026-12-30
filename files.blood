@@ -2,6 +2,8 @@ namespace vessel
 
 @derive(std.Json)
 priv struct Record {
+    @std.Json(omit_empty: true) asset: Option<u8> = .None
+    @std.Json(omit_empty: true) path: Option<InkPath> = .None
     @std.Json(omit_empty: true) note: Option<Note> = .None
     id: u64
     kind: str
@@ -32,16 +34,20 @@ priv struct Document {
     blood_version: str
     active: Option<u64>
     nodes: Vec<Record>
+    @std.Json(omit_empty: true) artwork: Option<Vec<SavedArt>> = .None
     @std.Json(omit_empty: true) groups: Option<Vec<NodeGroup>>
 }
 
 priv fn optional_id(id: u64) -> Option<u64> { if id == NONE { .None } else { .Some(id) } }
-priv fn patch_document(p: Patch) -> Document {
+priv fn patch_document(p: Patch, share:bool = false) -> Document {
     let nodes: Vec<Record> = []
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        nodes.push(Record { note: if n.kind == NOTE { .Some(note_at(p,i)) } else { .None }, id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value.to_u64(),
+        nodes.push(Record {
+            asset: if n.asset > 0 { .Some(n.asset) } else { .None }
+            path: if n.kind == SVG_PATH { .Some(ink_path(p,i)) } else { .None }
+            note: if n.kind == NOTE { .Some(note_at(p,i)) } else { .None }, id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value.to_u64(),
             group: if n.group != 0 { .Some(n.group) } else { .None }
             label: if n.kind == CONTROL && i < p.notes.len() && !p.notes[i].title.is_empty() { .Some(p.notes[i].title.clone()) } else { .None }
             pinned: if n.kind == CONTROL || n.pinned { .Some(n.pinned) } else { .None }
@@ -57,7 +63,7 @@ priv fn patch_document(p: Patch) -> Document {
             source: optional_id(n.src), field: if n.kind == SCATTER { .None } else { optional_id(n.field) }
             signal: if n.kind == SCATTER { .None } else { optional_id(n.signal) } })
     }
-    Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes,
+    Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes,artwork: art_document(p,share),
         groups: if p.groups.len() > 0 { .Some(p.groups.clone()) } else { .None } }
 }
 
@@ -74,6 +80,14 @@ priv fn decode_patch(text: str) -> Option<Patch> {
     let doc = std.json.decode<Document>(text) ?? return .None
     if doc.vessel_version != "0.1" || doc.blood_version != "0.0.26" { return .None }
     let p = Patch {}
+    if doc.artwork is .Some(files) {
+        if files.len() > ART_LIMIT { return .None }
+        for source in files {
+            let .Some(item) = restore_art(source) else { return .None }
+            p.art.push(move item)
+            if !art_budget(p) { return .None }
+        }
+    }
     for r in doc.nodes {
         if r.id >= 4096 || !(r.x >= -10000000.0 && r.x <= 10000000.0 && r.y >= -10000000.0 && r.y <= 10000000.0) { return .None }
         while p.nodes.len() <= r.id { p.nodes.push(node(NONE,0.0,0.0)) }
@@ -111,7 +125,12 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let preview = if r.preview is .Some(size) { size } else { 480 }
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
-        p.nodes[r.id] = Node { kind, detail, preview, tint, group: if r.group is .Some(g) { g } else { 0 }, pinned: r.pinned.unwrap_or(kind == CONTROL), value: r.value.to_u32(), x: r.x, y: r.y }
+        p.nodes[r.id] = Node { kind,asset:r.asset.unwrap_or(0),detail, preview, tint, group: if r.group is .Some(g) { g } else { 0 }, pinned: r.pinned.unwrap_or(kind == CONTROL), value: r.value.to_u32(), x: r.x, y: r.y }
+        if !valid_art_node(p,p.nodes[r.id]) { return .None }
+        if r.path is .Some(path) {
+            if kind != SVG_PATH || !valid_ink(path) { return .None }
+            set_ink(mut p,r.id,path.clone())
+        }
         if r.hsv is .Some(h) { p.nodes[r.id] = painted(p.nodes[r.id],h) }
     }
     // Install links only after validating all IDs. Incremental insertion keeps
@@ -142,6 +161,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if id >= 4096 { return .None }
         p.nodes[i] = Node { src: id, preview: n.preview, ..node(OUTPUT,n.x+236.0,n.y) }
     }
+    prune_art(mut p)
     sync_formats(mut p)
     if doc.groups is .Some(groups) { p.groups = groups.clone(); if !valid_groups(p) { return .None } }
     p.active = resolve(doc.active)
@@ -214,7 +234,7 @@ priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
     s.io = 0
     if action == PROJECTS_FILE { project_dialog(mut s); return }
     if action == 5 || (action >= 10 && action < 15) { reopen_project(mut s,action); return }
-    if action != 1 && action != 2 && action != 6 && action != 7 { return }
+    if action != 1 && action != 2 && action != 6 && action != 7 && action != ART_FILE { return }
     if action == 6 && selection_box(s.patch).count == 0 { s.note = "Select nodes first."; return }
     let pool = Metal.push()
     defer Metal.pop(pool)
@@ -231,6 +251,8 @@ priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
     let .Some(url) = Files.url(panel) else { return }
     let .Some(path) = project_path(url) else { s.note = "Choose a local project file"; return }
     if save { save_to_url(mut s,url,path,action == 6) }
+    else if action == ART_FILE {import_art(mut s,path,s.art_pad.id)}
+    else if illustration_path(path) {import_art(mut s,path,NONE)}
     else if action == 7 { insert_project(mut s,path) }
     else { open_project(mut s,path) }
 }

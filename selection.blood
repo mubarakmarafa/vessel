@@ -184,9 +184,11 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
             }
         }
         while slot < dest.nodes.len() && dest.nodes[slot].kind != NONE { slot += 1 }
-        let card = Node { x: n.x+offset.x, y: n.y+offset.y, group, ..n }
+        let art:u8 = if n.asset > 0 { remember_art(mut dest,source.art[n.asset.to_u64()-1]) } else { 0 }
+        let card = Node { asset: art,x: n.x+offset.x, y: n.y+offset.y, group, ..n }
         if slot == dest.nodes.len() { dest.nodes.push(card) } else { dest.nodes[slot] = card }
         set_extra(mut dest,slot,extra(source,i))
+        if n.kind == SVG_PATH { set_ink(mut dest,slot,ink_path(source,i)) } else { clear_ink(mut dest,slot) }
         if editable_text(n.kind) { store_note(mut dest,slot,note_at(source,i)) }
         ids[i] = slot
         if n.kind == OUTPUT && (active == NONE || source.active == i) { active = slot }
@@ -290,6 +292,7 @@ priv fn insert_patch(mut s: State, move source: Patch) {
     let count = selection_box(source).count
     if count == 0 { s.note = "This patch is empty."; return }
     if !room(mut s,count) { return }
+    if !room_for_art(s.patch,source) { s.note = "Artwork would exceed the project limit."; return }
     if source.groups.len() == 0 && stacked_cards(source) {
         let order = ordered(source)
         let xy = arrangement(source,order)
@@ -307,6 +310,7 @@ priv fn insert_patch(mut s: State, move source: Patch) {
 
 priv fn paste_nodes(mut s: State, at: Point) {
     let .Some(clip) = s.clipboard else { s.note = "Copy nodes in Vessel first."; return }
+    if !room_for_art(s.patch,clip) { s.note = "Artwork would exceed the project limit."; return }
     let box = insertion_bounds(clip)
     let anchor = world(s,at)
     let offset = point(anchor.x-0.5*(box.right+box.left),anchor.y-0.5*(box.bottom+box.top))

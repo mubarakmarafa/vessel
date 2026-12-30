@@ -1,0 +1,166 @@
+namespace vessel
+
+priv fn illustration_shader() -> str {
+    """
+// Blend translucent illustration pixels in linear display light. Undo
+// the output curve once at the end. Inverting it on every layer turns a
+// low-opacity white edge into a high-energy emitter and exaggerates banding.
+float3 artLinear(float3 c) {
+    c=saturate(c);
+    return select(pow((c+.055)/1.055,float3(2.4)),c/12.92,c<=.04045);
+}
+float4 artOver(float4 b,float4 f,int mode,float amount) {
+    float3 rgb=f.rgb+(1.-f.a)*b.rgb;
+    if(mode==1) rgb=f.rgb+b.rgb;
+    if(mode==2) rgb=f.rgb+b.rgb-saturate(f.rgb)*saturate(b.rgb);
+    if(mode==3) rgb=f.rgb*b.rgb+f.rgb*(1.-b.a)+b.rgb*(1.-f.a);
+    if(mode==4) rgb=f.rgb+b.rgb-2.*min(f.rgb*b.a,b.rgb*f.a);
+    return float4(mix(b.rgb,rgb,amount),b.a+(1.-b.a)*f.a*amount);
+}
+float bulbFalloff(float2 v,float r) {return exp2(-dot(v,v)/(r*r));}
+float wireSag(float x,float t,float sway) {
+    return sin(M_PI_F*x)*(3.2*sin(t*2.+x*3.)+2.5*sin(3.*t-x*5.)+sway*2.6);
+}
+float2 artUV(float2 uv,constant float *d,float seconds) {
+    float ratio=d[5];
+    float2 size=float2(ratio,1.);
+    // Keep all layers registered in the same undistorted 16:10 sensor.
+    float2 p=(uv-.5)*float2(1.6,1.)*max(1.,ratio/1.6);
+    int mode=int(d[10]);
+    float a=d[11], speed=d[17];
+    float t=seconds*6.2831853*(speed==0. ? 1./12.5 : speed/8.);
+    float angle=d[16], zoom=d[15];
+    float2 shift=float2(d[13],d[14]);
+    if(mode==10 || mode==11) {
+        // Inverse map a rotation in the plane of a foreshortened disc.
+        // The pivot is a fraction of the canvas relative to its centre.
+        float squeeze=exp2(zoom);
+        float2 v=(p-shift*size)/float2(1.,squeeze);
+        float turn=angle*a+seconds*speed*.78539816*(mode==10 ? a : 1.);
+        float c=cos(turn),s=sin(turn);
+        return shift+.5+float2(c*v.x+s*v.y,c*v.y-s*v.x)*float2(1.,squeeze)/size;
+    }
+    if(mode==0 || mode==12) angle+=seconds*speed*.78539816;
+    if(mode==1) shift.x+=.11*sin(t);
+    if(mode==2) shift.y+=.11*sin(t);
+    if(mode==3) zoom+=.16*sin(2.*t);
+    if(mode==4) angle+=.18*sin(t);
+    if(mode==5) shift+=float2(-.036*sin(t),-.004*cos(t));
+    if(mode==6) shift+=float2(.0012*sin(t*2.),-.005*sin(t*3.))*(1.-smoothstep(.55,.86,uv.y));
+    if(mode==8) {
+        float x=uv.x;
+        shift+=float2(1.07-1.64*fract(t/6.2831853),.004+.021*x-.036*x*x);
+    }
+    p=(p-shift*size*a)*exp2(-zoom*a);
+    float c=cos(a*angle),s=sin(a*angle);
+    float2 q=float2(c*p.x+s*p.y,c*p.y-s*p.x)/size+.5;
+    if(mode==7) {
+        float rise=saturate((d[7]+d[9]-q.y)/max(.01,d[9]));
+        q+=float2((sin(4.*t-31.*q.y)+sin(15.*q.y-2.*t))*.011,.025*sin(3.*t))*a*rise;
+    }
+    if(mode==9) {
+        q.x+=.006*a*(sin(85.*q.y+3.*t)+.3*sin(317.*q.y-5.*t));
+        q.y+=.002*a*sin(20.*q.x+t);
+    }
+    return q;
+}
+float4 chainLight(float4 mask,float2 uv,constant float *d,float t) {
+    int mode=int(d[1]);
+    float glow=d[2];
+    float3 color=customColor(d[18]);
+    float4 layer=0.;
+    if(mode==0) layer=float4(artLinear(float3(.108,.073,.16)),1.)*mask.a;
+    if(mode==2) return float4(color*glow*2.,saturate(glow))*mask.a;
+    if(uv.y<d[21]-.16 || uv.y>d[22]+.2) return layer;
+    float2 size=float2(720.*d[5],720.);
+    for(int j=0;j<int(d[20]);j++) {
+        float2 h=float2(d[24+2*j],d[25+2*j]);
+        float2 v=(uv-h)*size;
+        if(abs(v.x)>114. || abs(v.y)>156.) continue;
+        if(mode==0) {
+            v.y-=wireSag(h.x,t,d[19]);
+            float angle=.041*sin(t*3.+j*.6)+(.10+.075*d[19])*sin(t*2.-h.x*12.8);
+            float s=sin(angle),c=cos(angle);
+            v=float2(c*v.x-s*v.y,s*v.x+c*v.y);
+            float tail=11.+3.*sin(j*21.);
+            float wire=1.-smoothstep(-.45,.5,max(abs(v.x)-1.34,abs(v.y-tail*.5)-tail*.5));
+            float cap=1.-smoothstep(-.35,.65,max(abs(v.x)-4.65,abs(v.y-tail)-4.45));
+            layer=artOver(layer,float4(.012,.008,.021,1.)*max(wire,cap),0,1.);
+            v-=float2(0,tail+11.);
+            v.y*=.88;
+        } else {
+            v.y-=22.*d[19]*sin(3.*t+j*.78);
+        }
+        float power=glow*(.93+.14*sin(.57*j-5.*t));
+        if(mode==3) power*=.12+2.7*pow(.5+.5*cos(4.*t-j*.54),6.);
+        float3 light=color*float3(1.,.94+.25*sin(1.9*j),.84);
+        if(mode!=1) {
+            float halo=.113*bulbFalloff(v,34.)+.32*bulbFalloff(v,16.)+1.67*bulbFalloff(v,8.);
+            layer.rgb+=power*halo*light;
+        }
+        float radius=mode==0 ? 7. : (mode==1 ? 4.5 : 2.3);
+        float bulb=1.-smoothstep(radius-.55,radius+.55,length(v));
+        float3 core=mode==0 ? float3(.18,.085,.031)+power*(light*4.+float3(1.4,.64,.27)) : light*power*2.;
+        layer=artOver(layer,float4(core,mode==0 ? 1. : saturate(power))*bulb,0,1.);
+    }
+    return layer;
+}
+kernel void illustrate(array<texture2d<float>,${ART_LAYER_LIMIT}> images [[texture(0)]],
+    texture2d<float,access::write> out [[texture(${ART_LAYER_LIMIT})]],
+    constant float* program [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
+    constexpr sampler linearS(coord::normalized,address::clamp_to_zero,filter::linear);
+    constexpr sampler pixelS(coord::normalized,address::clamp_to_zero,filter::nearest);
+    float2 uv=(float2(xy)+.5)/float2(out.get_width(),out.get_height());
+    // Intersect the viewing ray with the board once. All layers, including
+    // the editable light path, stay on the same plane when orbiting.
+    if(program[4]>0.) {
+        float2 pt=((uv-.5)*float2(2.,-2.)-float2(program[2],program[3]))*program[4]*float2(1.6,1.);
+        float cx=program[5],sx=program[6],cy=program[7],sy=program[8];
+        float3 U=float3(cy,sy*sx,-sy*cx), V=float3(0.,cx,sx);
+        float3 N=cross(U,V), ray=float3(pt,-3.);
+        float det=dot(N,ray);
+        if(abs(det)<1e-5 || N.z*det>=0.) {out.write(float4(0.),xy);return;}
+        float3 hit=float3(0.,0.,3.)-ray*(3.*N.z/det);
+        uv=.5+float2(dot(hit,U),dot(hit,V))/float2(3.2,-2.);
+    }
+    float seconds=program[0], t=seconds*.5026548246;
+    float4 sum=0.;
+    for(int i=0;i<int(program[1]);i++) {
+        constant float* d=program+${ART_HEADER}+${ART_STRIDE}*i;
+        int kind=int(d[0]);
+        float2 q=artUV(uv,d,seconds);
+        float2 pos=q;
+        if(kind==103 && d[1]==0.) pos.y-=wireSag(q.x,t,d[19])/720.;
+        pos=(pos-float2(d[6],d[7]))/float2(d[8],d[9]);
+        bool inside=all(pos>=-.005) && all(pos<=1.005);
+        if(!inside && kind!=103) continue;
+        float4 pixel=0.;
+        if(inside) {
+            pixel=kind==100 && d[1]==1. ? images[i].sample(pixelS,pos) : images[i].sample(linearS,pos);
+        }
+        if(kind==103) {
+            pixel=chainLight(pixel,q,d,t);
+        } else if(kind==102) {
+            pixel.rgb*=mix(float3(1.),float3(.07,.22,.67),d[12]);
+        } else {
+            if(pixel.a<=0.) continue;
+            float3 c=pixel.rgb/pixel.a;
+            float m=dot(c,float3(.28,.53,.19));
+            c=mix(c,c*float3(.27,.49,.81)+float3(.008,.057,.134)*m,d[12]);
+            if(d[10]==7.) pixel.a*=mix(1.,.77+.22*sin(46.8*q.y+t*4.),d[11]);
+            pixel.a*=d[2];
+            pixel.rgb=artLinear(c)*pixel.a;
+        }
+        if(d[10]==12.) pixel*=smoothstep(.373,.69,d[11]);
+        if(kind==103) {
+            // A halo attenuates the backdrop outside the opaque bulb.
+            pixel.rgb=1.-exp(-max(pixel.rgb,float3(0.)));
+            sum.rgb*=1.-pixel.rgb*d[4]*(1.-pixel.a);
+        }
+        sum=artOver(sum,pixel,int(d[3]),d[4]);
+    }
+    if(program[${ART_HEADER}]!=102.) sum.rgb=-log(max(1.-sum.rgb,.0004));
+    out.write(sum,xy);
+}
+"""
+}
