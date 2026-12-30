@@ -68,64 +68,9 @@ priv fn pull(cursor: Point, target: Point) -> Point {
     let factor = ease((676.0-dx*dx-dy*dy)/470.0)
     point(cursor.x+factor*dx,cursor.y+factor*dy)
 }
-priv const FLOW_END: f32 = 0.61
 priv fn cable_ink() -> ui.Color { rgb(164,44,56) }
-
-// Colour stays behind the leading edge, then the entire cable fades together.
-priv fn trail_ink(t: f32, age: f32) -> ui.Color {
-    let wine = rgb(124,23,44).mix_srgb(blood_red(),ease(t))
-    let warm = wine.mix_srgb(rgb(225,81,76),ease((t-0.82)/0.18))
-    warm.mix_srgb(cable_ink(),ease((age-0.30)/(FLOW_END-0.30)))
-}
-
-priv fn glow_image(mut v: ui.View<Msg>, key: str, p: Point, width: f32, height: f32, alpha: f32, w: f32, h: f32) {
-    if alpha < 0.002 || p.x < -width || p.y < -height || p.x > w+width || p.y > h+height { return }
-    let pad = ui.Insets { left: 160.0+p.x-width*0.5, top: 160.0+p.y-height*0.5, right: 0.0, bottom: 0.0 }
-    v.col(key,ui.Box { w: .Fixed(w),h: .Fixed(h),align: .Center,justify: .Center }) { v =>
-        v.col("light",ui.Box { w: .Fixed(w+320.0),h: .Fixed(h+320.0),pad,style: v.style(ui.Style { opacity: alpha }) }) { v =>
-            v.image("glow",ui.Size { w: width,h: height },ui.ImageId.external(LIGHT))
-        }
-    }
-}
-
-// The travelling light sits behind the cards. Only the sockets catch its reflection.
-priv fn illumination(s: State, w: f32, h: f32, reflection: bool, mut v: ui.View<Msg>) {
-    if s.pulse_age >= s.pulse_end { return }
-    for i in 0..s.patch.nodes.len() {
-        if arrival(s,i) < 0.0 { continue }
-        for lane in 0..5 {
-            let age = wire_age(s,i,lane)
-            if age <= 0.0 || age >= 0.51 { continue }
-            let path = route(s,link(s.patch.nodes[i],lane),i,lane)
-            let a = path.a
-            let b = path.b
-            if reflection {
-                let send = ease(age/0.040)*(1.0-ease((age-0.04)/0.16))
-                let land = ease((age-0.14)/0.10)*(1.0-ease((age-0.24)/0.27))
-                glow_image(mut v,"send$i.$lane",a,58.0,86.0,0.32*send,w,h)
-                glow_image(mut v,"land$i.$lane",b,74.0,104.0,0.48*land,w,h)
-            } else {
-                let light = ease(age/0.045)*(1.0-ease((age-0.20)/0.14))
-                glow_image(mut v,"tip$i.$lane",along(route(s,link(s.patch.nodes[i],lane),i,lane),ease(age/0.24)),46.0,46.0,0.76*light,w,h)
-            }
-        }
-    }
-}
-
 priv fn cable_width(zoom: f32) -> f32 { 2.15*clamp(zoom*1.22,0.65,1.0) }
-priv fn flow(mut c: ui.canvas.Ctx, path: Cable, age: f32, zoom: f32) {
-    let head = ease(age/0.24)
-    let prev = path.a
-    let fade = 1.0-ease((age-0.30)/(FLOW_END-0.30))
-    for j in 1..=36 {
-        let t = j.to_f32()/36.0
-        let next = along(path,head*t)
-        c.line(ui.canvas.Pt.new(prev.x,prev.y),ui.canvas.Pt.new(next.x,next.y),ui.canvas.StrokeStyle {
-            width: cable_width(zoom)+fade*(0.40+0.85*ease((t-0.75)/0.25)), caps: ui.CAP_ROUND, ink: trail_ink(t,age)
-        })
-        prev = next
-    }
-}
+
 priv fn splash(mut c: ui.canvas.Ctx, p: Point, t: f32) {
     let radius = 6.0+6.0*std.f32.sin(6.28*t)*(1.0-t)*(1.0-t)
     c.ring(ui.canvas.Pt.new(p.x,p.y),radius,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: blood_red().with_alpha(1.0-ease(t)) })

@@ -48,6 +48,8 @@ priv extern service Metal {
     @objc("objectAtIndexedSubscript:") fn item(array: Obj, index: u64) -> Obj
     @objc("setPixelFormat:") fn format(color: Obj, format: u64)
     @objc("setDestinationAlphaBlendFactor:") fn alphaDestination(color: Obj, factor: u64)
+    @objc("setRgbBlendOperation:") fn rgbOperation(color: Obj, operation: u64)
+    @objc("setAlphaBlendOperation:") fn alphaOperation(color: Obj, operation: u64)
     @objc("setBlendingEnabled:") fn blend(color: Obj, enabled: bool)
     @objc("setDestinationRGBBlendFactor:") fn destination(color: Obj, factor: u64)
     @objc("newRenderPipelineStateWithDescriptor:error:") fn renderPipeline(device: Obj, desc: Obj, mut error: u64) -> Option<Obj>
@@ -92,7 +94,7 @@ priv const RENDER_TARGET: u64 = 4
 priv linear struct Renderer {
     device: Obj
     queue: Obj
-    glow: Obj
+    vein_pipe: Obj
     shadow_pipe: Obj
     shadow_map: Obj
     solids: Obj
@@ -120,27 +122,29 @@ priv fn sized_texture(device: Obj, usage: u64, size: Size3) -> Option<Obj> needs
     Metal.texture(device, desc)
 }
 
-// Generate once per device. All animated highlights reuse this small texture.
-priv fn cable_light(device: Obj, queue: Obj, lib: Obj) -> Option<Obj> needs { Metal } {
-    let .Some(kernel) = Metal.function(lib,Metal.string(Metal.stringClass(),c"cableLight")) else { return .None }
-    defer Metal.release(kernel)
+// A premultiplied editor-only overlay. MAX keeps coinciding paths and
+// sampled segment joins from accumulating hot spots.
+priv fn cable_pipeline(device: Obj, lib: Obj) -> Option<Obj> needs { Metal } {
+    let strings = Metal.stringClass()
+    let .Some(v) = Metal.function(lib,Metal.string(strings,c"veinVertex")) else { return .None }
+    defer Metal.release(v)
+    let .Some(f) = Metal.function(lib,Metal.string(strings,c"veinLight")) else { return .None }
+    defer Metal.release(f)
+    let desc = Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc,v)
+    Metal.fragment(desc,f)
+    let color = Metal.item(Metal.colors(desc),0)
+    Metal.format(color,70) // MTLPixelFormatRGBA8Unorm
+    Metal.blend(color,true)
+    Metal.destination(color,1)
+    Metal.alphaDestination(color,1)
+    Metal.rgbOperation(color,4) // MTLBlendOperationMax
+    Metal.alphaOperation(color,4)
     let error: u64 = 0
-    let .Some(pipe) = Metal.computePipeline(device,kernel,mut error) else { return .None }
-    defer Metal.release(pipe)
-    let desc = Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,128,128,false)
-    Metal.usage(desc,SHADER_READ | SHADER_WRITE)
-    Metal.storage(desc,2)
-    let .Some(image) = Metal.texture(device,desc) else { return .None }
-    let cb = Metal.buffer(queue)
-    let c = Metal.compute(cb)
-    Metal.setCompute(c,pipe)
-    Metal.bind(c,image,0)
-    Metal.dispatch(c,Size3 { width: 128, height: 128 },Size3 { width: 16, height: 16 })
-    Metal.end(c)
-    Metal.commit(cb)
-    Metal.wait(cb)
-    if Metal.status(cb) != 4 { Metal.release(image); return .None }
-    .Some(image)
+    let pipeline = Metal.renderPipeline(device,desc,mut error)
+    if pipeline.is_none() && error != 0 { Metal.report(error) }
+    pipeline
 }
 
 // With one bevel segment, all 44 triangles reuse the 24 distinct corners
@@ -248,8 +252,8 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     defer Metal.release(ping)
     let queue = Metal.queue(device)
     defer Metal.release(queue)
-    let .Some(glow) = cable_light(device,queue,lib) else { return .None }
-    defer Metal.release(glow)
+    let .Some(vein_pipe) = cable_pipeline(device,lib) else { return .None }
+    defer Metal.release(vein_pipe)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     defer Metal.release(pong)
     let .Some(focus) = open_focus(device,lib) else { return .None }
@@ -261,19 +265,19 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
         solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
         ping: Metal.retain(ping), pong: Metal.retain(pong),
-        device: Metal.retain(device), queue: Metal.retain(queue), glow: Metal.retain(glow),
+        device: Metal.retain(device), queue: Metal.retain(queue), vein_pipe: Metal.retain(vein_pipe),
         points: Metal.retain(points), post: Metal.retain(post), field: Metal.retain(field)
     })
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, glow, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous } = gpu
+    let Renderer { device, queue, vein_pipe, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous } = gpu
     if bevel is .Some(buffer) { Metal.release(buffer) }
     close_bloom(move bloom)
     close_focus(move focus)
     Metal.release(shadow_pipe)
     Metal.release(shadow_map)
-    Metal.release(glow)
+    Metal.release(vein_pipe)
     Metal.release(solids)
     Metal.release(depth)
     Metal.release(state)

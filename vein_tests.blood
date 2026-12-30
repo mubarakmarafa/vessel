@@ -1,0 +1,51 @@
+namespace vessel
+
+@timeout(ms: 15000)
+test "Metal lights nearby dots and the perimeter without painting the card interior at 1x and 2x" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let s = State { patch: Patch {},viewport: point(352.0,168.0),pan: point(-28.0,28.0) }
+        let batch = Beams {}
+        // At half travel the head is at (112, 70), between the rows at 56 and 84.
+        wire_light(mut batch,direct(point(28.0,70.0),point(196.0,70.0),1.0),0.5,1.0)
+        // A quarter of the way around the border, on the top edge.
+        outline(mut batch,ui.Rect { x: 208.0,y: 28.0,w: 112.0,h: 112.0 },point(208.0,84.0),false,0.146,1.0)
+        for z in [1u64,2] {
+            let w = z*352
+            let h = z*168
+            let .Some(tex) = render_lights(s,batch,gpu,w,h,true) else { assert false; return }
+            defer Metal.release(tex)
+            let px = std.Vec.filled<u8>(w*h*4,0)
+            Metal.readback(tex,mut px.slice_mut(0,w*h*4),4*w,Region { width: w,height: h },0)
+            let dot = 4*(56*w+112)*z
+            assert px[dot] > 165 && px[dot+1] < 35 && px[dot+3] > 165
+            assert px[dot+4*z] > px[dot+12*z]+30
+            assert px[4*(56*w+28)*z+3] == 0
+            assert px[4*(70*w+112)*z] > 200
+            assert px[4*(28*w+252)*z] > 92
+            assert px[4*(84*w+264)*z+3] == 0
+            assert px[4*(140*w+264)*z+3] == 0
+        }
+    }
+}
+test "the shader has no work after arrival or when live flow is hidden" {
+    let s = State { patch: pulse(),sites: 1000 }
+    fit(mut s,1360.0,790.0)
+    flow_tick(mut s,0.03)
+    assert highlights(s).records.len() == 0
+    s.live.cpu = 0.83
+    flow_tick(mut s,0.03)
+    for _ in 0..10 { flow_tick(mut s,0.03) }
+    assert highlights(s).records.len() > 0
+    s.flow_on = false
+    assert highlights(s).records.len() == 0
+    s.flow_on = true
+    for _ in 0..220 { flow_tick(mut s,0.03) }
+    assert highlights(s).records.len() == 0
+}

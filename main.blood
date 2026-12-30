@@ -47,7 +47,8 @@ pub fn main() -> u8 {
         defer close_gpu(move gpu)
         let gallery_cache = GalleryGPU {}
         defer close_gallery(move gallery_cache)
-        if !sh.bind_external(LIGHT,.MetalTexture,gpu.glow.raw,true) { return 3 }
+        let glints = Lighting {}
+        defer close_lighting(move glints)
         let last = std.perf.now_ns()
         let start = last
         let frames: u64 = 0
@@ -128,6 +129,9 @@ pub fn main() -> u8 {
             if app.menu == 1 && gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused) {
                 scene.invalidate()
             }
+            let lit = light_board(app,mut glints,gpu,mut sh)
+            if app.lit != lit || lit { scene.invalidate() }
+            app.lit = lit
             let kind = scene.step_host_with(app, mut sh, draw)
             if !(kind is .Idle) {
                 // The Mac host returns zero for a dropped submission.

@@ -78,11 +78,8 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: u
         for lane in 0..5 {
             let src = link(n,lane)
             if src == NONE || inside_group(s,src,i) || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
-            let age = wire_age(s,i,lane)
-            if age < 0.24 || age >= FLOW_END {
-                let highlight = inspecting(inspect,slot,src,i,lane)
-                wire(mut c,route(s,src,i,lane),if highlight { rgb(238,103,102) } else { cable_ink() },s.scale)
-            }
+            let highlight = inspecting(inspect,slot,src,i,lane)
+            wire(mut c,route(s,src,i,lane),if highlight { rgb(238,103,102) } else { cable_ink() },s.scale)
         }
     }
     if first != 0 || !(s.action == .FromInput || s.action == .FromOutput) { return }
@@ -184,17 +181,12 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     let color = tone(k)
     let text = type_scale(z)
     let line = if z < 0.52 { clamp(text,z,1.45*z) } else { text }
-    let pulse = stream_at(s,i)
-    let age = if pulse.peak > 0.0 { pulse.age } else { s.pulse_age-arrival(s,i) }
-    let weight = if pulse.peak > 0.0 { pulse.peak*0.74 } else { 1.0 }
-    let beat = if age >= 0.0 && age < 0.40 { weight*ease(age/0.075)*(1.0-ease((age-0.075)/0.325)) } else { 0.0 }
     let border = if n.selected { accent(.Texture) } else if hovered == i { rgb(121,126,139) } else { rgb(64,65,73) }
-    let edge = border.mix_srgb(blood_red(),beat*0.24)
     // Centre an oversized placement box to allow partially visible nodes on all four edges.
     let pad = ui.Insets { top: p.y+1800.0, left: p.x+2400.0, right: 0.0, bottom: 0.0 }
     v.col("place$i", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, snap: true }) { v =>
         v.col("plane", ui.Box { w: .Fixed(w+4800.0), h: .Fixed(h+3600.0), pad, snap: true }) { v =>
-            let surface = v.style(ui.Style { bg: .Some(rgb(33,33,34)), border_w: if n.selected { 1.8+beat*0.5 } else { 1.0+0.7*beat }, border: .Some(edge), radius: 0.0, clip_children: true })
+            let surface = v.style(ui.Style { bg: .Some(rgb(33,33,34)), border_w: if n.selected { 1.8 } else { 1.0 }, border: .Some(border), radius: 0.0, clip_children: true })
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(12.0*z, 8.0*z) }) { v =>
                 v.row("header", ui.Box { h: .Fixed(30.0*z), align: .Center, gap: 6.0*z }) { v =>
                     node_icon(s,k,clamp(text,z,1.40*z),mut v)
@@ -212,13 +204,6 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 let span = (wide(n)-24.0)*z
                 v.canvas("line",ui.Size { w: span,h: z }) { mut c,_ =>
                     c.line(ui.canvas.Pt.new(0.0,z*0.5),ui.canvas.Pt.new(span,z*0.5),ui.canvas.StrokeStyle { width: z,ink: rgb(56,56,58) })
-                    if beat > 0.0 {
-                        let tail = span*ease((age-0.065)/0.18)
-                        let head = span*ease(age/0.12)
-                        if head > tail {
-                            c.line(ui.canvas.Pt.new(tail,z*0.5),ui.canvas.Pt.new(head,z*0.5),ui.canvas.StrokeStyle { width: z*2.0,caps: ui.CAP_ROUND,ink: blood_red().with_alpha(clamp(beat*2.0,0.0,1.0)) })
-                        }
-                    }
                 }
                 let part = body(k)
                 if part == .Colour {
@@ -316,9 +301,10 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let size = ui.Size { w, h }
     let bg = v.style(ui.Style { bg: .Some(rgb(16,16,17)), clip_children: true })
     v.stack("canvas", ui.Box { w: .Fixed(w), h: .Fixed(h), style: bg, snap: true }) { v =>
-        let space = clamp(if s.scale < 0.65 { 56.0*s.scale } else { 28.0*s.scale },20.0,56.0)
-        let x0 = s.pan.x - std.f32.floor(s.pan.x/space)*space
-        let y0 = s.pan.y - std.f32.floor(s.pan.y/space)*space
+        let grid = lattice(s)
+        let space = grid.pitch
+        let x0 = grid.x
+        let y0 = grid.y
         let columns = (w/space).to_u64()+1
         let dots = columns*((h/space).to_u64()+1)
         for batch in 0..((dots+159)/160) {
@@ -344,48 +330,8 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             let last = if first + 8 < count { first + 8 } else { count }
             v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,inspect,slot,mut c) }
         }
-        illumination(s,w,h,false,mut v)
-        spill(s,w,h,false,mut v)
-        // Independent canvas per active node. Even five simultaneous inputs
-        // fit the 256-stroke limit (36 strokes each).
-        if s.flow_on && !s.paused && s.pulse_age >= s.pulse_end && s.stream.revision == s.revision {
-            for i in s.stream.sequence {
-                if i >= count { continue }
-                let n = s.patch.nodes[i]
-                let visible = for lane in 0..5 {
-                    let pulse = stream_at(s,link(n,lane))
-                    if pulse.age >= CROSS && pulse.age < CROSS+TRAVEL+TAIL { break true }
-                } else { false }
-                if !visible { continue }
-                v.canvas("current$i",size) { mut c,_ =>
-                    for lane in 0..5 {
-                        let from = link(n,lane)
-                        if from == NONE || inside_group(s,from,i) || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
-                        undercurrent(mut c,route(s,from,i,lane),stream_at(s,from),s.scale)
-                    }
-                }
-            }
-        }
-        if s.pulse_age < s.pulse_end {
-            for i in 0..count {
-                let visible = for lane in 0..5 {
-                    let age = wire_age(s,i,lane)
-                    if age > 0.0 && age < FLOW_END { break true }
-                } else { false }
-                if !visible { continue }
-                v.canvas("pulse$i",size) { mut c,_ =>
-                    for lane in 0..5 {
-                        let age = wire_age(s,i,lane)
-                        if age <= 0.0 || age >= FLOW_END { continue }
-                        let src = link(s.patch.nodes[i],lane)
-                        flow(mut c,route(s,src,i,lane),age,s.scale)
-                    }
-                }
-            }
-        }
+        if s.lit { v.image("flow",size,ui.ImageId.external(LIGHT)) }
         for i in 0..count { card(s,i,hovered,w,h,mut v) }
-        illumination(s,w,h,true,mut v)
-        spill(s,w,h,true,mut v)
         for batch in 0..batches {
             let first = batch * 8
             let last = if first + 8 < count { first + 8 } else { count }

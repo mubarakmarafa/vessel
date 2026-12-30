@@ -1,0 +1,207 @@
+namespace vessel
+
+// Shared by the dotted board and the transient Metal layer. Both use window
+// points. Zoom or pan can never move a glowing dot away from its base.
+@derive(Copy)
+priv struct Lattice { x: f32,y: f32,pitch: f32 }
+priv fn lattice(s: State) -> Lattice {
+    let pitch = clamp(if s.scale < 0.65 { 56.0*s.scale } else { 28.0*s.scale },20.0,56.0)
+    Lattice { pitch,
+        x: s.pan.x-std.f32.floor(s.pan.x/pitch)*pitch,
+        y: s.pan.y-std.f32.floor(s.pan.y/pitch)*pitch }
+}
+
+// Two float4s per instance, matching Vein in shader.blood. The first pair
+// of distances is negative behind the front and positive ahead of it.
+priv struct Beams { records: Vec<f32> = [] }
+priv fn mark(mut batch: Beams,a: Point,b: Point,start: f32,end: f32,strength: f32,kind: f32) {
+    if strength < 0.004 || batch.records.len() >= 8*32768 { return }
+    batch.records.push(a.x); batch.records.push(a.y)
+    batch.records.push(b.x); batch.records.push(b.y)
+    batch.records.push(start); batch.records.push(end)
+    batch.records.push(strength); batch.records.push(kind)
+}
+
+priv fn wire_light(mut batch: Beams, path: Cable, phase: f32, power: f32) {
+    let head = ease(phase)
+    let tip = along(path,head)
+    // Approximate the visible portion of the Bézier with shorter segments
+    // at high zoom. The bright wake stays the same length on short wires.
+    let span = std.f32.abs(path.b.x-path.a.x)+std.f32.abs(path.b.y-path.a.y)+2.0*path.bend
+    let steps = clamp(std.f32.ceil(span/7.0),16.0,108.0).to_u64()
+    let prev = tip
+    let distance: f32 = 0.0
+    for j in 1..=steps {
+        let next = along(path,head*(1.0-j.to_f32()/steps.to_f32()))
+        let dx = prev.x-next.x
+        let dy = prev.y-next.y
+        let after = distance+std.f32.sqrt(dx*dx+dy*dy)
+        if after-distance > 0.001 { mark(mut batch,next,prev,-after,-distance,power,0.0) }
+        prev = next
+        distance = after
+    }
+    mark(mut batch,tip,tip,0.0,0.0,power,2.0)
+}
+
+// Walk a single, continuous rectangle from the receiving socket, clockwise.
+// Card size, padding and stroke weight stay fixed even while it is selected.
+priv fn outline(mut batch: Beams, rect: ui.Rect, start: Point, right: bool, age: f32, power: f32) {
+    let w = rect.w
+    let h = rect.h
+    let length = (w+h)*2.0
+    let duration = clamp(0.39+0.00012*length,0.42,0.54)
+    if age < 0.0 || age >= duration || length <= 0.0 { return }
+    let phase = age/duration
+    let strength = power*ease(phase/0.14)*(1.0-ease((phase-0.68)/0.32))
+    let distance = length*ease(phase)
+    let a = rect.x
+    let b = rect.y
+    let top = point(a,b)
+    let end = point(a+w,b)
+    let low = point(a+w,b+h)
+    let base = point(a,b+h)
+    let origin = point(if right { a+w } else { a },clamp(start.y,b,b+h))
+    let corners = if right { [low,base,top,end,origin] } else { [top,end,low,base,origin] }
+    let p = origin
+    let offset: f32 = 0.0
+    let scale = 360.0/length
+    for q in corners {
+        let segment = std.f32.abs(q.x-p.x)+std.f32.abs(q.y-p.y)
+        if segment > 0.0 {
+            let head = clamp((distance-offset)/segment,0.0,1.0)
+            let tip = point(p.x+(q.x-p.x)*head,p.y+(q.y-p.y)*head)
+            if (distance-offset-segment)*scale < 86.0 {
+                mark(mut batch,p,tip,(offset-distance)*scale,(offset+head*segment-distance)*scale,strength,1.0)
+            }
+            if head < 1.0 || (q.x == origin.x && q.y == origin.y) {
+                mark(mut batch,tip,tip,0.0,0.0,strength,3.0)
+                break
+            }
+        }
+        p = q
+        offset += segment
+    }
+}
+
+priv fn flow_head(s: State,id: u64) -> Pulse {
+    let at = arrival(s,id)
+    if at < 0.0 { return stream_at(s,id) }
+    let lane = OUTLET
+    if s.pulse_dst == id && s.pulse_lane != NONE { lane = s.pulse_lane }
+    else {
+        for k in 0..5 {
+            let src = link(s.patch.nodes[id],k)
+            if src == NONE { continue }
+            let prev = arrival(s,src)
+            if prev >= 0.0 && prev+0.341 >= at { lane = k; break }
+        }
+    }
+    Pulse { age: s.pulse_age-at,peak: 1.0,lane }
+}
+
+priv fn shine_wire(s: State,mut batch: Beams,from: u64,id: u64,lane: u64) {
+    let explicit = wire_age(s,id,lane)
+    let pulse = stream_at(s,from)
+    let forced = explicit >= 0.0
+    let age = if forced { explicit } else { pulse.age-CROSS }
+    let duration: f32 = if forced { 0.24 } else { TRAVEL }
+    let tail: f32 = if forced { 0.27 } else { TAIL }
+    if age < 0.0 || age > duration+tail { return }
+    let gain = if forced { 1.0 } else { std.f32.sqrt(pulse.peak) }
+    let power = gain*ease(age/0.047)*(1.0-ease((age-duration)/tail))
+    if power <= 0.004 { return }
+    wire_light(mut batch,route(s,from,id,lane),age/duration,power)
+}
+
+priv fn highlights(s: State) -> Beams {
+    let batch = Beams {}
+    if s.full || s.menu == REVIEW_MENU || s.menu == 1 { return move batch }
+    let tracing = s.pulse_age < s.pulse_end
+    if !tracing && (!s.stream.busy || s.stream.revision != s.revision || s.paused || !s.flow_on) { return move batch }
+    // A collapsed group may contain many steps, but it has only one border.
+    let caught = std.Vec.filled<bool>(s.patch.groups.len(),false)
+    let count = if tracing { s.patch.nodes.len() } else { s.stream.sequence.len() }
+    for j in 0..count {
+        let id = if tracing { j } else { s.stream.sequence[j] }
+        let n = s.patch.nodes[id]
+        if n.kind == NONE { continue }
+        for lane in 0..5 {
+            let from = link(n,lane)
+            if from == NONE || inside_group(s,from,id) || (s.action == .FromInput && s.pin == id && s.lane == lane) { continue }
+            shine_wire(s,mut batch,from,id,lane)
+        }
+        let pulse = flow_head(s,id)
+        if pulse.age < 0.0 || pulse.age >= 0.54 || pulse.peak == 0.0 { continue }
+        let packed = folded(s,id)
+        if packed {
+            let index = s.faces[id].index
+            if caught[index] { continue }
+            caught[index] = true
+        }
+        let leader = if packed { s.faces[id].leader } else { id }
+        let .Some(bounds) = visible_rect(s,leader) else { continue }
+        let a = screen(s,bounds.x,bounds.y)
+        let rect = ui.Rect { x:a.x-0.9,y:a.y-0.9,w:bounds.w*s.scale+1.8,h:bounds.h*s.scale+1.8 }
+        let right = pulse.lane == OUTLET && n.kind != OUTPUT
+        let origin = if packed { face_bus(s,s.faces[id],!right) }
+            else if right { jack_at(s,id,false,false) }
+            else { input_at(s,id,if pulse.lane == OUTLET { 0 } else { pulse.lane }) }
+        outline(mut batch,rect,origin,right,pulse.age,std.f32.sqrt(pulse.peak))
+    }
+    move batch
+}
+
+// UI sampling can outlive a submission. Retain the most recent texture until
+// the next successful bind and never draw over a surface that is in flight.
+priv linear struct Lighting { image: Option<Obj> = .None }
+priv fn close_lighting(move layer: Lighting) needs { Metal } {
+    let Lighting { image } = layer
+    if image is .Some(old) { Metal.release(old) }
+}
+
+priv fn light_board(s: State,mut layer: Lighting,gpu: Renderer,mut sh: ui.Window) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    let batch = highlights(s)
+    if batch.records.len() == 0 { return false }
+    let size = sh.pixel_size()
+    let w = s.viewport.x
+    let h = s.viewport.y
+    if size.w == 0 || size.h == 0 || w <= 0.0 || h <= 0.0 { return false }
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let .Some(tex) = render_lights(s,batch,gpu,size.w.to_u64(),size.h.to_u64()) else { return false }
+    if !sh.bind_external(LIGHT,.MetalTexture,tex.raw,true) { Metal.release(tex); return false }
+    if layer.image is .Some(old) { Metal.release(old) }
+    layer.image = .Some(tex)
+    true
+}
+
+priv fn render_lights(s: State,batch: Beams,gpu: Renderer,width: u64,height: u64,readable: bool = false) -> Option<Obj> needs { Metal } {
+    let desc = Metal.descriptor(Metal.textureClass(),70,width,height,false)
+    Metal.usage(desc,SHADER_READ | RENDER_TARGET)
+    Metal.storage(desc,if readable { 0 } else { 2 })
+    let n = batch.records.len()
+    let .Some(lines) = Metal.drawBuffer(gpu.device,batch.records.items.slice(0,n),n*4,0) else { return .None }
+    defer Metal.release(lines)
+    let .Some(image) = Metal.texture(gpu.device,desc) else { return .None }
+    let cb = Metal.buffer(gpu.queue)
+    let pass = Metal.pass(Metal.passClass())
+    let color = Metal.item(Metal.colors(pass),0)
+    Metal.target(color,image)
+    Metal.clear(color,ClearColor {})
+    Metal.load(color,2)
+    Metal.store(color,1)
+    let enc = Metal.render(cb,pass)
+    Metal.setRender(enc,gpu.vein_pipe)
+    let dots = lattice(s)
+    let aa = clamp(0.64*s.viewport.x/width.to_f32(),0.27,0.8)
+    let uniforms: Vec<f32> = [s.viewport.x,s.viewport.y,cable_width(s.scale),aa,
+        dots.x,dots.y,dots.pitch,clamp(dots.pitch*2.45,52.0,82.0)]
+    Metal.values(enc,uniforms.items.slice(0,8),32,0)
+    Metal.vertexBuffer(enc,lines,0,1)
+    Metal.draw(enc,3,0,6,n/8)
+    Metal.end(enc)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 { Metal.release(image); return .None }
+    .Some(image)
+}

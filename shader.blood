@@ -4,15 +4,74 @@ priv fn shader() -> str {
     """
 #include <metal_stdlib>
 using namespace metal;
-// A shared optical falloff for the moving core and the softer socket reflection.
-// Linear premultiplied light, fading to transparent before the texture boundary.
-kernel void cableLight(texture2d<float, access::write> dst [[texture(0)]], uint2 pixel [[thread_position_in_grid]]) {
-    float2 p = (float2(pixel) + .5) / 64.0 - 1.0;
-    float r2 = dot(p,p);
-    float core = .38 * exp(-r2 * 88.0);
-    float spill = .24 * exp(-r2 * 9.0) * (1.0-smoothstep(.65,1.0,r2));
-    float3 rgb = float3(.95,.075,.038)*core + float3(.68,.008,.024)*spill;
-    dst.write(float4(rgb,core+spill),pixel);
+// The canvas is a separate transparent pass, independent of Output and
+// feedback. Each instance covers only a short stroke or the head's footprint.
+// Pixel positions and the editor grid both use logical window points.
+struct Vein {
+    float4 span;     // endpoints in screen space
+    float4 light;    // distance from the head at each end, strength, type
+};
+struct VeinVarying {
+    float4 position [[position]];
+    float2 xy;
+    float4 span [[flat]];
+    float4 light [[flat]];
+    float4 grid [[flat]];
+    float4 style [[flat]];
+};
+vertex VeinVarying veinVertex(uint id [[vertex_id]], uint idx [[instance_id]],
+                               constant float4 *view [[buffer(0)]],
+                               device const Vein *marks [[buffer(1)]]) {
+    Vein m = marks[idx];
+    float2 a = m.span.xy, b = m.span.zw;
+    float padding = m.light.w == 2.0 ? view[1].w : (m.light.w == 3.0 ? 18.0 : 6.0);
+    float2 corner = float2(id == 1 || id == 3 || id == 4, id == 2 || id == 4 || id == 5);
+    float2 p = mix(min(a,b) - padding, max(a,b) + padding, corner);
+    float2 pos = p / view[0].xy * float2(2,-2) + float2(-1,1);
+    return {float4(pos,0,1),p,m.span,m.light,view[1],view[0]};
+}
+fragment float4 veinLight(VeinVarying v [[stage_in]]) {
+    float2 q = v.xy - v.span.xy;
+    float strength = v.light.z;
+    float aa = v.style.w;
+    if (v.light.w >= 2.0) {
+        float d2 = dot(q,q);
+        float bloom = v.light.w == 3.0
+            ? (.23*exp(-d2*.105) + .12*exp(-d2*.016)) * (1.0-smoothstep(100.0,289.0,d2))
+            : .48*exp(-d2*.099) + .19*exp(-d2*.009) + .041*exp(-d2*.0026);
+        float3 ink = float3(1,.019,.033) * bloom;
+        if (v.light.w == 2.0) {
+            // Find the center of the same dot the canvas painted. Measure
+            // influence at the dot, not the fragment, to keep each one round.
+            float2 delta = v.xy - v.grid.xy - float2(0,.275);
+            float2 local = delta - round(delta/v.grid.z)*v.grid.z;
+            float d = length(q-local);
+            float reach = 1.0-smoothstep(3.0, v.grid.w-3.0, d);
+            float radius = 1.0 + .64*reach;
+            float edge = length(local);
+            float dotMask = 1.0-smoothstep(radius-aa, radius+aa, edge);
+            float heat = reach * (.84*dotMask + .09*exp(-edge*edge*.14));
+            ink += float3(.96,.034,.054)*heat;
+            bloom += heat;
+        }
+        return float4(min(ink,1.0),min(bloom,1.0))*strength;
+    }
+    float2 d = v.span.zw - v.span.xy;
+    float t = saturate(dot(q,d)/max(dot(d,d),.0001));
+    float r = length(q-d*t);
+    float along = mix(v.light.x,v.light.y,t);
+    bool border = v.light.w == 1.0;
+    float wake = smoothstep(border ? -86.0 : -54.0,0.0,along);
+    float front = 1.0-smoothstep(0.0,2.0,along);
+    float highlight = exp(-along*along*.009);
+    float width = (border ? .79 : v.style.z*.50) + .52*highlight;
+    float core = 1.0-smoothstep(width-aa,width+aa,r);
+    float spread = .19*exp(-r*r*.16)*(1.0-smoothstep(4.0,5.9,r));
+    float coverage = saturate(core+spread);
+    float3 warm = mix(float3(.50,.015,.029),float3(1,.044,.036),wake);
+    warm += float3(0,.17,.10)*highlight;
+    float power = (border ? wake : .24+.76*wake)*front*strength;
+    return float4(warm*coverage,coverage)*power;
 }
 
 struct Params { float time, strands, frequency, amount, size, shape, exposure, gain, operation, strength, tint, instanced; };

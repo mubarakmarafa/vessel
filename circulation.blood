@@ -20,6 +20,7 @@ priv struct Circulation {
     output: u64 = NONE
     sequence: Vec<u64> = []
     nodes: Vec<Pulse> = []
+    busy: bool = false
     spectrum: Spectrum = Spectrum {}
 }
 
@@ -83,6 +84,7 @@ priv fn flow_tick(mut s: State, dt: f32) {
     }
     let first = s.stream.revision != s.revision || s.stream.output != s.patch.active || s.stream.nodes.len() != s.patch.nodes.len()
     if first { s.stream = flow_map(s.patch,s.revision) }
+    s.stream.busy = false
     let delta = clamp(dt,0.0,0.1)
     for id in s.stream.sequence {
         let n = s.patch.nodes[id]
@@ -109,6 +111,7 @@ priv fn flow_tick(mut s: State, dt: f32) {
             cell.lane = slot
             cell.sent = true
         } else if cell.age > CROSS+TRAVEL+TAIL { cell.peak = 0.0 }
+        if cell.peak > 0.0 { s.stream.busy = true }
         s.stream.nodes[id] = cell
     }
     if first || !s.live.listening { s.stream.spectrum = s.live.spectrum }
@@ -130,60 +133,6 @@ priv fn stream_at(s: State, id: u64) -> Pulse {
     if s.paused || !s.flow_on || s.sites == 0 || s.stream.revision != s.revision ||
         s.stream.output != s.patch.active || id >= s.stream.nodes.len() || s.pulse_age < s.pulse_end { return Pulse {} }
     s.stream.nodes[id]
-}
-
-priv fn undercurrent(mut c: ui.canvas.Ctx, path: Cable, p: Pulse, zoom: f32) {
-    let age = p.age-CROSS
-    if age < 0.0 || age >= TRAVEL+TAIL || p.peak <= 0.0 { return }
-    let head = ease(age/TRAVEL)
-    let fade = 1.0-ease((age-TRAVEL)/TAIL)
-    let tail = cable_ink().mix_srgb(rgb(115,25,43),fade*std.f32.sqrt(p.peak))
-    let red = cable_ink().mix_srgb(rgb(205,43,55),fade*clamp(p.peak+0.29,0.0,1.0))
-    let a = path.a
-    for j in 1..=24 {
-        let t = j.to_f32()/24.0
-        let b = along(path,head*t)
-        let tip = ease((t-0.59)/0.41)
-        let color = tail.mix_srgb(red,0.34+0.66*tip)
-        c.line(ui.canvas.Pt.new(a.x,a.y),ui.canvas.Pt.new(b.x,b.y),ui.canvas.StrokeStyle {
-            ink: color, width: cable_width(zoom)+fade*p.peak*(0.24+0.84*tip),caps: ui.CAP_ROUND
-        })
-        a = b
-    }
-}
-
-priv fn spill(s: State,w: f32,h: f32,reflection: bool,mut v: ui.View<Msg>) {
-    if !s.flow_on || s.paused || s.pulse_age < s.pulse_end || s.stream.revision != s.revision { return }
-    for i in s.stream.sequence {
-        if i >= s.patch.nodes.len() { continue }
-        let n = s.patch.nodes[i]
-        if reflection {
-            let pulse = stream_at(s,i)
-            if pulse.age < 0.34 {
-                let light = ease(pulse.age/0.04)*(1.0-ease((pulse.age-0.06)/0.28))
-                let p = if folded(s,i) {
-                    screen(s,s.faces[i].x+GROUP_W*ease(pulse.age/CROSS),s.faces[i].y+34.0)
-                } else { screen(s,n.x+wide(n)*ease(pulse.age/CROSS),n.y+34.0) }
-                glow_image(mut v,"node$i",p,124.0*s.scale,76.0*s.scale,pulse.peak*light*0.33,w,h)
-            }
-        }
-        for lane in 0..5 {
-            let from = link(n,lane)
-            if from == NONE || inside_group(s,from,i) || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
-            let pulse = stream_at(s,from)
-            let age = pulse.age-CROSS
-            if age < 0.0 || age > TRAVEL+TAIL || pulse.peak <= 0.0 { continue }
-            let power = std.f32.sqrt(pulse.peak)
-            if reflection {
-                let glow = ease((age-TRAVEL+0.1)/0.1)*(1.0-ease((age-TRAVEL)/0.24))
-                glow_image(mut v,"reflect$i.$lane",route(s,from,i,lane).b,72.0,84.0,power*glow*0.43,w,h)
-            } else {
-                let tip = along(route(s,from,i,lane),ease(age/TRAVEL))
-                let light = ease(age/0.07)*(1.0-ease((age-TRAVEL+0.04)/0.16))
-                glow_image(mut v,"spark$i.$lane",tip,48.0,48.0,power*light*0.76,w,h)
-            }
-        }
-    }
 }
 
 test "a live cable carries the sound to Output and leaves disconnected sources dark" {
