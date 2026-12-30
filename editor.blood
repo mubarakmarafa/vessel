@@ -258,6 +258,7 @@ priv struct State {
     projects: Projects = Projects {}
     clipboard: Option<Patch> = .None
     icons: Vec<ui.ImageId> = []
+    gallery: Gallery = Gallery {}
     zoom_id: u64 = NONE
     zoom_time: f32 = 0.0
     studio: u64 = NONE
@@ -299,6 +300,7 @@ priv struct State {
     insert_at: Point = Point { x: 610.0, y: 280.0 }
     pan: Point = Point { x: 0.0, y: 0.0 }
     scale: f32 = 1.0
+    fitted: bool = false
     pin: u64 = NONE
     dirty: bool = true
     paused: bool = false
@@ -322,7 +324,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Menu(u8), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -334,10 +336,23 @@ priv fn world(s: State, p: Point) -> Point {
 }
 priv fn zoom(mut s: State, factor: f32, anchor: Point) {
     let at = world(s, anchor)
-    s.scale = clamp(s.scale * factor, 0.22, 2.0)
+    s.fitted = false
+    // A very dense graph may have been fitted below the regular zoom limit.
+    s.scale = clamp(s.scale * factor,if s.scale < 0.22 { s.scale } else { 0.22 },2.0)
     s.pan = point(anchor.x - at.x*s.scale, anchor.y - at.y*s.scale)
 }
+// Keep an overview framed through a window resize. A hand-positioned
+// canvas stays anchored to its origin, including during presentation.
+priv fn resize_board(mut s: State, w: f32, h: f32) -> bool {
+    if w <= 0.0 || h <= 0.0 || (w == s.viewport.x && h == s.viewport.y) { return false }
+    s.viewport = point(w,h)
+    if s.fitted && !s.full && s.action == .Idle { fit(mut s,w,h) }
+    true
+}
+
 priv fn fit(mut s: State, w: f32, h: f32) {
+    s.viewport = point(w,h)
+    s.fitted = true
     let l: f32 = 1.0e20
     let t: f32 = 1.0e20
     let r: f32 = -1.0e20
@@ -354,6 +369,10 @@ priv fn fit(mut s: State, w: f32, h: f32) {
     let sy = (h - 196.0)/(b-t)
     s.scale = clamp(if sx < sy { sx } else { sy }, 0.01, 1.5)
     s.pan = point((w - (r+l)*s.scale)*0.5, (h - (b+t)*s.scale)*0.5 + 6.0)
+}
+
+priv fn refit_history(mut s: State) {
+    if s.fitted && !on_board(s) { fit(mut s,s.viewport.x,s.viewport.y) }
 }
 
 priv fn select_all(mut p: Patch, selected: bool) {
@@ -682,6 +701,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     let dy = (pos.y - s.origin.y)/s.scale
     let picking = s.action == .Hue || s.action == .Shade
     if picking { pick(mut s,pos) } else if s.action == .Pan {
+        if delta.x != 0.0 || delta.y != 0.0 { s.fitted = false }
         s.pan = point(s.pan.x + delta.x, s.pan.y + delta.y)
     } else if s.action == .Box && end {
         let a = world(s, s.origin)
@@ -756,7 +776,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -764,9 +784,11 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     }
     match move msg {
         .Flow => s.flow_on = !s.flow_on
+        .Browse(id) => { if s.menu == 1 && id < preset_names().len() { s.gallery.cursor = id } }
         .Menu(id) => {
             s.menu = if s.menu == id { 0 } else { id }
             if s.menu != 0 { s.controls = false }
+            if s.menu == 1 { s.gallery.playing = NONE; s.gallery.cursor = 0 }
         }
         .CopyPrompt(host) => s.copy_prompt = host
         .Purpose(reference) => { s.reference = reference; s.controls = false; s.menu = 2 }
@@ -848,7 +870,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             }
         }
         .Pointer(ev,w,h) => {
-            s.viewport = point(w,h)
+            let _ = resize_board(mut s,w,h)
             let p = point(ev.x, ev.y)
             let was_open = s.palette
             match ev.kind {
@@ -858,16 +880,16 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                     if s.palette { s.palette = false; s.pending = NONE }
                     else if start(mut s, p, ev.mods.shift, clicks) { s.full = true; s.controls = false; cmds.fullscreen() }
                 }
-                .Move => { if !s.palette { motion(mut s, p, false) } }
+                .Move => { if !s.palette && s.menu != 1 { motion(mut s,p,false) } }
                 .Up => motion(mut s, p, true)
                 .Cancel => cancel(mut s)
                 .Wheel { dx, dy, precise } => {
                     s.picker = NONE
-                    if s.action == .Idle && !s.palette {
+                    if s.action == .Idle && !s.palette && s.menu == 0 {
                         if ev.mods.cmd || ev.mods.ctrl || !precise {
                             if !camera_zoom(mut s,p,-dy*0.009) { zoom(mut s, 1.0 - dy*0.006, p) }
                         }
-                        else { s.pan = point(s.pan.x-dx, s.pan.y-dy) }
+                        else if dx != 0.0 || dy != 0.0 { s.fitted = false; s.pan = point(s.pan.x-dx, s.pan.y-dy) }
                     }
                 }
                 _ => ()
@@ -884,7 +906,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         }
         .Trace => trace(mut s,NONE,NONE)
         .Arrange(w,h) => arrange(mut s,w,h)
-        .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; projects_baseline(mut s); s.scale = 1.0; s.pan = point(0.0,0.0) }
+        .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; projects_baseline(mut s); s.fitted = false; s.scale = 1.0; s.pan = point(0.0,0.0) }
         .Screen => { s.full = !s.full; s.controls = false; cmds.fullscreen() }
         .Fit(w,h) => fit(mut s, w, h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
@@ -905,10 +927,10 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             else { s.io = action; s.viewport = point(w,h) }
         }
         .Undo => {
-            if s.undo.try_pop() is .Some(p) { s.revision += 1; s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
+            if s.undo.try_pop() is .Some(p) { s.revision += 1; s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true; refit_history(mut s) }
         }
         .Redo => {
-            if s.redo.try_pop() is .Some(p) { s.revision += 1; s.undo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true }
+            if s.redo.try_pop() is .Some(p) { s.revision += 1; s.undo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true; refit_history(mut s) }
         }
         .Clipboard(cut) => copy_nodes(mut s,cut)
         .Paste => { let at = s.pointer; paste_nodes(mut s,at) }

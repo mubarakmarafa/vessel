@@ -42,6 +42,8 @@ pub fn main() -> u8 {
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
         defer close_gpu(move gpu)
+        let gallery_cache = GalleryGPU {}
+        defer close_gallery(move gallery_cache)
         if !sh.bind_external(LIGHT,.MetalTexture,gpu.glow.raw,true) { return 3 }
         let last = std.perf.now_ns()
         let start = last
@@ -50,6 +52,8 @@ pub fn main() -> u8 {
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
             if !sh.poll_inputs_with(if app.paused && app.pulse_age >= app.pulse_end { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            let vp = scene.vp()
+            if resize_board(mut app,vp.w,vp.h) { scene.invalidate() }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
                 let view = Gestures.view(win)
                 Gestures.attach(view, pinch)
@@ -58,7 +62,7 @@ pub fn main() -> u8 {
             let delta = Gestures.delta(pinch)
             if delta != 0.0 {
                 Gestures.clear(pinch, 0.0)
-                if !app.full && !app.palette && app.action == .Idle {
+                if !app.full && !app.palette && app.menu == 0 && app.action == .Idle {
                     app.picker = NONE
                     let anchor = app.pointer
                     if !camera_zoom(mut app,anchor,delta.to_f32()*1.44) { zoom(mut app, 1.0 + delta.to_f32(), anchor) }
@@ -111,6 +115,9 @@ pub fn main() -> u8 {
                 let tex = frame(mut gpu, plan, history, ram_history, app.dirty)
                 app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }
+                scene.invalidate()
+            }
+            if app.menu == 1 && gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused) {
                 scene.invalidate()
             }
             let kind = scene.step_host_with(app, mut sh, draw)

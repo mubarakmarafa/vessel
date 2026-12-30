@@ -1,0 +1,177 @@
+namespace vessel
+
+// Reserve one external slot for motion and a small private texture per
+// thumbnail. The catalogue costs no rendering time while closed.
+priv const STUDY: ui.ExternalSlot = ui.ExternalSlot { raw: 3 }
+priv const THUMB: Size3 = Size3 { width: 384, height: 240 }
+priv fn thumb_slot(i: u64) -> ui.ExternalSlot { ui.ExternalSlot { raw: 4+i.to_u32() } }
+
+priv struct Gallery {
+    ready: Vec<bool> = []
+    cursor: u64 = 0
+    playing: u64 = NONE
+}
+priv struct GalleryGPU {
+    tiles: Vec<Obj> = []
+    preview: Option<Obj> = .None
+    last: u64 = 0
+    start: u64 = 0
+    zero: buf<f32> = std.buf.filled<f32>(1024,0.0)
+}
+
+priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
+    for tile in g.tiles { Metal.release(tile) }
+    if g.preview is .Some(obj) { Metal.release(obj) }
+}
+
+// All thumbnails use the same Metal renderer, in a separate history. A
+// gallery visit never samples a private input or overwrites live feedback.
+priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, small: bool) -> Option<Obj> needs { Metal } {
+    let .Some(patch) = preset(name) else { return .None }
+    let plan = evaluate(patch,time)
+    if plan.count == 0 || !plan.warning.is_empty() { return .None }
+    let saved = gpu.previous
+    gpu.previous = .None
+    let _ = frame(mut gpu,plan,zero,zero,true)
+    let result = gpu.previous
+    gpu.previous = saved
+    if !small { return result }
+    let .Some(img) = result else { return .None }
+    defer Metal.release(img)
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let .Some(tile) = sized_texture(gpu.device,SHADER_WRITE | SHADER_READ,THUMB) else { return .None }
+    let cb = Metal.buffer(gpu.queue)
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,gpu.post)
+    Metal.bind(c,img,0)
+    Metal.bind(c,img,1)
+    Metal.bind(c,tile,2)
+    Metal.computeParams(c,Uniforms { operation: 98.0,..plan.uniforms },48,0)
+    Metal.dispatch(c,THUMB,Size3 { width: 16,height: 16 })
+    Metal.end(c)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 { Metal.release(tile); return .None }
+    .Some(tile)
+}
+
+priv fn gallery_time(name: str) -> f32 {
+    match name {
+        "Eclipse" => 1.4, "Keystroke" => 2.3, "Spectrum" => 0.9, "Relay" => 3.25
+        "Plume" => 1.5, "Vellum" => 0.05, "Ion" => 1.75, "Rotor" => 0.05
+        _ => 0.625
+    }
+}
+
+priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool) -> bool needs { Metal, ui.MacUnsafeHost, ui.WindowHost } {
+    let names = preset_names()
+    // Warm one card per frame. Large graphs never block a menu open on
+    // sixteen renders. With the picker idle only the active card animates.
+    if g.ready.len() < names.len() {
+        let id = g.ready.len()
+        let ok = false
+        if gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),true) is .Some(tile) {
+            ok = sh.bind_external(thumb_slot(id),.MetalTexture,tile.raw,true)
+            if ok { cache.tiles.push(tile) } else { Metal.release(tile) }
+        }
+        g.ready.push(ok)
+        return true
+    }
+    if g.cursor >= names.len() || paused { return false }
+    if g.playing != g.cursor { cache.start = now }
+    else if now-cache.last < 30000000 { return false }
+    cache.last = now
+    let time = (now-cache.start).to_f32()*0.000000001+gallery_time(names[g.cursor])
+    let .Some(img) = gallery_image(mut gpu,cache.zero,names[g.cursor],time,false) else { return false }
+    if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
+    if cache.preview is .Some(old) { Metal.release(old) }
+    cache.preview = .Some(img)
+    g.playing = g.cursor
+    true
+}
+
+@derive(Copy)
+priv struct GalleryBox { x: f32, y: f32, w: f32, h: f32, rows: u64 }
+priv fn gallery_box(w: f32, h: f32, count: u64) -> GalleryBox {
+    let rows = (count+3)/4
+    let height = std.f32.floor(clamp((h-98.0)/rows.to_f32()-37.0,60.0,clamp((w-104.0)*0.15625,60.0,133.0)))
+    let width = std.f32.floor(height*1.6)
+    let x = (w-4.0*width-30.0)*0.5
+    let y = (h-rows.to_f32()*(height+37.0)+54.0)*0.5
+    GalleryBox { x,y,w: width,h: height,rows }
+}
+
+priv fn example_hint(name: str) -> str {
+    match name {
+        "Spectrum" => "Bass · Mids · Highs"
+        "Siren" => "Spectrum · Beat"
+        "Keystroke" => "Typing"
+        "Eclipse" => "CPU"
+        "Silk" => "Ribbons"
+        "Transit" => "Metal"
+        "Pulse" => "System · Audio"
+        "Halo" => "Noise"
+        "Spheres" => "Fields"
+        "Switchboard" => "Audio"
+        "Rotor" => "Bass"
+        "Relay" => "Proximity"
+        "Plume" => "Treble"
+        "Ion" => "Mids"
+        "Vellum" => "Bass"
+        _ => "Particles"
+    }
+}
+
+priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let names = preset_names()
+    let count = names.len()
+    let box = gallery_box(w,h,count)
+    let index = s.gallery.cursor
+    v.key(.Left,ui.Mods {},.Browse((index+count-1)%count))
+    v.key(.Right,ui.Mods {},.Browse((index+1)%count))
+    v.key(.Up,ui.Mods {},.Browse((index+count-4)%count))
+    v.key(.Down,ui.Mods {},.Browse((index+4)%count))
+    if index < count { v.key(.Enter,ui.Mods {},.Example(names[index].clone(),w,h)) }
+    let pad = ui.Insets { left: box.x-16.0,top: box.y-60.0,right: 0.0,bottom: 0.0 }
+    v.col("gallery",ui.Box { w: .Fixed(w),h: .Fixed(h),pad,style: v.style(ui.Style { bg: .Some(rgb(5,5,6).with_alpha(0.72)) }) }) { v =>
+        let panel = v.style(ui.Style { bg: .Some(rgb(28,28,29)), border_w: 1.0,border: .Some(rgb(76,76,80)) })
+        v.col("panel",ui.Box { w: .Hug,h: .Hug,style: panel,pad: ui.Insets.all(16.0),gap: 10.0 }) { v =>
+            v.row("top",ui.Box { w: .Fixed(box.w*4.0+30.0),h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
+                heading(mut v,"title","Examples",16.0)
+                label(mut v,"tip",if s.paused { "Paused     ↵  Open     Esc  Close" } else { "Hover to play     ↵  Open     Esc  Close" },muted(),12.0)
+            }
+            for row in 0..box.rows {
+                v.row("row$row",ui.Box { gap: 10.0 }) { v =>
+                    for column in 0..4 {
+                        let i = row*4+column
+                        if i >= count { continue }
+                        let name = names[i]
+                        let hint = example_hint(name)
+                        let active = index == i
+                        let style = v.style(ui.Style { bg: .Some(if active { rgb(67,67,69) } else { rgb(38,38,40) }),
+                            pressed_bg: .Some(rgb(79,79,80)) })
+                        v.col("example$i",ui.Box { w: .Fixed(box.w),h: .Fixed(box.h+27.0),style }) { v =>
+                            v.on_click(.Example(name.clone(),w,h))
+                            v.describe_click_label("Open $name · $hint")
+                            if active && s.gallery.playing == i {
+                                v.image("playing",ui.Size { w: box.w,h: box.h },ui.ImageId.external(STUDY))
+                            } else if i < s.gallery.ready.len() && s.gallery.ready[i] {
+                                v.image("photo",ui.Size { w: box.w,h: box.h },ui.ImageId.external(thumb_slot(i)))
+                            } else { v.rect("placeholder",ui.Box { h: .Fixed(box.h) }) }
+                            v.row("caption",ui.Box { h: .Fixed(27.0),align: .Center,justify: .SpaceBetween,pad: ui.Insets.xy(8.0,0.0) }) { v =>
+                                heading(mut v,"name",name,12.0)
+                                if box.w > 181.0 || (box.w > 145.0 && hint.len < 9) { label(mut v,"kind",hint,muted(),11.0) }
+                            }
+                        }
+                        if !active {
+                            v.on_input_masked(ui.InputMask.of(.Move),|move ev| {
+                                if ev.kind is .Move { .Send(.Browse(i)) } else { .Pass }
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

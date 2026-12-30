@@ -1,0 +1,67 @@
+namespace vessel
+
+test "browsing examples is read-only and choosing an example is one undoable edit" {
+    let s = State { patch: vellum(), paused: true }
+    let original = encode_patch(s.patch)
+    let _ = on(mut s,.Menu(1),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Browse(5),ui.Cmds.new<Msg>())
+    assert s.menu == 1 && s.gallery.cursor == 5
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.menu == 0 && s.undo.len() == 0 && s.paused
+    assert s.revision == 0 && encode_patch(s.patch) == original
+    let _ = on(mut s,.Menu(1),ui.Cmds.new<Msg>())
+    assert s.gallery.cursor == 0 && s.gallery.playing == NONE
+    let _ = on(mut s,.Example("Rotor",960.0,540.0),ui.Cmds.new<Msg>())
+    assert s.revision == 1 && s.menu == 0 && s.undo.len() == 1 && s.paused
+    assert encode_patch(s.patch) == encode_patch(rotor()) && on_board(s)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original && on_board(s)
+}
+
+test "each example and the picker fit a compact window even after a resize" {
+    let names = preset_names()
+    let box = gallery_box(960.0,540.0,names.len())
+    assert box.x >= 16.0 && box.y >= 60.0 && box.w >= 100.0
+    assert box.y+(box.h+37.0)*box.rows.to_f32()+6.0 <= 540.0
+    assert box.x+box.w*4.0+46.0 <= 960.0
+    for name in names {
+        let .Some(p) = preset(name) else { assert false; return }
+        let s = State { patch: move p }
+        fit(mut s,1360.0,790.0)
+        assert resize_board(mut s,960.0,540.0)
+        assert s.fitted && on_board(s)
+        assert !resize_board(mut s,960.0,540.0)
+        zoom(mut s,1.5,point(320.0,270.0))
+        let x = s.pan.x
+        let y = s.pan.y
+        let z = s.scale
+        assert resize_board(mut s,1360.0,790.0)
+        assert !s.fitted && s.pan.x == x && s.pan.y == y && s.scale == z
+    }
+}
+
+@timeout(ms: 20000)
+test "gallery thumbnails and motion leave the live Metal feedback texture intact" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let zero = std.buf.filled<f32>(1024,0.0)
+        let saved = frame(mut gpu,evaluate(pulse(),1.0),zero,zero,true)
+        assert saved != 0
+        for name in preset_names() {
+            let .Some(img) = gallery_image(mut gpu,zero,name,gallery_time(name),true) else { assert false; return }
+            assert img.raw != saved
+            Metal.release(img)
+        }
+        let .Some(img) = gallery_image(mut gpu,zero,"Plume",0.75,false) else { assert false; return }
+        assert img.raw != saved
+        Metal.release(img)
+        let .Some(live) = gpu.previous else { assert false; return }
+        assert live.raw == saved
+    }
+}

@@ -818,6 +818,7 @@ kernel void focusGather(texture2d<float,access::read> src,depth2d<float,access::
     float4 nearColor=0, farColor=0;
     float2 weights=0;
     bool covered = depth.read(uint2(center))<1.;
+    bool opaque = covered;
     float4 behind=0;
     float estimate=0;
     for(int i=0;i<count;i++) {
@@ -833,7 +834,7 @@ kernel void focusGather(texture2d<float,access::read> src,depth2d<float,access::
             float w = max(0.,1.-r/radius);
             behind += src.read(q)*w; estimate+=w;
         }
-        if(z>=1.) continue;
+        if(z>=1.) { opaque=false; continue; }
         float inverseArea = 1./max(size*size,.25);
         float aperture = smoothstep(0.,.66,1.-r*r*inverseArea)/.67;
         float w = aperture*smoothstep(1.15*gate,2.*gate,size)*(2.*r*step)*inverseArea;
@@ -845,6 +846,15 @@ kernel void focusGather(texture2d<float,access::read> src,depth2d<float,access::
     float4 fg = nearColor/max(weights.x,1.);
     float4 bg = farColor/max(weights.y,1.);
     if(estimate>0.) bg=mix(bg,behind/estimate,smoothstep(.05,.32,fg.a));
+    // Near and far gather weights can add up to less than one at a
+    // depth change, even on an unbroken surface. Reconstruct the missing
+    // colour only if every ray hit geometry. A real silhouette stays soft.
+    if(opaque) {
+        float4 fill=weights.y>.1 ? farColor/weights.y :
+                    weights.x>.1 ? nearColor/weights.x : src.read(uint2(center));
+        bg.rgb+=fill.rgb*(1.-saturate(bg.a));
+        bg.a=1;
+    }
     front.write(fg,pixel);
     back.write(bg,pixel);
 }
@@ -880,6 +890,16 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
                    uint2 pixel [[thread_position_in_grid]]) {
     constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 p = float2(pixel) + .5;
+    if(params.operation==98) {
+        // Retain one small linear thumbnail, averaging the covered texels
+        // before downsampling so narrow highlights and trails remain visible.
+        float2 ratio=float2(src.get_width(),src.get_height())/float2(dst.get_width(),dst.get_height());
+        float3 sum=0;
+        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
+            sum+=src.sample(s,(p+float2(x,y)/3.)*ratio).rgb;
+        dst.write(float4(sum/9.,1),pixel);
+        return;
+    }
     if(params.operation==99) {
         float3 rgb = saturate(src.sample(s,2.0*p).rgb);
         float3 srgb = select(1.055*pow(rgb,float3(1.0/2.4))-.055,12.92*rgb,rgb<=.0031308);

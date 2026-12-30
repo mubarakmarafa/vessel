@@ -59,3 +59,29 @@ test "focusing through two rows of instanced spheres swaps sharpness and zero bl
         }
     }
 }
+
+@timeout(ms: 15000)
+test "a solid filling the frame stays opaque across focal planes" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = Patch { active: 4,nodes: [
+            Node { value: 300,..node(CUBE,0.0,0.0) },
+            Node { src: 0,..node(RENDER,0.0,0.0) },
+            Node { src: 1,value: 15,..node(FOCUS,0.0,0.0) },
+            Node { src: 2,..node(BACKDROP,0.0,0.0) },
+            Node { src: 3,..node(OUTPUT,0.0,0.0) }
+        ] }
+        set_extra(mut p,4,Settings { z: 0.8,rx: 12.0,ry: -7.0 })
+        for distance in [158u16,300,600] {
+            p.nodes[2] = Node { detail: distance,..p.nodes[2] }
+            p.nodes[3] = painted(p.nodes[3],HSV { hue: 0.0,saturation: 0.0,brightness: 0.0 })
+            let .Some(black) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            p.nodes[3] = painted(p.nodes[3],HSV { hue: 0.0,saturation: 0.0,brightness: 1.0 })
+            assert mcp_image(p,0.0,Signals {}) == .Some(black)
+        }
+    }
+}
