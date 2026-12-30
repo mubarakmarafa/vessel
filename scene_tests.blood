@@ -2,13 +2,12 @@ namespace vessel
 
 test "the built-in 3D examples match their saved patches exactly" {
     provide { std.sys.Host } {
-        for name in ["Halo","Spectrum","Transit"] {
+        for name in ["Halo","Spectrum","Transit","Silk","Keystroke","Eclipse","Siren"] {
             let text = std.sys.Fs.read_text("examples/$name.vessel") ?? ""
             let .Some(p) = decode_patch(text) else { assert false; return }
             assert encode_patch(p) == text
-            if name == "Halo" { assert text == encode_patch(halo_patch()) }
-            if name == "Transit" { assert text == encode_patch(transit()) }
-            if name == "Spectrum" { assert text == encode_patch(spectrum()) }
+            let .Some(builtin) = preset(name) else { assert false; return }
+            assert text == encode_patch(builtin)
             for i in 0..4 {
                 let plan = evaluate(p,i.to_f32()*2.0)
                 assert plan.warning == "" && plan.count > 0
@@ -191,24 +190,24 @@ test "silent audition cycles individual bands, then combines them, with editable
     let sample = Signals {}
     test_bands(mut sample,0.125)
     assert sample.bass > 0.0 && sample.mid == 0.0 && sample.treble == 0.0
-    let size = driven(p,p.nodes[4],sample)
-    let glow = driven(p,p.nodes[10],sample)
+    assert driven(p,p.nodes[15],sample) > 0.0 && driven(p,p.nodes[16],sample) == 0.0
+    assert driven(p,p.nodes[17],sample) == 0.0
     test_bands(mut sample,2.125)
     assert sample.mid > 0.0 && sample.bass == 0.0 && sample.treble == 0.0
-    assert driven(p,p.nodes[4],sample) < size && driven(p,p.nodes[10],sample) == glow
+    assert driven(p,p.nodes[15],sample) == 0.0 && driven(p,p.nodes[16],sample) > 0.0
+    assert driven(p,p.nodes[17],sample) == 0.0
     test_bands(mut sample,4.125)
     assert sample.treble > 0.0 && sample.bass == 0.0 && sample.mid == 0.0
-    assert driven(p,p.nodes[10],sample) > glow
-    p.nodes[4] = Node { signal: 14, ..p.nodes[4] }
-    p.nodes[6] = Node { signal: 12, ..p.nodes[6] }
-    p.nodes[10] = Node { signal: 12, ..p.nodes[10] }
+    assert driven(p,p.nodes[15],sample) == 0.0 && driven(p,p.nodes[17],sample) > 0.0
+    p.nodes[15] = Node { signal: 14, ..p.nodes[15] }
+    p.nodes[17] = Node { signal: 12, ..p.nodes[17] }
     let .Some(remapped) = decode_patch(encode_patch(p)) else { assert false; return }
-    assert driven(remapped,remapped.nodes[4],sample) > size
-    assert driven(remapped,remapped.nodes[10],sample) == glow
+    assert driven(remapped,remapped.nodes[15],sample) > 0.0
+    assert driven(remapped,remapped.nodes[17],sample) == 0.0
     test_bands(mut sample,6.125)
     assert sample.bass > 0.0 && sample.mid > 0.0 && sample.treble > 0.0
     test_bands(mut sample,8.125)
-    assert driven(p,p.nodes[10],sample) > glow && sample.treble == 0.0
+    assert driven(p,p.nodes[17],sample) > 0.0 && sample.treble == 0.0
 }
 
 test "Map Range has reversible endpoints and preserves an explicit zero across save and reload" {
@@ -264,9 +263,15 @@ test "performance controls clear the active Spectrum output and stay in bounds a
         fit(mut s,w,h)
         let n = s.patch.nodes[s.patch.active]
         let p = deck_position(s,w,h,if w < 1000.0 { 428.0 } else { 608.0 })
-        let glare = s.patch.nodes[10]
-        assert p.x > screen(s,glare.x+wide(glare),glare.y).x
-        assert p.y >= screen(s,n.x,n.y+tall(n)-30.0).y
+        // A taller preset may put the controls beneath the last effect
+        // or to its right. Either is fine as long as no node is covered.
+        for card in s.patch.nodes {
+            let a = screen(s,card.x,card.y)
+            let b = screen(s,card.x+wide(card),card.y+tall(card))
+            let width: f32 = if w < 1000.0 { 428.0 } else { 608.0 }
+            assert p.x >= b.x || p.y >= b.y || p.x+width <= a.x || p.y+66.0 <= a.y
+        }
+        assert p.y >= screen(s,n.x,n.y+tall(n)).y
         assert p.x >= 12.0 && p.y+66.0 < h
     }
     s.deck = .Some(point(1230.0,780.0))

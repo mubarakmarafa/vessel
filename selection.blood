@@ -94,7 +94,7 @@ priv fn mapped_socket(ids: Vec<u64>, source: u64) -> u64 {
 }
 
 @derive(Copy, Eq)
-priv enum Transfer { Copy, Paste, Duplicate }
+priv enum Transfer { Copy, Paste, Duplicate, Insert }
 
 // Build the complete ID table before wiring any input. Destinations may reuse
 // holes before or after a source. Only an in-place duplicate can refer to
@@ -104,9 +104,12 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
     let used = used_groups(dest)
     let groups = std.Map.new<u16,u16>()
     let next: u16 = 1
-    if mode == .Paste {
+    if mode == .Paste || mode == .Insert {
         for n in source.nodes { if n.group != 0 { let _ = used.insert(n.group) } }
     }
+    // Frames aren't nested. A file insert becomes a single movable frame,
+    // distinct from every group already on this board.
+    let frame = if mode == .Insert { fresh_group(used,mut next) } else { 0 }
     let slot: u64 = 0
     let active = NONE
     for i in 0..source.nodes.len() {
@@ -117,7 +120,8 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
             continue
         }
         let group = n.group
-        if group != 0 && mode != .Copy {
+        if mode == .Insert { group = frame }
+        else if group != 0 && mode != .Copy {
             if groups.get_cloned(group) is .Some(id) { group = id } else {
                 group = fresh_group(used,mut next)
                 groups.insert(n.group,group)
@@ -142,12 +146,17 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
             ..dest.nodes[id]
         }
     }
-    if active != NONE { dest.active = active }
+    if active != NONE && (mode != .Insert || dest.active == NONE) { dest.active = active }
+}
+
+priv fn selected_patch(p: Patch) -> Patch {
+    let clip = Patch {}
+    transfer_nodes(p,mut clip,point(0.0,0.0),.Copy)
+    move clip
 }
 
 priv fn copy_nodes(mut s: State, cut: bool) {
-    let clip = Patch {}
-    transfer_nodes(s.patch,mut clip,point(0.0,0.0),.Copy)
+    let clip = selected_patch(s.patch)
     if clip.nodes.len() == 0 { s.note = "Select nodes first."; return }
     s.clipboard = .Some(move clip)
     if cut { edit_selection(mut s,false) }
@@ -162,6 +171,60 @@ priv fn can_place(p: Patch, offset: Point) -> bool {
         if !(x >= -10000000.0 && x <= 10000000.0 && y >= -10000000.0 && y <= 10000000.0) { return false }
     }
     true
+}
+
+priv fn stacked_cards(p: Patch) -> bool {
+    for i in 0..p.nodes.len() {
+        let a = p.nodes[i]
+        if a.kind == NONE { continue }
+        for j in 0..i {
+            let b = p.nodes[j]
+            if b.kind == NONE || a.x >= b.x+wide(b) || b.x >= a.x+wide(a) { continue }
+            if a.y < b.y+tall(b) && b.y < a.y+tall(a) { return true }
+        }
+    }
+    false
+}
+
+// Keep the original board still. Try its right edge first, with alternatives
+// near the file format's coordinate bounds. Leave room for frame labels.
+priv fn insertion_offset(board: Patch, source: Patch) -> Option<Point> {
+    let a = SelectionBox {}
+    for n in board.nodes { if n.kind != NONE { include_card(mut a,n) } }
+    if a.count == 0 {
+        let origin = point(0.0,0.0)
+        return if can_place(source,origin) { .Some(origin) } else { .None }
+    }
+    let b = selection_box(source)
+    let x = 0.5*(a.left+a.right-b.left-b.right)
+    let y = 0.5*(a.top+a.bottom-b.top-b.bottom)
+    for offset in [point(a.right+96.0-b.left,y),point(a.left-96.0-b.right,y),
+                   point(x,a.bottom+96.0-b.top),point(x,a.top-96.0-b.bottom)] {
+        if can_place(source,offset) { return .Some(offset) }
+    }
+    .None
+}
+
+// The normal file decoder already checked settings, slot IDs and connections.
+// Only repair overlapping incoming cards. Preserve hand placement otherwise.
+priv fn insert_patch(mut s: State, move source: Patch) {
+    select_all(mut source,true)
+    let count = selection_box(source).count
+    if count == 0 { s.note = "This patch is empty."; return }
+    if !room(mut s,count) { return }
+    if stacked_cards(source) {
+        let order = ordered(source)
+        let xy = arrangement(source,order)
+        for id in order.ids {
+            source.nodes[id] = Node { x: xy[id].x, y: xy[id].y, ..source.nodes[id] }
+        }
+    }
+    let .Some(offset) = insertion_offset(s.patch,source) else { s.note = "Not enough space to insert this patch."; return }
+    checkpoint(mut s)
+    select_all(mut s.patch,false)
+    transfer_nodes(source,mut s.patch,offset,.Insert)
+    fit(mut s,s.viewport.x,s.viewport.y)
+    s.note = "Patch inserted"
 }
 
 priv fn paste_nodes(mut s: State, at: Point) {

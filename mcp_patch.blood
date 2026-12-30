@@ -30,6 +30,7 @@ priv struct McpBatch {
 priv struct McpPreview {
     base_revision: u64
     time: Option<f32>
+    @std.Json(raw, omit_empty: true) simulate: str = ""
     arrange: Option<bool>
     ops: Vec<McpOp>
 }
@@ -59,7 +60,7 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     let (_,hi) = detail_bounds(k)
     if hi > 0 { keys.push("detail") }
     if colour_control(k) { keys.push("colour") }
-    if k == RAMP { keys.push("end_colour") }
+    if k == RAMP { keys.push("middle_colour"); keys.push("end_colour") }
     if k == TORUS { keys.push("tube") }
     if k == MATERIAL { keys.push("metallic") }
     if k == OUTPUT { keys.push("preview") }
@@ -111,6 +112,10 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
         let row = McpSetting { parameter: key.clone(), input: "value", label: key.clone() }
         if key == "pinned" { row.input = "enabled" }
         else if key == "colour" || key == "end_colour" { row.input = "hex" }
+        else if key == "middle_colour" {
+            row.input = "hex"
+            row.label = "Optional midpoint colour. Set hex to add or edit, or enabled=false alone to remove."
+        }
         else if mcp_dial(key) is .Some(d) {
             let (lo,hi): (f32,f32) = if k == OUTPUT && d == .Z { (-4.0,4.0) } else { dial_limits(d) }
             row.minimum = .Some(lo)
@@ -125,10 +130,18 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
             row.initial = .Some(if key == "detail" { n.detail.to_f32() } else if key == "preview" { n.preview.to_f32() } else { n.value.to_f32() })
             if key == "value" { row.label = parameter(k) }
             else if key == "preview" { row.label = "Preview width" }
-            else { row.label = match k {
-                16 => "Vertices Y", 18 => "Subdivisions", 23 => "Scale at −1 (%)", 27 => "Length (%)", 28 => "Radius (%)",
-                29 | 30 => "Height (%)", 31 => "Minor segments", 45 => "Gamma (100 = 1.0)", _ => "Seed"
-            } }
+            else {
+                row.label = detail_name(k)
+                if k == EXPOSURE { row.label = "Gamma (100 = 1.0)" }
+                if k == HELIX { row.label = "Turns (tenths)" }
+                if k == RIBBON { row.label = "Twist (degrees)" }
+                if k == ENVELOPE { row.label = "Attack (ms)" }
+                if k == BAND { row.label = "From (Hz, cutoff order is interchangeable)" }
+                if k == MAP_RANGE || (k >= MESH_LINE && k <= CONE) || k == SPLINE { row.label = "${detail_name(k)} (%)" }
+                if lo == 0.0 && hi <= 5.0 {
+                    for j in 0..(hi.to_u64()+1) { row.label = "${row.label}  $j ${detail_value(k,j.to_u16())}" }
+                }
+            }
         }
         entries.push(move row)
     }
@@ -146,14 +159,20 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
         return ""
     }
     let t = extra(p,id)
-    if key == "colour" || key == "end_colour" {
+    if key == "middle_colour" && op.enabled is .Some(false) {
+        if op.value is .Some || op.hex is .Some { return "Use enabled=false alone to remove the middle colour." }
+        set_extra(mut p,id,Settings { middle_colour: .None, ..t })
+        return ""
+    }
+    if key == "colour" || key == "middle_colour" || key == "end_colour" {
         let .Some(hex) = op.hex else { return "Colour requires a hex string." }
         if op.value is .Some || op.enabled is .Some { return "Use hex only for colours." }
         let .Some(h) = parse_hex(hex,colour_of(n)) else { return "Expected six hex digits." }
         if key == "colour" { p.nodes[id] = painted(n,h) }
         else {
-            let rgb = channel(h,0.0).to_u32()*65536 + channel(h,4.0).to_u32()*256 + channel(h,2.0).to_u32()
-            set_extra(mut p,id,Settings { end_colour: rgb, ..t })
+            let rgb = packed_rgb(h)
+            if key == "middle_colour" { set_extra(mut p,id,Settings { middle_colour: .Some(rgb), ..t }) }
+            else { set_extra(mut p,id,Settings { end_colour: rgb, ..t }) }
         }
         return ""
     }
@@ -196,13 +215,8 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     if key == "clear" { stage.patch = Patch {}; return "" }
     if key == "preset" {
         let .Some(name) = op.kind else { return "Preset name missing." }
-        if name == "Starter" { stage.patch = starter() }
-        else if name == "Spheres" { stage.patch = spheres() }
-        else if name == "Pulse" { stage.patch = pulse() }
-        else if name == "Spectrum" { stage.patch = spectrum() }
-        else if name == "Transit" { stage.patch = transit() }
-        else if name == "Halo" { stage.patch = halo_patch() }
-        else { return "Unknown preset. Use vessel_list_presets." }
+        let .Some(p) = preset(name) else { return "Unknown preset. Use vessel_list_presets." }
+        stage.patch = move p
         return ""
     }
     let .Some(id) = op.id else { return "Node ID required." }
@@ -271,7 +285,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     if edit.base_revision != app.revision {
         return .Err("Revision conflict. Current revision ${app.revision}, ${mcp_node_count(app.patch)} nodes. Read vessel_get_graph and rebase your edit.")
     }
-    if edit.ops.len() == 0 || edit.ops.len() > 64 { return .Err("Use 1 to 64 operations per patch.") }
+    if edit.ops.len() == 0 || edit.ops.len() > 128 { return .Err("Use 1 to 128 operations per patch.") }
     if app.action != .Idle || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
         return .Err("Editor busy. Finish the current gesture before patching.")
     }
@@ -310,11 +324,11 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
 }
 
 priv fn mcp_preview(app: State, text: str) -> McpAnswer {
-    let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time or arrange.")
+    let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time, simulate or arrange.")
     let batch = McpBatch { base_revision: req.base_revision, ops: move req.ops, arrange: req.arrange, dry_run: .Some(true) }
     match move mcp_prepare(app,batch) {
         .Err(reason) => mcp_error(move reason)
-        .Ok(staged) => mcp_snapshot(app,staged.patch,req.time,true)
+        .Ok(staged) => mcp_snapshot(app,staged.patch,req.time,true,req.simulate)
     }
 }
 
@@ -327,6 +341,11 @@ priv fn mcp_apply(mut app: State, text: str) -> McpAnswer {
     let active = optional_id(staged.patch.active)
     if staged.changed {
         checkpoint(mut app)
+        if app.keys.enabled {
+            for op in edit.ops {
+                if op.op == "clear" || op.op == "preset" { choose_typing(mut app,false); break }
+            }
+        }
         app.patch = move staged.patch
         app.zoom_id = NONE
         if staged.fit || (staged.moved && !on_board(app)) { fit(mut app,app.viewport.x,app.viewport.y) }

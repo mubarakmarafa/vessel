@@ -1,5 +1,27 @@
 namespace vessel
 
+// The app and MCP use the same catalogue. A preset is just a patch, with
+// the same public node IDs, editable parameters and wires as its saved file.
+priv fn preset_names() -> Vec<str> {
+    ["Spectrum","Siren","Keystroke","Eclipse","Silk","Transit","Pulse","Halo","Spheres","Starter"]
+}
+
+priv fn preset(name: str) -> Option<Patch> {
+    match name {
+        "Spectrum" => .Some(spectrum())
+        "Siren" => .Some(siren())
+        "Keystroke" => .Some(keystroke())
+        "Eclipse" => .Some(eclipse())
+        "Silk" => .Some(silk())
+        "Transit" => .Some(transit())
+        "Pulse" => .Some(pulse())
+        "Halo" => .Some(halo_patch())
+        "Spheres" => .Some(spheres())
+        "Starter" => .Some(starter())
+        _ => .None
+    }
+}
+
 // Halo uses a single prototype for all 576 sites. The noise field is sampled
 // independently by Map Range and the colour ramp in each instance's context.
 priv fn halo_patch() -> Patch {
@@ -63,32 +85,149 @@ priv fn transit() -> Patch {
     move p
 }
 
-// The three audio connections are ordinary editable wires. They do not
-// select an audio device or change what this session is allowed to sample.
+// Bass opens the torus. Mids bend it into a wave. Highs scatter the beads.
 priv fn spectrum() -> Patch {
     let p = Patch { active: 11, nodes: [
-        Node { value: 48, detail: 16, ..node(TORUS,235.0,0.0) },
-        Node { value: 105, ..node(CUBE,235.0,235.0) },
-        node(CLOCK,0.0,83.0),
-        Node { src: 2, value: 26, detail: 33, ..node(NOISE_TEXTURE,0.0,245.0) },
-        Node { src: 3, value: 125, detail: 70, signal: 12, ..node(MAP_RANGE,235.0,405.0) },
-        Node { src: 0, field: 1, signal: 4, ..node(SCATTER,470.0,100.0) },
-        Node { src: 3, value: 52, signal: 13, ..node(RAMP,235.0,601.0) },
-        Node { src: 5, field: 6, value: 43, ..node(MATERIAL,470.0,349.0) },
-        Node { src: 7, ..node(TRANSFORM,715.0,43.0) },
-        Node { src: 8, value: 110, ..node(RENDER,715.0,335.0) },
-        Node { src: 9, signal: 14, value: 34, ..node(GLARE,715.0,617.0) },
-        Node { src: 10, preview: 720, ..node(OUTPUT,964.0,79.0) },
-        Node { value: 80, pinned: true, ..node(BASS,0.0,448.0) },
-        Node { value: 260, pinned: true, ..node(MID,0.0,632.0) },
-        Node { value: 270, pinned: true, ..node(TREBLE,470.0,595.0) }
+        Node { value: 64, detail: 14, ..node(TORUS,0.0,0.0) },
+        Node { value: 117, detail: 3, ..node(ICO,684.0,212.0) },
+        Node { value: 226, ..node(CLOCK,0.0,440.0) },
+        Node { src: 2, value: 3, ..node(WAVE,228.0,440.0) },
+        Node { src: 3, value: 130, detail: 51, ..node(MAP_RANGE,684.0,432.0) },
+        Node { src: 17, field: 1, signal: 4, value: 100, ..node(SCATTER,912.0,0.0) },
+        Node { src: 3, value: 48, ..node(RAMP,684.0,636.0) },
+        Node { src: 5, field: 6, value: 35, ..node(MATERIAL,912.0,275.0) },
+        Node { src: 7, value: 119, ..node(TRANSFORM,912.0,502.0) },
+        Node { src: 8, value: 122, ..node(RENDER,1140.0,610.0) },
+        Node { src: 9, value: 11, ..node(GLARE,1140.0,412.0) },
+        Node { src: 10, value: 100, preview: 958, ..node(OUTPUT,1368.0,0.0) },
+        Node { value: 195, pinned: true, ..node(BASS,0.0,244.0) },
+        Node { value: 260, pinned: true, ..node(MID,228.0,244.0) },
+        Node { value: 310, pinned: true, ..node(TREBLE,456.0,244.0) },
+        Node { src: 0, signal: 12, value: 16, ..node(DISPLACE,228.0,0.0) },
+        Node { src: 15, field: 3, signal: 13, value: 24, detail: 3, ..node(DISPLACE,456.0,0.0) },
+        Node { src: 16, signal: 14, value: 12, detail: 5, ..node(DISPLACE,684.0,0.0) }
     ] }
-    if parse_hex("#0116F8",colour_of(p.nodes[6])) is .Some(h) { p.nodes[6] = painted(p.nodes[6],h) }
-    set_extra(mut p,0,Settings { tube: 0.29 })
-    set_extra(mut p,6,Settings { end_colour: 0xFF3005 })
-    set_extra(mut p,7,Settings { metallic: 0.98 })
-    set_extra(mut p,8,Settings { rx: 29.0, spin: 1.0 })
-    set_extra(mut p,9,Settings { light: 0.90, shadow: 0.6 })
-    set_extra(mut p,11,Settings { z: 0.04 })
+    set_extra(mut p,0,Settings { tube: 0.19 })
+    if parse_hex("#150745",colour_of(p.nodes[6])) is .Some(h) { p.nodes[6] = painted(p.nodes[6],h) }
+    set_extra(mut p,6,Settings { end_colour: 0xFF6228, middle_colour: .Some(0x437DFE) })
+    set_extra(mut p,7,Settings { metallic: 0.43 })
+    set_extra(mut p,8,Settings { y: 0.062, rx: -34.0, ry: -10.0, rz: -25.0 })
+    set_extra(mut p,9,Settings { light: 1.12, shadow: 0.58 })
+    set_extra(mut p,11,Settings { z: -0.25 })
+    move p
+}
+
+// The trail continues to flow until typing sends a pulse through the petals.
+priv fn keystroke() -> Patch {
+    let p = Patch { active: 13, nodes: [
+        Node { value: 41, ..node(SPIRAL,0.0,0.0) },
+        Node { value: 31, ..node(NOISE,0.0,190.0) },
+        Node { src: 0, field: 1, value: 117, ..node(POSITION,228.0,0.0) },
+        Node { src: 2, value: 110, ..node(INSTANCE,456.0,0.0) },
+        Node { src: 3, value: 29, detail: 8, ..node(TRAIL,684.0,0.0) },
+        Node { value: 126, pinned: true, ..node(TYPING,0.0,709.0) },
+        Node { src: 5, value: 635, detail: 32, pinned: true, ..node(ENVELOPE,456.0,520.0) },
+        Node { value: 245, ..node(CLOCK,228.0,280.0) },
+        Node { src: 7, value: 5, ..node(WAVE,456.0,280.0) },
+        Node { src: 4, field: 8, signal: 6, value: 31, detail: 4, ..node(DISPLACE,684.0,228.0) },
+        Node { src: 14, value: 128, ..node(RENDER,912.0,248.0) },
+        Node { src: 8, value: 71, ..node(RAMP,684.0,463.0) },
+        Node { src: 10, signal: 5, value: 57, ..node(GLARE,912.0,688.0) },
+        Node { src: 12, value: 100, preview: 904, ..node(OUTPUT,1140.0,0.0) },
+        Node { src: 9, field: 11, value: 44, ..node(MATERIAL,912.0,0.0) }
+    ] }
+    if parse_hex("#4515AD",colour_of(p.nodes[11])) is .Some(h) { p.nodes[11] = painted(p.nodes[11],h) }
+    set_extra(mut p,11,Settings { end_colour: 0xFFD457, middle_colour: .Some(0xFF0C35) })
+    set_extra(mut p,13,Settings { z: -0.53 })
+    move p
+}
+
+// Two orientations of the same ribbon, a slow twist and a positional gradient.
+priv fn silk() -> Patch {
+    let p = Patch { active: 11, nodes: [
+        Node { value: 240, detail: 21, ..node(HELIX,0.0,0.0) },
+        Node { src: 0, value: 29, detail: 490, pinned: true, ..node(RIBBON,228.0,0.0) },
+        Node { value: 13, pinned: true, ..node(LFO,228.0,225.0) },
+        Node { src: 1, signal: 2, value: 102, ..node(TWIST,456.0,0.0) },
+        Node { value: 240, detail: 1, ..node(VECTOR,0.0,462.0) },
+        Node { src: 4, value: 55, ..node(RAMP,456.0,462.0) },
+        Node { src: 3, field: 5, value: 32, ..node(MATERIAL,684.0,0.0) },
+        Node { src: 6, value: 100, ..node(TRANSFORM,912.0,310.0) },
+        Node { src: 6, field: 7, value: 0, ..node(JOIN,1140.0,0.0) },
+        Node { src: 8, value: 100, ..node(TRANSFORM,1140.0,191.0) },
+        Node { src: 9, value: 100, ..node(RENDER,1140.0,476.0) },
+        Node { src: 10, value: 100, preview: 860, ..node(OUTPUT,1368.0,0.0) }
+    ] }
+    if parse_hex("#372DEB",colour_of(p.nodes[5])) is .Some(h) { p.nodes[5] = painted(p.nodes[5],h) }
+    set_extra(mut p,5,Settings { end_colour: 0xFFF3CD, middle_colour: .Some(0xF1127A) })
+    set_extra(mut p,6,Settings { metallic: 0.52 })
+    set_extra(mut p,7,Settings { rx: 100.0, ry: 7.0, rz: 3.0 })
+    set_extra(mut p,9,Settings { rx: 2.0, rz: 11.0, spin: 0.3 })
+    set_extra(mut p,10,Settings { light: 1.26, shadow: 0.6 })
+    set_extra(mut p,11,Settings { z: -0.22, rx: 12.0, ry: -19.0 })
+    move p
+}
+
+// A CPU-driven ring of silver instances around a separate orange sphere.
+priv fn eclipse() -> Patch {
+    let p = Patch { active: 16, nodes: [
+        Node { value: 94, detail: 14, ..node(TORUS,0.0,0.0) },
+        Node { value: 198, pinned: true, ..node(CPU,0.0,248.0) },
+        Node { src: 0, signal: 1, value: 7, ..node(DISPLACE,228.0,0.0) },
+        Node { value: 100, ..node(CLOCK,0.0,480.0) },
+        Node { src: 3, value: 2, ..node(WAVE,228.0,480.0) },
+        Node { src: 2, field: 4, value: 8, detail: 3, ..node(DISPLACE,456.0,0.0) },
+        Node { value: 159, detail: 3, ..node(ICO,456.0,248.0) },
+        Node { src: 4, value: 156, detail: 24, pinned: true, ..node(MAP_RANGE,456.0,480.0) },
+        Node { src: 5, field: 6, signal: 7, value: 100, ..node(SCATTER,684.0,0.0) },
+        Node { src: 8, value: 52, ..node(MATERIAL,912.0,0.0) },
+        Node { src: 9, value: 158, ..node(TRANSFORM,1140.0,0.0) },
+        Node { value: 54, detail: 3, ..node(ICO,912.0,472.0) },
+        Node { src: 11, value: 32, ..node(MATERIAL,1140.0,416.0) },
+        Node { src: 10, field: 12, value: 0, ..node(JOIN,1368.0,88.0) },
+        Node { src: 13, value: 100, ..node(RENDER,1368.0,280.0) },
+        Node { src: 14, value: 403, detail: 65, ..node(EXPOSURE,1368.0,482.0) },
+        Node { src: 15, value: 100, preview: 840, ..node(OUTPUT,1596.0,0.0) }
+    ] }
+    set_extra(mut p,0,Settings { tube: 0.155 })
+    if parse_hex("#9BA4B9",colour_of(p.nodes[9])) is .Some(h) { p.nodes[9] = painted(p.nodes[9],h) }
+    set_extra(mut p,9,Settings { metallic: 0.65 })
+    set_extra(mut p,10,Settings { y: 0.14, rx: -41.0, ry: -6.0, rz: -21.0 })
+    if parse_hex("#FF7202",colour_of(p.nodes[12])) is .Some(h) { p.nodes[12] = painted(p.nodes[12],h) }
+    set_extra(mut p,12,Settings { metallic: 0.02 })
+    set_extra(mut p,14,Settings { rx: -12.0, ry: 40.0, light: 1.31, shadow: 0.38 })
+    move p
+}
+
+// 12 bands, one ring at each bin and two interpolated rings between bins.
+priv fn siren() -> Patch {
+    let p = Patch { active: 18, nodes: [
+        Node { value: 34, detail: 100, ..node(MESH_LINE,228.0,0.0) },
+        Node { value: 100, pinned: true, ..node(CLOCK,0.0,224.0) },
+        Node { src: 1, value: 2, detail: 1, ..node(WAVE,228.0,224.0) },
+        Node { src: 0, field: 2, value: 16, detail: 2, ..node(DISPLACE,456.0,0.0) },
+        Node { value: 100, detail: 1, pinned: true, ..node(SPECTRUM,228.0,714.0) },
+        Node { src: 4, value: 57, detail: 4, ..node(MATH,456.0,524.0) },
+        Node { src: 3, field: 5, value: 17, detail: 2, pinned: true, ..node(DISPLACE,684.0,0.0) },
+        Node { value: 80, detail: 16, ..node(TORUS,0.0,452.0) },
+        Node { src: 7, value: 490, ..node(TRANSFORM,228.0,452.0) },
+        Node { src: 2, value: 33, detail: 1, ..node(MATH,456.0,224.0) },
+        Node { src: 5, value: 125, detail: 21, ..node(MAP_RANGE,456.0,714.0) },
+        Node { src: 6, field: 8, signal: 10, rotation: packed(9), value: 286, ..node(SCATTER,684.0,326.0) },
+        Node { value: 100, detail: 0, ..node(VECTOR,684.0,585.0) },
+        Node { src: 12, value: 48, ..node(RAMP,912.0,585.0) },
+        Node { src: 11, field: 13, value: 27, ..node(MATERIAL,912.0,326.0) },
+        Node { src: 14, value: 117, ..node(RENDER,1140.0,124.0) },
+        Node { value: 110, ..node(BEAT,1140.0,572.0) },
+        Node { src: 15, signal: 16, value: 8, pinned: true, ..node(GLARE,1140.0,326.0) },
+        Node { src: 17, value: 100, preview: 766, ..node(OUTPUT,1368.0,162.0) }
+    ] }
+    set_extra(mut p,7,Settings { tube: 0.057 })
+    set_extra(mut p,8,Settings { ry: 90.0 })
+    if parse_hex("#421040",colour_of(p.nodes[13])) is .Some(h) { p.nodes[13] = painted(p.nodes[13],h) }
+    set_extra(mut p,13,Settings { middle_colour: .Some(0xFA3427), end_colour: 0xFFEDAB })
+    set_extra(mut p,14,Settings { metallic: 0.83 })
+    set_extra(mut p,15,Settings { light: 1.15, shadow: 0.84 })
+    set_extra(mut p,18,Settings { ry: -12.0, rx: 21.0, z: 0.36, y: -0.115, x: -0.026 })
     move p
 }

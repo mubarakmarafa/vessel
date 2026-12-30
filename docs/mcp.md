@@ -139,7 +139,7 @@ For **Instance on Points**, lane 0 takes points, 1 takes a prototype, 2 takes sc
 
 ## Current limits
 
-- One stdio message fits in 64 KiB. Each patch accepts 1–64 operations, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
+- One stdio message fits in 64 KiB. Each patch accepts 1–128 operations, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
 - Incomplete graphs are valid while editing. Use diagnostics to find missing inputs. A frame requires a renderable active Output and Metal on the Mac.
 - A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals.
 - Live readings can change between preview and commit. In **Observe**, a preview can use only readings already connected to the original active Output. Newly connected feeds use default values. In **Patch**, previews can sample the proposal’s connected sources. Previewing a wire never starts a feed.

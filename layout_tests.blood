@@ -1,0 +1,88 @@
+namespace vessel
+
+// Sample the editor's actual curves in canvas coordinates, including cards
+// that a shared wire skips over on the way to a more distant socket.
+priv fn check_arranged(s: State) {
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if n.kind == NONE { continue }
+        for j in 0..i {
+            let m = s.patch.nodes[j]
+            if m.kind == NONE { continue }
+            assert n.x+wide(n) <= m.x || m.x+wide(m) <= n.x || n.y+tall(n) <= m.y || m.y+tall(m) <= n.y
+        }
+        for lane in 0..5 {
+            let src = link(n,lane)
+            if src == NONE { continue }
+            let parent = s.patch.nodes[src]
+            assert parent.x+wide(parent) < n.x
+            let cable = route(s,src,i,lane)
+            for j in 0..s.patch.nodes.len() {
+                let m = s.patch.nodes[j]
+                if j == i || j == src || m.kind == NONE || m.x >= n.x || m.x+wide(m) <= parent.x+wide(parent) { continue }
+                for sample in 1..48 {
+                    let p = world(s,along(cable,sample.to_f32()/48.0))
+                    assert p.x < m.x-10.0 || p.x > m.x+wide(m)+10.0 || p.y < m.y-10.0 || p.y > m.y+tall(m)+10.0
+                }
+            }
+        }
+    }
+}
+
+test "arrange honours socket order across five lanes and preserves one undo step" {
+    let s = State { patch: Patch { nodes: [
+        node(INDEX,0.0,10.0), node(LESS,0.0,20.0), node(CLOCK,0.0,30.0),
+        Node { group: 16, pinned: true, selected: true, ..node(ICO,0.0,40.0) },
+        Node { group: 16, selected: true, ..node(MESH_GRID,0.0,50.0) },
+        Node { src: 4, field: 3, rotation: packed(2), selection: packed(1), signal: 0, ..node(SCATTER,0.0,0.0) }
+    ] } }
+    let before = encode_patch(s.patch)
+    arrange(mut s,1360.0,790.0)
+    check_arranged(s)
+    for i in 1..5 { assert s.patch.nodes[i].y < s.patch.nodes[i-1].y }
+    let n = s.patch.nodes[3]
+    assert n.group == 16 && n.pinned && n.selected
+    assert n.y+tall(n)+52.0 < s.patch.nodes[2].y
+    let first = encode_patch(s.patch)
+    arrange(mut s,960.0,540.0)
+    assert s.undo.len() == 1 && s.revision == 1 && encode_patch(s.patch) == first
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == before
+}
+
+test "arrange reserves a shared field path and pulls single use inputs alongside consumers" {
+    let s = State { patch: Patch { active: 8, nodes: [
+        node(TORUS,0.0,0.0), node(INDEX,0.0,0.0),
+        Node { src: 0, field: 1, ..node(DISPLACE,0.0,0.0) },
+        node(CPU,0.0,0.0),
+        Node { src: 2, field: 1, signal: 3, ..node(DISPLACE,0.0,0.0) },
+        node(ICO,0.0,0.0),
+        Node { src: 4, field: 5, signal: 1, ..node(SCATTER,0.0,0.0) },
+        Node { src: 6, ..node(RENDER,0.0,0.0) },
+        Node { src: 7, preview: 888, ..node(OUTPUT,0.0,0.0) }
+    ] } }
+    arrange(mut s,1360.0,790.0)
+    check_arranged(s)
+    assert s.patch.nodes[3].x == s.patch.nodes[2].x
+    assert s.patch.nodes[5].x == s.patch.nodes[4].x
+    assert s.patch.nodes[1].x < s.patch.nodes[3].x
+    assert s.patch.active == 8 && s.patch.nodes[8].preview == 888
+}
+
+test "arrange keeps the example cables clear of cards" {
+    for p in [pulse(),halo_patch(),transit(),spectrum(),keystroke(),silk(),eclipse(),spheres()] {
+        let s = State { patch: p.clone() }
+        arrange(mut s,1360.0,790.0)
+        check_arranged(s)
+    }
+}
+
+test "arrange wraps a disconnected palette without occupying an entire column" {
+    let s = State { patch: Patch {} }
+    for i in 0..20 { s.patch.nodes.push(node(i,0.0,0.0)) }
+    arrange(mut s,1360.0,790.0)
+    check_arranged(s)
+    assert s.patch.nodes[1].x > s.patch.nodes[0].x
+    assert s.patch.nodes[19].y > s.patch.nodes[0].y
+    assert s.scale > 0.5
+}

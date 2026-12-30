@@ -1,0 +1,140 @@
+namespace vessel
+
+test "subgraph shortcuts dispatch separately from regular Save and Open" {
+    let scene = ui.Scene.open<Msg>(64,1280.0,800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let s = State { patch: starter() }
+    select_all(mut s.patch,true)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    for opt in [false,true] {
+        let mods = ui.Mods { cmd: true, opt }
+        scene.input_with(mut s,.Key { key: .Char { ch: 115 }, mods },draw,on)
+        assert s.io == if opt { 6 } else { 1 }
+        scene.input_with(mut s,.Key { key: .Char { ch: 111 }, mods },draw,on)
+        assert s.io == if opt { 7 } else { 2 }
+    }
+    assert s.undo.len() == 0 && s.revision == 0
+}
+
+test "subgraph export writes a standalone patch without touching the editor or clipboard" {
+    provide { std.sys.Host, Files, DataHost, Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = dir.join("Selection.vessel")?
+        let name = provide { std.mem.Arena } {
+            Metal.string(Metal.stringClass(),std.ffi.CStr.from_str("file://$file") ?? c"")
+        }
+        let .Some(url) = DataHost.url(DataHost.urlClass(),name) else { assert false; return }
+        let s = State { patch: selection_fixture(), clipboard: .Some(starter()), undo: [pulse()], redo: [transit()],
+            revision: 7, projects: Projects { recent: ["previous.vessel"], saved: 4 },
+            live: Signals { listening: true, audio: 0.41 }, mcp_mode: 2, paused: true, dirty: false }
+        s.io = 6
+        file_dialog(mut s)
+        assert s.io == 0 && s.note == "Select nodes first."
+        for id in [0u64,3,5,6,7,8,10] {
+            s.patch.nodes[id] = Node { group: 17, selected: true, ..s.patch.nodes[id] }
+        }
+        let before = encode_patch(s.patch)
+        save_to_url(mut s,url,file,true)
+        assert s.note == "Selection saved" && encode_patch(s.patch) == before && selection_box(s.patch).count == 7
+        assert s.undo.len() == 1 && s.redo.len() == 1 && s.revision == 7 && !s.dirty
+        assert s.clipboard is .Some(clip) && encode_patch(clip) == encode_patch(starter())
+        assert s.live.listening && s.live.audio == 0.41 && s.mcp_mode == 2 && s.paused
+        assert s.projects.recent.len() == 1 && s.projects.recent[0] == "previous.vessel" && s.projects.saved == 4
+        let .Some(saved) = read_project(file) else { assert false; return }
+        assert saved.nodes.len() == 7 && saved.active == 5
+        assert saved.nodes[1].pinned && saved.nodes[1].group == 17
+        assert saved.nodes[2].src == NONE && saved.nodes[3].field == NONE && saved.nodes[3].selection == 0
+        assert saved.nodes[3].src == 0 && saved.nodes[3].signal == 2 && saved.nodes[3].rotation == packed(1)
+        assert saved.nodes[5].src == 6 && saved.nodes[6].src == 4
+        assert extra(saved,4).light == 2.5 && extra(saved,5).ry == 45.0
+        let .Some(text) = project_read(file,PROJECT_LIMIT) else { assert false; return }
+        assert text == encode_patch(saved) && !text.contains(file)
+        // A bad selection must not replace a good file.
+        set_extra(mut s.patch,7,Settings { light: 12.0 })
+        save_to_url(mut s,url,file,true)
+        assert project_read(file,PROJECT_LIMIT) == .Some(text.clone())
+    }
+}
+
+test "subgraph insert remaps all five sockets into holes and keeps the existing output" {
+    let s = State { clipboard: .Some(pulse()), viewport: point(1360.0,790.0), patch: Patch { active: 3, nodes: [
+        node(NONE,0.0,0.0), Node { group: 1, ..node(CUBE,0.0,0.0) }, node(NONE,0.0,0.0),
+        Node { src: 4, selected: true, ..node(OUTPUT,500.0,0.0) },
+        Node { src: 1, group: 1, ..node(RENDER,240.0,0.0) }
+    ] } }
+    set_extra(mut s.patch,0,Settings { x: 1.5 })
+    let before = encode_patch(s.patch)
+    let incoming = selection_fixture()
+    incoming.nodes[0] = Node { group: 65535, ..incoming.nodes[0] }
+    incoming.nodes[1] = Node { group: 1, ..incoming.nodes[1] }
+    insert_patch(mut s,move incoming)
+    assert s.revision == 1 && s.undo.len() == 1 && s.patch.active == 3 && on_board(s)
+    assert s.patch.nodes[1].group == 1 && s.patch.nodes[4].group == 1 && !s.patch.nodes[3].selected
+    assert s.patch.nodes[0].group == 2 && selection_box(s.patch).count == 12 && !stacked_cards(s.patch)
+    for n in s.patch.nodes { if n.selected { assert n.group == 2 } }
+    assert s.patch.nodes[2].y-s.patch.nodes[0].y == 173.0
+    assert selection_box(s.patch).left > s.patch.nodes[3].x+wide(s.patch.nodes[3])
+    let n = s.patch.nodes[9]
+    assert n.src == 0 && n.field == 2 && n.signal == 8 && n.rotation == packed(6) && n.selection == packed(14)
+    assert extra(s.patch,0) == Settings {} && extra(s.patch,10).light == 2.5 && extra(s.patch,11).ry == 45.0
+    assert s.clipboard is .Some(clip) && encode_patch(clip) == encode_patch(pulse())
+    let after = encode_patch(s.patch)
+    assert decode_patch(after).is_some()
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == before && s.patch.nodes[3].selected
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == after && selection_box(s.patch).count == 12
+    insert_patch(mut s,selection_fixture())
+    assert s.patch.nodes[0].group == 2 && !s.patch.nodes[0].selected
+    assert s.patch.nodes[15].group == 3 && s.patch.nodes[15].selected && !stacked_cards(s.patch)
+}
+
+test "subgraph import rejects missing malformed and empty files without a partial edit" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("Part.vessel")?
+        let s = State { patch: Patch {}, clipboard: .Some(starter()), redo: [pulse()] }
+        insert_project(mut s,path)
+        assert s.revision == 0 && !s.note.is_empty()
+        let bad = starter()
+        set_extra(mut bad,0,Settings { metallic: 0.5 })
+        for text in ["{",encode_patch(bad),encode_patch(Patch {})] {
+            assert project_write(path,text)
+            insert_project(mut s,path)
+            assert empty_patch(s.patch) && s.revision == 0 && s.undo.len() == 0 && s.redo.len() == 1
+        }
+        let p = Patch { active: 6, nodes: [
+            node(TYPING,0.0,0.0),node(GITHUB,0.0,0.0),node(DATA,0.0,0.0),node(AUDIO,0.0,0.0),
+            node(CUBE,0.0,0.0),Node { src: 4, ..node(RENDER,0.0,0.0) },Node { src: 5, ..node(OUTPUT,0.0,0.0) }
+        ] }
+        assert project_write(path,encode_patch(p))
+        insert_project(mut s,path)
+        assert s.revision == 1 && s.undo.len() == 1 && s.redo.len() == 0
+        assert s.patch.active == 6 && !stacked_cards(s.patch) && on_board(s)
+        assert s.projects.recent.len() == 0 && !encode_patch(s.patch).contains(path)
+        assert !s.keys.enabled && s.audio.source == .Off && !s.live.has_data && !s.live.has_github
+        for i in 0..4 { assert !source_active(s.patch,s.patch.nodes[i],s.live) }
+        assert s.clipboard is .Some(clip) && encode_patch(clip) == encode_patch(starter())
+    }
+}
+
+test "subgraph capacity and board bounds are checked before the undo checkpoint" {
+    let s = State { patch: Patch { nodes: std.Vec.filled<Node>(4095,node(CUBE,0.0,0.0)) } }
+    let pair = Patch { nodes: [node(CLOCK,0.0,0.0),Node { src: 0, ..node(WAVE,240.0,0.0) }] }
+    insert_patch(mut s,pair.clone())
+    assert s.undo.len() == 0 && s.revision == 0 && s.patch.nodes.len() == 4095
+    s.patch.nodes[40] = node(NONE,0.0,0.0)
+    insert_patch(mut s,pair.clone())
+    assert s.patch.nodes.len() == 4096 && s.patch.nodes[4095].src == 40 && s.revision == 1
+    let edge = State { patch: Patch { nodes: [node(CUBE,10000000.0,0.0)] } }
+    insert_patch(mut edge,pair.clone())
+    assert edge.patch.nodes[1].x < edge.patch.nodes[0].x && !stacked_cards(edge.patch)
+    let full = State { patch: Patch { nodes: [node(CUBE,-10000000.0,-10000000.0),node(CUBE,10000000.0,10000000.0)] } }
+    insert_patch(mut full,move pair)
+    assert full.revision == 0 && full.undo.len() == 0 && full.patch.nodes.len() == 2
+}

@@ -1,0 +1,93 @@
+namespace vessel
+
+// These properties belong exclusively to the two image tools. Keep apply and
+// dry_run unable to persist a simulated source or to grant input permissions.
+priv fn mcp_frame_properties() -> str {
+    let level = r#"{"type":"number","minimum":0,"maximum":1}"#
+    let controls = ""
+    for key in ["cpu","ram","audio","bass","mid","treble","beat","typing","github","data"] {
+        controls.push("\"$key\":$level,")
+    }
+    """
+    "time": {"type":"number","minimum":0,"maximum":86400,"description":"Seconds. Defaults to the live playhead or zero for a file."},
+    "simulate": {
+      "type":"object","additionalProperties":false,
+      "description":"Replace all live inputs for this frame only. Unspecified levels are zero. Compare low and high CPU or audio at the same time. Positive typing, beat and github trigger an Envelope.",
+      "properties":{
+        $controls
+        "spectrum":{"type":"array","minItems":12,"maxItems":12,"items":$level,
+          "description":"Twelve levels from low to high. Defaults to four bins each of bass, mid and treble."}
+      }
+    }
+    """
+}
+
+priv fn mcp_level(input: std.json.DocNode) -> Option<f32> {
+    let .Some(n) = input.as_f64() else { return .None }
+    if !(n >= 0.0 && n <= 1.0) { return .None }
+    .Some(n.to_f32())
+}
+
+// A single triggering event shares one age across all attached envelopes.
+// Place it at the first associated attack peak. Silence has no pending event.
+priv fn mcp_event_age(p: Patch, kind: u64, value: f32) -> f32 {
+    if value == 0.0 { return 100.0 }
+    for n in p.nodes {
+        if n.kind == ENVELOPE && n.src < p.nodes.len() && p.nodes[n.src].kind == kind {
+            return n.detail.to_f32()*0.001
+        }
+    }
+    node(ENVELOPE,0.0,0.0).detail.to_f32()*0.001
+}
+
+// No editor state is passed here. Mark every input as available so an omitted
+// level is true zero, even where an unavailable source would bypass modulation.
+priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
+    let doc = std.json.Doc.parse(text) ?? return .Err("Malformed simulate object.")
+    let obj = doc.root()
+    if !obj.is_object() { return .Err("simulate must be an object of levels from 0 to 1.") }
+    let s = Signals { listening: true, typing_ready: true, data_ready: true, github_ready: true }
+    let seen: Vec<str> = []
+    let bins: [f32; 12] = [0.0; 12]
+    let fields = obj.fields()
+    while fields.next(obj) is .Some(field) {
+        let key = field.key_str()
+        if seen.contains(key) { return .Err("Repeated simulate input.") }
+        seen.push(key.clone())
+        if key == "spectrum" {
+            if !field.value.is_array() || field.value.len() != SPECTRUM_BINS {
+                return .Err("simulate.spectrum requires exactly 12 levels, low to high.")
+            }
+            for i in 0..SPECTRUM_BINS {
+                let .Some(bin) = field.value.at(i) else { return .Err("Missing spectrum level.") }
+                let .Some(level) = mcp_level(bin) else { return .Err("simulate.spectrum[$i] must be a number from 0 to 1.") }
+                bins[i] = level
+            }
+            continue
+        }
+        let .Some(level) = mcp_level(field.value) else { return .Err("Each simulate level must be a number from 0 to 1.") }
+        match key {
+            "cpu" => s.cpu = level
+            "ram" => s.ram = level
+            "audio" => s.audio = level
+            "bass" => s.bass = level
+            "mid" => s.mid = level
+            "treble" => s.treble = level
+            "beat" => s.beat = level
+            "typing" => s.typing = level
+            "github" => s.github = level
+            "data" => s.data = level
+            _ => return .Err("Unknown simulate input. Use cpu, ram, audio, bass, mid, treble, beat, typing, github, data or spectrum.")
+        }
+    }
+    if !seen.contains("spectrum") {
+        for i in 0..SPECTRUM_BINS {
+            bins[i] = if i < 4 { s.bass } else if i < 8 { s.mid } else { s.treble }
+        }
+    }
+    s.spectrum = spectrum_snapshot(bins)
+    s.key_age = mcp_event_age(p,TYPING,s.typing)
+    s.beat_age = mcp_event_age(p,BEAT,s.beat)
+    s.github_age = mcp_event_age(p,GITHUB,s.github)
+    .Ok(move s)
+}

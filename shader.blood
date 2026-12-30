@@ -30,7 +30,7 @@ float sample1(float x) {
     return 2.0 * mix(values.x, values.y, smoothstep(0.0, 1.0, fract(x))) - 1.0;
 }
 
-float4 pointPosition(uint id,constant Params &params) {
+float4 pointPosition(uint id,Params params) {
     float t = params.time * 0.78539816;
     float u = float(id % 500) / 499.0;
     float v = float(id / 500) / max(1.0, params.strands - 1.0);
@@ -272,8 +272,8 @@ float3 unitMesh(uint v,constant float* d,thread float3& normal) {
     float3 a=float3(uv,float(v/6%2))-.5;
     return v<12 ? a : v<24 ? a.zxy : a.yzx;
 }
-float meshSmoothness(float kind) {
-    if(kind==18) return .78;
+float meshSmoothness(float kind, float detail) {
+    if(kind==18) return detail>=3 ? 1. : .78;
     if(kind>=48 && kind<=51) return 1.0;
     return kind>=29 && kind<=31 ? 1.0 : 0.0;
 }
@@ -304,10 +304,10 @@ float volumeNoise(float3 site,float frequency,float phase,uint seed) {
     float2 z=mix(yz.xz,yz.yw,f.y);
     return 2*mix(z.x,z.y,f.z)-1;
 }
-float fieldValueAt(uint offset,uint length,uint id,float time,float3 site,
+float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 site,
                    constant float* d,constant float* samples,constant float* ram) {
     float v=0;
-    for(int i=int(length)-1;i>=0;i--) {
+    for(int i=int(instructionCount)-1;i>=0;i--) {
         uint ptr=offset+3*i;
         float x=d[ptr+1]*.01;
         switch(int(d[ptr])) {
@@ -318,12 +318,48 @@ float fieldValueAt(uint offset,uint length,uint id,float time,float3 site,
             case 24: v=2*saturate(samples[id%1024]*x)-1; break;
             case 25: v=v<d[ptr+1]?1:0; break;
             case 32: {
-                uint key=uint(i+1)==length ? id : uint(int(clamp(floor(v),-1e9,1e9)));
+                uint key=uint(i+1)==instructionCount ? id : uint(int(clamp(floor(v),-1e9,1e9)));
                 v=fieldRandom(key,uint(d[ptr+2]))*x;
                 break;
             }
             case 33: v=volumeNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2])); break;
             case 41: v=2*saturate(ram[id%1024]*x)-1; break;
+            case 52: {
+                uint mode=uint(d[ptr+2]);
+                float a=mode==0 ? atan2(site.y,site.x+1.e-8) :
+                        mode==4 ? 6.2831853*length(site) :
+                        mode==5 ? float(id)*.062831853 : 3.14159265*site[mode-1];
+                v=sin(a*d[ptr+1]-v);
+                break;
+            }
+            case 56: {
+                switch(uint(d[ptr+2])) {
+                    case 0: v+=x; break;
+                    case 1: v*=x; break;
+                    case 2: v-=x; break;
+                    case 3: v=x>0 ? v/x : 0; break;
+                    case 4: v=sign(v)*pow(min(abs(v),100.),x); break;
+                    default: v=abs(v)*x;
+                }
+                v=clamp(v,-1.e5,1.e5);
+                break;
+            }
+            case 57: {
+                uint mode=uint(d[ptr+2]);
+                v=x*(mode<3 ? site[mode] : mode==3 ? length(site) :
+                     mode==4 ? atan2(site.y,site.x+1.e-8)/3.14159265 :
+                     dot(site,float3(.70710678,.70710678,0)));
+                break;
+            }
+            case 62: {
+                uint mode=uint(d[ptr+2]);
+                float t=mode==0 ? atan2(site.y,site.x+1.e-8)/6.2831853+.5 :
+                        mode==1 ? .5+.5*site.x : mode==2 ? .5+.5*site.y : float(id%12)/11.;
+                float bin=saturate(t)*11.;
+                uint a=uint(bin);
+                v=x*mix(d[360+a],d[360+min(a+1,11u)],fract(bin));
+                break;
+            }
             default: v=x;
         }
     }
@@ -344,19 +380,72 @@ float3 transformVector(constant float* m, float3 v) {
 float3 transformPosition(constant float* m, float3 v) {
     return transformVector(m,v)+float3(m[9],m[10],m[11]);
 }
+float3 unitOr(float3 p, float3 fallback) {
+    return dot(p,p) > 1.e-12 ? normalize(p) : fallback;
+}
+// The same field program works on a placement site, a shared prototype or
+// an entire object. For an instance, the site operation leaves its mesh rigid.
+float3 deform(float3 p,thread float3 &n,uint first,uint end,uint id,float time,
+              constant float* d,constant float* samples,constant float* ram) {
+    for(uint i=first;i<end;i++) {
+        uint ptr=480+i*100;
+        uint mode=uint(d[ptr+1]), count=uint(d[ptr+3]);
+        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,p,d,samples,ram);
+        float amount=d[ptr+2]*clamp(w,-10.,10.);
+        if (d[ptr]==54) {
+            uint j=(mode+1)%3, k=(mode+2)%3;
+            float a=p[mode]*amount;
+            float2 q=turn(float2(p[j],p[k]),a);
+            float2 f=turn(float2(n[j],n[k]),a);
+            // Inverse transpose of the local twist, including the axial shear.
+            n[mode]-=amount*(q.x*f.y-q.y*f.x);
+            n[j]=f.x; n[k]=f.y;
+            p[j]=q.x; p[k]=q.y;
+        } else {
+            float3 direction=unitOr(n,float3(0,0,1));
+            if(mode>=1 && mode<=3) {
+                direction=0; direction[mode-1]=1;
+            } else if(mode==4) {
+                direction=unitOr(p,direction);
+            } else if(mode==5) {
+                float z=fieldRandom(id,731)*2.-1., t=fieldRandom(id,8191)*6.2831853;
+                direction=float3(sqrt(max(0.,1.-z*z))*float2(cos(t),sin(t)),z);
+            }
+            p+=direction*amount;
+        }
+        p=transformPosition(d+880+12*i,p);
+        n=transformVector(d+880+12*i,n);
+    }
+    return p;
+}
 float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d,
                     constant float* samples,constant float* ram) {
     if (d[356] == 0) return base;
     float t = fieldValueAt(384,uint(d[356]),id,time,site,d,samples,ram);
     t = saturate(d[359] > 0 ? t*.5+.5 : t);
     float m = clamp(d[358],.01,.99);
+    if (d[376] < 0) {
+        float3 middle = customColor(d[376]);
+        return t < m ? mix(base,middle,t/m) : mix(middle,customColor(d[357]),(t-m)/(1-m));
+    }
     return mix(base,customColor(d[357]),t<m ? .5*t/m : .5+.5*(t-m)/(1-m));
 }
 
 vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]],
     constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]]) {
-    float4 item = pointPosition(id,params);
+    Params sample = params;
+    float fade=1.;
+    if(d[377]>1.) {
+        uint count=uint(params.strands)*500;
+        float age=float(id/count)/(d[377]-1.);
+        id%=count;
+        sample.time-=age*d[375];
+        fade=pow(1.-.94*age,2.);
+    }
+    float4 item = pointPosition(id,sample);
     float3 point = transformPosition(d+308,item.xyz);
+    float3 normal=unitOr(point,float3(0,0,1));
+    point=deform(point,normal,0,uint(d[374]),id,sample.time,d,samples,ram);
     point.xz=turn(point.xz,d[348]);
     point.yz=turn(point.yz,d[347]);
     float2 p = point.xy*d[346]+float2(d[344],d[345]);
@@ -376,9 +465,9 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
         edge = high * 1.65;
     }
     float3 ink = mix(mix(low, high, k), edge, pow(v, 18.0));
-    ink=materialRamp(ink,id,params.time,item.xyz,d,samples,ram);
-    if (params.instanced == 0) return {float4(p,0,1), 2.0, params.tint == 0 ? float3(.38,.63,.77) : ink};
-    return {float4(p,0,1), params.size * d[346] * (1.8 + 2.9*k), ink * (.32 + .68*k)};
+    ink=materialRamp(ink,id,sample.time,item.xyz,d,samples,ram);
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink)};
+    return {float4(p,0,1), params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade), ink * (.32 + .68*k)*fade};
 }
 
 
@@ -401,7 +490,7 @@ struct Surface {
 vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
     constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]]) {
-    float3 center=0;
+    float3 center=0, siteNormal=float3(0,0,1);
     float fit=1, spacing=1;
     int source=int(d[4])-1;
     if(source==16) {
@@ -424,13 +513,13 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         spacing=.90*min(.58*sin(3.14159265/d[5]),.005*d[6]);
         fit=.92;
     } else if(source==31) {
-        float3 siteNormal;
         center=torusPoint(id/uint(d[6]),id%uint(d[6]),uint(d[5]),uint(d[6]),d[301],siteNormal);
         spacing=.90*min(.76*sin(3.14159265/d[5]),d[301]*sin(3.14159265/d[6]));
         fit=.80;
     } else if(source==48 || source==49) {
         PathFrame f=pathFrame(source,float(id)/d[5],d[6]);
         center=f.point;
+        siteNormal=f.side;
         spacing=min(.14,.45*length(f.velocity)/d[5]);
         fit=1.15;
     } else if(source>=0) {
@@ -439,7 +528,12 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     } else {
         fit=d[0]==18 || d[0]==28 || d[0]==31 ? .78 : 1.15;
     }
+    if(source==17 || source==18 || source==28 || source==29 || source==30 || source<16) {
+        siteNormal=unitOr(center,siteNormal);
+    }
     center=transformPosition(d+332,center);
+    siteNormal=transformVector(d+332,siteNormal);
+    center=deform(center,siteNormal,0,uint(d[372]),id,u.time,d,samples,ram);
     if(fieldValue(2,id,u.time,center,d,samples,ram)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0};
     float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram)*d[3];
     float spin=fieldValue(1,id,u.time,center,d,samples,ram);
@@ -447,10 +541,12 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     float3 localPoint=unitMesh(v,d,normal);
     localPoint=transformPosition(d+320,localPoint*d[1]);
     normal=transformVector(d+320,normal);
+    localPoint=deform(localPoint,normal,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram);
     localPoint.xy=turn(localPoint.xy,spin);
     normal.xy=turn(normal.xy,spin);
     float3 p=transformPosition(d+308,(center+localPoint*scale)*fit);
     normal=transformVector(d+308,normal);
+    p=deform(p,normal,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram);
     bool gridView = source==16 && d[353]==0;
     float yaw=gridView ? -.12 : .53;
     float pitch=gridView ? -.43 : -.46;
@@ -474,8 +570,8 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     if (u.tint < 0) color = customColor(u.tint);
     float2 clip=4.5*p.xy*float2(.625,1)*d[346]+w*float2(d[344],d[345]);
-    color=materialRamp(color,id,u.time,center,d,samples,ram);
-    return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0]),key,
+    color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram);
+    return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
             float4(d[354],d[355],d[349],d[350]),shadow};
 }
 
@@ -604,7 +700,7 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
             break;
         }
         default:
-            light = float3(.003,.005,.009) + 1.0 - exp(-max(light,0.0)*params.gain*params.exposure);
+            light = 1.0 - exp(-max(light,0.0)*params.gain*params.exposure);
     }
     // Only limit to the representable range of RGBA16Float. Tone mapping is
     // the last pass, even when a hot highlight goes through several effects.

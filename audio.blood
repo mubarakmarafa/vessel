@@ -249,6 +249,7 @@ priv fn clear_audio(mut live: Signals) {
     live.bass = 0.0
     live.mid = 0.0
     live.treble = 0.0
+    live.beat_age = 100.0
     live.beat = 0.0
     live.bpm = 0.0
     live.spectrum = Spectrum {}
@@ -304,6 +305,7 @@ priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } 
             for i in 0..SPECTRUM_BINS { t.displayed[i] = follow_meter(t.displayed[i],t.bands[i],attack,release) }
             s.audio.levels.spectrum = spectrum_snapshot(t.displayed)
             // Onsets peak immediately, even if a quieter block arrived before this draw.
+            s.audio.levels.beat_age = if onset > 0.0 { 0.0 } else { clamp(s.audio.levels.beat_age+dt,0.0,100.0) }
             s.audio.levels.beat *= 1.0-release
             if onset > s.audio.levels.beat { s.audio.levels.beat = onset }
         }
@@ -323,6 +325,7 @@ priv fn read_audio(mut t: Tap, mut s: State, now: u64, dt: f32) needs { Sound } 
         s.live.bass = s.audio.levels.bass
         s.live.mid = s.audio.levels.mid
         s.live.treble = s.audio.levels.treble
+        s.live.beat_age = s.audio.levels.beat_age
         s.live.beat = s.audio.levels.beat
         s.live.bpm = s.audio.levels.bpm
         s.live.spectrum = s.audio.levels.spectrum
@@ -399,6 +402,7 @@ priv fn test_bands_response(mut live: Signals, seconds: f32, attack_ms: f32, rel
         mid*0.5,mid*0.9,mid,mid*0.75,mid*0.45,high*0.75,high,high*0.58])
     let rate: f32 = if t < 2.0 { 1.0 } else if t < 4.0 { 1.5 } else { 2.0 }
     let phase = t*rate
+    live.beat_age = (phase-std.f32.floor(phase))/rate
     live.bpm = rate*60.0
     live.beat = std.f32.exp(-(phase-std.f32.floor(phase))*1000.0/(rate*r))
 }

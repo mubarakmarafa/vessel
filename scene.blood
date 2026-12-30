@@ -11,8 +11,16 @@ priv struct Pose {
     out: V3 = V3 { z: 1.0 }
     origin: V3 = V3 {}
 }
-@derive(Copy)
-priv struct Branch { id: u64, pose: Pose = Pose {}, material: u64 = NONE }
+// A transform cannot cross a nonlinear modifier. Store the intermediate
+// spaces in pull order, then issue each stage from the inside out.
+priv struct Branch {
+    id: u64
+    pose: Pose = Pose {}
+    material: u64 = NONE
+    warps: [u16; 4] = [0; 4]
+    after: [Pose; 4] = [Pose {}; 4]
+    steps: u64 = 0
+}
 priv struct Draw { mesh: Mesh, count: u64, uniforms: Uniforms }
 
 priv fn projected(p: Pose, v: V3, at: V3) -> V3 {
@@ -54,14 +62,20 @@ priv fn store_pose(mut data: buf<f32>, at: u64, v: Pose) {
 }
 
 priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> Branch {
-    let b = branch
+    let b = branch.clone()
     let depth: u64 = 0
     while b.id != NONE {
         let n = p.nodes[b.id]
-        if !wrapper(n.kind) { break }
+        if !wrapper(n.kind) && !deformation(n.kind) { break }
         if depth >= 32 { return Branch { id: NONE } }
         if n.kind == TRANSFORM {
             b.pose = compose(b.pose,extra(p,b.id),driven(p,n,live)*0.01,time)
+        } else if deformation(n.kind) {
+            if b.steps >= 4 { b.steps = 5; break }
+            b.warps[b.steps] = packed(b.id)
+            b.after[b.steps] = b.pose
+            b.steps += 1
+            b.pose = Pose {}
         } else if b.material == NONE { b.material = b.id }
         depth += 1
         b.id = n.src
@@ -71,8 +85,29 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
 
 // Layout after the three field programs (0–299) and two tube radii (300–301).
 // 308/320/332: world, prototype and site transforms. 344–353: camera and studio.
-// 354–359: material and ramp. 384–479: the independent colour field program.
-priv const DRAW_FLOATS: u64 = 480
+// 354–359: material and ramp. 360–371: spectrum. 372–374: site, prototype
+// and object modifier end offsets. 375/377: trails. 376: optional ramp stop.
+// 384–479: colour field. 480–879: four (header, field) blocks. 880–927:
+// transform after each modifier. Stays below the 4 KiB setVertexBytes limit.
+priv const DRAW_FLOATS: u64 = 928
+priv fn encode_modifiers(p: Patch, branch: Branch, live: Signals, first: u64, end: u64, mut data: buf<f32>) -> bool {
+    if first+branch.steps > 4 { return false }
+    for i in 0..branch.steps {
+        let j = branch.steps-i-1
+        let n = p.nodes[unpack(branch.warps[j])]
+        let slot = first+i
+        let header = 480+100*slot
+        std.buf.set(mut data,header,n.kind.to_f32())
+        std.buf.set(mut data,header+1,n.detail.to_f32())
+        let amount = driven(p,n,live)
+        std.buf.set(mut data,header+2,if n.kind == TWIST { amount*RAD } else { amount*0.01 })
+        if !field_program(p,n.field,live,live.seconds,mut data,4+slot) { return false }
+        store_pose(mut data,880+12*slot,branch.after[j])
+    }
+    std.buf.set(mut data,end,(first+branch.steps).to_f32())
+    true
+}
+
 priv fn set_scene(mut data: buf<f32>, world: Pose, view: Settings, studio: Settings) {
     store_pose(mut data,308,world)
     std.buf.set(mut data,344,view.x)
@@ -95,11 +130,14 @@ priv fn set_surface(p: Patch, id: u64, live: Signals, mut u: Uniforms, mut data:
     if n.field == NONE { return true }
     let ramp = p.nodes[n.field]
     u.tint = render_colour(ramp)
-    std.buf.set(mut data,357,-1.0-extra(p,n.field).end_colour.to_f32())
+    let stops = extra(p,n.field)
+    std.buf.set(mut data,357,-1.0-stops.end_colour.to_f32())
     std.buf.set(mut data,358,driven(p,ramp,live)*0.01)
+    // 0 keeps the original two-colour curve. Negative codes include true black.
+    if stops.middle_colour is .Some(mid) { std.buf.set(mut data,376,-1.0-mid.to_f32()) }
     if ramp.src == NONE { return true }
     std.buf.set(mut data,359,if p.nodes[ramp.src].kind == NOISE_TEXTURE || p.nodes[ramp.src].kind == SINE ||
-        p.nodes[ramp.src].kind == HISTORY || p.nodes[ramp.src].kind == RAM_HISTORY { 1.0 } else { 0.0 })
+        p.nodes[ramp.src].kind == HISTORY || p.nodes[ramp.src].kind == RAM_HISTORY || p.nodes[ramp.src].kind == WAVE || p.nodes[ramp.src].kind == VECTOR { 1.0 } else { 0.0 })
     field_program(p,ramp.src,live,u.time,mut data,3)
 }
 priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) -> u64 {
@@ -137,6 +175,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         visits += 1
         if visits > 256 || layers.len() >= 64 { warning = "Limit the scene to 64 draws and 256 branches."; break }
         let b = unwrap_geometry(p,branch,base.time,live)
+        if b.steps > 4 { warning = "Limit deformation to four stages per draw."; continue }
         if b.id == NONE {
             if branch.id != NONE { warning = "Connect geometry and keep modifier chains under 33 nodes." }
             continue
@@ -151,16 +190,21 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let u = base
         let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
         set_scene(mut data,b.pose,view,studio)
+        if live.listening {
+            for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
+        }
+        let step: u64 = 0
+        let modifier_limit = "Use up to four deformations per draw and 32 nodes per weight."
         // Keep the legacy front-facing view for standalone grid studies.
         // Once joined, all solids share the same view and shadow projection.
         if joined { std.buf.set(mut data,353,1.0) }
         let vertices: u64 = 0
         let sites: u64 = 1
         let material = b.material
-        if primitive(n.kind) || n.kind == SCATTER {
-            let direct = primitive(n.kind)
+        if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SCATTER {
+            let direct = n.kind != SCATTER
             let model = unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live)
-            if model.id == NONE || !primitive(p.nodes[model.id].kind) {
+            if model.id == NONE || !(primitive(p.nodes[model.id].kind) || curve_sweep(p.nodes[model.id].kind)) {
                 warning = "Instance needs a mesh primitive."
                 continue
             }
@@ -174,6 +218,10 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
             std.buf.set(mut data,11,std.f32.floor(size))
             std.buf.set(mut data,300,extra(p,model.id).tube)
+            if curve_path(proto.kind) || curve_sweep(proto.kind) {
+                vertices = curve_mesh(p,proto,live,mut data)
+                if vertices == 0 { warning = "Connect a Helix or Spline to the sweep."; continue }
+            }
             store_pose(mut data,320,model.pose)
             store_pose(mut data,332,Pose {})
             if !direct {
@@ -194,19 +242,29 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 std.buf.set(mut data,7,sites.to_f32())
                 std.buf.set(mut data,301,extra(p,id).tube)
                 store_pose(mut data,332,source.pose)
+                if !encode_modifiers(p,source,live,0,372,mut data) { warning = modifier_limit.clone(); continue }
+                step = source.steps
                 let ok = true
                 for slot in 0..3 {
                     if !field_program(p,link(n,slot+2),live,u.time,mut data,slot) { ok = false }
                 }
                 if !ok { warning = "Limit each field chain to 32 nodes."; continue }
             }
+            if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
+            step += model.steps
         } else {
-            let id = point_modifiers(p,b.id,live,mut u)
+            let id = point_modifiers(p,if n.kind == TRAIL { n.src } else { b.id },live,mut u)
             if id == NONE || !point_kind(p.nodes[id].kind) { continue }
             u.shape = p.nodes[id].kind.to_f32()
             u.strands = std.f32.floor(driven(p,p.nodes[id],live))
             sites = u.strands.to_u64()*500
+            if n.kind == TRAIL {
+                std.buf.set(mut data,375,driven(p,n,live)*0.01)
+                std.buf.set(mut data,377,n.detail.to_f32())
+                sites *= n.detail.to_u64()
+            }
         }
+        if !encode_modifiers(p,b,live,step,374,mut data) { warning = modifier_limit.clone(); continue }
         if !set_surface(p,material,live,mut u,mut data) { warning = "Limit the colour field to 32 nodes."; continue }
         submitted += sites*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }

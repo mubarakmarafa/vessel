@@ -44,17 +44,67 @@ priv fn render_colour(n: Node) -> f32 {
 priv fn rgb_hex(value: u32) -> str {
     "#${hex_pair((value/65536).to_u8())}${hex_pair((value/256%256).to_u8())}${hex_pair((value%256).to_u8())}"
 }
+priv fn packed_rgb(h: HSV) -> u32 {
+    channel(h,0.0).to_u32()*65536 + channel(h,4.0).to_u32()*256 + channel(h,2.0).to_u32()
+}
+priv fn stop_colour(value: u32) -> ui.Color {
+    rgb((value/65536).to_u8(),(value/256%256).to_u8(),(value%256).to_u8())
+}
+// The two-stop shader reaches its half-colour at the driven midpoint. Start
+// a new swatch there in linear light, without editing the board on a click.
+priv fn ramp_middle(start: ui.Color, end: ui.Color, t: Settings) -> ui.Color {
+    if t.middle_colour is .Some(mid) { return stop_colour(mid) }
+    ui.Color { r: (start.r+end.r)*0.5, g: (start.g+end.g)*0.5, b: (start.b+end.b)*0.5, a: 1.0 }
+}
+priv fn ramp_marker(position: f32) -> f32 { clamp(position,7.0,93.0) }
+
 priv fn picker_colour(s: State) -> HSV {
     let first = colour_of(s.patch.nodes[s.picker])
     if !s.endpoint { return first }
-    parse_hex(rgb_hex(extra(s.patch,s.picker).end_colour),s.end_hsv) ?? first
+    let t = extra(s.patch,s.picker)
+    let bits = t.end_colour
+    if s.middle_stop && t.middle_colour is .Some(mid) { bits = mid }
+    else if s.middle_stop {
+        let mid = ramp_middle(sample_colour(first),stop_colour(t.end_colour),t)
+        bits = ui.linear_to_srgb_u8(mid.r).to_u32()*65536 + ui.linear_to_srgb_u8(mid.g).to_u32()*256 + ui.linear_to_srgb_u8(mid.b).to_u32()
+    }
+    parse_hex(rgb_hex(bits),s.end_hsv) ?? first
+}
+priv fn open_swatch(mut s: State, id: u64, chip: f32, second: bool) {
+    let n = s.patch.nodes[id]
+    s.picker = id
+    s.endpoint = second
+    s.end_hsv = picker_colour(s)
+    s.hex = hex_colour(s.end_hsv)
+    let anchor = screen(s,n.x+88.0,n.y+chip)
+    let height: f32 = if s.middle_stop { 264.0 } else { 226.0 }
+    let x = clamp(anchor.x-112.0,12.0,s.viewport.x-236.0)
+    let gap = 4.0+20.0*s.scale
+    let bottom = s.viewport.y-height-76.0
+    if anchor.y+gap <= bottom { s.pop = point(x,clamp(anchor.y+gap,86.0,bottom)) }
+    else if anchor.y-gap-height >= 86.0 { s.pop = point(x,clamp(anchor.y-gap-height,86.0,bottom)) }
+    else {
+        // Small windows may have no room above or below the colour row.
+        let edge = 88.0*s.scale+8.0
+        let side = if anchor.x+edge <= s.viewport.x-236.0 { anchor.x+edge } else { anchor.x-edge-224.0 }
+        s.pop = point(clamp(side,12.0,s.viewport.x-236.0),clamp(anchor.y-height*0.5,86.0,bottom))
+    }
+}
+priv fn remove_stop(mut s: State, id: u64) {
+    if id >= s.patch.nodes.len() || s.patch.nodes[id].kind != RAMP { return }
+    let t = extra(s.patch,id)
+    if t.middle_colour.is_none() { return }
+    checkpoint(mut s)
+    set_extra(mut s.patch,id,Settings { middle_colour: .None, ..t })
+    s.middle_stop = false
+    trace(mut s,id,NONE)
 }
 priv fn paint_selection(mut s: State, h: HSV) {
     let id = s.picker
     if s.endpoint {
-        let end_colour = channel(h,0.0).to_u32()*65536+channel(h,4.0).to_u32()*256+channel(h,2.0).to_u32()
         let t = extra(s.patch,id)
-        set_extra(mut s.patch,id,Settings { end_colour, ..t })
+        if s.middle_stop { set_extra(mut s.patch,id,Settings { middle_colour: .Some(packed_rgb(h)), ..t }) }
+        else { set_extra(mut s.patch,id,Settings { end_colour: packed_rgb(h), ..t }) }
         s.end_hsv = h
     } else { s.patch.nodes[id] = painted(s.patch.nodes[id],h) }
 }
@@ -70,7 +120,8 @@ priv fn pick(mut s: State, p: Point) {
 priv fn picker_down(mut s: State, p: Point) -> bool {
     let x = p.x-s.pop.x
     let y = p.y-s.pop.y
-    if x < 0.0 || x > 224.0 || y < 0.0 || y > 226.0 { s.picker = NONE; return false }
+    let height: f32 = if s.middle_stop && extra(s.patch,s.picker).middle_colour.is_some() { 264.0 } else { 226.0 }
+    if x < 0.0 || x > 224.0 || y < 0.0 || y > height { s.picker = NONE; return false }
     if x >= 10.0 && x <= 214.0 && y >= 10.0 && y <= 172.0 {
         s.pin = s.picker
         s.before = .Some(s.patch.clone())
@@ -86,9 +137,10 @@ priv fn picker_mark(mut c: ui.canvas.Ctx, x: f32, y: f32) {
 }
 priv fn picker_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let hsv = if s.endpoint { s.end_hsv } else { picker_colour(s) }
+    let removable = s.middle_stop && extra(s.patch,s.picker).middle_colour.is_some()
     let pad = ui.Insets { left: s.pop.x, top: s.pop.y, right: 0.0, bottom: 0.0 }
     v.col("picker",ui.Box { w: .Fixed(w), h: .Fixed(h), pad }) { v =>
-        v.col("panel",ui.Box { w: .Fixed(224.0),h: .Fixed(226.0),style: v.style(ui.Style {
+        v.col("panel",ui.Box { w: .Fixed(224.0),h: .Fixed(if removable { 264.0 } else { 226.0 }),style: v.style(ui.Style {
             bg: .Some(rgb(36,36,38)), border: .Some(rgb(89,89,94)), border_w: 1.0, radius: 0.0
         }) }) { v =>
             v.stack("spectrum",ui.Box.fixed(224.0,182.0)) { v =>
@@ -120,7 +172,12 @@ priv fn picker_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             }
             v.row("entry",ui.Box { h: .Fixed(30.0),pad: ui.Insets.xy(16.0,0.0),gap: 8.0 }) { v =>
                 v.field("hex","Hex colour",s.hex,ui.FieldSpec { w: .Fixed(118.0),h: .Fixed(30.0) },|move q| .Hex(move q))
-                button(mut v,"apply","Apply",66.0,.ApplyHex,true)
+                button(mut v,"apply",if s.middle_stop && !removable { "Add" } else { "Apply" },66.0,.ApplyHex,true)
+            }
+            if removable {
+                v.row("stop",ui.Box { h: .Fixed(46.0),align: .Center,pad: ui.Insets.xy(16.0,0.0) }) { v =>
+                    button(mut v,"remove","Remove middle stop",192.0,.RemoveStop(s.picker),false)
+                }
             }
         }
     }
@@ -160,7 +217,7 @@ priv fn apply_hex(mut s: State) {
     if id >= s.patch.nodes.len() { return }
     let old = picker_colour(s)
     let .Some(h) = parse_hex(s.hex,old) else { s.note = "Enter six hex digits, e.g. #ED6249"; return }
-    if hex_colour(h) != hex_colour(old) {
+    if (s.middle_stop && extra(s.patch,id).middle_colour.is_none()) || hex_colour(h) != hex_colour(old) {
         checkpoint(mut s)
         paint_selection(mut s,h)
         trace(mut s,id,NONE)

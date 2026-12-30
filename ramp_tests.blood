@@ -1,0 +1,121 @@
+namespace vessel
+
+test "An optional ramp stop round-trips all RGB bits and leaves legacy graphs intact" {
+    let p = halo_patch()
+    let original = encode_patch(p)
+    let t = extra(p,6)
+    assert t.middle_colour.is_none() && !original.contains("middle_colour")
+    assert std.buf.get(evaluate(p,1.0).mesh.data,376) == 0.0
+    for mid in [0u32,0x00E5A5u32,0xFFFFFFu32] {
+        set_extra(mut p,6,Settings { middle_colour: .Some(mid), ..t })
+        let .Some(q) = decode_patch(encode_patch(p)) else { assert false; return }
+        assert extra(q,6).middle_colour == .Some(mid) && extra(q,6).end_colour == t.end_colour
+        let plan = evaluate(q,1.0)
+        assert std.buf.get(plan.mesh.data,376) == -1.0-mid.to_f32()
+        assert std.buf.get(plan.mesh.data,357) == -1.0-t.end_colour.to_f32()
+    }
+    set_extra(mut p,6,Settings { middle_colour: .Some(16777216), ..t })
+    assert decode_patch(encode_patch(p)).is_none()
+    set_extra(mut p,6,t)
+    assert encode_patch(p) == original
+    set_extra(mut p,7,Settings { middle_colour: .Some(0) })
+    assert decode_patch(encode_patch(p)).is_none()
+}
+
+test "The ramp marker edits on release, scrubs on drag and keeps both endpoints independent" {
+    for z in [0.4f32,1.0f32,1.4f32] {
+        let s = State { patch: halo_patch(),scale: z,viewport: point(2200.0,1300.0) }
+        let n = s.patch.nodes[6]
+        let prior = extra(s.patch,6)
+        let pos = screen(s,n.x+88.0,n.y+95.0)
+        let _ = start(mut s,pos,false,1)
+        assert s.action == .Scrub && s.picker == NONE
+        motion(mut s,pos,true)
+        assert s.picker == 6 && s.middle_stop && s.revision == 0 && s.before.is_none()
+        assert extra(s.patch,6) == prior
+        let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+        let _ = start(mut s,pos,false,1)
+        motion(mut s,screen(s,n.x+119.0,n.y+95.0),true)
+        assert s.patch.nodes[6].value == 81 && s.undo.len() == 1 && s.picker == NONE
+        let marker = screen(s,n.x+119.0,n.y+95.0)
+        let _ = start(mut s,marker,false,1)
+        motion(mut s,marker,true)
+        let _ = start(mut s,point(s.pop.x+103.0,s.pop.y+64.0),false,1)
+        assert extra(s.patch,6).middle_colour.is_some()
+        cancel(mut s)
+        assert extra(s.patch,6) == prior && s.undo.len() == 1
+        s.hex = "#F41478"
+        apply_hex(mut s)
+        assert extra(s.patch,6).middle_colour == .Some(0xF41478) && s.undo.len() == 2
+        let _ = start(mut s,screen(s,n.x+151.0,n.y+95.0),false,1)
+        assert s.endpoint && !s.middle_stop
+        s.hex = "#123456"
+        apply_hex(mut s)
+        assert extra(s.patch,6).end_colour == 0x123456 && extra(s.patch,6).middle_colour == .Some(0xF41478)
+        assert colour_of(s.patch.nodes[6]) == colour_of(n)
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert extra(s.patch,6) == prior && s.patch.nodes[6].value == 81
+    }
+}
+
+test "The ramp picker routes add and remove through the actual canvas" {
+    let scene = ui.Scene.open<Msg>(64,1280.0,800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let s = State { patch: Patch { nodes: [node(RAMP,200.0,200.0)] } }
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Down { x: 288.0, y: 295.0 },draw,on)
+    scene.input_with(mut s,.Up { x: 288.0, y: 295.0 },draw,on)
+    assert s.picker == 0 && s.middle_stop
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let panel = ui.key("root").child("canvas").child("picker").child("panel")
+    let remove = panel.child("stop").child("remove")
+    assert scene.rect_of(remove).is_none()
+    let .Some(add) = scene.rect_of(panel.child("entry").child("apply")) else { assert false; return }
+    scene.input_with(mut s,.Down { x: add.x+24.0, y: add.y+15.0 },draw,on)
+    scene.input_with(mut s,.Up { x: add.x+24.0, y: add.y+15.0 },draw,on)
+    assert s.picker == NONE && extra(s.patch,0).middle_colour.is_some() && s.undo.len() == 1
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Down { x: 288.0, y: 295.0 },draw,on)
+    scene.input_with(mut s,.Up { x: 288.0, y: 295.0 },draw,on)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let .Some(button) = scene.rect_of(remove) else { assert false; return }
+    assert button.x >= 0.0 && button.y+button.h <= 800.0
+    scene.input_with(mut s,.Down { x: button.x+36.0, y: button.y+15.0 },draw,on)
+    scene.input_with(mut s,.Up { x: button.x+36.0, y: button.y+15.0 },draw,on)
+    assert s.picker == NONE && extra(s.patch,0).middle_colour.is_none() && s.undo.len() == 2
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert extra(s.patch,0).middle_colour.is_some()
+}
+
+test "MCP previews, commits, validates and removes the optional stop in one undo step" {
+    let s = State { patch: halo_patch(),mcp_mode: 2 }
+    let original = encode_patch(s.patch)
+    let edit = r#"{"base_revision":0,"ops":[{"op":"set_param","id":6,"parameter":"middle_colour","hex":"00BBCC"}]}"#
+    assert mcp_settings(RAMP).contains("middle_colour") && !mcp_settings(MATERIAL).contains("middle_colour")
+    let frame = std.json.decode<McpFrame>(mcp_preview(s,edit).text)?
+    assert frame.graph.contains("middle_colour") && encode_patch(s.patch) == original && s.undo.len() == 0
+    assert !mcp_apply(mut s,edit).failed && s.undo.len() == 1
+    assert mcp_graph(s).colours[0].middle_colour == .Some("#00BBCC")
+    assert mcp_apply(mut s,r#"{"base_revision":1,"ops":[{"op":"set_param","id":7,"parameter":"middle_colour","hex":"000000"}]}"#).failed
+    assert mcp_apply(mut s,r#"{"base_revision":1,"ops":[{"op":"set_param","id":6,"parameter":"middle_colour","enabled":false,"hex":"000000"}]}"#).failed
+    assert mcp_apply(mut s,r#"{"base_revision":1,"ops":[{"op":"set_param","id":6,"parameter":"middle_colour","enabled":true}]}"#).failed
+    assert !mcp_apply(mut s,r#"{"base_revision":1,"ops":[{"op":"set_param","id":6,"parameter":"middle_colour","enabled":false}]}"#).failed
+    assert s.undo.len() == 2 && encode_patch(s.patch) == original && mcp_graph(s).colours[0].middle_colour.is_none()
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert extra(s.patch,6).middle_colour == .Some(0x00BBCC)
+}
+
+test "The middle picker clears its own gradient and toolbars in compact windows" {
+    for x in [36.0f32,450.0f32,740.0f32] {
+        let s = State { patch: Patch { nodes: [node(RAMP,x,175.0)] },viewport: point(960.0,540.0) }
+        let pos = point(x+88.0,270.0)
+        let _ = start(mut s,pos,false,1)
+        motion(mut s,pos,true)
+        assert s.middle_stop && s.picker == 0
+        assert s.pop.y >= 86.0 && s.pop.y+264.0 <= 464.0
+        assert s.pop.x >= 12.0 && s.pop.x+224.0 <= 948.0
+        assert s.pop.x+224.0 < x || s.pop.x > x+176.0
+    }
+}

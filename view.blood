@@ -106,7 +106,7 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
             let catch = ease((pass+0.09)/0.09)*(1.0-ease(pass/0.25))
             let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink().mix_srgb(blood_red(),catch*std.f32.sqrt(pulse.peak)) }
             let field = if input {
-                (n.kind == SCATTER && lane >= 2) || (n.kind == POSITION && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane != 2)
+                (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane != 2)
             } else { output_type(n.kind) == .Field }
             let filled = !input || link(n,lane) != NONE
             if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
@@ -126,15 +126,25 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
     }
 }
 
+// Give type a gentler zoom curve than geometry. At fit-to-board the ports
+// still line up physically, and values remain legible beside shorter labels.
+priv fn type_scale(z: f32) -> f32 {
+    if z >= 0.85 { return z }
+    clamp(z*1.55,z,0.65+z*0.24)
+}
+
 priv fn numeric_row(mut v: ui.View<Msg>, key: str, name: str, number: str, level: f32, z: f32, selected: bool, linked: bool) {
     let slot = v.style(ui.Style { bg: .Some(rgb(20,20,21)), radius: 0.0,clip_children: true })
     let width = (CARD-24.0)*z
+    let key_text = short_label(name,z)
+    let count = key_text.len+number.len
+    let size = if count > 13 && z < 0.75 { clamp(type_scale(z),z,1.27*z) } else { type_scale(z) }
     v.row(key,ui.Box { h: .Fixed(30.0*z),align: .Center,gap: 8.0*z }) { v =>
         v.stack("value",ui.Box { w: .Fixed(width),h: .Fixed(30.0*z),style: slot }) { v =>
             v.rect("fill",ui.Box { w: .Fixed(level*width),h: .Fixed(30.0*z),style: v.style(ui.Style { bg: .Some(if linked { rgb(62,62,65) } else if selected { rgb(73,74,76) } else { rgb(51,51,53) }) }) })
-            v.row("readout", ui.Box { w: .Fixed(width),h: .Fixed(30.0*z),pad: ui.Insets.xy(9.0*z,0.0), align: .Center, justify: .SpaceBetween }) { v =>
-                label(mut v,"key",short_label(name,z),rgb(191,191,194),12.0*z)
-                label(mut v,"number",number,if linked { accent(.Signal) } else { ink() },12.5*z)
+            v.row("readout", ui.Box { w: .Fixed(width),h: .Fixed(30.0*z),pad: ui.Insets.xy(7.0*z,0.0), align: .Center, justify: .SpaceBetween }) { v =>
+                label(mut v,"key",key_text,rgb(191,191,194),11.5*size)
+                label(mut v,"number",number,if linked { rgb(215,215,217) } else { ink() },12.0*size)
             }
         }
     }
@@ -152,6 +162,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     let p = screen(s,n.x,n.y)
     if p.x > w || p.y > h || p.x + wide(n)*z < 0.0 || p.y + tall(n)*z < 0.0 { return }
     let color = tone(k)
+    let text = type_scale(z)
+    let line = if z < 0.52 { clamp(text,z,1.45*z) } else { text }
     let pulse = stream_at(s,i)
     let age = if pulse.peak > 0.0 { pulse.age } else { s.pulse_age-arrival(s,i) }
     let weight = if pulse.peak > 0.0 { pulse.peak*0.74 } else { 1.0 }
@@ -165,16 +177,16 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
             let surface = v.style(ui.Style { bg: .Some(rgb(33,33,34)), border_w: if n.selected { 1.8+beat*0.5 } else { 1.0+0.7*beat }, border: .Some(edge), radius: 0.0, clip_children: true })
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(12.0*z, 8.0*z) }) { v =>
                 v.row("header", ui.Box { h: .Fixed(30.0*z), align: .Center, gap: 6.0*z }) { v =>
-                    node_icon(s,k,z,mut v)
-                    heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE) && z >= 0.84 { 11.5*z } else { 13.0*z })
+                    node_icon(s,k,clamp(text,z,1.40*z),mut v)
+                    heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE) && z >= 0.84 { 11.5*z } else { 13.0*text })
                     if k == RENDER {
                         v.rect("space",ui.Box { h: .Fixed(1.0) })
-                        label(mut v,"studio","Light  ↗",if hovered == i || s.studio == i { ink() } else { muted() },12.0*z)
+                        label(mut v,"studio",if z < 0.73 { "↗" } else { "Light  ↗" },if hovered == i || s.studio == i { ink() } else { muted() },11.5*text)
                     }
                     if k == OUTPUT {
                         v.rect("space", ui.Box { h: .Fixed(1.0) })
-                        label(mut v,"home","Reset     ",muted(),12.0*z)
-                        label(mut v, "full", "Fullscreen  ↗", color, 12.0*z)
+                        label(mut v,"home","Reset     ",muted(),11.5*text)
+                        label(mut v, "full", "Fullscreen  ↗", color, 12.0*text)
                     }
                 }
                 let span = (wide(n)-24.0)*z
@@ -194,7 +206,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 } else {
                     v.row("ports", ui.Box { h: .Fixed(38.0*z), align: .Center, justify: .SpaceBetween }) { v =>
                         let left = if source_kind(k) {
-                            source_readout(s,k)
+                            node_readout(s,n)
                         } else if has_input(k) { port_name(k,0) } else { "" }
                         let right = match k {
                             id if point_kind(id) => "Points"
@@ -202,17 +214,19 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             2 => "Geometry"
                             3 => "Sprites"
                             19 => "Instances"
-                            id if primitive(id) => "Mesh"
+                            id if curve_path(id) => "Curve"
+                            id if primitive(id) || curve_sweep(id) => "Mesh"
                             id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }
                             4 => "Texture"
-                            34 | 35 | 36 => "Geometry"
+                            34 | 35 | 36 | 53 | 54 | 55 => "Geometry"
                             37 => "Colour"
                             id if source_kind(id) => "Signal"
                             id if effect(id) => "Texture"
                             _ => if s.patch.active == i { "Live" } else { "Click to activate" }
                         }
-                        label(mut v,"in",left,muted(),12.0*z)
-                        label(mut v,"out",if left == right { "" } else { right },color,12.0*z)
+                        let clear = left == right || (z < 0.7 && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
+                        label(mut v,"in",left,muted(),11.5*line)
+                        label(mut v,"out",if clear { "" } else { right },color,11.5*line)
                     }
                 }
                 if k == OUTPUT {
@@ -242,12 +256,13 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     v.row("field", ui.Box { h: .Fixed(24.0*z) }) { v =>
                         if part == .Meter || part == .Feed {
                             v.canvas("meter",ui.Size { w: 150.0*z,h: 15.0*z }) { mut c,_ =>
-                                meter_ticks(mut c,reading(k,s.live),color,z)
+                                meter_ticks(mut c,source_level(s.patch,n,s.live),color,z)
                             }
                         }
-                        if part == .Instances || part == .Secondary || part == .Join || part == .Surface { label(mut v,"input",port_name(k,1),muted(),12.0*z) }
+                        if part == .Instances || part == .Deform || part == .Secondary || part == .Join || part == .Surface { label(mut v,"input",port_name(k,1),muted(),11.5*line) }
                     }
                 }
+                if part == .Deform { secondary_row(mut v,n,z) }
                 if part == .Feed { feed_row(mut v,s,k,z) }
                 if part == .Surface {
                     if n.field == NONE { swatch_row(mut v,n,z,hovered == i || s.picker == i,36.0) }
@@ -256,7 +271,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 if part == .Instances {
                     for row in 0..2 {
                         v.row("input$row",ui.Box { h: .Fixed(28.0*z),align: .Center }) { v =>
-                            label(mut v,"name",port_name(k,row+3),muted(),12.0*z)
+                            label(mut v,"name",port_name(k,row+3),muted(),11.5*line)
                         }
                     }
                 }
@@ -381,6 +396,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             else if !s.palette {
                 v.key(.Char { ch: 115 },ui.Mods { cmd: true },.File(1,w,h))
                 v.key(.Char { ch: 111 },ui.Mods { cmd: true },.File(2,w,h))
+                v.key(.Char { ch: 115 },ui.Mods { cmd: true, opt: true },.File(6,w,h))
+                v.key(.Char { ch: 111 },ui.Mods { cmd: true, opt: true },.File(7,w,h))
                 v.key(.Char { ch: 110 },ui.Mods { cmd: true },.New)
                 v.key(.Char { ch: 108 },ui.Mods { cmd: true },.Arrange(w,h))
                 v.key(.Char { ch: 116 },ui.Mods { cmd: true },.Trace)
@@ -418,8 +435,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Up,ui.Mods {},.Prev)
                 let browsing = library(s)
                 if browsing {
-                    v.key(.Left,ui.Mods {},.Cursor((s.cursor+KINDS-12)%KINDS))
-                    v.key(.Right,ui.Mods {},.Cursor((s.cursor+12)%KINDS))
+                    v.key(.Left,ui.Mods {},.Cursor((s.cursor+KINDS-16)%KINDS))
+                    v.key(.Right,ui.Mods {},.Cursor((s.cursor+16)%KINDS))
                 }
                 let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(81,85,95)), border_w: 1.0, radius: 0.0 })
                 v.col("dialog",ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(6,6,7).with_alpha(0.62)) }) }) { v =>
@@ -450,7 +467,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 }
                             }
                         }
-                        let capacity = columns*if browsing { 12 } else { 11 }
+                        let capacity = columns*if browsing { 16 } else { 11 }
                         let page = (s.cursor/capacity)*capacity
                         let visible = if found.len()-page > capacity { capacity } else { found.len()-page }
                         let rows = (visible+columns-1)/columns
@@ -466,7 +483,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                             bg: .Some(if active { rgb(61,61,63) } else { rgb(26,26,27) }),
                                             hover_bg: .Some(rgb(53,57,66)), border_w: if active { 1.0 } else { 0.0 }, border: .Some(color) })
                                         let name = choice_name(s,k)
-                                        v.row("result$k",ui.Box { w: .Fixed(width),h: .Fixed(if h < 620.0 { 26.0 } else { 31.0 }),style,pad: ui.Insets.xy(9.0,0.0),gap: 9.0,align: .Center }) { v =>
+                                        v.row("result$k",ui.Box { w: .Fixed(width),h: .Fixed(if browsing { clamp((h-154.0)/16.0-4.0,20.0,31.0) } else if h < 620.0 { 26.0 } else { 31.0 }),style,pad: ui.Insets.xy(9.0,0.0),gap: 9.0,align: .Center }) { v =>
                                             v.on_click(.Insert(k,w,h))
                                             v.describe_click_label(name)
                                             node_icon(s,k%KINDS,1.0,mut v)

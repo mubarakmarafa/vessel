@@ -1,0 +1,91 @@
+namespace vessel
+
+test "MCP simulated frames isolate real measurements and Test bands without changing state" {
+    let app = State { patch: pulse(), revision: 16, mcp_mode: 1, elapsed: 125000000, live: Signals {
+        cpu: 0.83, ram: 0.9, audio: 0.5, listening: true, beat: 1.0, bpm: 130.0,
+        typing: 0.913, typing_ready: true, key_age: 0.012, data: 0.918, data_ready: true,
+        github: 0.877, github_ready: true, beat_age: 0.01, github_age: 0.2
+    } }
+    app.audio.source = .Test
+    let live = std.json.encode(app.live)
+    let original = encode_patch(app.patch)
+    let render = McpRequest { name: "vessel_render_frame", arguments: r#"{"simulate":{}}"# }
+    let reply = mcp_dispatch(mut app,render)
+    assert !reply.failed && reply.frame
+    let quiet = std.json.decode<McpFrame>(reply.text)?
+    assert quiet.time == 0.125 && quiet.live.cpu == 0.0 && quiet.live.ram == 0.0
+    assert quiet.live.listening && quiet.live.audio == 0.0 && quiet.live.spectrum == Spectrum {}
+    assert quiet.live.data_ready && quiet.live.data == 0.0 && quiet.live.github_ready && quiet.live.github == 0.0
+    assert quiet.live.typing_ready && quiet.live.typing == 0.0 && quiet.live.key_age == 100.0
+    assert quiet.live.beat == 0.0 && quiet.live.bpm == 0.0 && quiet.live.beat_age == 100.0 && quiet.live.github_age == 100.0
+    let high = mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame", arguments: r#"{"time":2,"simulate":{"cpu":1,"ram":0.4,"audio":0.35}}"# })
+    let frame = std.json.decode<McpFrame>(high.text)?
+    assert frame.time == 2.0 && frame.live.cpu == 1.0 && frame.live.ram == 0.4 && frame.live.audio == 0.35
+    assert frame.live.bass == 0.0 && frame.live.typing == 0.0 && frame.live.spectrum == Spectrum {}
+    assert live_plan(app.patch,2.0,frame.live).uniforms.amount != live_plan(app.patch,2.0,quiet.live).uniforms.amount
+    let real = std.json.decode<McpFrame>(mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame", arguments: "{}" }).text)?
+    assert real.live.cpu == 0.83 && real.live.ram == 0.9 && !real.live.typing_ready && real.live.typing == 0.0
+    assert mcp_dispatch(mut app,render).text == reply.text
+    assert app.audio.source == .Test && app.elapsed == 125000000 && app.revision == 16
+    assert app.undo.len() == 0 && std.json.encode(app.live) == live && encode_patch(app.patch) == original
+}
+
+test "MCP simulation accepts twelve explicit bins or four bins per broad band" {
+    let app = State { mcp_mode: 1 }
+    let text = r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Spectrum"}],"simulate":{"bass":0.8,"mid":0.2,"treble":0.4}}"#
+    let broad = std.json.decode<McpFrame>(mcp_preview(app,text).text)?
+    for i in 0..SPECTRUM_BINS {
+        let expected: f32 = if i < 4 { 0.8 } else if i < 8 { 0.2 } else { 0.4 }
+        assert spectrum_bin(broad.live,i) == expected
+    }
+    let custom = mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame",
+        arguments: r#"{"simulate":{"spectrum":[0,1,0,0,0,0,0.6,0,0,0,0,1],"bass":1,"treble":0.2}}"# })
+    let precise = std.json.decode<McpFrame>(custom.text)?
+    assert precise.live.bass == 1.0 && precise.live.treble == 0.2
+    assert spectrum_bin(precise.live,0) == 0.0 && spectrum_bin(precise.live,1) == 1.0
+    assert spectrum_bin(precise.live,6) == 0.6 && spectrum_bin(precise.live,11) == 1.0
+    assert app.revision == 0 && app.undo.len() == 0 && !app.live.listening
+}
+
+test "MCP synthetic typing, beats and GitHub can trigger an Envelope without revealing activity" {
+    let s = State { mcp_mode: 1, live: Signals { typing_ready: true, typing: 0.96, key_age: 0.069 } }
+    s.patch.nodes.push(node(TYPING,10.0,10.0))
+    s.patch.nodes.push(Node { src: 7, detail: 125, ..node(ENVELOPE,230.0,20.0) })
+    s.patch.nodes[3] = Node { signal: 8, ..s.patch.nodes[3] }
+    let render = McpRequest { name: "vessel_render_frame", arguments: r#"{"simulate":{"typing":0.2,"beat":0.65,"github":0.5,"data":0.4}}"# }
+    let result = mcp_dispatch(mut s,render)
+    let synthetic = std.json.decode<McpFrame>(result.text)?
+    assert synthetic.live.typing == 0.2 && synthetic.live.key_age == 0.125
+    assert synthetic.live.beat == 0.65 && synthetic.live.github == 0.5 && synthetic.live.data == 0.4
+    assert source_level(s.patch,s.patch.nodes[8],synthetic.live) > 0.99
+    let silent = std.json.decode<McpFrame>(mcp_snapshot(s,s.patch,.None,false,"{}").text)?
+    assert source_level(s.patch,s.patch.nodes[8],silent.live) == 0.0
+    let natural = std.json.decode<McpFrame>(mcp_snapshot(s,s.patch,.None,false).text)?
+    assert !natural.live.typing_ready && natural.live.key_age == 100.0 && natural.live.typing == 0.0
+    s.live = Signals {}
+    assert mcp_dispatch(mut s,render).text == result.text
+}
+
+test "MCP refuses malformed simulations and never accepts one for a commit or dry run" {
+    let app = State { mcp_mode: 2, revision: 3 }
+    let original = encode_patch(app.patch)
+    for invalid in [
+        "null","1","[]","true",r#"{"cpu":-0.1}"#,r#"{"cpu":1.000000001}"#,r#"{"cpu":1,"cpu":0}"#,
+        r#"{"beat":false}"#,r#"{"github":null}"#,r#"{"audio":"1"}"#,r#"{"bpm":0}"#,r#"{"key_age":0}"#,
+        r#"{"spectrum":null}"#,r#"{"spectrum":[]}"#,r#"{"spectrum":[0,0,0,0,0,0,0,0,0,0,0,0,0]}"#,
+        r#"{"spectrum":[0,0,0,0,0,0,0,1.01,0,0,0,0]}"#,r#"{"spectrum":[0,0,0,0,0,0,0,0,0,0,0,null]}"#
+    ] {
+        let call = McpRequest { name: "vessel_render_frame", arguments: "{\"simulate\":$invalid}" }
+        let rejected = mcp_dispatch(mut app,call)
+        assert rejected.failed && !rejected.frame
+    }
+    let preview = r#"{"base_revision":3,"simulate":{"cpu":0.1},"ops":[{"op":"set_param","id":0,"value":35}]}"#
+    assert mcp_preview(app,preview).frame && mcp_apply(mut app,preview).failed
+    assert mcp_apply(mut app,preview.replace("{\"base_revision\"","{\"dry_run\":true,\"base_revision\"")).failed
+    assert mcp_preview(app,preview.replace("0.1","-1")).failed
+    assert mcp_preview(app,preview.replace("3,","2,")).text.starts_with("Revision conflict.")
+    assert app.revision == 3 && app.undo.len() == 0 && encode_patch(app.patch) == original
+    app.mcp_mode = 0
+    assert mcp_dispatch(mut app,McpRequest { name: "vessel_preview_patch",arguments: preview.clone() }).failed
+    assert mcp_dispatch(mut app,McpRequest { name: "vessel_render_frame",arguments: r#"{"simulate":{}}"# }).failed
+}

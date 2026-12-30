@@ -1,0 +1,63 @@
+namespace vessel
+
+// All oscillators use scene seconds. Rendering the same graph and time through
+// MCP follows the exact same path as the visible board.
+priv fn oscillator(n: Node, time: f32) -> f32 {
+    let cycles = time*n.value.to_f32()*0.01
+    let phase = cycles-std.f32.floor(cycles)
+    match n.detail {
+        1 => if phase < 0.5 { 2.0*phase } else { 2.0-2.0*phase }
+        2 => phase
+        3 => if phase < 0.5 { 1.0 } else { 0.0 }
+        _ => 0.5-0.5*std.f32.cos(6.2831853*phase)
+    }
+}
+
+priv fn envelope(n: Node, age: f32) -> f32 {
+    let ms = age*1000.0
+    let attack = n.detail.to_f32()
+    if ms < 0.0 || ms >= attack+n.value.to_f32() { return 0.0 }
+    if ms < attack { return ease(ms/attack) }
+    let tail = 1.0-(ms-attack)/n.value.to_f32()
+    ease(tail)*tail
+}
+
+priv fn source_active(p: Patch, n: Node, live: Signals) -> bool {
+    if n.kind == ENVELOPE && n.src != NONE { return signal_available(p.nodes[n.src].kind,live) }
+    signal_available(n.kind,live)
+}
+
+priv fn source_level(p: Patch, n: Node, live: Signals) -> f32 {
+    if !source_active(p,n,live) { return 0.0 }
+    if n.kind == LFO { return oscillator(n,live.seconds) }
+    if n.kind == ENVELOPE {
+        let age = live.seconds-std.f32.floor(live.seconds)
+        if n.src != NONE {
+            let trigger = p.nodes[n.src]
+            if trigger.kind == LFO {
+                let rate = trigger.value.to_f32()*0.01
+                age = (live.seconds*rate-std.f32.floor(live.seconds*rate))/rate
+            } else if trigger.kind == TYPING { age = live.key_age }
+            else if trigger.kind == GITHUB { age = live.github_age }
+            else { age = live.beat_age }
+        }
+        return envelope(n,age)
+    }
+    if n.kind == BAND {
+        let a = n.detail.to_f32()
+        let b = n.value.to_f32()
+        if a == b { return frequency_level(live,a-0.5,b+0.5) }
+        return if a < b { frequency_level(live,a,b) } else { frequency_level(live,b,a) }
+    }
+    reading(n.kind,live)
+}
+
+priv fn source_value(p: Patch, n: Node, live: Signals) -> f32 {
+    let sample = source_level(p,n,live)
+    if n.kind == LFO || n.kind == ENVELOPE || n.kind == BAND { return sample }
+    sample*n.value.to_f32()*0.01
+}
+
+priv fn frequency_scrub(original: f32, dx: f32) -> f32 {
+    clamp(original*std.f32.exp2(dx*0.05),20.0,20000.0)
+}

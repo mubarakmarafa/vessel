@@ -1,0 +1,87 @@
+namespace vessel
+
+// Core Graphics supplies one cumulative UInt32 for the logged-in session.
+// There is no event stream, key code, text, application identity or history.
+priv extern service TypingHost {
+    fn counter(state: i32, kind: u32) -> u32 = "CGEventSourceCounterForEventType"
+}
+
+// This opt-in and the one counter needed to detect change stay in memory,
+// separate from the patch, its undo history and the serializable Signals.
+@derive(Copy)
+priv struct TypingMeter {
+    enabled: bool = false
+    previous: Option<u32> = .None
+    elapsed: f32 = 0.0
+    start: f32 = 0.0
+    peak: f32 = 0.0
+}
+
+priv fn has_typing(p: Patch) -> bool {
+    for n in p.nodes { if n.kind == TYPING { return true } }
+    false
+}
+
+priv fn choose_typing(mut s: State, enabled: bool) {
+    s.keys = TypingMeter { enabled: enabled && has_typing(s.patch) }
+    s.live.typing_ready = false
+    s.live.typing = 0.0
+    s.live.key_age = 100.0
+    s.dirty = true
+}
+
+// Animate on every frame but ask for at most 30 aggregate readings per second.
+// Pausing holds the displayed frame and forgets the counter. The first read
+// after resuming or waking establishes a baseline, never a burst.
+priv fn typing_due(mut s: State, dt: f32) -> bool {
+    if !s.keys.enabled { return false }
+    if !has_typing(s.patch) { choose_typing(mut s,false); return false }
+    if s.paused || !std.f32.is_finite(dt) || dt < 0.0 {
+        s.keys = TypingMeter { enabled: true }
+        return false
+    }
+    if dt >= 0.5 { s.keys = TypingMeter { enabled: true } }
+    if s.keys.previous is .None { return true }
+    let age = clamp(s.live.key_age+dt,0.0,100.0)
+    s.live.key_age = age
+    if age < 0.04 {
+        s.live.typing = s.keys.start+(s.keys.peak-s.keys.start)*ease(age/0.04)
+    } else {
+        let tail = 1.0-ease((age-0.04)/0.52)
+        s.live.typing = s.keys.peak*tail*tail
+    }
+    s.keys.elapsed += dt
+    if s.keys.elapsed < 1.0/30.0 { return false }
+    s.keys.elapsed = 0.0
+    true
+}
+
+priv fn typing_count(mut s: State, total: u32) {
+    let prior = s.keys.previous
+    s.keys.previous = .Some(total)
+    if prior is .Some(last) && total >= last {
+        if total == last { return }
+        // Closely spaced bursts build on the falling tail. Multiple presses
+        // in a sampling interval have more weight but cannot exceed unity.
+        let extra = (total-last-1).to_f32()
+        let level = s.live.typing
+        s.keys.peak = clamp(0.58+0.16*extra+0.65*level,0.0,1.0)
+        s.keys.start = level+0.32*(s.keys.peak-level)
+        s.live.typing = s.keys.start
+        s.live.key_age = 0.0
+    } else {
+        // A wrapped or reset counter is also a new baseline.
+        s.keys.elapsed = 0.0
+        s.keys.start = 0.0
+        s.keys.peak = 0.0
+        s.live.typing_ready = true
+        s.live.typing = 0.0
+        s.live.key_age = 100.0
+    }
+}
+
+priv fn typing_tick(mut s: State, dt: f32) needs { TypingHost } {
+    if !typing_due(mut s,dt) { return }
+    // kCGEventSourceStateCombinedSessionState (0), kCGEventKeyDown (10).
+    typing_count(mut s,TypingHost.counter(0,10))
+}

@@ -1,0 +1,145 @@
+namespace vessel
+
+// All counters below are invented. These tests deliberately have no
+// TypingHost capability and never invoke the platform counter.
+priv fn synthetic_typing(mut s: State, dt: f32, total: u32) -> bool {
+    if !typing_due(mut s,dt) { return false }
+    typing_count(mut s,total)
+    true
+}
+
+priv fn typing_fixture() -> State {
+    State { patch: Patch { nodes: [node(TYPING,0.0,0.0)] } }
+}
+
+test "typing requires opt-in and a live node, then disarms on deletion" {
+    let s = State {}
+    choose_typing(mut s,true)
+    assert !s.keys.enabled && !typing_due(mut s,0.1)
+    s.patch.nodes.push(node(TYPING,0.0,0.0))
+    assert !typing_due(mut s,0.1) && s.keys.previous is .None
+    choose_typing(mut s,true)
+    assert s.keys.enabled && !s.live.typing_ready
+    assert synthetic_typing(mut s,0.016,392710526)
+    assert s.live.typing_ready && s.live.typing == 0.0 && s.live.key_age == 100.0
+    assert synthetic_typing(mut s,0.04,392710527) && s.live.typing > 0.0
+    assert !std.json.encode(s.live).contains("392710527")
+    let saved = encode_patch(s.patch)
+    assert !saved.contains("392710527") && !saved.contains("typing_ready")
+    s.patch.nodes.push(node(TYPING,0.0,0.0))
+    s.patch.nodes[7] = node(NONE,0.0,0.0)
+    assert typing_due(mut s,0.04)
+    s.patch.nodes[8] = node(NONE,0.0,0.0)
+    assert !typing_due(mut s,0.04) && !s.keys.enabled && s.keys.previous is .None
+    assert !s.live.typing_ready && s.live.typing == 0.0 && s.live.key_age == 100.0
+    let .Some(restored) = decode_patch(saved) else { assert false; return }
+    s.patch = move restored
+    assert has_typing(s.patch) && !typing_due(mut s,0.04)
+}
+
+test "typing eases into a bounded pulse, retriggers and decays independently of sampling" {
+    let s = typing_fixture()
+    choose_typing(mut s,true)
+    assert synthetic_typing(mut s,0.0,421)
+    assert !synthetic_typing(mut s,0.015,422) && s.live.typing == 0.0
+    assert synthetic_typing(mut s,0.02,422)
+    let rising = s.live.typing
+    assert rising > 0.0 && rising < 0.25 && s.live.key_age == 0.0
+    assert !synthetic_typing(mut s,0.02,422) && s.live.typing > rising
+    assert synthetic_typing(mut s,0.02,422) && s.live.typing == 0.58
+    assert synthetic_typing(mut s,0.10,422) && s.live.typing < 0.58
+    assert synthetic_typing(mut s,0.04,425) && s.live.key_age == 0.0
+    assert synthetic_typing(mut s,0.04,425) && s.live.typing == 1.0
+    assert synthetic_typing(mut s,0.26,425) && std.f32.abs(s.live.typing-0.25) < 0.001
+    assert synthetic_typing(mut s,0.30,425) && s.live.typing == 0.0 && s.live.key_age > 0.5
+    assert s.live.typing_ready && signal_available(TYPING,s.live)
+}
+
+test "typing ignores activity during pause, long interruptions and counter resets" {
+    let s = typing_fixture()
+    s.live.cpu = 0.4
+    choose_typing(mut s,true)
+    assert synthetic_typing(mut s,0.01,10)
+    assert synthetic_typing(mut s,0.04,11)
+    let held = s.live.typing
+    s.paused = true
+    assert !synthetic_typing(mut s,0.1,1234) && s.keys.previous is .None
+    assert s.live.typing == held && s.live.key_age == 0.0
+    s.paused = false
+    assert synthetic_typing(mut s,0.01,1234) && s.live.typing == 0.0 && s.live.key_age == 100.0
+    assert synthetic_typing(mut s,2.0,2345) && s.live.typing == 0.0
+    assert synthetic_typing(mut s,0.04,2346) && s.live.typing > 0.0
+    assert synthetic_typing(mut s,0.04,0) && s.live.typing == 0.0 && s.live.key_age == 100.0
+    assert synthetic_typing(mut s,0.04,1) && s.live.typing > 0.0
+    choose_typing(mut s,false)
+    assert !s.keys.enabled && s.keys.previous is .None && !typing_due(mut s,0.1)
+    assert s.live.cpu == 0.4 && !s.live.typing_ready && s.live.typing == 0.0 && s.live.key_age == 100.0
+    assert s.revision == 0 && s.undo.len() == 0
+}
+
+test "typing response is stable at different display refresh rates" {
+    let reference: f32 = 0.0
+    for hz in [60u64,120] {
+        let s = typing_fixture()
+        choose_typing(mut s,true)
+        assert synthetic_typing(mut s,0.0,100)
+        assert synthetic_typing(mut s,0.04,101)
+        let queries: u64 = 0
+        for _ in 0..(hz/4) {
+            if synthetic_typing(mut s,1.0/hz.to_f32(),101) { queries += 1 }
+        }
+        assert queries > 0 && queries <= 8
+        assert std.f32.abs(s.live.key_age-0.25) < 0.0001
+        if hz == 60 { reference = s.live.typing } else { assert std.f32.abs(reference-s.live.typing) < 0.0001 }
+    }
+}
+
+test "typing and its envelopes drive local output without disclosing cadence through MCP" {
+    let s = State { mcp_mode: 2 }
+    s.patch.nodes.push(node(TYPING,10.0,10.0))
+    s.patch.nodes.push(Node { src: 7, detail: 40, ..node(ENVELOPE,230.0,20.0) })
+    s.patch.nodes[0] = Node { signal: 7, pinned: true, ..s.patch.nodes[0] }
+    s.patch.nodes[3] = Node { signal: 8, pinned: true, ..s.patch.nodes[3] }
+    let initial = live_plan(s.patch,0.0,s.live)
+    let controls = mcp_controls(s)
+    let diagnostics = mcp_diagnostics(s)
+    let render = mcp_snapshot(s,s.patch,.None,false)
+    assert render.frame && !render.failed
+    choose_typing(mut s,true)
+    assert synthetic_typing(mut s,0.01,0)
+    assert synthetic_typing(mut s,0.04,1)
+    assert synthetic_typing(mut s,0.04,1)
+    assert source_level(s.patch,s.patch.nodes[8],s.live) > 0.99
+    let actual = live_plan(s.patch,0.0,s.live)
+    assert actual.count != initial.count && actual.uniforms.size != initial.uniforms.size
+    assert mcp_controls(s).text == controls.text && mcp_diagnostics(s).text == diagnostics.text
+    assert mcp_snapshot(s,s.patch,.None,false).text == render.text
+    s.mcp_mode = 1
+    assert mcp_snapshot(s,s.patch,.None,true).text == render.text
+    let safe = mcp_signals(s.patch,s.live)
+    assert !safe.typing_ready && safe.typing == 0.0 && safe.key_age == 100.0
+    choose_typing(mut s,false)
+    let restored = live_plan(s.patch,0.0,s.live)
+    assert restored.count == initial.count && restored.uniforms.size == initial.uniforms.size
+}
+
+test "typing consent is explicit and never follows a project switch or agent replacement" {
+    let s = typing_fixture()
+    let _ = start(mut s,point(70.0,112.0),false,1)
+    assert s.menu != 0 && !s.keys.enabled && !typing_due(mut s,0.1)
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !s.keys.enabled
+    let _ = on(mut s,.StartTyping,ui.Cmds.new<Msg>())
+    assert s.keys.enabled && synthetic_typing(mut s,0.04,10)
+    assert synthetic_typing(mut s,0.04,11)
+    let _ = on(mut s,.StopTyping,ui.Cmds.new<Msg>())
+    assert !s.keys.enabled && !s.live.typing_ready
+    choose_typing(mut s,true)
+    projects_baseline(mut s)
+    assert !s.keys.enabled && !typing_due(mut s,0.1)
+    choose_typing(mut s,true)
+    s.mcp_mode = 2
+    let answer = mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"clear"},{"op":"add_node","kind":"Typing","id":0,"x":150,"y":0}]}"#)
+    assert !answer.failed && has_typing(s.patch)
+    assert !s.keys.enabled && !typing_due(mut s,0.1)
+}

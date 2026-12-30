@@ -43,42 +43,197 @@ priv fn ordered(p: Patch) -> Order {
     move order
 }
 
+// Place cards from right to left. Targets are measured at sockets, so the
+// last Scale input sits below Rotation and Selection even though its ID is 2.
+@derive(Copy)
+priv struct Aim { top: f32 = 0.0, first: f32 = 0.0, uses: f32 = 0.0, fixed: bool = false }
+
+@derive(Copy)
+priv struct LayoutRow { id: u64, socket: f32, top: f32, height: f32, weight: f32, group: u16 = 0 }
+
+@derive(Copy)
+priv struct LayoutBlock { start: u64, base: f32, weight: f32 }
+
+priv const ROW_GAP: f32 = 34.0
+priv const COLUMN_GAP: f32 = 46.0
+priv const WIRE_WEIGHT: f32 = 256.0
+
+// Group frames extend 36 units above their members and 16 below.
+priv fn row_step(rows: Vec<LayoutRow>, i: u64) -> f32 {
+    let frame = i+1 < rows.len() && rows[i].group != rows[i+1].group
+    rows[i].height + if frame { 60.0 } else { ROW_GAP }
+}
+
+// After subtracting the cumulative row heights, non-overlap is simply a
+// non-decreasing sequence of positions. Pool adjacent violators to find the
+// nearest such positions, moving *both* sides of a crowded branch.
+priv fn place_rows(mut rows: Vec<LayoutRow>) {
+    rows.sort_by(|a: LayoutRow,b: LayoutRow| -> std.Ordering {
+        if a.socket < b.socket { .Less } else if a.socket > b.socket { .Greater } else { a.id.cmp(b.id) }
+    })
+    let blocks: Vec<LayoutBlock> = []
+    let offset: f32 = 0.0
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let block = LayoutBlock { start: i,base: row.top-offset,weight: row.weight }
+        while blocks.len() != 0 {
+            let last = blocks[blocks.len()-1]
+            if last.base <= block.base { break }
+            let _ = blocks.try_pop()
+            let weight = block.weight+last.weight
+            block = LayoutBlock { start: last.start,base: (last.base*last.weight+block.base*block.weight)/weight,weight }
+        }
+        blocks.push(block)
+        offset += row_step(rows,i)
+    }
+    offset = 0.0
+    let at: u64 = 0
+    for i in 0..rows.len() {
+        if at+1 < blocks.len() && blocks[at+1].start == i { at += 1 }
+        let row = rows[i]
+        rows[i] = LayoutRow { top: std.f32.round(blocks[at].base+offset), ..row }
+        offset += row_step(rows,i)
+    }
+}
+
+// Only fan-out can now skip columns. Reserve the vertical interval of that
+// Bézier in intervening columns. Overlapping intervals share one empty row.
+@derive(Copy)
+priv struct Bypass { until: u64, top: f32, bottom: f32 }
+
+priv fn reserved_rows(mut wires: Vec<Bypass>, col: u64) -> Vec<LayoutRow> {
+    wires.retain(|w: Bypass| -> bool { w.until < col })
+    wires.sort_by(|a: Bypass,b: Bypass| -> std.Ordering {
+        if a.top < b.top { .Less } else if a.top > b.top { .Greater } else { .Equal }
+    })
+    let rows: Vec<LayoutRow> = []
+    for wire in wires {
+        if rows.len() > 0 {
+            let last = rows[rows.len()-1]
+            if wire.top <= last.top+last.height+ROW_GAP {
+                if wire.bottom > last.top+last.height {
+                    rows[rows.len()-1] = LayoutRow { height: wire.bottom-last.top, ..last }
+                }
+                continue
+            }
+        }
+        rows.push(LayoutRow { id: NONE, socket: wire.top, top: wire.top, height: wire.bottom-wire.top, weight: WIRE_WEIGHT })
+    }
+    move rows
+}
+
+priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
+    let count = p.nodes.len()
+    let total = order.ids.len()
+    let col = std.Vec.filled<u64>(count,NONE)
+    let first = std.Vec.filled<u64>(total,NONE)
+    let next = std.Vec.filled<u64>(count,NONE)
+    let width = std.Vec.filled<f32>(total,0.0)
+    let gap = std.Vec.filled<f32>(total,COLUMN_GAP)
+    let loose: Vec<u64> = []
+    // A sink keeps its longest upstream depth. Every other card can move
+    // right until it sits one column before its earliest consumer.
+    let at = total
+    while at > 0 {
+        at -= 1
+        let id = order.ids[at]
+        if col[id] == NONE && order.level[id] == 0 { loose.push(id); continue }
+        if col[id] == NONE { col[id] = order.level[id] }
+        let c = col[id]
+        let n = p.nodes[id]
+        next[id] = first[c]
+        first[c] = id
+        if wide(n) > width[c] { width[c] = wide(n) }
+        let inputs: u64 = 0
+        for lane in 0..5 {
+            let src = link(n,lane)
+            if src == NONE { continue }
+            if col[src] >= c { col[src] = c-1 }
+            inputs += 1
+        }
+        if inputs > 1 { gap[c-1] = 66.0 }
+    }
+    let right: f32 = 0.0
+    for c in 0..total {
+        let size = width[c]
+        width[c] = right
+        if size > 0.0 { right += size+gap[c] }
+    }
+    let xy = std.Vec.filled<Point>(count,point(0.0,0.0))
+    let targets = std.Vec.filled<Aim>(count,Aim {})
+    let wires: Vec<Bypass> = []
+    let bottom: f32 = 0.0
+    let c = total
+    while c > 0 {
+        c -= 1
+        if first[c] == NONE { continue }
+        let rows = reserved_rows(mut wires,c)
+        let id = first[c]
+        while id != NONE {
+            let aim = targets[id]
+            let n = p.nodes[id]
+            rows.push(LayoutRow { id, socket: aim.first, top: aim.top, height: tall(n), group: n.group,
+                weight: if aim.fixed { WIRE_WEIGHT } else { 1.0 } })
+            id = next[id]
+        }
+        place_rows(mut rows)
+        for row in rows {
+            if row.id == NONE { continue }
+            xy[row.id] = point(width[c],row.top)
+            if row.top+row.height > bottom { bottom = row.top+row.height }
+            let n = p.nodes[row.id]
+            for lane in 0..5 {
+                let src = link(n,lane)
+                if src == NONE { continue }
+                let y = row.top+port_y(n,lane)
+                let aim = targets[src]
+                let jack = port_y(p.nodes[src],0)
+                if col[src]+1 < c {
+                    let anchor = if aim.fixed { aim.top+jack } else { y }
+                    targets[src] = Aim { top: anchor-jack, first: anchor, fixed: true }
+                    // Bound temporary rows on very dense, manually built graphs.
+                    if wires.len() < 128 {
+                        wires.push(Bypass { until: col[src],top: if anchor < y { anchor } else { y },
+                            bottom: if anchor > y { anchor } else { y } })
+                    }
+                } else if !aim.fixed {
+                    let uses = aim.uses+1.0
+                    // Sort by the topmost consumer socket, but aim at the
+                    // average so a fork doesn't crowd the upper branch.
+                    let socket = if aim.uses == 0.0 || y < aim.first { y } else { aim.first }
+                    targets[src] = Aim { top: (aim.top*aim.uses+y-jack)/uses, first: socket, uses }
+                }
+            }
+        }
+    }
+    // Unplugged cards belong on a separate shelf, not in a single tall column.
+    let span = std.f32.ceil(std.f32.sqrt(loose.len().to_f32()*1.6))*(CARD+COLUMN_GAP)
+    if right < span { right = span }
+    let x: f32 = 0.0
+    let y = if bottom == 0.0 { 0.0 } else { bottom+52.0 }
+    at = loose.len()
+    while at > 0 {
+        at -= 1
+        let id = loose[at]
+        let n = p.nodes[id]
+        if x > 0.0 && x+wide(n) > right { x = 0.0; y = bottom+ROW_GAP }
+        xy[id] = point(x,y)
+        x += wide(n)+COLUMN_GAP
+        if y+tall(n) > bottom { bottom = y+tall(n) }
+    }
+    move xy
+}
+
 priv fn arrange(mut s: State, w: f32, h: f32) {
     let order = ordered(s.patch)
-    let total = order.ids.len()
-    if total == 0 { return }
-    let width = std.Vec.filled<f32>(total,0.0)
-    let height = std.Vec.filled<f32>(total,0.0)
+    if order.ids.len() == 0 { return }
+    let xy = arrangement(s.patch,order)
+    let changed = false
     for i in order.ids {
         let n = s.patch.nodes[i]
-        let col = order.level[i]
-        if width[col] < wide(n) { width[col] = wide(n) }
-        height[col] += tall(n)+42.0
-    }
-    let x: f32 = 0.0
-    for col in 0..total {
-        let step = width[col]+68.0
-        width[col] = x
-        x += step
-        height[col] = 0.5*(42.0-height[col])
-    }
-    checkpoint(mut s)
-    // Keep existing vertical order within a column.
-    let ids = order.ids.clone()
-    for i in 1..total {
-        let key = ids[i]
-        let j = i
-        while j > 0 && order.level[ids[j-1]] == order.level[key] && s.patch.nodes[ids[j-1]].y > s.patch.nodes[key].y {
-            ids[j] = ids[j-1]
-            j -= 1
-        }
-        ids[j] = key
-    }
-    for i in ids {
-        let n = s.patch.nodes[i]
-        let col = order.level[i]
-        s.patch.nodes[i] = Node { x: width[col], y: height[col], ..n }
-        height[col] += tall(n)+42.0
+        if n.x == xy[i].x && n.y == xy[i].y { continue }
+        if !changed { checkpoint(mut s); changed = true }
+        s.patch.nodes[i] = Node { x: xy[i].x, y: xy[i].y, ..n }
     }
     fit(mut s,w,h)
 }

@@ -53,7 +53,19 @@ priv const HELIX: u64 = 48
 priv const SPLINE: u64 = 49
 priv const RIBBON: u64 = 50
 priv const CURVE_TUBE: u64 = 51
-priv const KINDS: u64 = 48
+priv const WAVE: u64 = 52
+priv const DISPLACE: u64 = 53
+priv const TWIST: u64 = 54
+priv const TRAIL: u64 = 55
+priv const MATH: u64 = 56
+priv const VECTOR: u64 = 57
+priv const LFO: u64 = 58
+priv const ENVELOPE: u64 = 59
+priv const BEAT: u64 = 60
+priv const BAND: u64 = 61
+priv const SPECTRUM: u64 = 62
+priv const TYPING: u64 = 63
+priv const KINDS: u64 = 64
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -66,9 +78,9 @@ priv fn output_type(id: u64) -> Port {
 }
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || (k >= GRID_POINTS && k <= RANDOM) }
-priv fn source_kind(k: u64) -> bool { (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB }
+priv fn source_kind(k: u64) -> bool { (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING }
 priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -150,11 +162,27 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         45 => 400
         46 => 60
         47 => 6
+        48 => 160
+        49 => 128
+        50 => 16
+        51 => 5
+        52 => 3
+        53 => 45
+        54 => 120
+        55 => 28
+        56 | 57 | 60 | 62 | 63 => 100
+        58 => 25
+        59 => 390
+        61 => 750
         _ => 100
     }
     let n = Node { kind, x, y, value }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
-    Node { detail: if kind == MAP_RANGE { 7 } else { primitive_detail(n) }, ..n }
+    let detail: u16 = match kind {
+        23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
+        _ => primitive_detail(n)
+    }
+    Node { detail, ..n }
 }
 
 priv fn starter() -> Patch {
@@ -191,6 +219,7 @@ priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
     false
 }
 
+priv fn deformation(k: u64) -> bool { k == DISPLACE || k == TWIST }
 priv fn wrapper(k: u64) -> bool { k == MATERIAL || k == TRANSFORM }
 priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
@@ -200,12 +229,17 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if field {
         if to == JOIN { return output_type(from) == .Geometry }
         if to == MATERIAL { return from == RAMP }
-        if to == SCATTER { return primitive(from) || wrapper(from) }
+        if to == SCATTER { return primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
+        if deformation(to) { return scalar(from) || source_kind(from) }
         if to == SINE { return from == CLOCK || source_kind(from) }
         return to == POSITION && from == NOISE
     }
+    if curve_sweep(to) { return curve_path(from) }
+    if to == ENVELOPE { return from == BEAT || from == LFO || from == TYPING || from == GITHUB }
+    if deformation(to) { return output_type(from) == .Geometry }
+    if to == TRAIL { return point_kind(from) || from == POSITION || from == INSTANCE }
     if scalar(to) || to == RAMP { return scalar(from) || source_kind(from) }
-    if to == SCATTER { return primitive(from) || point_kind(from) || from == POSITION || wrapper(from) }
+    if to == SCATTER { return primitive(from) || point_kind(from) || from == POSITION || wrapper(from) || deformation(from) }
     if to == OUTPUT || effect(to) { return output_type(from) == .Texture }
     if to == RENDER || to == JOIN || wrapper(to) { return output_type(from) == .Geometry }
     point_kind(from) || from == POSITION || from == INSTANCE
@@ -214,7 +248,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
 priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let to = p.nodes[dst].kind
-    if !has_value(to) || source_kind(to) { return false }
+    if !has_value(to) || source_kind(to) || depends_on(p,src,dst) { return false }
     if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) && to < KINDS
 }
@@ -223,13 +257,17 @@ priv fn reading(k: u64, live: Signals) -> f32 {
     reactive_reading(k,live)
 }
 
-// A disconnected or disabled source leaves the manual value intact.
+// Unplugging restores the manual value. A connected, inactive input on
+// Displace or Twist means no movement, so audio-off does not cause a hit.
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
     let base = n.value.to_f32()
     if n.signal == NONE { return base }
     let src = p.nodes[n.signal]
-    if !signal_available(src.kind,live) { return base }
-    let level = reading(src.kind, live) * src.value.to_f32()/100.0
+    if !source_active(p,src,live) { return if deformation(n.kind) { 0.0 } else { base } }
+    let level = source_value(p,src,live)
+    // A deformer sets its peak travel in world units. Sensitivity decides
+    // how soon it reaches that limit, never how far a loud transient can jump.
+    if deformation(n.kind) { return base*clamp(level,0.0,1.0) }
     if n.kind == SCATTER { return base * level }
     let (lo,hi) = bounds(n.kind)
     if n.kind == EXPOSURE { return clamp(base+200.0*level,lo,hi) }
@@ -258,7 +296,8 @@ priv fn pulse() -> Patch {
 priv fn evaluate(p: Patch, time: f32) -> Plan { live_plan(p, time, Signals {}) }
 
 // Pull the active output. Fold repeated operations into the same GPU uniforms.
-priv fn live_plan(p: Patch, time: f32, live: Signals) -> Plan {
+priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
+    let live = Signals { seconds: time, ..input }
     let passes: Vec<Pass> = []
     let u = Uniforms { time, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
                        exposure: 0.0, gain: 1.0, instanced: 0.0 }

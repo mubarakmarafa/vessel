@@ -45,7 +45,7 @@ priv fn patch_document(p: Patch) -> Document {
             settings: saved_settings(extra(p,i))
             hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
-            detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0) { .None } else { .Some(n.detail) }
+            detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH) { .None } else { .Some(n.detail) }
             rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
             mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
             instance: if n.kind == SCATTER { optional_id(n.field) } else { .None }
@@ -153,31 +153,47 @@ priv fn project_path(url: Obj) -> Option<str> needs { Files, DataHost } {
     data_string(bytes,4096)
 }
 
+priv fn save_to_url(mut s: State, url: Obj, path: str, selection: bool) needs { Files, Metal, std.sys.Fs } {
+    let json = if selection { encode_patch(selected_patch(s.patch)) } else { encode_patch(s.patch) }
+    if json.is_empty() || (selection && (json.len > PROJECT_LIMIT || decode_patch(json).is_none())) {
+        s.note = "Could not encode patch"
+        return
+    }
+    let text = provide { std.mem.Arena } {
+        Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(json) ?? c"")
+    }
+    if Files.length(text) == 0 || !Files.write(text,url,true,4,0) { s.note = "Could not write patch"; return }
+    // Exporting a part of the board must not switch projects or change Recents.
+    if selection { s.note = "Selection saved"; return }
+    s.note = "Patch saved"
+    if !remember_project(mut s.projects,path) { s.note.push("  ·  Could not update recent files") }
+}
+
+priv fn insert_project(mut s: State, path: str) needs { std.sys.Fs } {
+    let .Some(p) = read_project(path) else { s.note = "Could not insert this Vessel patch."; return }
+    insert_patch(mut s,move p)
+}
+
 priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
     let action = s.io
     s.io = 0
     if action == 5 || (action >= 10 && action < 15) { reopen_project(mut s,action); return }
-    if action != 1 && action != 2 { return }
+    if action != 1 && action != 2 && action != 6 && action != 7 { return }
+    if action == 6 && selection_box(s.patch).count == 0 { s.note = "Select nodes first."; return }
     let pool = Metal.push()
     defer Metal.pop(pool)
-    let save = action == 1
+    let save = action == 1 || action == 6
     let panel = if save { Files.save(Files.saveClass()) } else { Files.open(Files.openClass()) }
-    if save { Files.name(panel,Metal.string(Metal.stringClass(),c"Patch.vessel")) }
+    if save {
+        let name = if action == 6 { c"Selection.vessel" } else { c"Patch.vessel" }
+        Files.name(panel,Metal.string(Metal.stringClass(),name))
+    }
     if Files.run(panel) != 1 { return }
     let .Some(url) = Files.url(panel) else { return }
     let .Some(path) = project_path(url) else { s.note = "Choose a local project file"; return }
-    if save {
-        let json = encode_patch(s.patch)
-        if json.is_empty() { s.note = "Could not encode patch"; return }
-        let text = provide { std.mem.Arena } {
-            Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(json) ?? c"")
-        }
-        if !Files.write(text,url,true,4,0) { s.note = "Could not write patch"; return }
-        s.note = "Patch saved"
-        if !remember_project(mut s.projects,path) { s.note.push("  ·  Could not update recent files") }
-    } else {
-        open_project(mut s,path)
-    }
+    if save { save_to_url(mut s,url,path,action == 6) }
+    else if action == 7 { insert_project(mut s,path) }
+    else { open_project(mut s,path) }
 }
 
 
@@ -198,6 +214,7 @@ priv struct SavedSettings {
     @std.Json(omit_empty: true) light: Option<f32> = .None
     @std.Json(omit_empty: true) shadow: Option<f32> = .None
     @std.Json(omit_empty: true) end_colour: Option<u32> = .None
+    @std.Json(omit_empty: true) middle_colour: Option<u32> = .None
 }
 
 priv fn saved_settings(t: Settings) -> Option<SavedSettings> {
@@ -216,6 +233,7 @@ priv fn saved_settings(t: Settings) -> Option<SavedSettings> {
     if t.light != d.light { out.light = .Some(t.light) }
     if t.shadow != d.shadow { out.shadow = .Some(t.shadow) }
     if t.end_colour != d.end_colour { out.end_colour = .Some(t.end_colour) }
+    out.middle_colour = t.middle_colour
     .Some(move out)
 }
 priv fn restored_settings(input: SavedSettings) -> Settings {
@@ -233,5 +251,6 @@ priv fn restored_settings(input: SavedSettings) -> Settings {
         light: input.light.unwrap_or(d.light)
         shadow: input.shadow.unwrap_or(d.shadow)
         end_colour: input.end_colour.unwrap_or(d.end_colour)
+        middle_colour: input.middle_colour
     }
 }

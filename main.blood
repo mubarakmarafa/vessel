@@ -5,7 +5,7 @@ priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, DataHost, Sound, Metrics, std.sys.Host } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, DataHost, Sound, Metrics, TypingHost, std.sys.Host, std.sys.FsSys } {
         if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio() }
         let sh = ui.Window.open(1360.0, 790.0, "Vessel", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
@@ -33,6 +33,11 @@ pub fn main() -> u8 {
         let app = State { icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
         projects_start(mut app)
         defer projects_finish(mut app)
+        if std.sys.Env.arg(0) is .Some(path) && path.ends_with(".vessel") {
+            let absolute = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.cwd() ?? ".",path) }
+            open_project(mut app,absolute)
+            if app.note == "Patch opened" { app.note = "" }
+        }
         fit(mut app,1360.0,790.0)
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
@@ -63,6 +68,7 @@ pub fn main() -> u8 {
             if mcp_tick(mut bridge,mut app) { scene.invalidate() }
             if app.copy_prompt != 0 { copy_agent_prompt(mut app,sh); scene.invalidate() }
             if app.io != 0 {
+                if app.keys.enabled { app.keys.previous = .None }
                 if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) } else { file_dialog(mut app) }
                 scene.invalidate()
                 last = std.perf.now_ns()
@@ -74,6 +80,7 @@ pub fn main() -> u8 {
             if projects_tick(mut app,now) { scene.invalidate() }
             app.zoom_time += (now-last).to_f32()*0.000000001
             feed_tick(mut feeds,mut app,now,(now-last).to_f32()*0.000000001)
+            typing_tick(mut app,(now-last).to_f32()*0.000000001)
             let phase = app.audio.phase
             audio_tick(mut tap,mut app,now,(now-last).to_f32()*0.000000001)
             if app.paused && !app.full && (phase != app.audio.phase || app.audio.phase == .Live) { scene.invalidate() }
@@ -84,6 +91,7 @@ pub fn main() -> u8 {
                 advance(mut app,now-last)
             }
             if app.audio.source == .Test { test_bands_response(mut app.live,app.elapsed.to_f32()*0.000000001,app.audio.attack_ms,app.audio.release_ms) }
+            app.live.seconds = app.elapsed.to_f32()*0.000000001
             if app.pulse_age < app.pulse_end {
                 app.pulse_age += (now-last).to_f32()*0.000000001
                 scene.invalidate()

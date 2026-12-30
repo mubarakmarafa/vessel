@@ -3,7 +3,7 @@ namespace vessel
 // The symbols use a 20 pt drawing area and a separate 34 pt hit target.
 // Keyboard shortcuts and VoiceOver use the same action names as the hover hints.
 @derive(Copy, Eq)
-priv enum Tool { Menu, Undo, Redo, Add, Fit, Arrange, Pause, Play, Present, Pin, Copy, Trash, Audio }
+priv enum Tool { Menu, Undo, Redo, Add, Fit, Arrange, Pause, Play, Present, Pin, Copy, Trash, Audio, Group, Ungroup }
 
 priv fn tool_name(tool: Tool) -> str {
     match tool {
@@ -19,6 +19,8 @@ priv fn tool_name(tool: Tool) -> str {
         .Pin => "Pin control"
         .Copy => "Duplicate   ⌘D"
         .Trash => "Delete"
+        .Group => "Group   ⌘G"
+        .Ungroup => "Ungroup   ⇧⌘G"
         .Audio => "Audio input"
     }
 }
@@ -95,6 +97,18 @@ priv fn symbol(mut c: ui.canvas.Ctx, tool: Tool, colour: ui.Color) {
             stroke(mut c,line,5.0,17.0,15.0,17.0)
             stroke(mut c,line,10.0,8.0,10.0,14.0)
         }
+        .Group | .Ungroup => {
+            for i in 0..2 {
+                let x = if i == 0 { 2.0 } else { 18.0 }
+                let tail = if i == 0 { 7.0 } else { 13.0 }
+                stroke(mut c,line,x,2.0,tail,2.0)
+                stroke(mut c,line,x,2.0,x,7.0)
+                stroke(mut c,line,x,18.0,tail,18.0)
+                stroke(mut c,line,x,13.0,x,18.0)
+            }
+            stroke(mut c,line,6.0,10.0,14.0,10.0)
+            if tool == .Group { stroke(mut c,line,10.0,6.0,10.0,14.0) }
+        }
         .Audio => {
             for i in 0..5 {
                 let x = 2.0+4.0*i.to_f32()
@@ -141,6 +155,8 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
     if v.is_hovered(edit.child("layout")) { return tool_name(.Arrange) }
     if v.is_hovered(edit.child("pin")) && selected == 1 && id < s.patch.nodes.len() { return if s.patch.nodes[id].pinned { "Unpin control" } else { tool_name(.Pin) } }
     if v.is_hovered(edit.child("copy")) { return tool_name(.Copy) }
+    if v.is_hovered(edit.child("group")) { return tool_name(.Group) }
+    if v.is_hovered(edit.child("ungroup")) { return tool_name(.Ungroup) }
     if v.is_hovered(edit.child("delete")) { return tool_name(.Trash) }
     if v.is_hovered(play.child("play")) { return tool_name(if s.paused { .Play } else { .Pause }) }
     if v.is_hovered(play.child("screen")) { return tool_name(.Present) }
@@ -151,8 +167,15 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let group = tool_group(mut v)
     let id = NONE
     let selected: u64 = 0
+    let grouped = false
+    let same = true
     for i in 0..s.patch.nodes.len() {
-        if s.patch.nodes[i].selected && s.patch.nodes[i].kind != NONE { id = i; selected += 1 }
+        if s.patch.nodes[i].selected && s.patch.nodes[i].kind != NONE {
+            if selected > 0 && s.patch.nodes[id].group != s.patch.nodes[i].group { same = false }
+            if s.patch.nodes[i].group != 0 { grouped = true }
+            id = i
+            selected += 1
+        }
     }
     v.col("hud",ui.Box { h: .Fill,pad: ui.Insets { top: 34.0,left: 18.0,right: 18.0,bottom: 18.0 },justify: .SpaceBetween }) { v =>
         v.row("top",ui.Box { justify: .SpaceBetween }) { v =>
@@ -166,8 +189,12 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                     button(mut v,"access",if s.mcp_mode == 1 { "MCP read" } else { "MCP edit" },84.0,.Menu(2),true)
                     divider(mut v,"access-cut")
                 }
+                if s.keys.enabled {
+                    button(mut v,"typing","Typing on  ×",104.0,.StopTyping,true)
+                    divider(mut v,"typing-cut")
+                }
                 let sound = audio_badge(s.audio)
-                v.row("audio",ui.Box { w: .Hug,h: .Fixed(34.0),gap: 8.0,pad: ui.Insets.xy(8.0,0.0),align: .Center,
+                v.row("audio",ui.Box { w: .Fixed(if s.audio.source == .Off { 84.0 } else { 112.0 }),h: .Fixed(34.0),gap: 8.0,pad: ui.Insets.xy(8.0,0.0),align: .Center,
                     style: v.style(ui.Style { bg: .Some(if s.menu == 3 { rgb(55,55,58) } else { rgb(29,29,30) }),hover_bg: .Some(rgb(55,55,58)) }) }) { v =>
                     v.on_click(.Menu(3))
                     v.describe_click_label("Audio input  $sound")
@@ -202,6 +229,8 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                     if selected == 1 && has_value(s.patch.nodes[id].kind) {
                         tool_button(mut v,"pin",.Pin,.Pin(id),false,s.patch.nodes[id].pinned)
                     }
+                    if selected > 1 && (!grouped || !same) { tool_button(mut v,"group",.Group,.Group(false),false,false) }
+                    if grouped { tool_button(mut v,"ungroup",.Ungroup,.Group(true),false,false) }
                     tool_button(mut v,"copy",.Copy,.Duplicate,false,false)
                     tool_button(mut v,"delete",.Trash,.Delete,false,false)
                 }
@@ -212,7 +241,7 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
 
 priv fn menu_item(mut v: ui.View<Msg>, key: str, name: str, hint: str, move msg: Msg) {
     let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), hover_bg: .Some(rgb(54,54,56)), pressed_bg: .Some(rgb(70,70,72)) })
-    v.row(key,ui.Box { w: .Fixed(228.0),h: .Fixed(30.0),align: .Center,justify: .SpaceBetween,style,pad: ui.Insets.xy(9.0,0.0) }) { v =>
+    v.row(key,ui.Box { w: .Fixed(228.0),h: .Fixed(if v.height() < 600.0 { 26.0 } else { 30.0 }),align: .Center,justify: .SpaceBetween,style,pad: ui.Insets.xy(9.0,0.0) }) { v =>
         v.on_click(move msg)
         v.describe_click_label(name)
         label(mut v,"label",name,ink(),13.0)
@@ -229,6 +258,10 @@ priv fn project_menu(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     menu_item(mut v,"open","Open…","⌘O",.File(2,w,h))
     if s.projects.recent.len() > 0 || !s.projects.recovery.is_empty() { menu_item(mut v,"recent","Recent projects","›",.Menu(6)) }
     menu_item(mut v,"save","Save as…","⌘S",.File(1,w,h))
+    if selection_box(s.patch).count != 0 {
+        menu_item(mut v,"fragment","Save selection as…","⌥⌘S",.File(6,w,h))
+    }
+    menu_item(mut v,"insert","Insert patch…","⌥⌘O",.File(7,w,h))
     rule(mut v,"first")
     menu_item(mut v,"agent","Connect an agent","›",.Menu(2))
     menu_item(mut v,"pins","Pinned controls","⌘I",.Controls)

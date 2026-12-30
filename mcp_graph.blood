@@ -3,9 +3,12 @@ namespace vessel
 @derive(std.Json)
 priv struct McpFrame { graph: str, time: f32, live: Signals }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct McpTime { time: Option<f32> }
+priv struct McpTime {
+    time: Option<f32>
+    @std.Json(raw, omit_empty: true) simulate: str = ""
+}
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -22,6 +25,7 @@ priv struct McpColour {
     id: u64
     colour: str
     @std.Json(omit_empty: true) end_colour: Option<str> = .None
+    @std.Json(omit_empty: true) middle_colour: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -48,6 +52,7 @@ priv struct McpDescription {
     kind: str
     output: Option<str>
     value: Option<McpControl>
+    @std.Json(omit_empty: true) usage: Option<str> = .None
     @std.Json(omit_empty: true) inputs: Option<Vec<McpInlet>> = .None
     @std.Json(omit_empty: true) settings: Option<Vec<McpSetting>> = .None
 }
@@ -90,9 +95,50 @@ priv fn mcp_unit(k: u64) -> str {
     if point_kind(k) { return "500 points per step" }
     if k == NOISE || k == NOISE_TEXTURE { return "tenths" }
     if k == BLUR || k == CHROMATIC { return "pixels" }
+    if curve_path(k) || k == WAVE { return "count" }
+    if curve_sweep(k) { return "hundredths of a world unit" }
+    if k == MATH || k == VECTOR { return "hundredths" }
+    if k == TWIST { return "degrees" }
+    if k == TRAIL { return "hundredths of a second" }
+    if k == LFO { return "hundredths of a hertz" }
+    if k == BAND { return "Hz" }
+    if k == ENVELOPE { return "ms" }
     if k == EXPOSURE { return "0.01 EV per step (400 = 0 EV)" }
     if k == MESH_GRID || k == LESS || (k >= MESH_LINE && k <= TORUS) { return "count" }
     "percent"
+}
+
+priv fn node_usage(k: u64) -> str {
+    match k {
+        4 => "Geometry to texture. Studio light and shadow are direct controls. Connect Texture to Output or to a chain of effects."
+        5 => "The active viewer. rx and ry orbit in degrees, x and y pan, and z is log2 zoom. Zero zoom is native scale."
+        16 => "One site per grid intersection. In the point domain adjacent sites are one unit apart. Index runs along Y first."
+        18 => "Radius 100 is one world unit. Subdivisions 3 gives a smooth highlight. A shared prototype stays instanced."
+        19 => "Place one mesh per site. Points and Instance are required. Scale fields multiply value/100. Rotation is radians about local Z. Selection takes a comparison."
+        21 => "Phase in radians. Speed 100 advances one turn in 8 seconds."
+        22 => "Amplitude times sin(Value + Phase). Phase accepts Scene Time or a signal."
+        23 => "Remap a field in [-1,1] to [detail/100,value/100]. The two endpoints can be reversed."
+        31 => "Major radius 0.76 in XY. Tube is a radius in world units. Each ring contains detail sites."
+        34 => "Compose translation, rotation in degrees, scale in percent and spin around Y. Use before instancing to transform a prototype."
+        35 => "Combine different geometry branches before one Render. Each branch keeps its material."
+        36 => "Choose a base hex colour or connect a Colour Ramp. Metallic ranges from zero to one. Lower Roughness gives sharper highlights."
+        37 => "Connect Factor. The first colour is colour. The optional third stop sits at the midpoint, followed by end_colour."
+        48 | 49 => "An open 3D path with segments + 1 unique sites. Render bare, place instances, or sweep a Ribbon or Curve Tube."
+        50 | 51 => "Sweep a cross section along a Helix or Spline. Width and radius are in hundredths of a world unit."
+        52 => "Signed sine field over position. Phase accepts Scene Time or another field. Around wraps whole cycles around XY."
+        53 => "Offset sites before Instance on Points or deform a mesh directly. Weight is a field. A connected signal modulates distance from zero to the chosen peak."
+        54 => "Vary rotation with position along the selected axis, in degrees per unit. Weight accepts a signed field."
+        55 => "Add tapered time samples to a moving point source or Point Sprites. Duration is in hundredths of a second."
+        56 => "Math on a scalar field, with operand value/100. Divide by zero yields zero. Power retains sign. Absolute also applies gain."
+        57 => "Read a position component, length, XY angle divided by pi or dot with the XY diagonal. Factor is in hundredths."
+        58 => "Repeating 0 to 1 signal. A value of 25 is a four-second period."
+        59 => "One eased rise and release per onset. Trigger with Beat, Typing, GitHub or the start of each LFO cycle. Unwired repeats every second."
+        60 => "Onset envelope. Audio is chosen locally. BPM is an estimate shown in the audio monitor."
+        61 => "Combine power in a user-defined frequency range using fractional overlap with 12 fixed bands. Either cutoff can be higher."
+        62 => "Sample 12 audio bands by spatial position or repeating site index. Silent when no audio source is selected."
+        63 => "Local macOS typing intensity. Session opt-in only. Snapshots and agent controls omit typing activity."
+        _ => ""
+    }
 }
 
 priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
@@ -103,6 +149,8 @@ priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
     }
     let result = McpDescription { kind: title(k), output: mcp_output(k), value: move value }
     if !full { return move result }
+    let help = node_usage(k)
+    if !help.is_empty() { result.usage = .Some(move help) }
     let inputs: Vec<McpInlet> = []
     let pair = Patch { nodes: [node(NONE,0.0,0.0),n] }
     for lane in 0..5 {
@@ -128,7 +176,7 @@ priv fn mcp_catalog_call(call: McpRequest) -> McpAnswer {
     }
     if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
     if call.name == "vessel_list_presets" {
-        return McpAnswer { text: r#"{"presets":["Starter","Spheres","Pulse","Halo","Transit","Spectrum"]}"# }
+        return McpAnswer { text: "{\"presets\":${std.json.encode(preset_names())}}" }
     }
     let entries: Vec<McpDescription> = []
     for k in 0..KINDS { entries.push(mcp_describe(k,false)) }
@@ -137,13 +185,13 @@ priv fn mcp_catalog_call(call: McpRequest) -> McpAnswer {
 
 priv fn mcp_diagnostics(app: State) -> McpAnswer {
     let p = app.patch
-    let plan = live_plan(p,app.elapsed.to_f32()*0.000000001,app.live)
+    let plan = live_plan(p,app.elapsed.to_f32()*0.000000001,mcp_signals(p,app.live))
     let missing: Vec<str> = []
     if p.active == NONE { missing.push("No active Output.") }
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
@@ -169,7 +217,9 @@ priv fn mcp_graph(app: State) -> McpGraph {
         if colour_control(n.kind) {
             let entry = McpColour { id, colour: hex_colour(colour_of(n)) }
             if n.kind == RAMP {
-                entry.end_colour = .Some(rgb_hex(extra(app.patch,id).end_colour))
+                let t = extra(app.patch,id)
+                entry.end_colour = .Some(rgb_hex(t.end_colour))
+                if t.middle_colour is .Some(mid) { entry.middle_colour = .Some(rgb_hex(mid)) }
             }
             result.colours.push(move entry)
         }
@@ -187,7 +237,11 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
         if id >= p.nodes.len() || seen[id] { continue }
         seen[id] = true
         let n = p.nodes[id]
+        // Never send private typing cadence to the companion process.
+        if (n.kind == SPECTRUM || n.kind == BAND) && live.listening { out.spectrum = live.spectrum; out.listening = true }
         if source_kind(n.kind) && signal_available(n.kind,live) {
+            if n.kind == BEAT { out.beat = live.beat; out.bpm = live.bpm; out.beat_age = live.beat_age }
+            if n.kind == GITHUB { out.github_age = live.github_age }
             if n.kind == CPU { out.cpu = live.cpu }
             if n.kind == RAM { out.ram = live.ram }
             if n.kind == AUDIO { out.audio = live.audio }
@@ -208,23 +262,34 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
+    let live = Signals { typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
     for id in 0..app.patch.nodes.len() {
         let n = app.patch.nodes[id]
         if n.kind == NONE || !n.pinned { continue }
         controls.push(McpPinned { id, kind: title(n.kind), parameter: parameter(n.kind),
-            value: n.value.to_u64(), driven: driven(app.patch,n,app.live) })
+            value: n.value.to_u64(), driven: driven(app.patch,n,live) })
     }
     McpAnswer { text: std.json.encode(McpControls { revision: app.revision, controls: move controls }) }
 }
 
-priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool) -> McpAnswer {
+priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool, simulate: str = "") -> McpAnswer {
     let time = if requested is .Some(t) { t } else { app.elapsed.to_f32()*0.000000001 }
     if !(time >= 0.0 && time <= 86400.0) { return mcp_error("Time must be between 0 and 86400 seconds.") }
     if p.active == NONE { return mcp_error("No active Output.") }
-    // A speculative wire in Observe must not reveal unrelated live inputs.
-    let signals = if preview && app.mcp_mode == 1 { mcp_signals(app.patch,app.live) } else { app.live }
-    if app.audio.source == .Test { test_bands_response(mut signals,time,app.audio.attack_ms,app.audio.release_ms) }
-    let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: mcp_signals(p,signals) }
+    // A supplied object replaces every input, including Test audio. Raw JSON
+    // distinguishes an omitted field from null, which must fail closed.
+    let live = if simulate != "" {
+        match move mcp_simulated(p,simulate) {
+            .Err(message) => return mcp_error(move message)
+            .Ok(synthetic) => move synthetic
+        }
+    } else {
+        // A speculative wire in Observe must not reveal unrelated live inputs.
+        let signals = if preview && app.mcp_mode == 1 { mcp_signals(app.patch,app.live) } else { app.live.clone() }
+        if app.audio.source == .Test { test_bands_response(mut signals,time,app.audio.attack_ms,app.audio.release_ms) }
+        mcp_signals(p,signals)
+    }
+    let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: move live }
     McpAnswer { text: std.json.encode(frame), frame: true }
 }
 
@@ -234,8 +299,8 @@ priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
     if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments) }
     if call.name == "vessel_preview_patch" { return mcp_preview(app,call.arguments) }
     if call.name == "vessel_render_frame" {
-        let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Expected an optional time in seconds.")
-        return mcp_snapshot(app,app.patch,args.time,false)
+        let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Expected optional time in seconds and a simulate object.")
+        return mcp_snapshot(app,app.patch,args.time,false,args.simulate)
     }
     if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
     if call.name == "vessel_get_graph" {
