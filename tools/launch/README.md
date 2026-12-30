@@ -4,7 +4,7 @@
 
 The picture comes from Vessel itself. The [alternate entry point](frames.blood.in) opens Blood's Retina headless window, uses the same hit testing, magnetic sockets, cable shader, graph evaluation and Metal textures as the app, and drives them from a fixed clock. The film adds a pointer, camera moves, captions, meter and lettering. The two connections are checked against the actual Iris sockets. If either misses, rendering stops.
 
-All signals are repeatable test inputs. The cut has no audio track. It reads no agent logs or private live measurements.
+All signals are repeatable test inputs. The launch cut has an original instrumental and effects generated with Sound, mixed at 48 kHz stereo. Two socket clicks land on frames 75 and 171. The 11 key taps follow the event times in the Typing shot. The pictures use synthetic signals and the soundtrack was mixed afterward. No agent logs, system audio or private live measurements enter the render. The autoplaying page loop is silent.
 
 ## Render on an Apple Silicon Mac
 
@@ -16,7 +16,7 @@ bash tools/launch/render.sh hero    # docs/torque.mp4 and docs/torque.webp
 bash tools/launch/render.sh master  # .build/launch/Vessel-master.mp4 for editing
 ```
 
-With no argument the script builds the film and the page loop. The 60 fps film starts as 2,048 × 1,280 BGRA frames. It streams straight to the encoder. The web copy is 1,728 × 1,080. The higher bitrate master keeps the original dimensions. Encoding time is independent of live playback speed.
+With no argument the script builds the film and the page loop. The 60 fps film starts as 2,048 × 1,280 BGRA frames. It streams straight to the encoder. The web copy is 1,728 × 1,080. The higher bitrate master keeps the original dimensions and is silent for editing. Rebuilding the web cut preserves the AAC track from the existing movie. Set `VESSEL_MIX=off` for a silent cut or `VESSEL_MIX=/path/to/mix.m4a` to use your own 24-second AAC mix. Encoding time is independent of live playback speed.
 
 | Time | Edit |
 | --- | --- |

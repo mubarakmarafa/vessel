@@ -49,6 +49,16 @@ verify() {
 
 if [[ "$target" == film || "$target" == all ]]; then
   timeline | encode 1728 20 launch.mp4 -maxrate 11M -bufsize 12M
+  # Keep the completed mix when re-rendering the picture. The public
+  # movie carries the stereo track so the image build needs no audio tools
+  # or raw sound assets. Set VESSEL_MIX=off for a silent web version.
+  mix=${VESSEL_MIX-docs/launch.mp4}
+  if [[ "$mix" != off && -s "$mix" ]] &&
+     [[ $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$mix") == aac ]]; then
+    ffmpeg -nostdin -v error -i "$stage/launch.mp4" -i "$mix" -map 0:v:0 -map 1:a:0 \
+      -c copy -t 24 -metadata title='Vessel — The everything visualizer' -movflags +faststart -y "$stage/scored.mp4"
+    mv "$stage/scored.mp4" "$stage/launch.mp4"
+  fi
   verify launch.mp4 1440
   "$frames" "$PWD/examples/Cardinal.vessel" closing "$width" "$fps" 94 1 png 204 | \
     ffmpeg -nostdin -v error -i pipe:0 -frames:v 1 -vf "crop=2048:1076:0:0,scale=1440:756:flags=lanczos" -q:v 2 -y "$stage/card.jpg"
