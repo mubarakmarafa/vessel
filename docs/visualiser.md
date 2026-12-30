@@ -9,7 +9,8 @@ Make your own version of a classic music visualizer. Pick an input, decide what 
 | Your Mac | [Pulse](../examples/archive/Pulse.vessel) | CPU bends a spiral of 50,000 points. RAM changes their size |
 | Typing | [Keystroke](../examples/Keystroke.vessel) | Each burst of keys tugs a ribbon of light |
 | A number in a file | [Prism](../examples/archive/Prism.vessel) | A wave of particles refracts through glass |
-| A public repository | [Topograph](../examples/Topograph.vessel) | A new commit moves a tiled landscape |
+| Working agents and bass | [Topograph](../examples/Topograph.vessel) | Token activity and audio lift a tiled landscape |
+| Treble | [Nebula](../examples/Nebula.vessel) | High frequencies bring stars out of the dust |
 | An agent calling a tool | [Cardinal](../examples/Cardinal.vessel) | A stream of red particles flares |
 | A pending approval | [Beacon](../examples/archive/Beacon.vessel) | A red lamp lights up in the center |
 

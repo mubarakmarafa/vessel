@@ -6,7 +6,7 @@ Start with [Alpenglow](../examples/Alpenglow.vessel) and a simple constraint. Ke
 | --- | --- | --- |
 | ![Sunset over a purple ridge](reference/indigo-sun0.png) | ![Moonlight on the same ridges](reference/indigo-artwork.png) | ![The moon swells above the mountains](reference/indigo-bass.png) |
 
-[Open the finished board](reference/Indigo-Pass.vessel) · [Download the file](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/Indigo-Pass.vessel)
+[Open the finished board](reference/Indigo-Pass.vessel) · [Download the file](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/Indigo-Pass.vessel)
 
 ## Make your own variation
 

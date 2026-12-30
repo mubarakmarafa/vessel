@@ -1,17 +1,18 @@
-# The nine examples
+# The ten examples
 
-Open **Examples** in Vessel. Hover over any of the nine tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
+Open **Examples** in Vessel. Hover over any of the ten tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
 
 | Board | What to look for |
 | --- | --- |
 | [Vellum](Vellum.vessel) | A strip of paper folds into bands of plum, vermilion and cream. Try the ribbon width before adding bass. |
 | [Iris](Iris.vessel) | Fine gold filaments mark the frequency spectrum. Try **Audio → Test bands**. |
-| [Porcelain](Porcelain.vessel) | A blue and pink glaze moves independently of the turning porcelain. |
+| [Alpenglow](Alpenglow.vessel) | A paper-cut sky ripples as CPU activity lifts distant peaks. Move the sun with the Horizon control. |
+| [Nebula](Nebula.vessel) | A layer of 12,500 stars reacts to treble over drifting copper and blue dust. Try the Composite slider and press B. |
 | [Torque](Torque.vessel) | Two waves carry motion and red light around a loop of metal fins. |
 | [Loom](Loom.vessel) | A three-colour weave responds to agent activity and token counts. Try **☰ → Agent activity → Try demo**. |
 | [Spectrum](Spectrum.vessel) | Bass, mids and treble deform a ring of spheres in different ways. Disconnect one band to isolate its motion. |
 | [Keystroke](Keystroke.vessel) | Bursts of typing push trails of copper light outwards. **Count typing** uses the number of presses across apps. |
-| [Topograph](Topograph.vessel) | A new commit on a linked public GitHub repository lifts a field of mint ridges. |
+| [Topograph](Topograph.vessel) | Agent work and output tokens lift mint ridges. Bass adds a second, gentler ripple. |
 | [Cardinal](Cardinal.vessel) | Each tool call lights fine threads in a stream of red particles. |
 
 Click **›** on a group to see the nodes behind its controls. Press **N** to leave a note of your own. Choose **Pop out** on Output to put the visualizer in a separate window.

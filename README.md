@@ -4,13 +4,17 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-[Download for Apple Silicon](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/Vessel-macOS-arm64.zip) · [Watch the 24-second film](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Visit the site](https://mubarakmarafa.github.io/vessel/) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 4.50 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the 24-second walkthrough](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Browse the patches](examples/)
 
-![Vellum in the native editor. Red cables connect a wave and a ribbon to a stack of cream and coral folds.](docs/editor.png)
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The renderer, MCP server and ten examples are built in.
 
-Open **Examples → Vellum** and choose **Audio → Test bands**. Watch the folds tilt on the kick. Switch to **System audio** to use music playing on your Mac. Click **Pop out** on Output to leave the picture running in its own window while you work.
+![Nebula in the native Vessel editor. Two layers of gas and stars feed Composite, with the result behind the nodes.](docs/nebula.png)
 
-## Build and run
+Open **Examples → Nebula** and press **B** to put Output behind the nodes. Pull down the opacity on Composite to watch the stars disappear into the dust. Press **Esc** to bring back the dots.
+
+For a music visualizer, open **Vellum** and choose **Audio → Test bands**. Watch the folds tilt on the kick. Switch to **System audio** to use music playing on your Mac. Click **Pop out** on Output to leave the picture running in its own window while you work.
+
+## Build from source (optional)
 
 The **0.1 preview** targets Apple Silicon, macOS 15 or later, and a Mac desktop session. Install Xcode Command Line Tools with `xcode-select --install` if needed. Vessel pins **Blood 0.0.26** in [package.blood](package.blood). Skip the installer if you already have [that version](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
 
@@ -23,7 +27,7 @@ blood pkg fetch
 make run
 ```
 
-`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. The [preview zip and checksum](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.3.1) are available separately. The app is ad hoc signed and has no Apple notarization. Gatekeeper may block a downloaded build. Keep the bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
+`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. Keep the app bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
 
 ## Pick something to watch
 
@@ -36,12 +40,12 @@ Hover over any of the ten examples to preview it with simulated inputs. Open one
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
 | [Alpenglow](examples/Alpenglow.vessel) | Move the horizon, grow the sun, then watch CPU activity lift the mountain ridges. [Remix it into a night scene](docs/remix.md). |
-| [Porcelain](examples/Porcelain.vessel) | Change Glaze speed to let the colors drift out of step with the sculpture. |
+| [Nebula](examples/Nebula.vessel) | Fade the star layer with Composite, then let treble brighten the points while the dust keeps drifting. |
 | [Torque](examples/Torque.vessel) | Raise Bass lift on Fin array to push the fins apart. |
 | [Loom](examples/Loom.vessel) | Choose **☰ → Agent activity → Try demo**. Work twists the coral threads. Generated tokens lift the gold. |
 | [Spectrum](examples/Spectrum.vessel) | Swap the three audio cables. The ring of 896 spheres expands, folds and scatters. |
 | [Keystroke](examples/Keystroke.vessel) | Enable **Count typing…** and type in another app. The petals respond to the number of presses. Vessel never reads the characters. |
-| [Topograph](examples/Topograph.vessel) | Connect a public GitHub repository. New activity lifts the columns. |
+| [Topograph](examples/Topograph.vessel) | Start **Agent activity → Try demo**. Work and output tokens lift the ridges. Add bass for a smaller ripple. |
 | [Cardinal](examples/Cardinal.vessel) | [Connect an agent](docs/agent-activity.md) and watch each tool call light up a sheet of particles. |
 
 Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. System audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
@@ -50,7 +54,13 @@ The [archive](examples/archive/) keeps the older projects, including [Pulse](exa
 
 ## Make a patch
 
+![Vellum in the editor. A wave and ribbon produce the layered paper folds.](docs/editor.png)
+
 Start a new board with **⌘N**. Press **Tab**, type **Cube** and press Return. Drag from its output into empty space and choose **Render**. Repeat with the Texture socket and choose **Output**. You now have a small scene you can orbit, light and edit.
+
+Drop a compatible unused node onto a cable. The two sockets light up and **Release to insert** confirms the connection. Vessel makes room and reconnects both ends in one undo step. Press Esc before releasing to cancel.
+
+To give each layer its own effects, wire two **Render** nodes into **Composite**. Place Glare between one Render and Composite to light just that layer. Place Grain after Composite to finish the whole image.
 
 For a field of spheres, wire **Grid → Instance on Points → Render → Output**. Feed **Ico Sphere** into **Instance**, then connect **Bass** to **Scale**. Start **Test bands**, move the wire to **Midrange**, and try a different primitive. [Spheres](examples/archive/Spheres.vessel) adds a wave that changes the size at each point.
 
@@ -76,6 +86,7 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Arrange, trace, show pins | ⌘L, ⌘T, ⌘I |
 | Move the camera | Drag inside Output to orbit. Shift-drag to pan. Pinch to zoom |
 | Pause or present | ⌘P pauses. F presents in the editor window. F, Esc or a double-click returns to the board. Tab toggles controls while presenting |
+| Show the picture behind your nodes | **Canvas** on Output or B. Esc restores the dot grid |
 | Frame the picture | ⇧F switches Fill and Fit while presenting. In a detached window use F or double-click |
 | Move Output into its own window | **Pop out** or ⇧⌘P. ⌘I keeps controls open. ⌥⌘P floats the window on top |
 | Return the picture to the board | Click **Bring back** or close the viewer with ⌘W |
@@ -83,7 +94,7 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Undo or redo | ⌘Z, ⇧⌘Z |
 | Open or save as | ⌘O, ⌘S |
 
-[Groups](docs/groups.md) can expose just the controls you want. Drag a header and the cables follow with a little slack. When a signal changes, a pulse moves toward Output and leaves a brief trail of red dots. [Watch two connections](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/Vessel-cables.mp4). Toggle **Signal flow** or open **Timing** from ☰.
+[Groups](docs/groups.md) can expose just the controls you want. Drag a header and the cables follow with a little slack. When a signal changes, a pulse moves toward Output and leaves a brief trail of red dots. [Watch two connections](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/Vessel-cables.mp4). Toggle **Signal flow** or open **Timing** from ☰.
 
 A `.vessel` file is editable JSON. It keeps the patch, layout, notes, camera, groups and pins. Vessel saves a recovery copy after edits in `~/Library/Application Support/Vessel`. Use **☰ → Recent projects** to recover work. Save a named file with ⌘S to keep or share it.
 
@@ -97,16 +108,20 @@ In **Examples**, hover over **Alpenglow** and click **Remix ↗**. Or open any p
 
 To start from a picture, choose **Build** and attach the reference when you paste the prompt. Choose **Inspect** for a tour of an existing board.
 
-On a blank board, watch the nodes appear and wire themselves together as the agent sends previews. On an existing board choose **Watch build**. The draft stays separate until you choose **Review edit** and apply it. Applying a draft takes one undo step. You can keep **Observe** on throughout. **Patch** separately allows direct edits by local clients.
+Copying a Build or Remix prompt tells Vessel to follow the next agent preview. **Back to live** or Esc returns to the original board. New previews keep arriving in the background. Choose **Watch build** or **View edit** to return.
+
+Choose **Accept edit** for the finished draft or **Compare** to switch between the two versions in the same viewer. If the proposal replaces the current board, Vessel says **Replace board**. One ⌘Z restores the whole board. Stay in **Observe** to approve each change. **Patch** also allows direct edits.
+
+Ask the agent to benchmark complex drafts before you accept. It can compare the [Metal timing and live editor readings](docs/mcp.md#measure-a-draft-before-accepting-it), then check the picture at quiet and peak input.
 
 [Set up MCP](docs/mcp.md) · [See the reference experiments](docs/reference/README.md) · [Connect agent activity as an input](docs/agent-activity.md)
 
 ## Under the hood
 
-- **87 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **90 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
 - Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. [See the timing and shadow tests](docs/preview-3.md) and [how the examples were graded](docs/colour.md).
-- A scene supports 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
+- A scene supports eight Render layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 
 ```sh
 make check                 # blood check, blood lint, blood test
