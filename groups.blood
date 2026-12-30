@@ -265,12 +265,17 @@ priv fn toggle_group(mut s: State, group: u16) {
 // find a nearby gap. Only the face moves. Opening the group restores the
 // original member positions and leaves neighbouring work exactly in place.
 priv fn room_for_face(s: State, f: GroupFace, dx: f32, dy: f32) -> bool {
-    let left = f.x+dx-36.0
-    let top = f.y+dy-14.0
+    // Keep a hand-placed face if the sockets and borders clear. Once a
+    // collision forces auto-placement, leave a more generous gutter.
+    let original = dx == 0.0 && dy == 0.0
+    let gap_x: f32 = if original { 16.0 } else { 36.0 }
+    let gap_y: f32 = if original { 2.0 } else { 14.0 }
+    let left = f.x+dx-gap_x
+    let top = f.y+dy-gap_y
     for i in 0..s.patch.nodes.len() {
         if i == f.leader { continue }
         let .Some(r) = visible_rect(s,i) else { continue }
-        if r.x < left+GROUP_W+72.0 && r.x+r.w > left && r.y < top+f.height+28.0 && r.y+r.h > top { return false }
+        if r.x < f.x+dx+GROUP_W+gap_x && r.x+r.w > left && r.y < f.y+dy+f.height+gap_y && r.y+r.h > top { return false }
     }
     true
 }
