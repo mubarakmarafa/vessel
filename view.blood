@@ -169,6 +169,7 @@ priv fn heading(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
 }
 
 priv fn output_surface(s: State,width: f32,mut v: ui.View<Msg>) {
+    if s.popped && !s.proof { popped_tile(width,mut v); return }
     let alpha = output_alpha(s)
     let h = width*0.625
     v.col("monitor",ui.Box { w: .Fixed(width),h: .Fixed(h),style: v.style(ui.Style { opacity: alpha }) }) { v =>
@@ -207,8 +208,24 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     }
                     if k == OUTPUT {
                         v.rect("space", ui.Box { h: .Fixed(1.0) })
-                        label(mut v,"home","Reset     ",muted(),11.5*text)
-                        label(mut v, "full", "Fullscreen  ↗", color, 12.0*text)
+                        if s.popped && s.patch.active == i {
+                            label(mut v,"pin",if s.above { "✓  Keep on top" } else { "Keep on top" },if s.above { ink() } else { muted() },12.0*text)
+                        } else {
+                            let small = clamp(text,z,1.07*z)
+                            let inset = n.x+wide(n)-world(s,s.pointer).x
+                            let over = hovered == i && world(s,s.pointer).y < n.y+38.0
+                            v.row("actions",ui.Box { w: .Fixed(206.0*z),h: .Fixed(30.0*z),align: .Center }) { v =>
+                                v.row("reset",ui.Box { w: .Fixed(48.0*z),justify: .Center }) { v =>
+                                    if hovered == i || n.selected { label(mut v,"home","Reset",if over && inset > 172.0 { ink() } else { muted() },11.5*small) }
+                                }
+                                v.row("pop",ui.Box { w: .Fixed(70.0*z),justify: .Center }) { v =>
+                                    label(mut v,"label","Pop out",if over && inset >= 102.0 && inset < 172.0 { ink() } else { muted() },12.0*small)
+                                }
+                                v.row("full",ui.Box { w: .Fixed(88.0*z),justify: .Center }) { v =>
+                                    label(mut v,"label","Fullscreen  ↗",if over && inset < 102.0 { ink() } else { color },12.0*small)
+                                }
+                            }
+                        }
                     }
                 }
                 let span = (wide(n)-24.0)*z
@@ -250,7 +267,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         output_surface(s,n.preview.to_f32()*z,mut v)
                     } else { v.rect("inactive", ui.Box { h: .Fixed(n.preview.to_f32()*0.625*z) }) }
                     v.row("resize",ui.Box { h: .Fixed(22.0*z),align: .Center,justify: .SpaceBetween }) { v =>
-                        label(mut v,"tip",if hovered == i || n.selected { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
+                        label(mut v,"tip",if !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
                         v.canvas("grip",ui.Size { w: 16.0*z,h: 16.0*z }) { mut c,_ =>
                             for j in 0..3 {
                                 let offset = (2.0+5.0*j.to_f32())*z
@@ -395,6 +412,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Char { ch: 116 },ui.Mods { cmd: true },.Trace)
                 v.key(.Tab, ui.Mods {}, .Add)
                 v.key(.Char { ch: 110 },ui.Mods {},.Write(.New))
+                v.key(.Char { ch: 112 },ui.Mods { cmd: true,shift: true },.PopOut)
+                if s.popped { v.key(.Char { ch: 112 },ui.Mods { cmd: true,opt: true },.FloatViewer) }
                 let memo = selected_note(s)
                 if memo != NONE { v.key(.Enter,ui.Mods {},.Write(.Edit(memo))) }
                 v.key(.Backspace, ui.Mods {}, .Delete)

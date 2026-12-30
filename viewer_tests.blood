@@ -1,0 +1,52 @@
+namespace vessel
+
+test "Pop out, pin and bring back leave the graph, camera and clock unchanged" {
+    let s = State { patch: starter(),paused: true,elapsed: 4200000000,revision: 9 }
+    let id = s.patch.active
+    let n = s.patch.nodes[id]
+    let old = encode_patch(s.patch)
+    let pop = point(n.x+wide(n)-134.0,n.y+18.0)
+    let pin = point(n.x+wide(n)-70.0,n.y+18.0)
+    assert !start(mut s,pop,false,1) && s.popped && !s.full && s.action == .Idle
+    assert !start(mut s,pin,false,1) && s.above && s.popped
+    let center = point(n.x+wide(n)*0.5,n.y+tall(n)*0.5)
+    assert !camera_zoom(mut s,center,0.3)
+    assert !start(mut s,center,true,1) && !s.popped && s.action == .Idle
+    assert s.revision == 9 && s.undo.len() == 0 && s.elapsed == 4200000000 && s.paused
+    assert encode_patch(s.patch) == old
+    let _ = on(mut s,.PopOut,ui.Cmds.new<Msg>())
+    assert s.popped
+    let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+    assert !s.popped
+    pop_output(mut s)
+    assert !s.popped
+}
+
+test "the standalone viewer letterboxes portrait or wide windows, and Escape exits fullscreen first" {
+    let tall_window = viewer_size(320.0,560.0)
+    let wide_window = viewer_size(1240.0,450.0)
+    assert tall_window.w == 320.0 && tall_window.h == 200.0
+    assert wide_window.w == 720.0 && wide_window.h == 450.0
+    let s = ViewerState {}
+    let _ = viewer_on(mut s,.Full,ui.Cmds.new<ViewerMsg>())
+    assert s.full
+    let _ = viewer_on(mut s,.Escape,ui.Cmds.new<ViewerMsg>())
+    assert !s.full && !s.close
+    let _ = viewer_on(mut s,.Escape,ui.Cmds.new<ViewerMsg>())
+    assert s.close
+}
+
+test "even a folded Output can recall the viewer from the empty tile" {
+    let s = State { patch: starter(),popped: true }
+    let id = s.patch.active
+    s.patch.nodes[id].selected = true
+    s.patch.nodes[s.patch.nodes[id].src].selected = true
+    group_nodes(mut s,false)
+    let group = s.patch.nodes[id].group
+    assert group != 0
+    if !folded(s,id) { toggle_group(mut s,group) }
+    let f = s.faces[id]
+    assert f.preview
+    let a = screen(s,f.x+90.0,f.y+f.height-70.0)
+    assert !start(mut s,a,false,1) && !s.popped && s.action == .Idle
+}

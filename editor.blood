@@ -351,10 +351,12 @@ priv struct State {
     query: str = ""
     cursor: u64 = 0
     full: bool = false
+    popped: bool = false
+    above: bool = false
 }
 
 priv enum Msg {
-    Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -605,6 +607,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         let n = s.patch.nodes[id]
         if n.kind == NOTE && clicks >= 2 && !shift { note_begin(mut s,id); return false }
         let in_view = preview_at(s,p) == id
+        if in_view && s.popped && s.patch.active == id { pop_output(mut s); return false }
         if in_view && shift && s.patch.active == id {
             s.action = .Track
             s.pin = id
@@ -616,6 +619,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         if shift { return false }
         let pos = world(s, p)
         if n.kind == OUTPUT {
+            let away = s.popped && s.patch.active == id
             if s.patch.active != id { s.patch.active = id; s.revision += 1; s.dirty = true }
             let x = pos.x - n.x
             let bottom = tall(n) - (pos.y - n.y)
@@ -625,8 +629,17 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
                 s.before = .Some(s.patch.clone())
                 return false
             }
-            if pos.y < n.y+38.0 && x > wide(n)-172.0 && x <= wide(n)-108.0 { home_view(mut s,id); return false }
-            if clicks >= 2 || (x > wide(n)-108.0 && pos.y < n.y+38.0) { return true }
+            if pos.y < n.y+38.0 {
+                let inset = wide(n)-x
+                if away {
+                    if inset < 124.0 { s.above = !s.above; return false }
+                } else {
+                    if inset < 102.0 { return true }
+                    if inset < 172.0 { if !s.popped { pop_output(mut s) }; return false }
+                    if inset < 222.0 { home_view(mut s,id); return false }
+                }
+            }
+            if clicks >= 2 { return true }
             if in_view {
                 s.pin = id
                 s.action = .Orbit
@@ -892,6 +905,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         s.pending = NONE
     }
     match move msg {
+        .PopOut => pop_output(mut s)
+        .FloatViewer => if s.popped { s.above = !s.above }
         .Write(edit) => write_note(mut s,move edit)
         .Flow => s.flow_on = !s.flow_on
         .Browse(id) => { if s.menu == 1 && id < preset_names().len() { s.gallery.cursor = id } }
@@ -1074,5 +1089,6 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if s.menu == NOTE_MENU { cmds.focus(ui.key("write").child("shade").child("note").child("title")) }
     if revision != s.revision { s.review = Review {}; s.draft = AgentDraft {}; s.build = Assembly {} }
     if moving || revision != s.revision { sync_faces(mut s) }
+    if s.patch.active == NONE { s.popped = false }
     move cmds
 }

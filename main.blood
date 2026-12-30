@@ -49,13 +49,15 @@ pub fn main() -> u8 {
         defer close_gallery(move gallery_cache)
         let glints = Lighting {}
         defer close_lighting(move glints)
+        let viewer: Option<Viewer> = .None
+        defer close_viewer(mut viewer)
         let last = std.perf.now_ns()
         let start = last
         let frames: u64 = 0
         let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
-            if !sh.poll_inputs_with(if app.paused && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { 100 } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            if !sh.poll_inputs_with(if app.paused && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             let vp = scene.vp()
             if resize_board(mut app,vp.w,vp.h) { scene.invalidate() }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
@@ -142,6 +144,9 @@ pub fn main() -> u8 {
             } else { light_board(app,mut glints,gpu,mut sh) }
             if app.lit != lit || lit { scene.invalidate() }
             app.lit = lit
+            let was_open = viewer.is_some()
+            if sync_viewer(mut viewer,mut app,gpu,mut events) { scene.invalidate() }
+            if was_open && viewer.is_none() && !app.full { sh.set_visible(true) }
             let kind = scene.step_host_with(app, mut sh, draw)
             if !(kind is .Idle) {
                 // The Mac host returns zero for a dropped submission.

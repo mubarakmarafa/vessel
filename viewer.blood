@@ -1,0 +1,124 @@
+namespace vessel
+
+// The second window borrows the renderer's completed Metal texture. It has
+// its own input queue and scene, never a second graph clock or feedback step.
+@derive(Copy)
+priv enum ViewerMsg { Close, Full, Pause, Float, Escape }
+@derive(Copy)
+priv struct ViewerState {
+    full: bool = false
+    close: bool = false
+    pause: bool = false
+    above: bool = false
+}
+priv struct Viewer {
+    window: ui.Window
+    scene: ui.Scene<ViewerMsg>
+    state: ViewerState = ViewerState {}
+    image: u64 = 0
+}
+
+priv fn viewer_size(w: f32,h: f32) -> ui.Size {
+    let span = if w < h*1.6 { w } else { h*1.6 }
+    ui.Size { w: span,h: span*0.625 }
+}
+
+priv fn show_viewer(s: ViewerState,mut v: ui.View<ViewerMsg>) {
+    let bg = v.style(ui.Style { bg: .Some(rgb(0,0,0)) })
+    v.col("viewer",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: bg }) { v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Char { ch: 119 },ui.Mods { cmd: true },.Close)
+        v.key(.Char { ch: 112 },ui.Mods { cmd: true,shift: true },.Close)
+        v.key(.Char { ch: 112 },ui.Mods { cmd: true },.Pause)
+        v.key(.Char { ch: 112 },ui.Mods { cmd: true,opt: true },.Float)
+        v.key(.Char { ch: 102 },ui.Mods { cmd: true,ctrl: true },.Full)
+        v.image("frame",viewer_size(v.width(),v.height()),ui.ImageId.external(SLOT))
+        v.on_input_masked(ui.InputMask.pointer(),|move ev| {
+            if ev.kind is .Down { clicks,.. } && clicks > 1 { return .Send(.Full) }
+            .Pass
+        })
+    }
+}
+priv fn viewer_on(mut s: ViewerState,move msg: ViewerMsg,move cmds: ui.Cmds<ViewerMsg>) -> ui.Cmds<ViewerMsg> {
+    match move msg {
+        .Escape => if s.full { s.full = false; cmds.fullscreen() } else { s.close = true }
+        .Close => s.close = true
+        .Full => { s.full = !s.full; cmds.fullscreen() }
+        .Pause => s.pause = true
+        .Float => s.above = !s.above
+    }
+    move cmds
+}
+priv fn close_viewer(mut host: Option<Viewer>) needs { ui.WindowHost } {
+    if host.take() is .Some(out) {
+        out.scene.close()
+        out.window.close()
+    }
+}
+priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut events: [ui.engine.HostEvent]) -> bool needs { ui.WindowHost,ui.MacUnsafeHost } {
+    if !app.popped || app.patch.active == NONE || app.full {
+        let restore = app.popped || host.is_some()
+        app.popped = false
+        if restore { close_viewer(mut host) }
+        return restore
+    }
+    let out = if host.take() is .Some(existing) { move existing }
+    else {
+        let window = ui.Window.open(672.0,420.0,"Vessel — Output",.Dark,.Standard { start_hidden: true,min_w_pt: 240.0,min_h_pt: 150.0 })
+        if !window.is_open() {
+            app.popped = false
+            app.note = "Could not open the Output window"
+            return true
+        }
+        Viewer { window: move window,scene: ui.Scene.open<ViewerMsg>(32,672.0,420.0) }
+    }
+    let first = out.image == 0
+    let previous = out.state.above
+    let alive = out.window.poll_inputs_with(0,mut events,mut out.scene,mut out.state,ui.OutlineText {},show_viewer,viewer_on)
+    let changed = first || out.state.pause || out.state.above != previous
+    if out.state.pause { app.paused = !app.paused; out.state.pause = false }
+    if out.state.above != previous { app.above = out.state.above }
+    if app.above != previous {
+        if out.window.set_window_level(if app.above { .Floating } else { .Normal }) {
+            out.state.above = app.above
+        } else { app.above = previous; out.state.above = previous; app.note = "Could not change window level" }
+    }
+    if !alive || out.state.close {
+        out.scene.close()
+        out.window.close()
+        app.popped = false
+        return true
+    }
+    if gpu.previous is .Some(tex) && out.image != tex.raw {
+        if !out.window.bind_external(SLOT,.MetalTexture,tex.raw,true) {
+            out.scene.close()
+            out.window.close()
+            app.popped = false
+            app.note = "Could not present the Output window"
+            return true
+        }
+        out.image = tex.raw
+        out.scene.invalidate()
+    }
+    if out.image != 0 {
+        let frame = out.scene.step_host_with(out.state,mut out.window,show_viewer)
+        if !(frame is .Idle) { let _ = out.window.present(mut out.scene,frame,!app.paused) }
+        if first { out.window.set_visible(true) }
+    }
+    host = .Some(move out)
+    changed
+}
+priv fn pop_output(mut s: State) {
+    if s.full { return }
+    if s.patch.active == NONE { s.note = "Add an Output to open a viewer"; return }
+    s.popped = !s.popped
+    s.zoom_id = NONE
+}
+priv fn popped_tile(width: f32,mut v: ui.View<Msg>) {
+    let size = clamp(width/360.0,0.62,1.15)
+    let bg = v.style(ui.Style { bg: .Some(rgb(18,18,19)) })
+    v.col("away",ui.Box { w: .Fixed(width),h: .Fixed(width*0.625),justify: .Center,align: .Center,gap: 8.0*size,style: bg }) { v =>
+        heading(mut v,"state","Popped out",15.0*size)
+        label(mut v,"back","Bring back  ↙",muted(),12.5*size)
+    }
+}
