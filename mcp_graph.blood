@@ -1,13 +1,14 @@
 namespace vessel
 
 @derive(std.Json)
-priv struct McpFrame { graph: str, time: f32, live: Signals, board: bool = false }
+priv struct McpFrame { graph: str, time: f32, live: Signals, board: bool = false, benchmark: bool = false }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct McpTime {
     view: Option<str>
     time: Option<f32>
+    @std.Json(omit_empty: true) benchmark: Option<bool>
     @std.Json(raw, omit_empty: true) simulate: str = ""
 }
 
@@ -71,6 +72,7 @@ priv struct McpControls { revision: u64, controls: Vec<McpPinned> }
 
 @derive(std.Json)
 priv struct McpDiagnostics {
+    performance: Option<EditorTiming>
     layout: BoardReport
     revision: u64
     active: Option<u64>
@@ -284,7 +286,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
         if n.kind == BUMP && n.field == NONE { missing.push("$i Bump needs Height.") }
         if n.kind == SCATTER && n.field == NONE { missing.push("$i Instance on Points needs Instance.") }
     }
-    let info = McpDiagnostics { layout: board_report(p),revision: app.revision, active: optional_id(p.active), missing: move missing,
+    let info = McpDiagnostics { performance: editor_timing(app),layout: board_report(p),revision: app.revision, active: optional_id(p.active), missing: move missing,
         warning: plan.warning.clone(), candidates: plan.count, passes: pass_count(plan) }
     McpAnswer { text: std.json.encode(info) }
 }
@@ -359,7 +361,8 @@ priv fn mcp_controls(app: State) -> McpAnswer {
     McpAnswer { text: std.json.encode(McpControls { revision: app.revision, controls: move controls }) }
 }
 
-priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool, simulate: str = "", view: str = "output") -> McpAnswer {
+priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool, simulate: str = "", view: str = "output", benchmark: bool = false) -> McpAnswer {
+    if benchmark && view != "output" { return mcp_error("Use view=output for a Metal benchmark.") }
     if view != "output" && view != "board" { return mcp_error("Choose output or board for view.") }
     let time = if requested is .Some(t) { t } else { app.elapsed.to_f32()*0.000000001 }
     if !(time >= 0.0 && time <= 86400.0) { return mcp_error("Time must be between 0 and 86400 seconds.") }
@@ -377,7 +380,7 @@ priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool
         if app.audio.source == .Test { test_bands_response(mut signals,time,app.audio.attack_ms,app.audio.release_ms) }
         mcp_signals(p,signals)
     }
-    let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: move live, board: view == "board" }
+    let frame = McpFrame { graph: std.json.encode(patch_document(p)), time, live: move live, board: view == "board", benchmark }
     McpAnswer { text: std.json.encode(frame), frame: true }
 }
 
@@ -387,8 +390,8 @@ priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
     if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments) }
     if call.name == "vessel_preview_patch" { return mcp_preview(mut app,call.arguments) }
     if call.name == "vessel_render_frame" {
-        let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Expected optional time in seconds, view and a simulate object.")
-        return mcp_snapshot(app,app.patch,args.time,false,args.simulate,args.view.unwrap_or("output"))
+        let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Use optional time in seconds, view, simulate and benchmark.")
+        return mcp_snapshot(app,app.patch,args.time,false,args.simulate,args.view.unwrap_or("output"),args.benchmark.unwrap_or(false))
     }
     if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
     if call.name == "vessel_get_graph" {

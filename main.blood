@@ -47,6 +47,7 @@ pub fn main() -> u8 {
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let .Some(gpu) = open_gpu() else { return 3 }
         defer close_gpu(move gpu)
+        gpu.measured_ns = .Some(0)
         let gallery_cache = GalleryGPU {}
         defer close_gallery(move gallery_cache)
         let glints = Lighting {}
@@ -86,6 +87,7 @@ pub fn main() -> u8 {
                 if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) } else { file_dialog(mut app) }
                 scene.invalidate()
                 last = std.perf.now_ns()
+                app.recent.last = 0
                 // Modal native panels pause drawing. Begin a fresh sample.
                 start = last
                 frames = 0
@@ -120,8 +122,10 @@ pub fn main() -> u8 {
             // Keep one clear texture on a blank board. Rendering the blank
             // pass every tick would compete with an agent's live preview.
             let blank = app.patch.active == NONE && empty_patch(app.patch)
+            let scene_ns: u64 = 0
             if app.dirty || (!app.paused && !blank) {
                 if app.dirty {
+                    app.recent.last = 0
                     frames = 0
                     start = now
                     app.rate = "Measuring…"
@@ -131,6 +135,8 @@ pub fn main() -> u8 {
                 app.sites = count
                 if app.warning != plan.warning { app.warning = plan.warning.clone() }
                 let tex = frame(mut gpu,plan,history,ram_history,app.dirty,display_width)
+                // The gallery and review can use the same queue later in this tick.
+                if count > 0 && !app.paused && !app.before.is_some() { scene_ns = gpu.measured_ns.unwrap_or(0) }
                 app.dirty = false
                 if tex == 0 || !sh.bind_external(SLOT, .MetalTexture, tex, true) { return 3 }
                 scene.invalidate()
@@ -162,11 +168,13 @@ pub fn main() -> u8 {
             if sync_viewer(mut viewer,mut app,gpu,mut events) { scene.invalidate() }
             if was_open && viewer.is_none() && !app.full { sh.set_visible(true) }
             let kind = scene.step_host_with(app, mut sh, draw)
+            let presented = false
             if !(kind is .Idle) || sh.has_pending_submit() {
                 // The Mac host returns zero for a dropped submission.
                 let submitted = sh.present(mut scene, kind, !app.paused)
-                if submitted > 0 { frames += 1 }
+                if submitted > 0 { frames += 1; presented = true }
             }
+            record_time(mut app.recent,app.revision,display_width,std.perf.now_ns(),scene_ns,presented)
             if app.paused || blank {
                 frames = 0
                 start = now

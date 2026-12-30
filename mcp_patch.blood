@@ -36,6 +36,7 @@ priv struct McpPreview {
     review: Option<bool>
     view: Option<str>
     time: Option<f32>
+    @std.Json(omit_empty: true) benchmark: Option<bool>
     @std.Json(raw, omit_empty: true) simulate: str = ""
     arrange: Option<bool>
     ops: Vec<McpOp> = []
@@ -378,9 +379,10 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
 }
 
 priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
-    let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time, simulate, view, review or arrange.")
+    let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time, simulate, view, benchmark, review or arrange.")
     if req.from_preview.is_some() { return mcp_error("Reuse a preview through its original stdio client.") }
     let review = req.review.unwrap_or(false)
+    if review && req.benchmark.unwrap_or(false) { return mcp_error("Benchmark the draft before requesting local review.") }
     if review && !app.can_review { return mcp_error("In-app review needs a live editor. Omit review in file mode.") }
     let batch = McpBatch { base_revision: req.base_revision, ops: move req.ops, arrange: req.arrange, dry_run: .Some(true) }
     let staged = match move mcp_prepare(app,batch) {
@@ -388,7 +390,7 @@ priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
         .Ok(ready) => move ready
     }
     let view = req.view.unwrap_or("output")
-    let reply = mcp_snapshot(app,staged.patch,req.time,true,req.simulate,view)
+    let reply = mcp_snapshot(app,staged.patch,req.time,true,req.simulate,view,req.benchmark.unwrap_or(false))
     if reply.frame && !reply.failed && app.can_review {
         if review && !staged.changed { return mcp_error("The proposed graph is unchanged.") }
         if review && staged.candidates == 0 { return mcp_error("A proposal needs visible geometry connected to Output.") }

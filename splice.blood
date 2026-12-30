@@ -1,0 +1,175 @@
+namespace vessel
+
+// A hover is a proposal. Neither input changes until mouse-up.
+@derive(Copy)
+priv struct Splice {
+    src: u64
+    dst: u64
+    lane: u64
+    card: u64
+    slot: u64
+    hit: Point
+}
+
+// Project on the same bowed, sometimes returning, path that was painted.
+// The pointer takes precedence over a second wire under the card's body.
+priv fn cable_hit(path: Cable,at: Point,center: Point,scale: f32) -> (f32,Point) {
+    let radius = clamp(16.0*scale,9.0,19.0)
+    let score: f32 = 2.0
+    let best = at
+    let parts = pieces(path)
+    let start = path.a
+    for j in 1..=32 {
+        let end = sample_path(parts,j.to_f32()/32.0)
+        let dx = end.x-start.x
+        let dy = end.y-start.y
+        let length = dx*dx+dy*dy
+        if length > 0.00001 {
+            for k in 0..2 {
+                let p = if k == 0 { at } else { center }
+                let t = clamp(((p.x-start.x)*dx+(p.y-start.y)*dy)/length,0.0,1.0)
+                let q = point(start.x+dx*t,start.y+dy*t)
+                let a = p.x-q.x
+                let b = p.y-q.y
+                let d = if k == 0 { (a*a+b*b)/(radius*radius) }
+                    else { 1.0+(a*a*0.35+b*b)/(1030.0*scale*scale) }
+                if d < score { score = d; best = q }
+            }
+        }
+        start = end
+    }
+    (score,best)
+}
+
+priv fn find_splice(s: State,id: u64,at: Point) -> Option<Splice> {
+    if id >= s.patch.nodes.len() || folded(s,id) || s.proof { return .None }
+    let card = s.patch.nodes[id]
+    if !has_input(card.kind) || card.kind == OUTPUT || card.kind == NONE { return .None }
+    // Never reroute a live output by moving a working node, or a selection.
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if i == id || n.kind == NONE { continue }
+        if n.selected { return .None }
+        for k in 0..5 { if link(n,k) == id { return .None } }
+    }
+    let center = screen(s,card.x+CARD*0.5,card.y+tall(card)*0.5)
+    let closest: f32 = 2.0
+    let candidate: Option<Splice> = .None
+    let bundled = false
+    for dst in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[dst]
+        if dst == id || n.kind == NONE { continue }
+        for k in 0..5 {
+            let src = link(n,k)
+            if src == NONE || inside_group(s,src,dst) { continue }
+            let path = route(s,src,dst,k)
+            let pad = 360.0*s.scale+24.0
+            if (path.a.x < at.x-pad && path.b.x < at.x-pad) || (path.a.x > at.x+pad && path.b.x > at.x+pad) { continue }
+            let (score,spot) = cable_hit(path,at,center,s.scale)
+            // Adding from search has no visible card to aim with.
+            if score >= 2.0 || (s.palette && score >= 1.0) || score > closest || !compatible(s.patch,id,dst,k) { continue }
+            // Prefer the main socket, then any free typed side input.
+            for inlet_id in 0..5 {
+                if link(card,inlet_id) != NONE || !compatible(s.patch,src,id,inlet_id) { continue }
+                if score == closest && candidate is .Some(old) {
+                    // Several real wires can share a collapsed bus. Expanding
+                    // the group lets the user choose the exact destination.
+                    if (folded(s,src) || folded(s,dst)) && cue_id(s,old.src) == cue_id(s,src) && cue_id(s,old.dst) == cue_id(s,dst) { bundled = true }
+                    break
+                }
+                closest = score
+                candidate = .Some(Splice { src,dst,lane: k,card: id,slot: inlet_id,hit: world(s,spot) })
+                bundled = false
+                break
+            }
+        }
+    }
+    if bundled { .None } else { candidate }
+}
+
+// Make a gap only where needed. Neighbours stop moving as soon as there
+// is room. A folded group moves by its face, keeping the member layout.
+priv fn clear_splice(mut s: State,lead: Splice) {
+    let path = route(s,lead.src,lead.dst,lead.lane)
+    let a = world(s,path.a)
+    let b = world(s,path.b)
+    let n = s.patch.nodes[lead.card]
+    let gap: f32 = 48.0
+    let x = lead.hit.x-CARD*0.5
+    if b.x >= a.x {
+        x = if b.x-a.x < CARD+gap*2.0 { a.x+gap } else { clamp(x,a.x+gap,b.x-gap-CARD) }
+    }
+    let y = if std.f32.abs(b.y-a.y) < 30.0 && b.x >= a.x { (a.y+b.y)*0.5-port_y(n,lead.slot) }
+            else { lead.hit.y-port_y(n,lead.slot) }
+
+    // An upstream obstruction or a return cable calls for a vertical gap.
+    let above = y
+    let below = y
+    for _ in 0..s.patch.nodes.len() {
+        let blocked = false
+        for i in 0..s.patch.nodes.len() {
+            if i == lead.card { continue }
+            let .Some(r) = visible_rect(s,i) else { continue }
+            if r.x+r.w+24.0 <= x || r.x >= x+CARD+gap || (b.x >= a.x && r.x >= a.x) { continue }
+            if above < r.y+r.h+24.0 && above+tall(n)+24.0 > r.y {
+                above = r.y-tall(n)-24.0
+                blocked = true
+            }
+            if below < r.y+r.h+24.0 && below+tall(n)+24.0 > r.y {
+                below = r.y+r.h+24.0
+                blocked = true
+            }
+        }
+        if !blocked { break }
+    }
+    y = if y-above <= below-y { above } else { below }
+    s.patch.nodes[lead.card] = Node { x: clamp(x,-10000000.0,10000000.0),y: clamp(y,-10000000.0,10000000.0),..n }
+    pull_anchor(mut s.cables,s.revision,lead.card,x-n.x,y-n.y)
+    if b.x < a.x { return }
+
+    let shifted = std.Vec.filled<bool>(s.patch.nodes.len(),false)
+    let pending: Vec<u64> = [lead.card]
+    shifted[lead.card] = true
+    let amount = x+CARD+gap-b.x
+    let boundary = cue_id(s,lead.dst)
+    while pending.try_pop() is .Some(id) {
+        let .Some(r) = visible_rect(s,id) else { continue }
+        let initial = id == lead.card
+        let left = if initial { x } else { r.x+amount }
+        for i in 0..s.patch.nodes.len() {
+            if shifted[i] { continue }
+            let .Some(next) = visible_rect(s,i) else { continue }
+            if next.x < a.x { continue }
+            if !(initial && i == boundary && amount > 0.0) &&
+               (next.x >= left+r.w+gap || next.x+next.w <= left-gap ||
+                next.y >= r.y+r.h+24.0 || next.y+next.h <= r.y-24.0) { continue }
+            if initial && x+CARD+gap-next.x > amount { amount = x+CARD+gap-next.x }
+            shifted[i] = true
+            pending.push(i)
+        }
+    }
+    // Use one translation across an affected run. That preserves any
+    // authored spacing within it, including the narrow gaps in a stack.
+    for i in 0..shifted.len() {
+        if !shifted[i] || i == lead.card { continue }
+        if folded(s,i) {
+            let j = s.faces[i].index
+            s.patch.groups[j].offset_x = clamp(s.patch.groups[j].offset_x+amount,-10000000.0,10000000.0)
+        } else {
+            let old = s.patch.nodes[i]
+            s.patch.nodes[i] = Node { x: clamp(old.x+amount,-10000000.0,10000000.0),..old }
+        }
+        pull_anchor(mut s.cables,s.revision,i,amount,0.0)
+    }
+    sync_faces(mut s)
+}
+
+priv fn insert_lead(mut s: State, lead: Splice) {
+    plug(mut s.patch,lead.src,lead.card,lead.slot)
+    plug(mut s.patch,lead.card,lead.dst,lead.lane)
+    clear_splice(mut s,lead)
+    trace(mut s,lead.card,lead.slot)
+    s.second_splash = .Some(lead)
+    seat_tip(mut s.cables,s.revision,lead.dst,lead.lane)
+    s.dirty = true
+}

@@ -1,6 +1,6 @@
 ---
 name: vessel-graphs
-description: Create, remix, troubleshoot or explain node graphs in the Vessel visualizer on Mac through its MCP server. Use for authoring a .vessel patch, translating a visual reference into geometry, routing live inputs or improving a Vessel board.
+description: Create, remix, troubleshoot or explain node graphs in the Vessel visualizer on Mac through its MCP server. Use for authoring a .vessel patch, translating a visual reference into geometry, routing live inputs or improving a Vessel board, its frame rate or GPU performance.
 ---
 
 # Vessel graphs
@@ -19,12 +19,13 @@ Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and 
 
 ## Design with the installed library
 
-Call `vessel_get_guide` for the installed shelves. Ask for `topic` **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
+Call `vessel_get_guide` for the installed shelves. Ask for `topic` **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
 - **Particles** · Spiral Points → Set Position with Noise → Point Sprites → Particle Trails. Try Typing → Envelope for an eased response.
 - **Surfaces** · For a textured object, feed Noise Texture or 3D Voronoi through Colour Ramp and Surface Texture to Set Material. A plain ramp on instances samples each site once. Use Bump for relief in lighting. For actual terrain, try Grid → Subdivide Grid → Displace with Voronoi on Weight and Bass on Distance. Mix Fields can crossfade two patterns from a second signal.
+- **Layers** · Use a separate Render for each branch. Add Glare only to lit gas, for example, then feed the result to Composite Background (0) and a separately rendered Star Field to Foreground (1). Pick the blend mode and opacity, then put common effects downstream.
 - **Finish** · A field samples per site. Feed it to Colour Ramp → Set Material before Render. Render turns Geometry into Texture. Follow it with subtle post effects and end at Output. Reserve bright accents for a focal point. Check light against dark at thumbnail size.
 - **Data** · Give the strongest signal an unmistakable change of shape. Leave a good pose at zero. Map Range maps −1…1 to two endpoints, so a zero signal gets their midpoint. Let the user choose capture sources. Never enable an input or grant access on their behalf.
 
@@ -33,6 +34,14 @@ A wire names the destination and its lane. For example, `{"op":"connect","source
 ## Make the board usable
 
 On an empty board use `arrange:true`. It repositions the whole graph. On an existing board set `arrange:false` and give each new node x and y outside occupied bounds. Feed the main chain left to right. Stack sources in socket order. Keep drivers visible and Output large. Fold related operations into short, named groups. Publish meaningful inputs, a few controls and an outlet. Group ports refer to member IDs. Use lane 2 for controls and 5 for outlets. Pin the controls the user will reach for. Use a short Note near a non-obvious gesture when useful.
+
+## Check performance before review
+
+For complex or interactive work, use `vessel_get_guide` with topic `performance`. Check `vessel_get_diagnostics.performance` after the editor has settled. Compare its recent GPU times and `editor_submissions_per_second` separately. Paused, blank or file-only boards can lack samples.
+
+1. Measure the original with `vessel_render_frame`, then use `vessel_preview_patch` on a draft. Use the same Mac, time, `simulate` levels and `view:"output"` with `benchmark:true`. For a draft supply `base_revision` and `from_preview`. Skip review on that call. Run one at a time. Check for support in the installed schema.
+2. Read the PNG and `benchmark.gpu` on the text result. After 20 warmups the renderer samples an eight-second sweep at 180 points. Inputs stay fixed. Compare median and p95 milliseconds and `over_60hz` with the full 16.67 ms budget for 60 Hz. Leave the editor headroom. GPU times alone cannot establish display FPS.
+3. Isolate one cost per draft. Try less subdivision on small instances, a simpler field on a large surface, or bypass one expensive shadow, glare, blur or Render branch. Repeat closely matched runs. Compare the same quiet and peak poses and keep the stronger image. Report the figures, visual trade-off and untested cases. On an older build with local shell access, run the installed executable with `benchmark path.vessel` on an existing file.
 
 ## Iterate and hand over
 

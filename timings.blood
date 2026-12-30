@@ -1,0 +1,79 @@
+namespace vessel
+
+priv const SAMPLE_COUNT: u64 = 180
+priv const WARM_UP: u64 = 20
+
+// GPU command-buffer times and editor submissions answer different questions.
+// Never invert a GPU duration and report it as the frame rate of the window.
+@derive(Copy, std.Json)
+priv struct MetalTiming {
+    frames: u64
+    median_ms: f32
+    p95_ms: f32
+    over_60hz: u64
+    width: u64
+    height: u64
+}
+
+priv fn timing(move times: Vec<u64>) -> Option<MetalTiming> {
+    let n = times.len()
+    if n == 0 { return .None }
+    times.sort_by(|a: u64,b: u64| -> std.Ordering { a.cmp(b) })
+    let over: u64 = 0
+    for ns in times { if ns > 16666666 { over += 1 } }
+    let median = (times[(n-1)/2].to_f32()+times[n/2].to_f32())*0.0000005
+    let p95 = times[(95*n-1)/100].to_f32()*0.000001
+    .Some(MetalTiming { width: GRID.width,height: GRID.height,frames: n,median_ms: median,p95_ms: p95,over_60hz: over })
+}
+
+@derive(Copy, std.Json)
+priv struct EditorTiming {
+    gpu: MetalTiming
+    editor_submissions_per_second: f32
+    window_seconds: f32
+    sampled_width: u64
+}
+
+@derive(Copy)
+priv struct FrameTick { ns: u64, gpu: u64, submitted: bool }
+
+// A fixed window. Only reading diagnostics copies and sorts the GPU times.
+priv struct TimingWindow {
+    samples: Vec<FrameTick> = []
+    cursor: u64 = 0
+    revision: u64 = 0
+    width: u64 = 0
+    last: u64 = 0
+}
+
+priv fn record_time(mut recent: TimingWindow,revision: u64,width: u64,now: u64,gpu: u64,submitted: bool) {
+    if recent.last == 0 || recent.revision != revision || recent.width != width || now <= recent.last || gpu == 0 {
+        recent.samples.clear()
+        recent.cursor = 0
+        recent.revision = revision
+        recent.width = width
+    } else {
+        let tick = FrameTick { ns: now-recent.last,gpu,submitted }
+        if recent.samples.len() < SAMPLE_COUNT { recent.samples.push(tick) }
+        else { recent.samples[recent.cursor] = tick }
+        recent.cursor = (recent.cursor+1)%SAMPLE_COUNT
+    }
+    recent.last = if gpu == 0 { 0 } else { now }
+}
+
+priv fn editor_timing(s: State) -> Option<EditorTiming> {
+    if s.paused || s.dirty || s.patch.active == NONE || s.recent.revision != s.revision ||
+       s.recent.last == 0 || s.recent.samples.len() == 0 || s.before.is_some() { return .None }
+    let ns: u64 = 0
+    let frames: u64 = 0
+    let durations: Vec<u64> = []
+    for tick in s.recent.samples {
+        ns += tick.ns
+        if tick.submitted { frames += 1 }
+        durations.push(tick.gpu)
+    }
+    let seconds = ns.to_f32()*0.000000001
+    let .Some(gpu) = timing(move durations) else { return .None }
+    .Some(EditorTiming { gpu,editor_submissions_per_second: frames.to_f32()/seconds,
+        window_seconds: seconds,sampled_width: s.recent.width })
+}

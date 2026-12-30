@@ -1,0 +1,55 @@
+namespace vessel
+
+test "GPU median averages the middle pair and p95 uses nearest rank with an exact 60 Hz limit" {
+    assert timing([]) is .None
+    let .Some(stats) = timing([16666667,1000000,16666666,3000000]) else { assert false; return }
+    assert stats.frames == 4 && stats.over_60hz == 1 && stats.width == 1728 && stats.height == 1080
+    assert std.f32.abs(stats.median_ms-9.833333) < 0.00001 && std.f32.abs(stats.p95_ms-16.666667) < 0.00001
+    let durations: Vec<u64> = []
+    for i in 0..180 { durations.push((180-i)*1000000) }
+    let .Some(full) = timing(move durations) else { assert false; return }
+    assert full.median_ms == 90.5 && full.p95_ms == 171.0 && full.over_60hz == 164
+}
+
+test "diagnostics distinguish real submissions from GPU time, discard old frames and reset with the view" {
+    let s = State { patch: spheres(),dirty: false,mcp_mode: 1 }
+    assert editor_timing(s) is .None
+    for i in 0..200 {
+        record_time(mut s.recent,s.revision,480,1+i*20000000,if i < 20 { 22000000 } else { 8000000 },i%5 != 0)
+    }
+    let .Some(t) = editor_timing(s) else { assert false; return }
+    assert t.gpu.frames == 180 && t.gpu.over_60hz == 0 && t.gpu.median_ms == 8.0
+    assert std.f32.abs(t.editor_submissions_per_second-40.0) < 0.001 && t.sampled_width == 480
+    assert mcp_diagnostics(s).text.contains("editor_submissions_per_second")
+    s.paused = true
+    assert editor_timing(s) is .None
+    s.paused = false
+    s.revision += 1
+    assert editor_timing(s) is .None
+    record_time(mut s.recent,s.revision,480,4500000000,7000000,true)
+    assert editor_timing(s) is .None
+    record_time(mut s.recent,s.revision,480,4520000000,9000000,true)
+    assert editor_timing(s) is .Some(one) && one.gpu.frames == 1 && one.gpu.median_ms == 9.0
+    record_time(mut s.recent,s.revision,720,4540000000,9000000,true)
+    assert editor_timing(s) is .None
+    record_time(mut s.recent,s.revision,720,4560000000,0,true)
+    assert s.recent.last == 0 && s.recent.samples.len() == 0
+}
+
+test "benchmarking is opt-in for the output snapshot, never an edit, review or access upgrade" {
+    let s = State { patch: spheres(),can_review: true }
+    let request = McpRequest { name: "vessel_render_frame",arguments: r#"{"time":3,"simulate":{"bass":1},"benchmark":true}"# }
+    assert mcp_dispatch(mut s,request).failed
+    s.mcp_mode = 1
+    let a = std.json.decode<McpFrame>(mcp_dispatch(mut s,request).text)?
+    assert a.benchmark && a.time == 3.0 && !a.board
+    let b = std.json.decode<McpFrame>(mcp_snapshot(s,s.patch,.None,false).text)?
+    assert !b.benchmark
+    assert mcp_dispatch(mut s,McpRequest { name: "vessel_render_frame",arguments: r#"{"view":"board","benchmark":true}"# }).failed
+    assert mcp_preview(mut s,r#"{"base_revision":0,"benchmark":true,"review":true,"ops":[{"op":"preset","kind":"Nebula"}]}"#).failed
+    assert s.review.offer.is_none()
+    let draft = std.json.decode<McpFrame>(mcp_preview(mut s,r#"{"base_revision":0,"benchmark":true,"ops":[{"op":"preset","kind":"Nebula"}]}"#).text)?
+    assert draft.benchmark && s.patch.nodes.len() == 11 && s.undo.len() == 0 && s.revision == 0
+    assert guide_answer(r#"{"topic":"performance"}"#).text.contains("p95_ms")
+    assert !mcp_diagnostics(s).text.contains("editor_submissions_per_second")
+}

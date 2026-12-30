@@ -1,0 +1,83 @@
+namespace vessel
+
+priv fn test_splice() -> State {
+    State { patch: Patch { active: 2,nodes: [
+        node(ICO,0.0,82.0),Node { src: 0,..node(RENDER,314.0,82.0) },
+        Node { src: 1,..node(OUTPUT,584.0,82.0) },
+        node(GLARE,240.0,492.0),node(CUBE,1050.0,600.0)
+    ] },paused: true }
+}
+
+test "drop onto a short cable opens a local gap, splashes twice and undoes the whole gesture" {
+    let s = test_splice()
+    let original = encode_patch(s.patch)
+    let p = along(route(s,1,2,0),0.5)
+    let _ = start(mut s,point(278.0,510.0),false,1)
+    assert s.action == .Move
+    motion(mut s,p,false)
+    assert s.splice is .Some(preview) && preview.card == 3 && preview.src == 1 && preview.dst == 2
+    assert s.patch.nodes[2].src == 1 && s.patch.nodes[3].src == NONE && s.undo.len() == 0
+    motion(mut s,p,true)
+    assert s.splice is .None && s.patch.nodes[2].src == 3 && s.patch.nodes[3].src == 1
+    assert s.patch.nodes[1].x+CARD+48.0 <= s.patch.nodes[3].x
+    assert s.patch.nodes[3].x+CARD+48.0 <= s.patch.nodes[2].x && s.patch.nodes[4].x == 1050.0
+    assert s.pulse_dst == 3 && s.second_splash is .Some(cut) && cut.dst == 2 && cut.lane == 0
+    assert arrival(s,3) == 0.24 && arrival(s,2) > 0.57 && arrival(s,2) < 0.59
+    assert s.undo.len() == 1 && s.revision == 1 && s.dirty
+    let saved = encode_patch(s.patch)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == saved
+}
+
+test "escape, a near miss, multiple selection and an occupied output leave the cable alone" {
+    let s = test_splice()
+    let p = along(route(s,1,2,0),0.52)
+    let _ = start(mut s,point(280.0,509.0),false,1)
+    motion(mut s,p,false)
+    assert s.splice is .Some(_)
+    motion(mut s,point(p.x,p.y+123.0),false)
+    assert s.splice is .None
+    motion(mut s,p,false)
+    cancel(mut s)
+    assert s.splice is .None && s.patch.nodes[2].src == 1 && s.patch.nodes[3].x == 240.0 && s.undo.len() == 0
+    assert find_splice(s,3,along(route(s,0,1,0),0.5)) is .None
+    assert find_splice(s,0,p) is .None && find_splice(s,2,p) is .None
+    select_all(mut s.patch,true)
+    assert find_splice(s,3,p) is .None
+    select_all(mut s.patch,false)
+    s.patch.nodes.push(Node { src: 3,..node(GRAIN,0.0,800.0) })
+    assert find_splice(s,3,p) is .None
+    s.patch.nodes[5] = node(NONE,0.0,0.0)
+    s.patch.nodes[3] = Node { src: 1,..s.patch.nodes[3] }
+    assert find_splice(s,3,p) is .None
+}
+
+test "adding from the palette follows the hanging curve in screen space and uses one checkpoint" {
+    let s = test_splice()
+    s.patch.nodes[2] = Node { x: 1632.0,..s.patch.nodes[2] }
+    zoom(mut s,0.76,point(411.0,210.0))
+    s.insert_at = along(route(s,1,2,0),0.4)
+    s.palette = true
+    add(mut s,GRAIN)
+    assert s.patch.nodes[2].src == 5 && s.patch.nodes[5].src == 1 && s.patch.nodes[2].x == 1632.0
+    assert s.undo.len() == 1 && !s.palette && s.pulse_dst == 5
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes.len() == 5 && s.patch.nodes[2].src == 1
+}
+
+test "data and texture branches splice into typed side inputs without stealing existing connections" {
+    let s = test_splice()
+    s.patch.nodes[3] = Node { src: 1,..node(COMPOSITE,240.0,500.0) }
+    let p = along(route(s,1,2,0),0.6)
+    assert find_splice(s,3,p) is .Some(lead) && lead.slot == 1
+    let fields = State { patch: spheres() }
+    let id = put(mut fields.patch,node(SINE,-400.0,-400.0))
+    let at = along(route(fields,5,6,2),0.5)
+    let .Some(hit) = find_splice(fields,id,at) else { assert false; return }
+    assert hit.dst == 6 && hit.lane == 2 && hit.slot == 0
+    insert_lead(mut fields,hit)
+    assert fields.patch.nodes[6].signal == id && fields.patch.nodes[id].src == 5
+    assert fields.patch.nodes[6].field == 1 && fields.patch.nodes[6].src == 0
+}

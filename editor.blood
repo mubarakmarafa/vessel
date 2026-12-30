@@ -379,6 +379,8 @@ priv struct State {
     lit: bool = false
     no_frame: bool = false
     build: Assembly = Assembly {}
+    splice: Option<Splice> = .None
+    second_splash: Option<Splice> = .None
     pulse_dst: u64 = NONE
     pulse_lane: u64 = 0
     pulse_age: f32 = 1.0
@@ -412,6 +414,7 @@ priv struct State {
     full_deck: Option<Point> = .None
     drag_anchor: Point = Point { x: 0.0, y: 0.0 }
     page: u64 = 0
+    recent: TimingWindow = TimingWindow {}
     rate: str = "Warming up"
     note: str = ""
     warning: str = ""
@@ -558,6 +561,8 @@ priv fn add(mut s: State, option: u64) {
         let src = if s.upstream { i } else { s.pending }
         let dst = if s.upstream { s.pending } else { i }
         if compatible(s.patch,src,dst,lane) { attach(mut s,src,dst,lane) }
+    } else if s.palette && find_splice(s,i,s.insert_at) is .Some(lead) {
+        insert_lead(mut s,lead)
     }
     if group != 0 { add_members(mut s.patch,group) }
     s.palette = false
@@ -649,6 +654,7 @@ priv fn hit(s: State, p: Point) -> u64 {
 }
 priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = false) -> bool {
     stop_flow(mut s)
+    s.splice = .None
     s.origin = p
     s.pointer = p
     s.note = ""
@@ -839,15 +845,18 @@ priv fn connect(mut s: State) {
     if src != NONE { seat_tip(mut s.cables,s.revision,dst,lane) }
 }
 priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
-    let n = s.patch.nodes[dst]
-    s.patch.nodes[dst] = match lane {
+    plug(mut s.patch,src,dst,lane)
+    if src != NONE { trace(mut s,dst,lane) }
+}
+priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64) {
+    let n = p.nodes[dst]
+    p.nodes[dst] = match lane {
         0 => Node { src, ..n }
         1 => Node { field: src, ..n }
         2 => Node { signal: src, ..n }
         3 => Node { rotation: packed(src), ..n }
         _ => Node { selection: packed(src), ..n }
     }
-    if src != NONE { trace(mut s,dst,lane) }
 }
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
@@ -912,6 +921,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
                     s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n }
                 }
             }
+            let moved = (dx*dx+dy*dy)*s.scale*s.scale >= 16.0
+            s.splice = if moved { find_splice(s,s.pin,pos) } else { .None }
         } else if s.action == .Detail {
             let n = old.nodes[s.pin]
             let (lo,hi) = detail_bounds(n.kind)
@@ -938,18 +949,21 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     if end {
         if s.before is .Some(old) && (if s.action != .Move { old.nodes[s.pin] != s.patch.nodes[s.pin] || extra(old,s.pin) != extra(s.patch,s.pin) } else { dx != 0.0 || dy != 0.0 }) {
             let target = drop_frame(s)
+            if s.action == .Move && s.splice is .Some(lead) { insert_lead(mut s,lead) }
             if target != 0 { add_members(mut s.patch,target) }
             let prior = old.clone()
             save(mut s, move prior)
             if s.action == .Move { s.cables.revision = s.revision }
             if picking || s.action == .Dial || s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
         }
+        s.splice = .None
         s.before = .None
         s.action = .Idle
     }
 }
 
 priv fn cancel(mut s: State) {
+    s.splice = .None
     if s.action == .Lasso { cancel_lasso(mut s); return }
     s.cables = CableMotion {}
     if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true; sync_faces(mut s) }
