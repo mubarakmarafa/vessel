@@ -271,7 +271,7 @@ priv fn display(id: u64, value: u64) -> str {
     "${value}%"
 }
 
-priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 2.0*GUTTER } else if n.kind == NOTE { NOTE_W } else { CARD } }
+priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT && n.preview == 0 { 370.0 } else if n.kind == OUTPUT { n.preview.to_f32() + 2.0*GUTTER } else if n.kind == NOTE { NOTE_W } else { CARD } }
 // Shared node anatomy. Layout, sockets, hit testing and drag placement use the same rows.
 @derive(Copy, Eq)
 priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Detail, Secondary, Instances, Colour, Viewer }
@@ -301,7 +301,7 @@ priv fn node_body(n: Node) -> Body {
 priv fn tall(n: Node) -> f32 {
     if n.kind == NOTE { return NOTE_H }
     match node_body(n) {
-        .Viewer => BODY_START+card_picture(n)+FOOT
+        .Viewer => if n.preview == 0 { BODY_START+4.0 } else { BODY_START+card_picture(n)+FOOT }
         .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER
         .Plain | .Colour => MAIN_H
         .Meter => MAIN_H+STRIP
@@ -422,13 +422,14 @@ priv struct State {
     full: bool = false
     board_controls: bool = false
     stage_fit: bool = false
+    canvas_output: bool = false
     popped: bool = false
     above: bool = false
 }
 
 priv enum Msg {
     Lasso,
-    PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -680,7 +681,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         if !shift { select_all(mut s.patch, false) }
         s.action = if shift { .Box } else { .Pan }
     } else {
-        let n = s.patch.nodes[id]
+        let n = board_node(s,id)
         if (n.kind == NOTE || (n.kind == CONTROL && world(s,p).y < n.y+BODY_START)) && clicks >= 2 && !shift { note_begin(mut s,id); return false }
         let in_view = preview_at(s,p) == id
         if in_view && s.popped && s.patch.active == id { pop_output(mut s); return false }
@@ -691,15 +692,20 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
             return false
         }
         if !shift && (!n.selected || (n.group != 0 && one_selected_group(s.patch) == n.group)) { select_all(mut s.patch, false) }
-        s.patch.nodes[id] = Node { selected: !shift || !n.selected, ..n }
+        s.patch.nodes[id] = Node { selected: !shift || !n.selected, ..s.patch.nodes[id] }
         if shift { return false }
         let pos = world(s, p)
         if n.kind == OUTPUT {
-            let away = s.popped && s.patch.active == id
-            if s.patch.active != id { s.patch.active = id; s.revision += 1; s.dirty = true }
+            let active = s.patch.active == id
+            let away = s.popped && active
+            if !active { s.patch.active = id; s.revision += 1; s.dirty = true }
             let x = pos.x - n.x
             let bottom = tall(n) - (pos.y - n.y)
-            if x >= wide(n)-30.0 && bottom <= 34.0 {
+            if pos.y >= n.y+CAP && pos.y < n.y+BODY_START && x >= wide(n)-118.0 && active {
+                toggle_canvas_output(mut s)
+                return false
+            }
+            if n.preview > 0 && x >= wide(n)-30.0 && bottom <= 34.0 {
                 s.pin = id
                 s.action = .Resize
                 s.before = .Some(s.patch.clone())
@@ -1000,6 +1006,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     }
     let revision = s.revision
     let moving = s.action == .Move
+    let was_idle = s.action == .Idle
     let lassoing = s.action == .Lasso
     let agent_open = s.menu == 2
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
@@ -1013,6 +1020,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     }
     match move msg {
         .Lasso => s.lasso_on = !s.lasso_on
+        .CanvasOutput => toggle_canvas_output(mut s)
         .PopOut => pop_output(mut s)
         .FloatViewer => if s.popped { s.above = !s.above }
         .Write(edit) => write_note(mut s,move edit)
@@ -1133,6 +1141,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             else if s.full { toggle_stage(mut s) }
             else if s.palette { s.palette = false; s.pending = NONE }
             else if lassoing || s.lasso_on { s.lasso_on = false }
+            else if s.canvas_output && was_idle { toggle_canvas_output(mut s) }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
         }
         .Trace => trace(mut s,NONE,NONE)
@@ -1197,6 +1206,6 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if revision != s.revision { s.review = Review {}; s.draft = AgentDraft {}; s.build = Assembly {} }
     if moving || revision != s.revision ||
        ((s.action == .Slider || s.action == .Scrub) && s.pin < s.patch.nodes.len() && s.patch.nodes[s.pin].kind == ASPECT) { sync_faces(mut s) }
-    if s.patch.active == NONE { s.popped = false }
+    if s.patch.active == NONE { s.popped = false; s.canvas_output = false }
     move cmds
 }

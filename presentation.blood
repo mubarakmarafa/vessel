@@ -25,10 +25,31 @@ priv fn toggle_stage(mut s: State) {
     s.controls = false
 }
 
+// This is a view choice. Keep the real monitor size in the patch for
+// restoring it, for undo, and for agent previews of the same document.
+priv fn on_canvas(s: State) -> bool {
+    s.canvas_output && !s.proof && s.menu != REVIEW_MENU && s.patch.active < s.patch.nodes.len()
+}
+priv fn board_node(s: State,id: u64) -> Node {
+    let n = s.patch.nodes[id]
+    if id == s.patch.active && on_canvas(s) { return Node { preview: 0,..n } }
+    n
+}
+priv fn toggle_canvas_output(mut s: State) {
+    if s.full || s.action != .Idle { return }
+    if s.patch.active == NONE { s.note = "Add an Output to show on the canvas."; return }
+    s.canvas_output = !s.canvas_output
+    s.zoom_id = NONE
+    // Leave the board under the pointer. A fit performed on the compact
+    // graph can leave the full monitor offscreen when the user comes back.
+    if !s.canvas_output && s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
+    else { sync_faces(mut s) }
+}
+
 priv fn preview_pixels(s: State,backing: f32) -> u64 {
     let ratio = picture_ratio(s.patch)
-    if s.full {
-        let frame = viewer_size(s.viewport.x,s.viewport.y,!s.stage_fit,ratio)
+    if s.full || on_canvas(s) {
+        let frame = viewer_size(s.viewport.x,s.viewport.y,!s.full || !s.stage_fit,ratio)
         return filtered_width(source_size(frame.w,ratio).w*backing)
     }
     let id = s.patch.active
@@ -56,7 +77,7 @@ priv fn window_pixels(s: State,sh: ui.Window,viewer: Option<Viewer>) -> u64 need
             let frame = viewer_size(pixels.w.to_f32(),pixels.h.to_f32(),out.state.fill,ratio)
             detached = filtered_width(source_size(frame.w,ratio).w)
         } else { return GRID.width }
-        if !s.full { return detached }
+        if !s.full && !on_canvas(s) { return detached }
     }
     let pixels = sh.pixel_size()
     if pixels.w == 0 || s.viewport.x <= 0.0 { return GRID.width }

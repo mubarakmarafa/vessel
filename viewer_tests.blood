@@ -73,3 +73,45 @@ test "Present borrows the editor content area and restores the board and separat
     let _ = on(mut s,.Screen,ui.Cmds.new<Msg>())
     assert !s.full
 }
+
+test "Canvas moves the active picture without rewriting, stretching or panning the graph" {
+    let s = State { patch: starter(),paused: true,elapsed: 1234000000,revision: 5 }
+    fit(mut s,1360.0,790.0)
+    let id = s.patch.active
+    let original = encode_patch(s.patch)
+    let pan = s.pan
+    let zoom = s.scale
+    let n = s.patch.nodes[id]
+    let button = screen(s,n.x+wide(n)-50.0,n.y+CAP+10.0)
+    let center = screen(s,n.x+wide(n)/2.0,n.y+tall(n)/2.0)
+    assert preview_at(s,center) == id
+    assert !start(mut s,button,false,1) && on_canvas(s) && s.action == .Idle
+    assert s.pan.x == pan.x && s.pan.y == pan.y && zoom == s.scale
+    assert preview_pixels(s,2.0) == GRID.width && preview_at(s,center) == NONE
+    assert !camera_zoom(mut s,center,0.2) && s.elapsed == 1234000000
+    let .Some(r) = visible_rect(s,id) else { assert false; return }
+    assert r.h <= 110.0 && r.w < wide(n) && hit(s,center) == NONE
+    assert !start(mut s,screen(s,r.x+r.w-20.0,n.y+CAP+8.0),false,1)
+    assert !on_canvas(s) && n.preview == s.patch.nodes[id].preview
+    assert encode_patch(s.patch) == original && s.revision == 5 && s.undo.is_empty()
+}
+
+test "Canvas cooperates with Present, floating windows and clean proof images" {
+    let s = State { patch: starter() }
+    let _ = on(mut s,.CanvasOutput,ui.Cmds.new<Msg>())
+    assert on_canvas(s)
+    let _ = on(mut s,.PopOut,ui.Cmds.new<Msg>())
+    assert s.popped && on_canvas(s)
+    let _ = on(mut s,.Screen,ui.Cmds.new<Msg>())
+    assert s.full
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !s.full && s.popped && on_canvas(s)
+    s.proof = true
+    assert !on_canvas(s) && board_node(s,s.patch.active).preview > 0
+    s.proof = false
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !on_canvas(s) && s.popped && s.undo.len() == 0
+    let _ = on(mut s,.CanvasOutput,ui.Cmds.new<Msg>())
+    let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+    assert !s.canvas_output && !s.popped
+}

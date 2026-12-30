@@ -39,8 +39,8 @@ priv fn draw_arc(mut c: ui.canvas.Ctx, p: Cubic, pen: ui.canvas.StrokeStyle, pro
     c.cubic_bezier(ui.canvas.Pt.new(seg.a.x,seg.a.y),ui.canvas.Pt.new(seg.b.x,seg.b.y),
         ui.canvas.Pt.new(seg.c.x,seg.c.y),ui.canvas.Pt.new(seg.d.x,seg.d.y),pen)
 }
-priv fn wire(mut c: ui.canvas.Ctx, path: Cable, color: ui.Color, zoom: f32, until: f32 = 1.0) {
-    let pen = ui.canvas.StrokeStyle { width: cable_width(zoom),ink: color,caps: ui.CAP_ROUND }
+priv fn wire(mut c: ui.canvas.Ctx, path: Cable, color: ui.Color, zoom: f32, until: f32 = 1.0, margin: f32 = 0.0) {
+    let pen = ui.canvas.StrokeStyle { width: cable_width(zoom)+margin,ink: color,caps: ui.CAP_ROUND }
     let p = pieces(path)
     if p.start > 0.0 { draw_arc(mut c,p.first,pen,until/p.start) }
     let progress = (until-p.start)/(p.end-p.start)
@@ -78,7 +78,11 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: u
             let progress = wire_progress(s,i,lane)
             if progress <= 0.0 { continue }
             let highlight = inspecting(inspect,slot,src,i,lane)
-            wire(mut c,route(s,src,i,lane),if highlight { rgb(238,103,102) } else { cable_ink() },s.scale,progress)
+            let path = route(s,src,i,lane)
+            let photo = on_canvas(s)
+            if photo { wire(mut c,path,ui.Color.srgb(10,6,9,0.79),s.scale,progress,2.7) }
+            let color = if highlight { rgb(247,135,131) } else if photo { rgb(222,63,72) } else { cable_ink() }
+            wire(mut c,path,color,s.scale,progress)
         }
     }
     if first != 0 || !(s.action == .FromInput || s.action == .FromOutput) { return }
@@ -183,7 +187,7 @@ priv fn output_surface(s: State,width: f32,mut v: ui.View<Msg>) {
 }
 
 priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
-    let n = s.patch.nodes[i]
+    let n = board_node(s,i)
     let k = n.kind
     if k == NONE || card_alpha(s,i) <= 0.0 { return }
     if folded(s,i) { group_card(s,i,hovered,w,h,mut v); return }
@@ -272,10 +276,16 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         }
                         let clear = left == right || (z < 0.7 && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
                         label(mut v,"in",left,muted(),12.0*line)
-                        label(mut v,"out",if clear { "" } else { right },color,12.0*line)
+                        if k == OUTPUT && i == s.patch.active && editable {
+                            let mouse = world(s,s.pointer)
+                            let hot = hovered == i && mouse.x > n.x+wide(n)-118.0 && mouse.y >= n.y+CAP && mouse.y < n.y+BODY_START
+                            let copy = if on_canvas(s) { if hot { "In node    B" } else { "✓  Canvas    B" } } else { "Canvas    B" }
+                            label(mut v,"canvas",copy,if hot || on_canvas(s) { ink() } else { muted() },12.0*line)
+                        } else { label(mut v,"out",if clear { "" } else { right },color,12.0*line) }
                     }
                 }
                 if k == OUTPUT {
+                    if n.preview == 0 { return }
                     if i == s.patch.active {
                         output_surface(s,n.preview.to_f32()*z,mut v)
                     } else {
@@ -356,21 +366,29 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let size = ui.Size { w, h }
     let bg = v.style(ui.Style { bg: .Some(rgb(16,16,17)), clip_children: true })
     v.stack("canvas", ui.Box { w: .Fixed(w), h: .Fixed(h), style: bg, snap: true }) { v =>
-        let grid = lattice(s)
-        let space = grid.pitch
-        let x0 = grid.x
-        let y0 = grid.y
-        let columns = (w/space).to_u64()+1
-        let dots = columns*((h/space).to_u64()+1)
-        for batch in 0..((dots+159)/160) {
-            v.canvas("grid$batch",size) { mut c,_ =>
-                let dot = ui.canvas.StrokeStyle { width: 1.6,ink: rgb(54,54,56),caps: ui.CAP_ROUND }
-                for j in 0..160 {
-                    let index = batch*160+j
-                    if index >= dots { break }
-                    let x = x0+(index%columns).to_f32()*space
-                    let y = y0+(index/columns).to_f32()*space
-                    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(x,y+0.55),dot)
+        if on_canvas(s) {
+            let ratio = picture_ratio(s.patch)
+            let fill = viewer_size(w,h,true,ratio)
+            v.col("backdrop",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: v.style(ui.Style { clip_children: true }) }) { v =>
+                picture(mut v,fill.w,ratio,SLOT,output_alpha(s)*0.51)
+            }
+        } else {
+            let grid = lattice(s)
+            let space = grid.pitch
+            let x0 = grid.x
+            let y0 = grid.y
+            let columns = (w/space).to_u64()+1
+            let dots = columns*((h/space).to_u64()+1)
+            for batch in 0..((dots+159)/160) {
+                v.canvas("grid$batch",size) { mut c,_ =>
+                    let dot = ui.canvas.StrokeStyle { width: 1.6,ink: rgb(54,54,56),caps: ui.CAP_ROUND }
+                    for j in 0..160 {
+                        let index = batch*160+j
+                        if index >= dots { break }
+                        let x = x0+(index%columns).to_f32()*space
+                        let y = y0+(index/columns).to_f32()*space
+                        c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(x,y+0.55),dot)
+                    }
                 }
             }
         }
@@ -379,17 +397,18 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         let hovered = if s.action == .Lasso { NONE } else { hit(s,s.pointer) }
         let (inspect,slot) = inspect_port(s,hovered)
         let count = s.patch.nodes.len()
-        let batches = (count + 7) / 8
+        let span: u64 = if on_canvas(s) { 4 } else { 8 }
+        let batches = (count+span-1)/span
         for batch in 0..batches {
-            let first = batch * 8
-            let last = if first + 8 < count { first + 8 } else { count }
+            let first = batch*span
+            let last = if first+span < count { first+span } else { count }
             v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,inspect,slot,mut c) }
         }
         if s.lit { v.image("flow",size,ui.ImageId.external(LIGHT)) }
         for i in 0..count { card(s,i,hovered,w,h,mut v) }
         for batch in 0..batches {
-            let first = batch * 8
-            let last = if first + 8 < count { first + 8 } else { count }
+            let first = batch*span
+            let last = if first+span < count { first+span } else { count }
             v.canvas("ports$batch",size) { mut c, _ => ports(s,first,last,mut c) }
         }
         if s.action == .Lasso { draw_lasso(s,size,mut v) }
@@ -447,7 +466,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Char { ch: 111 },ui.Mods { cmd: true, opt: true },.File(7,w,h))
                 v.key(.Char { ch: 110 },ui.Mods { cmd: true },.New)
                 v.key(.Char { ch: 108 },ui.Mods { cmd: true },.Arrange(w,h))
-                if s.menu == 0 { v.key(.Char { ch: 108 },ui.Mods {},.Lasso) }
+                if s.menu == 0 {
+                    v.key(.Char { ch: 108 },ui.Mods {},.Lasso)
+                    v.key(.Char { ch: 98 },ui.Mods {},.CanvasOutput)
+                }
                 v.key(.Char { ch: 116 },ui.Mods { cmd: true },.Trace)
                 v.key(.Tab, ui.Mods {}, .Add)
                 v.key(.Char { ch: 110 },ui.Mods {},.Write(.New))
