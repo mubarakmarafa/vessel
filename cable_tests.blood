@@ -94,3 +94,27 @@ test "a loose lead hands its motion to just the connected link in either directi
         assert step_cables(mut s.cables,s.revision,0.016) && !s.cables.active
     }
 }
+
+test "a return cable hangs between cards and gives up slack as the gap closes" {
+    let s = test_cables()
+    let upper = s.patch.nodes[0]
+    let lower = s.patch.nodes[2]
+    let top = upper.y+tall(upper)
+    for space in [14.0f32,24.0,27.0,55.0,112.0] {
+        s.patch.nodes[2] = Node { x: 0.0,y: top+space,..lower }
+        for drag in [0.0f32,-70.0,70.0] {
+            s.cables = CableMotion {}
+            pull_anchor(mut s.cables,s.revision,0,drag,drag)
+            let path = route(s,0,2,0)
+            assert path.wrap == 1.0
+            let .Some(y) = path.gap else { assert false; return }
+            let peak = along(path,0.5)
+            if space <= 24.0 { assert peak.y == y }
+            if space > 55.0 && drag == 0.0 { assert peak.y > y+9.0 }
+            for j in 0..=40 {
+                let pos = along(path,0.3+j.to_f32()*0.01)
+                assert pos.y >= top+6.0 && pos.y <= top+space-6.0
+            }
+        }
+    }
+}

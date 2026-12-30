@@ -19,6 +19,7 @@ priv struct Cable {
     bend: f32
     lead: f32 = 0.0, stem: f32 = 0.0
     gap: Option<f32> = .None
+    clearance: f32 = 0.0
     wrap: f32 = 0.0
     bow: Point = point(0.0,0.0)
 }
@@ -49,7 +50,8 @@ priv fn routed_span(s: State, src: u64, dst: u64, lane: u64) -> Cable {
     let wrap = settled*ease((a.x-b.x)/(60.0*s.scale))*ease((room+28.0)/40.0)
     if wrap <= 0.0 { return direct(a,b,s.scale) }
     let y = s.pan.y+(top.y+top.h+bottom.y)*0.5*s.scale
-    Cable { a,b,bend: (36.0-5.0*wrap)*s.scale,gap: .Some(y),wrap }
+    Cable { a,b,bend: (36.0-5.0*wrap)*s.scale,gap: .Some(y),
+        clearance: clamp(room*0.5-12.0,0.0,64.0)*s.scale,wrap }
 }
 // Draw, trim and light the exact same cubic. A moving node can cross the
 // routing threshold without switching abruptly to a different silhouette.
@@ -75,8 +77,25 @@ priv fn split_arc(p: Cubic,t: f32) -> (Cubic,Cubic) {
     let mid = blend_point(left,right,t)
     (Cubic { a: p.a,b: ab,c: left,d: mid },Cubic { a: mid,b: right,c: cd,d: p.d })
 }
-// Split the span before deflecting its inner handles. Both sockets stay
-// horizontal and the two halves share a tangent at the moving centre.
+// Move the middle knot and both its handles as a unit. This preserves
+// horizontal leads and the tangent shared by the two halves.
+priv fn deflect(left: Cubic,right: Cubic,delta: Point) -> (Cubic,Cubic) {
+    let mid = point(left.d.x+delta.x,left.d.y+delta.y)
+    let first = Cubic { c: point(left.c.x+delta.x,left.c.y+delta.y),d: mid,..left }
+    let second = Cubic { a: mid,b: point(right.b.x+delta.x,right.b.y+delta.y),..right }
+    (first,second)
+}
+priv fn return_run(r: Point,l: Point,bow: Point,limit: f32) -> (Cubic,Cubic) {
+    let m = blend_point(r,l,0.5)
+    let left = straight(r,m)
+    let right = straight(m,l)
+    if limit <= 0.0 { return (left,right) }
+    // Folded leads have very little slack. Stay inside the gap even
+    // when a dragged anchor changes direction at speed.
+    let side = (r.x-l.x)/6.0
+    let y = limit*bow.y/std.f32.sqrt(limit*limit+bow.y*bow.y)
+    deflect(left,right,point(clamp(bow.x,-side,side),y))
+}
 priv fn pieces(path: Cable) -> PathParts {
     let a = path.a
     let b = path.b
@@ -90,26 +109,22 @@ priv fn pieces(path: Cable) -> PathParts {
     let h = path.bend*(1.0-0.75*breadth)
     let arc = Cubic { a: u,b: point(u.x+h,u.y),c: point(v.x-h,v.y),d: v }
     let (left,right) = split_arc(arc,0.5)
-    let dx = path.bow.x
-    let dy = path.bow.y
-    let mid = point(left.d.x+dx,left.d.y+dy)
-    let first = Cubic { c: point(left.c.x+dx,left.c.y+dy),d: mid,..left }
-    let second = Cubic { a: mid,b: point(right.b.x+dx,right.b.y+dy),..right }
+    let (first,second) = deflect(left,right,path.bow)
     if path.gap is .Some(y) {
         // Blend the *same* hanging cable into a return route through the
         // gap. Split each half again so the outer bends each take 30%.
         let r = point(a.x,y)
         let l = point(b.x,y)
-        let m = blend_point(r,l,0.5)
+        let (outward,inward) = return_run(r,l,path.bow,path.clearance)
         let enter = Cubic { a,b: point(a.x+h,a.y),c: point(a.x+h,y),d: r }
         let exit = Cubic { a: l,b: point(b.x-h,y),c: point(b.x-h,b.y),d: b }
         if path.wrap >= 1.0 {
-            return PathParts { first: enter,middle: straight(r,m),tail: straight(m,l),last: exit,start: 0.30,end: 0.70 }
+            return PathParts { first: enter,middle: outward,tail: inward,last: exit,start: 0.30,end: 0.70 }
         }
         let (x,q) = split_arc(first,0.6)
         let (z,t) = split_arc(second,0.4)
-        return PathParts { first: blend_arc(x,enter,path.wrap),middle: blend_arc(q,straight(r,m),path.wrap),
-            tail: blend_arc(z,straight(m,l),path.wrap),last: blend_arc(t,exit,path.wrap),start: 0.30,end: 0.70 }
+        return PathParts { first: blend_arc(x,enter,path.wrap),middle: blend_arc(q,outward,path.wrap),
+            tail: blend_arc(z,inward,path.wrap),last: blend_arc(t,exit,path.wrap),start: 0.30,end: 0.70 }
     }
     let factor = if b.x > a.x { clamp(0.8/(b.x-a.x),0.0,0.2) } else { 0.0 }
     PathParts { first: straight(a,u),middle: first,tail: second,last: straight(v,b),start: path.lead*factor,end: 1.0-path.stem*factor }
