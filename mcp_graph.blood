@@ -96,7 +96,7 @@ priv fn mcp_unit(k: u64) -> str {
     if k == NOISE || k == NOISE_TEXTURE { return "tenths" }
     if k == BLUR || k == CHROMATIC { return "pixels" }
     if curve_path(k) || k == WAVE { return "count" }
-    if curve_sweep(k) { return "hundredths of a world unit" }
+    if curve_sweep(k) || k == PROXIMITY { return "hundredths of a world unit" }
     if k == MATH || k == VECTOR { return "hundredths" }
     if k == TWIST { return "degrees" }
     if k == TRAIL { return "hundredths of a second" }
@@ -114,6 +114,7 @@ priv fn node_usage(k: u64) -> str {
         5 => "The active viewer. rx and ry orbit in degrees, x and y pan, and z is log2 zoom. Zero zoom is native scale."
         16 => "One site per grid intersection. In the point domain adjacent sites are one unit apart. Index runs along Y first."
         18 => "Radius 100 is one world unit. Subdivisions 3 gives a smooth highlight. A shared prototype stays instanced."
+        9 => "Add a halo around highlights. Choose local glow with detail 0 or wide bloom with detail 1–100. Value controls intensity."
         19 => "Place one mesh per site. Points and Instance are required. Scale fields multiply value/100. Rotation is radians about local Z. Selection takes a comparison."
         21 => "Phase in radians. Speed 100 advances one turn in 8 seconds."
         22 => "Amplitude times sin(Value + Phase). Phase accepts Scene Time or a signal."
@@ -136,6 +137,10 @@ priv fn node_usage(k: u64) -> str {
         60 => "Onset envelope. Audio is chosen locally. BPM is an estimate shown in the audio monitor."
         61 => "Combine power in a user-defined frequency range using fractional overlap with 12 fixed bands. Either cutoff can be higher."
         62 => "Sample 12 audio bands by spatial position or repeating site index. Silent when no audio source is selected."
+        64 => "Soft 0–1 falloff from an analytic target. Radius is value/100. XYZ offsets the centre. Grid sites use fitted world units here (height 1.72 for a square grid). Phase in radians moves an orbit, sweeping plane, ring or figure eight. Centre measures distance to the origin."
+        65 => "Scale one axis or all axes to value/100. Optional Weight blends from unchanged at zero to full stretch at one. Stretch a prototype with a field to vary the proportions of individual instances."
+        66 => "Add light tinted by the material. Weight selects bright regions. Strength is value/100. Choose rim, facing or unlit for graphic shading. Follow Render with Glare to bloom the highlights."
+        67 => "Composite a solid colour under the rendered scene. Put immediately after Render, before the other effects."
         63 => "Local macOS typing intensity. Session opt-in only. Snapshots and agent controls omit typing activity."
         _ => ""
     }
@@ -191,7 +196,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }

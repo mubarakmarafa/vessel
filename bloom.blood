@@ -1,0 +1,88 @@
+namespace vessel
+
+// Glare's optional fog uses a private half-float pyramid. Reuse it across
+// nodes and frames. Each level keeps the fine image until the upward pass
+// has read it, so no dispatch samples from the texture it is writing.
+@derive(Copy)
+priv struct BloomLevel {
+    size: Size3
+    down: Obj
+    up: Obj
+}
+priv struct Bloom {
+    pipeline: Obj
+    levels: Vec<BloomLevel> = []
+}
+
+priv fn open_bloom(device: Obj, lib: Obj) -> Option<Bloom> needs { Metal } {
+    let .Some(kernel) = Metal.function(lib,Metal.string(Metal.stringClass(),c"fog")) else { return .None }
+    defer Metal.release(kernel)
+    let error: u64 = 0
+    let .Some(pipeline) = Metal.computePipeline(device,kernel,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    .Some(Bloom { pipeline })
+}
+
+priv fn close_bloom(move bloom: Bloom) needs { Metal } {
+    for level in bloom.levels {
+        Metal.release(level.down)
+        Metal.release(level.up)
+    }
+    Metal.release(bloom.pipeline)
+}
+
+priv fn bloom_size(index: u64) -> Size3 {
+    let scale: u64 = 2 << index
+    Size3 { width: (GRID.width+scale-1)/scale, height: (GRID.height+scale-1)/scale }
+}
+
+// Use two to seven octaves. Fade the coarsest in before introducing another
+// scale so scrubbing the radius never causes a discrete change in energy.
+priv fn bloom_levels(radius: f32) -> u64 {
+    let count: u64 = 2
+    while count < 7 && radius > ((count-2)*20).to_f32() { count += 1 }
+    count
+}
+priv fn bloom_mix(radius: f32, index: u64) -> f32 {
+    clamp(1.0 + radius*0.05 - index.to_f32(),0.0,1.0) * (0.68 + radius*0.002)
+}
+
+priv fn bloom_dispatch(cb: Obj, pipeline: Obj, fine: Obj, coarse: Obj, dst: Obj, size: Size3, u: Uniforms) needs { Metal } {
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,pipeline)
+    Metal.bind(c,fine,0)
+    Metal.bind(c,coarse,1)
+    Metal.bind(c,dst,2)
+    Metal.computeParams(c,u,48,0)
+    Metal.dispatch(c,size,Size3 { width: 16,height: 16 })
+    Metal.end(c)
+}
+
+priv fn bloom_image(mut bloom: Bloom, device: Obj, cb: Obj, input: Obj, u: Uniforms) -> Option<Obj> needs { Metal } {
+    let radius = clamp(u.frequency,0.0,100.0)
+    let count = bloom_levels(radius)
+    while bloom.levels.len() < count {
+        let size = bloom_size(bloom.levels.len())
+        let .Some(down) = sized_texture(device,SHADER_READ | SHADER_WRITE,size) else { return .None }
+        let .Some(up) = sized_texture(device,SHADER_READ | SHADER_WRITE,size) else { Metal.release(down); return .None }
+        bloom.levels.push(BloomLevel { size,down,up })
+    }
+    let current = input
+    for i in 0..count {
+        let level = bloom.levels[i]
+        // Threshold before the first reduction, then filter the isolated highlights.
+        let mode = if i == 0 { 0.0 } else { 1.0 }
+        bloom_dispatch(cb,bloom.pipeline,current,current,level.down,level.size,Uniforms { operation: mode, ..u })
+        current = level.down
+    }
+    for step in 1..count {
+        let index = count-step-1
+        let level = bloom.levels[index]
+        let blend = Uniforms { operation: 2.0,strength: bloom_mix(radius,index), ..u }
+        bloom_dispatch(cb,bloom.pipeline,level.down,current,level.up,level.size,blend)
+        current = level.up
+    }
+    .Some(current)
+}

@@ -17,6 +17,7 @@ priv struct Branch {
     id: u64
     pose: Pose = Pose {}
     material: u64 = NONE
+    emission: u64 = NONE
     warps: [u16; 4] = [0; 4]
     after: [Pose; 4] = [Pose {}; 4]
     steps: u64 = 0
@@ -76,6 +77,8 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
             b.after[b.steps] = b.pose
             b.steps += 1
             b.pose = Pose {}
+        } else if n.kind == EMISSION {
+            if b.emission == NONE { b.emission = b.id }
         } else if b.material == NONE { b.material = b.id }
         depth += 1
         b.id = n.src
@@ -87,22 +90,28 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
 // 308/320/332: world, prototype and site transforms. 344–353: camera and studio.
 // 354–359: material and ramp. 360–371: spectrum. 372–374: site, prototype
 // and object modifier end offsets. 375/377: trails. 376: optional ramp stop.
-// 384–479: colour field. 480–879: four (header, field) blocks. 880–927:
-// transform after each modifier. Stays below the 4 KiB setVertexBytes limit.
-priv const DRAW_FLOATS: u64 = 928
+// 306: emission field length. 378–379: emission strength and mode.
+// 380–475: colour field. 476–875: four (header, field) blocks. 876–923:
+// transform after each modifier. 924–1019: emission weight field.
+// 4,080 bytes, below the 4 KiB Metal setVertexBytes limit.
+priv const RAMP_PROGRAM: u64 = 380
+priv const MODIFIERS: u64 = RAMP_PROGRAM+96
+priv const AFTER_POSES: u64 = MODIFIERS+4*100
+priv const LIGHT_PROGRAM: u64 = AFTER_POSES+4*12
+priv const DRAW_FLOATS: u64 = LIGHT_PROGRAM+96
 priv fn encode_modifiers(p: Patch, branch: Branch, live: Signals, first: u64, end: u64, mut data: buf<f32>) -> bool {
     if first+branch.steps > 4 { return false }
     for i in 0..branch.steps {
         let j = branch.steps-i-1
         let n = p.nodes[unpack(branch.warps[j])]
         let slot = first+i
-        let header = 480+100*slot
+        let header = MODIFIERS+100*slot
         std.buf.set(mut data,header,n.kind.to_f32())
         std.buf.set(mut data,header+1,n.detail.to_f32())
         let amount = driven(p,n,live)
         std.buf.set(mut data,header+2,if n.kind == TWIST { amount*RAD } else { amount*0.01 })
         if !field_program(p,n.field,live,live.seconds,mut data,4+slot) { return false }
-        store_pose(mut data,880+12*slot,branch.after[j])
+        store_pose(mut data,AFTER_POSES+12*slot,branch.after[j])
     }
     std.buf.set(mut data,end,(first+branch.steps).to_f32())
     true
@@ -201,6 +210,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let vertices: u64 = 0
         let sites: u64 = 1
         let material = b.material
+        let emission = b.emission
         if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SCATTER {
             let direct = n.kind != SCATTER
             let model = unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live)
@@ -209,6 +219,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 continue
             }
             if material == NONE { material = model.material }
+            if emission == NONE { emission = model.emission }
             let proto = p.nodes[model.id]
             let size = driven(p,proto,live)
             vertices = draw_vertices(proto,size.to_u64())
@@ -265,6 +276,12 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
         }
         if !encode_modifiers(p,b,live,step,374,mut data) { warning = modifier_limit.clone(); continue }
+        if emission != NONE {
+            let light = p.nodes[emission]
+            std.buf.set(mut data,378,driven(p,light,live)*0.01)
+            std.buf.set(mut data,379,light.detail.to_f32())
+            if !field_program(p,light.field,live,u.time,mut data,8) { warning = "Limit the emission field to 32 nodes."; continue }
+        }
         if !set_surface(p,material,live,mut u,mut data) { warning = "Limit the colour field to 32 nodes."; continue }
         submitted += sites*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }

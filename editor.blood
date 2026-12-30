@@ -76,6 +76,10 @@ priv fn title(id: u64) -> str {
         61 => "Frequency Band"
         62 => "Spectrum"
         63 => "Typing"
+        64 => "Proximity"
+        65 => "Stretch"
+        66 => "Emission"
+        67 => "Backdrop"
         _ => "Unknown"
     }
 }
@@ -104,6 +108,10 @@ priv fn parameter(id: u64) -> str {
         59 => "Release"
         61 => "To"
         62 => "Sensitivity"
+        64 => "Radius"
+        65 => "Scale"
+        66 => "Strength"
+        67 => "Brightness"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -164,6 +172,10 @@ priv fn bounds(id: u64) -> (f32, f32) {
         58 => (1.0,800.0)
         59 => (20.0,2400.0)
         61 => (20.0,20000.0)
+        64 => (1.0,2400.0)
+        65 => (1.0,2400.0)
+        66 => (0.0,1600.0)
+        67 => (0.0,300.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -176,7 +188,7 @@ priv fn bounds(id: u64) -> (f32, f32) {
 priv fn display(id: u64, value: u64) -> str {
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
     if curve_path(id) || id == WAVE { return "$value" }
-    if curve_sweep(id) || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
+    if curve_sweep(id) || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
     if id == TWIST { return "$value°" }
     if id == TRAIL { return "${hundredths(value.to_f32()*0.01)} s" }
     if id == LFO { return "${hundredths(value.to_f32()*0.01)} Hz" }
@@ -198,10 +210,11 @@ priv fn body(k: u64) -> Body {
         5 => .Viewer
         16 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
-        53 | 54 => .Deform
+        9 | 64 => .Detail
+        53 | 54 | 65 | 66 => .Deform
         19 => .Instances
         2 | 22 => .Secondary
-        26 => .Colour
+        26 | 67 => .Colour
         34 => .Transform
         35 => .Join
         36 => .Surface
@@ -217,7 +230,7 @@ priv fn tall(n: Node) -> f32 {
         .Instances => TALL+56.0
         .Plain | .Colour => TALL-24.0
         .Deform => TALL+36.0
-        .Detail => if n.kind == TORUS { TALL+48.0 } else { TALL+12.0 }
+        .Detail => if n.kind == TORUS || n.kind == PROXIMITY { TALL+48.0 } else { TALL+12.0 }
         .Join => 112.0
         .Transform => TALL+84.0
         .Feed => TALL+30.0
@@ -552,10 +565,11 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
             begin_dial(mut s,id,dial,clicks)
             return false
         }
+        if n.kind == PROXIMITY && y >= 113.0 && y < 143.0 { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
         if n.kind == TORUS && y >= 113.0 && y < 143.0 { begin_dial(mut s,id,.Tube,clicks); return false }
         let metal_y = if n.field == NONE { 137.0 } else { 101.0 }
         if n.kind == MATERIAL && y >= metal_y && y < metal_y+30.0 { begin_dial(mut s,id,.Metalness,clicks); return false }
-        let chip = if n.kind == COLOUR { 58.0 } else if n.kind == MATERIAL { 119.0 } else { 95.0 }
+        let chip = if body(n.kind) == .Colour { 58.0 } else if n.kind == MATERIAL { 119.0 } else { 95.0 }
         if (n.kind != MATERIAL || n.field == NONE) && colour_control(n.kind) && y >= chip-16.0 && y < chip+16.0 && x >= 12.0 && x < 164.0 {
             if n.kind == RAMP && x >= 38.0 && x < 138.0 {
                 let center = 38.0+ramp_marker(driven(s.patch,n,s.live))

@@ -106,7 +106,7 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx) {
             let catch = ease((pass+0.09)/0.09)*(1.0-ease(pass/0.25))
             let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink().mix_srgb(blood_red(),catch*std.f32.sqrt(pulse.peak)) }
             let field = if input {
-                (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane != 2)
+                (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane != 2)
             } else { output_type(n.kind) == .Field }
             let filled = !input || link(n,lane) != NONE
             if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
@@ -218,7 +218,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             id if primitive(id) || curve_sweep(id) => "Mesh"
                             id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }
                             4 => "Texture"
-                            34 | 35 | 36 | 53 | 54 | 55 => "Geometry"
+                            34 | 35 | 36 | 53 | 54 | 55 | 65 | 66 => "Geometry"
                             37 => "Colour"
                             id if source_kind(id) => "Signal"
                             id if effect(id) => "Texture"
@@ -244,6 +244,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     }
                 } else if part == .Detail {
                     secondary_row(mut v,n,z)
+                    if k == PROXIMITY { xyz_row(mut v,"offset",extra(s.patch,i),false,z) }
                     if k == TORUS { dial_row(mut v,"tube",extra(s.patch,i),.Tube,z,n.selected) }
                 } else if part == .Transform {
                     let t = extra(s.patch,i)
@@ -435,8 +436,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Up,ui.Mods {},.Prev)
                 let browsing = library(s)
                 if browsing {
-                    v.key(.Left,ui.Mods {},.Cursor((s.cursor+KINDS-16)%KINDS))
-                    v.key(.Right,ui.Mods {},.Cursor((s.cursor+16)%KINDS))
+                    v.key(.Left,ui.Mods {},.Cursor((s.cursor+KINDS-SHELF_SIZE)%KINDS))
+                    v.key(.Right,ui.Mods {},.Cursor((s.cursor+SHELF_SIZE)%KINDS))
                 }
                 let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(81,85,95)), border_w: 1.0, radius: 0.0 })
                 v.col("dialog",ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(6,6,7).with_alpha(0.62)) }) }) { v =>
@@ -467,7 +468,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                 }
                             }
                         }
-                        let capacity = columns*if browsing { 16 } else { 11 }
+                        let capacity = columns*if browsing { SHELF_SIZE } else { 11 }
                         let page = (s.cursor/capacity)*capacity
                         let visible = if found.len()-page > capacity { capacity } else { found.len()-page }
                         let rows = (visible+columns-1)/columns
@@ -483,7 +484,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                                             bg: .Some(if active { rgb(61,61,63) } else { rgb(26,26,27) }),
                                             hover_bg: .Some(rgb(53,57,66)), border_w: if active { 1.0 } else { 0.0 }, border: .Some(color) })
                                         let name = choice_name(s,k)
-                                        v.row("result$k",ui.Box { w: .Fixed(width),h: .Fixed(if browsing { clamp((h-154.0)/16.0-4.0,20.0,31.0) } else if h < 620.0 { 26.0 } else { 31.0 }),style,pad: ui.Insets.xy(9.0,0.0),gap: 9.0,align: .Center }) { v =>
+                                        v.row("result$k",ui.Box { w: .Fixed(width),h: .Fixed(if browsing { clamp((h-148.0)/SHELF_SIZE.to_f32()-4.0,18.0,31.0) } else if h < 620.0 { 26.0 } else { 31.0 }),style,pad: ui.Insets.xy(9.0,0.0),gap: 9.0,align: .Center }) { v =>
                                             v.on_click(.Insert(k,w,h))
                                             v.describe_click_label(name)
                                             node_icon(s,k%KINDS,1.0,mut v)

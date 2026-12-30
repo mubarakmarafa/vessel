@@ -10,7 +10,14 @@ priv struct Obj { priv raw: u64 }
 @repr(C)
 priv struct Size3 { width: u64, height: u64, depth: u64 = 1 }
 
+// MTLClearColor is passed as four doubles. A new render attachment
+// otherwise clears opaque black, hiding every Backdrop.
+@derive(Copy)
+@repr(C)
+priv struct ClearColor { r: f64 = 0.0, g: f64 = 0.0, b: f64 = 0.0, a: f64 = 0.0 }
+
 priv extern service Metal {
+    @objc("setClearColor:") fn clear(color: Obj, move rgba: ClearColor)
     @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn readback(tex: Obj, @ptr mut pixels: [u8], stride: u64, move area: Region, mip: u64)
     fn report(error: u64) = "CFShow"
     @objc("error") fn error(cb: Obj) -> Option<Obj>
@@ -40,6 +47,7 @@ priv extern service Metal {
     @objc("colorAttachments") fn colors(desc: Obj) -> Obj
     @objc("objectAtIndexedSubscript:") fn item(array: Obj, index: u64) -> Obj
     @objc("setPixelFormat:") fn format(color: Obj, format: u64)
+    @objc("setDestinationAlphaBlendFactor:") fn alphaDestination(color: Obj, factor: u64)
     @objc("setBlendingEnabled:") fn blend(color: Obj, enabled: bool)
     @objc("setDestinationRGBBlendFactor:") fn destination(color: Obj, factor: u64)
     @objc("newRenderPipelineStateWithDescriptor:error:") fn renderPipeline(device: Obj, desc: Obj, mut error: u64) -> Option<Obj>
@@ -88,6 +96,7 @@ priv linear struct Renderer {
     additive: Obj
     points: Obj
     post: Obj
+    bloom: Bloom
     field: Obj
     ping: Obj
     pong: Obj
@@ -95,7 +104,10 @@ priv linear struct Renderer {
 }
 
 priv fn texture(device: Obj, usage: u64) -> Option<Obj> needs { Metal } {
-    let desc = Metal.descriptor(Metal.textureClass(), RGBA16_FLOAT, GRID.width, GRID.height, false)
+    sized_texture(device,usage,GRID)
+}
+priv fn sized_texture(device: Obj, usage: u64, size: Size3) -> Option<Obj> needs { Metal } {
+    let desc = Metal.descriptor(Metal.textureClass(), RGBA16_FLOAT, size.width, size.height, false)
     Metal.usage(desc, usage)
     Metal.storage(desc, 2) // MTLStorageModePrivate
     Metal.texture(device, desc)
@@ -157,6 +169,7 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     Metal.format(color, RGBA16_FLOAT)
     Metal.blend(color, true)
     Metal.destination(color, 1) // MTLBlendFactorOne
+    Metal.alphaDestination(color,5) // OneMinusSourceAlpha retains prior coverage for a Backdrop.
     let .Some(points) = Metal.renderPipeline(device, desc, mut error) else {
         if error != 0 { Metal.report(error) }
         return .None
@@ -217,17 +230,21 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     let .Some(glow) = cable_light(device,queue,lib) else { return .None }
     defer Metal.release(glow)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
+    defer Metal.release(pong)
+    let .Some(bloom) = open_bloom(device,lib) else { return .None }
     .Some(Renderer {
+        bloom: move bloom,
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
         solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
-        ping: Metal.retain(ping), pong,
+        ping: Metal.retain(ping), pong: Metal.retain(pong),
         device: Metal.retain(device), queue: Metal.retain(queue), glow: Metal.retain(glow),
         points: Metal.retain(points), post: Metal.retain(post), field: Metal.retain(field)
     })
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, glow, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, field, ping, pong, previous } = gpu
+    let Renderer { device, queue, glow, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, field, ping, pong, previous } = gpu
+    close_bloom(move bloom)
     Metal.release(shadow_pipe)
     Metal.release(shadow_map)
     Metal.release(glow)
@@ -258,6 +275,7 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
     if !shadow {
         let color = Metal.item(Metal.colors(pass),0)
         Metal.target(color,gpu.field)
+        Metal.clear(color,ClearColor {})
         Metal.load(color,2)
         Metal.store(color,1)
     }
@@ -316,10 +334,18 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
         for axis in 0..axes {
             uniforms.operation = (op.kind+axis*100).to_f32()
             let target = if i == total { image } else if ping { gpu.ping } else { gpu.pong }
+            let auxiliary = if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }
+            if op.kind == GLARE && op.gamma > 0.0 && op.value > 0.0 {
+                let .Some(fog) = bloom_image(mut gpu.bloom,gpu.device,cb,input,uniforms) else {
+                    Metal.release(image)
+                    return 0
+                }
+                auxiliary = fog
+            }
             let c = Metal.compute(cb)
             Metal.setCompute(c, gpu.post)
             Metal.bind(c, input, 0)
-            Metal.bind(c, if !reset && gpu.previous is .Some(prev) { prev } else { gpu.field }, 1)
+            Metal.bind(c, auxiliary, 1)
             Metal.bind(c, target, 2)
             Metal.computeParams(c, uniforms, 48, 0)
             Metal.dispatch(c, GRID, Size3 { width: 16, height: 16 })

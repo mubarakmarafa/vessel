@@ -1,7 +1,7 @@
 namespace vessel
 
 priv fn primitive(k: u64) -> bool { (k >= MESH_GRID && k <= ICO) || (k >= MESH_LINE && k <= TORUS) || curve_path(k) }
-priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM }
+priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY }
 
 // Compact optional links. Zero means unplugged, patch IDs are bounded to 4095.
 priv fn packed(id: u64) -> u16 { if id == NONE { 0 } else { (id+1).to_u16() } }
@@ -11,7 +11,7 @@ priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack
 priv fn inlet(k: u64, lane: u64) -> bool {
     match lane {
         0 => has_input(k)
-        1 => deformation(k) || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL
+        1 => deformation(k) || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL
         2 => has_value(k) && !source_kind(k)
         _ => k == SCATTER
     }
@@ -58,16 +58,27 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
     // Direct, inactive sources leave the scale multiplier at 1 and the
     // rotation at 0. An actual zero sample still means zero.
     if id != NONE && source_kind(p.nodes[id].kind) && !source_active(p,p.nodes[id],live) { id = NONE }
+    let start = if slot == 8 { LIGHT_PROGRAM } else if slot >= 4 { MODIFIERS+4+(slot-4)*100 } else if slot == 3 { RAMP_PROGRAM } else { 12+slot*96 }
+    let length = if slot == 8 { 306 } else if slot >= 4 { start-1 } else if slot == 3 { 356 } else { 8+slot }
     let count: u64 = 0
     while id != NONE {
         if count >= 32 { return false }
         let n = p.nodes[id]
-        let offset = (if slot >= 4 { 484+(slot-4)*100 } else if slot == 3 { 384 } else { 12+slot*96 })+count*3
+        // An optional xyz literal sits immediately before Proximity. The
+        // evaluator runs backwards, skipping that literal as a single unit.
+        let literal = n.kind == PROXIMITY && extra(p,id) != (Settings {})
+        if literal {
+            if count+1 >= 32 { return false }
+            let t = extra(p,id)
+            store_v3(mut data,start+count*3,V3 { x: t.x,y: t.y,z: t.z })
+            count += 1
+        }
+        let offset = start+count*3
         let value = if source_kind(n.kind) { source_value(p,n,live)*100.0 } else { driven(p,n,live) }
         std.buf.set(mut data,offset,n.kind.to_f32())
         std.buf.set(mut data,offset+1,value)
-        if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM {
-            std.buf.set(mut data,offset+2,n.detail.to_f32())
+        if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM || n.kind == PROXIMITY {
+            std.buf.set(mut data,offset+2,n.detail.to_f32()+if literal { 10.0 } else { 0.0 })
         } else if n.field != NONE {
             let phase = p.nodes[n.field]
             let angle = if phase.kind == CLOCK { time*0.78539816*driven(p,phase,live)/100.0 } else { source_value(p,phase,live) }
@@ -76,7 +87,7 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
         count += 1
         id = if source_kind(n.kind) { NONE } else { n.src }
     }
-    std.buf.set(mut data,if slot >= 4 { 483+(slot-4)*100 } else if slot == 3 { 356 } else { 8+slot },count.to_f32())
+    std.buf.set(mut data,length,count.to_f32())
     true
 }
 

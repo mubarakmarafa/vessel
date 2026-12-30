@@ -58,7 +58,8 @@ float4 pointPosition(uint id,Params params) {
     return float4(p,z*.22,v);
 }
 fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
-    return float4(d.ink * max(0.0, 1.0 - 2.0*length(xy-.5)), 1);
+    float a=max(0.0,1.0-2.0*length(xy-.5));
+    return float4(d.ink*a,a);
 }
 
 // One unit icosahedron, expanded only for the triangles being drawn.
@@ -351,6 +352,26 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
                      dot(site,float3(.70710678,.70710678,0)));
                 break;
             }
+            case 64: {
+                // A soft local influence. Phase is radians, so one turn of
+                // Scene Time traverses any target once with no jump at the seam.
+                uint mode=uint(d[ptr+2]);
+                float3 delta=site;
+                if(d[4]==17) delta*=1.72/max(d[6],d[5]/1.5);
+                if(mode>=10 && i>0) {
+                    delta-=float3(d[ptr-3],d[ptr-2],d[ptr-1]);
+                    i--;
+                    mode-=10;
+                }
+                float dist=length(delta);
+                if(mode==1) dist=length(delta-float3(.72*cos(v),.72*sin(v),0));
+                if(mode==2 || mode==3 || mode==6)
+                    dist=abs(delta[mode==6 ? 2 : mode-2]-sin(v));
+                if(mode==4) dist=abs(length(delta.xy)-(.58+.42*sin(v)));
+                if(mode==5) dist=length(delta-float3(.92*sin(v),.5*sin(2*v),0));
+                v=1-smoothstep(0.,max(.01,x),dist);
+                break;
+            }
             case 62: {
                 uint mode=uint(d[ptr+2]);
                 float t=mode==0 ? atan2(site.y,site.x+1.e-8)/6.2831853+.5 :
@@ -385,14 +406,24 @@ float3 unitOr(float3 p, float3 fallback) {
 }
 // The same field program works on a placement site, a shared prototype or
 // an entire object. For an instance, the site operation leaves its mesh rigid.
-float3 deform(float3 p,thread float3 &n,uint first,uint end,uint id,float time,
+float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,uint end,uint id,float time,
               constant float* d,constant float* samples,constant float* ram) {
     for(uint i=first;i<end;i++) {
-        uint ptr=480+i*100;
+        uint ptr=476+i*100;
         uint mode=uint(d[ptr+1]), count=uint(d[ptr+3]);
-        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,p,d,samples,ram);
+        // Every vertex of a shared prototype must see the same stretch.
+        // This lets a spatial field articulate instances without tearing faces.
+        float3 domain=(prototype && d[ptr]==65) ? site : p;
+        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram);
         float amount=d[ptr+2]*clamp(w,-10.,10.);
-        if (d[ptr]==54) {
+        if (d[ptr]==65) {
+            float factor=mix(1.,d[ptr+2],saturate(w));
+            if(mode==3) p*=factor;
+            else {
+                p[mode]*=factor;
+                n[mode]/=max(factor,1.e-4);
+            }
+        } else if (d[ptr]==54) {
             uint j=(mode+1)%3, k=(mode+2)%3;
             float a=p[mode]*amount;
             float2 q=turn(float2(p[j],p[k]),a);
@@ -413,15 +444,20 @@ float3 deform(float3 p,thread float3 &n,uint first,uint end,uint id,float time,
             }
             p+=direction*amount;
         }
-        p=transformPosition(d+880+12*i,p);
-        n=transformVector(d+880+12*i,n);
+        p=transformPosition(d+876+12*i,p);
+        n=transformVector(d+876+12*i,n);
     }
     return p;
+}
+float emissionAt(uint id,float time,float3 site,constant float* d,constant float* samples,constant float* ram) {
+    if(d[378]==0) return 0;
+    uint count=uint(d[306]);
+    return d[378]*(count==0 ? 1. : saturate(fieldValueAt(924,count,id,time,site,d,samples,ram)));
 }
 float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d,
                     constant float* samples,constant float* ram) {
     if (d[356] == 0) return base;
-    float t = fieldValueAt(384,uint(d[356]),id,time,site,d,samples,ram);
+    float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram);
     t = saturate(d[359] > 0 ? t*.5+.5 : t);
     float m = clamp(d[358],.01,.99);
     if (d[376] < 0) {
@@ -445,7 +481,7 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
     float4 item = pointPosition(id,sample);
     float3 point = transformPosition(d+308,item.xyz);
     float3 normal=unitOr(point,float3(0,0,1));
-    point=deform(point,normal,0,uint(d[374]),id,sample.time,d,samples,ram);
+    point=deform(point,normal,point,false,0,uint(d[374]),id,sample.time,d,samples,ram);
     point.xz=turn(point.xz,d[348]);
     point.yz=turn(point.yz,d[347]);
     float2 p = point.xy*d[346]+float2(d[344],d[345]);
@@ -466,7 +502,10 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
     }
     float3 ink = mix(mix(low, high, k), edge, pow(v, 18.0));
     ink=materialRamp(ink,id,sample.time,item.xyz,d,samples,ram);
-    if (params.instanced == 0) return {float4(p,0,1), 2.0, fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink)};
+    float strength=emissionAt(id,sample.time,item.xyz,d,samples,ram);
+    float gain=(d[379]==3 ? 0. : 1.)+strength;
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink)};
+    ink*=gain;
     return {float4(p,0,1), params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade), ink * (.32 + .68*k)*fade};
 }
 
@@ -486,6 +525,7 @@ struct Surface {
     float3 key;
     float4 finish; // roughness, metalness, key power and shadow strength
     float3 shadow;
+    float2 emission;
 };
 vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
@@ -533,20 +573,20 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     center=transformPosition(d+332,center);
     siteNormal=transformVector(d+332,siteNormal);
-    center=deform(center,siteNormal,0,uint(d[372]),id,u.time,d,samples,ram);
-    if(fieldValue(2,id,u.time,center,d,samples,ram)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0};
+    center=deform(center,siteNormal,center,false,0,uint(d[372]),id,u.time,d,samples,ram);
+    if(fieldValue(2,id,u.time,center,d,samples,ram)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0)};
     float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram)*d[3];
     float spin=fieldValue(1,id,u.time,center,d,samples,ram);
     float3 normal;
     float3 localPoint=unitMesh(v,d,normal);
     localPoint=transformPosition(d+320,localPoint*d[1]);
     normal=transformVector(d+320,normal);
-    localPoint=deform(localPoint,normal,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram);
+    localPoint=deform(localPoint,normal,center,true,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram);
     localPoint.xy=turn(localPoint.xy,spin);
     normal.xy=turn(normal.xy,spin);
     float3 p=transformPosition(d+308,(center+localPoint*scale)*fit);
     normal=transformVector(d+308,normal);
-    p=deform(p,normal,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram);
+    p=deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram);
     bool gridView = source==16 && d[353]==0;
     float yaw=gridView ? -.12 : .53;
     float pitch=gridView ? -.43 : -.46;
@@ -558,7 +598,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     key.yz=turn(key.yz,d[351]);
     key.xz=turn(key.xz,d[352]);
     float3 shadow=lightCoords(p,key);
-    if(u.operation<0) return {float4(shadow,1),0,0,0,0,0,0,0};
+    if(u.operation<0) return {float4(shadow,1),0,0,0,0,0,0,0,float2(0)};
     float w=4.5-p.z;
     float3 color=float3(.08,.84,.73);
     switch(int(u.tint)) {
@@ -572,7 +612,8 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     float2 clip=4.5*p.xy*float2(.625,1)*d[346]+w*float2(d[344],d[345]);
     color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
-            float4(d[354],d[355],d[349],d[350]),shadow};
+            float4(d[354],d[355],d[349],d[350]),shadow,
+            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram),d[379])};
 }
 
 float visibility(float3 light,float strength,float cosine,depth2d<float> shadowMap) {
@@ -614,11 +655,64 @@ fragment float4 surface(Surface s [[stage_in]], depth2d<float> shadowMap [[textu
     float3 matte=s.albedo*(.08+1.5*cosine*power)+float3(.42,.64,.96)*rim+(3.2-3.1*rough)*spec*power;
     float3 polished=studio(reflect(-eye,n),rough)*mix(s.albedo,float3(1),rim)*(.16+.84*power);
     polished+=spec*power*s.albedo*3;
-    return float4(mix(matte,polished,metal),1);
+    uint mode=uint(s.emission.y+.5);
+    float profile=mode==1 ? rim : mode==2 ? saturate(dot(n,eye)) : 1;
+    float3 result=mode==3 ? float3(0) : mix(matte,polished,metal);
+    return float4(result+s.albedo*s.emission.x*profile,1);
 }
 
 // One compute dispatch per pass. Blur runs once per axis. Distances on the 864 × 540
 // output are doubled here because the linear working textures are 1728 × 1080.
+// Fog Glare is an exception. Extract, reduce and reconstruct a highlight pyramid
+// before the full-resolution pass. All filtering is in linear light.
+float3 fogHighlight(float3 rgb) {
+    // Soft knee on the brightest channel keeps saturated emissive colours
+    // vivid. The scalar mask preserves hue and never brightens signed grain.
+    rgb = max(rgb,0.0);
+    float peak = max3(rgb.r,rgb.g,rgb.b);
+    constexpr float threshold = .46, knee = .30;
+    float soft = clamp(peak-threshold+knee,0.0,2*knee);
+    float bright = max(peak-threshold,soft*soft/(4*knee));
+    return rgb*(bright/max(peak,1.e-4));
+}
+
+float3 fogTent(texture2d<float> src,float2 uv) {
+    constexpr sampler s(coord::normalized,filter::linear,address::clamp_to_zero);
+    float2 d = .5/float2(src.get_width(),src.get_height());
+    float2 e = float2(d.x,-d.y);
+    return .25*(src.sample(s,uv+d).rgb + src.sample(s,uv-d).rgb
+               +src.sample(s,uv+e).rgb + src.sample(s,uv-e).rgb);
+}
+
+kernel void fog(texture2d<float> fine,texture2d<float> coarse,
+                texture2d<float,access::write> dst,constant Params &params [[buffer(0)]],
+                uint2 pixel [[thread_position_in_grid]]) {
+    float2 uv = (float2(pixel)+.5)/float2(dst.get_width(),dst.get_height());
+    float3 light;
+    if(params.operation==0) {
+        // Extract before averaging so a one-pixel glint survives reduction.
+        uint2 p = pixel*2;
+        light = .25*(fogHighlight(fine.read(p).rgb) + fogHighlight(fine.read(p+uint2(1,0)).rgb)
+                    +fogHighlight(fine.read(p+uint2(0,1)).rgb) + fogHighlight(fine.read(p+1).rgb));
+    } else if(params.operation==1) {
+        // Overlapping 13-tap low-pass filter prevents flicker on moving points.
+        constexpr sampler s(coord::normalized,filter::linear,address::clamp_to_zero);
+        float2 d = 1.0/float2(fine.get_width(),fine.get_height());
+        float2 x = float2(2*d.x,0), y = float2(0,2*d.y);
+        float2 e = float2(d.x,-d.y);
+        light = .125*(fine.sample(s,uv).rgb
+                +fine.sample(s,uv+d).rgb + fine.sample(s,uv-d).rgb
+                +fine.sample(s,uv+e).rgb + fine.sample(s,uv-e).rgb);
+        light += .0625*(fine.sample(s,uv+x).rgb + fine.sample(s,uv-x).rgb
+                       +fine.sample(s,uv+y).rgb + fine.sample(s,uv-y).rgb);
+        light += .03125*(fine.sample(s,uv+2*d).rgb + fine.sample(s,uv-2*d).rgb
+                        +fine.sample(s,uv+2*e).rgb + fine.sample(s,uv-2*e).rgb);
+    } else {
+        light = mix(fine.read(pixel).rgb,fogTent(coarse,uv),params.strength);
+    }
+    dst.write(float4(light,1),pixel);
+}
+
 kernel void finish(texture2d<float> src, texture2d<float> history,
                    texture2d<float, access::write> dst, constant Params &params [[buffer(0)]],
                    uint2 pixel [[thread_position_in_grid]]) {
@@ -632,11 +726,18 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     }
     float2 extent = float2(src.get_width(),src.get_height())*.5;
     float2 q = p-extent;
-    float3 light = src.sample(s,p).rgb;
+    float4 sample=src.sample(s,p);
+    float3 light=sample.rgb;
+    float coverage=sample.a;
     float amount = params.strength;
     switch (int(params.operation)) {
         case 9: {
             if(amount<=0) break;
+            if(params.frequency>0) {
+                // The second texture here is the reconstructed half-size fog.
+                light += fogTent(history,p/(2.0*extent))*(1.6*amount);
+                break;
+            }
             // Opposed samples keep the halo centred on small bright points.
             // Preserve the original 1.2 × strength contribution on a flat field.
             float3 bloom=0;
@@ -648,14 +749,22 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
             light+=bloom*(.05*amount);
             break;
         }
+        case 67:
+            light+=customColor(params.frequency)*amount*(1-saturate(coverage));
+            coverage=1;
+            break;
         case 10:
-            light = src.sample(s,p + q * dot(q,q) * 0.00000020 * amount).rgb;
+            sample=src.sample(s,p + q * dot(q,q) * 0.00000020 * amount);
+            light=sample.rgb;
+            coverage=sample.a;
             break;
         case 11:
             light += .032 * amount * (fract(52.982 * fract(dot(p+params.time, float2(.06711,.00584))))-.5);
             break;
         case 12:
-            light = mix(light, history.sample(s,p-q*.001).rgb, amount);
+            sample=mix(sample,history.sample(s,p-q*.001),amount);
+            light=sample.rgb;
+            coverage=sample.a;
             break;
         case 44:
         case 144: {
@@ -671,10 +780,11 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
                 float2 weights=exp(x*x*exponent)*saturate((radius+1)-x);
                 float pair=weights.x+weights.y;
                 float2 tap=axis*(i+weights.y/max(pair,1e-15));
-                light+=pair*(src.sample(s,p+tap).rgb+src.sample(s,p-tap).rgb);
+                sample+=pair*(src.sample(s,p+tap)+src.sample(s,p-tap));
                 total+=2*pair;
             }
-            light/=total;
+            light=sample.rgb/total;
+            coverage=sample.a/total;
             break;
         }
         case 45: {
@@ -704,7 +814,7 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     }
     // Only limit to the representable range of RGBA16Float. Tone mapping is
     // the last pass, even when a hot highlight goes through several effects.
-    dst.write(float4(clamp(light,-65504.0,65504.0),1),pixel);
+    dst.write(float4(clamp(light,-65504.0,65504.0),params.operation==0 ? 1. : coverage),pixel);
 }
 """
 }

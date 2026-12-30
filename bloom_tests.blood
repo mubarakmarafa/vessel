@@ -1,0 +1,91 @@
+namespace vessel
+
+test "fog radius fades in successive octaves and covers odd texture extents" {
+    assert bloom_size(0).width == 864 && bloom_size(0).height == 540
+    assert bloom_size(3).width == 108 && bloom_size(3).height == 68
+    assert bloom_size(6).width == 14 && bloom_size(6).height == 9
+    for i in 1..=100 {
+        let r = i.to_f32()
+        let count = bloom_levels(r)
+        assert count >= 3 && count <= 7
+        for index in 0..(count-1) {
+            let mix = bloom_mix(r,index)
+            assert mix > 0.0 && mix < 1.0
+            assert mix >= bloom_mix(r-1.0,index) && mix-bloom_mix(r-1.0,index) < 0.05
+        }
+        assert bloom_mix(r,count-1) == 0.0
+    }
+}
+
+@timeout(ms: 15000)
+test "fog is opt-in, reuses private levels and can repeat around blur, exposure and feedback" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let empty = std.buf.filled<f32>(1024,0.0)
+        let p = starter()
+        for kind in [GLARE,BLUR,EXPOSURE,GLARE,FEEDBACK] {
+            let i = p.nodes.len()
+            p.nodes.push(Node { src: p.nodes[p.active].src, ..node(kind,0.0,0.0) })
+            p.nodes[p.active] = Node { src: i, ..p.nodes[p.active] }
+        }
+        let initial = evaluate(p,0.0)
+        assert initial.passes.len() == 5 && initial.passes[1].gamma == 0.0 && initial.passes[4].gamma == 0.0
+        assert frame(mut gpu,initial,empty,empty,true) != 0 && gpu.bloom.levels.len() == 0
+        p.nodes[7] = Node { detail: 100,value: 0,..p.nodes[7] }
+        assert frame(mut gpu,evaluate(p,0.0),empty,empty,false) != 0 && gpu.bloom.levels.len() == 0
+        p.nodes[7] = Node { value: 67,..p.nodes[7] }
+        p.nodes[10] = Node { detail: 12,..p.nodes[10] }
+        let plan = evaluate(p,1.0)
+        assert plan.passes[4].gamma == 100.0 && plan.passes[1].gamma == 12.0
+        assert frame(mut gpu,plan,empty,empty,false) != 0 && gpu.bloom.levels.len() == 7
+        let first = gpu.bloom.levels[0]
+        assert first.down.raw != first.up.raw && first.up.raw != gpu.ping.raw && first.up.raw != gpu.pong.raw
+        assert frame(mut gpu,evaluate(p,1.5),empty,empty,true) != 0
+        assert gpu.bloom.levels[0].up.raw == first.up.raw && gpu.bloom.levels[0].down.raw == first.down.raw
+    }
+}
+
+@timeout(ms: 15000)
+test "fog spreads saturated highlights without adding light below the knee" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let red = painted(node(MATERIAL,0.0,0.0),HSV { hue: 0.0,saturation: 1.0,brightness: 1.0 })
+        let p = Patch { active: 5,nodes: [
+            Node { value: 14,..node(ICO,0.0,0.0) },
+            Node { src: 0,..red },
+            Node { src: 1,detail: 3,value: 400,..node(EMISSION,0.0,0.0) },
+            Node { src: 2,..node(RENDER,0.0,0.0) },
+            Node { src: 3,value: 80,..node(GLARE,0.0,0.0) },
+            Node { src: 4,..node(OUTPUT,0.0,0.0) }
+        ] }
+        // Check the existing snapshot path, never the editor's feedback textures.
+        let area: u64 = 0
+        for radius in [0u16,90] {
+            p.nodes[4] = Node { detail: radius,..p.nodes[4] }
+            let .Some(encoded) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            let bytes = std.enc.base64_decode_vec(encoded,.Standard)?
+            let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+            let lit: u64 = 0
+            for i in 0..(img.pixels.len()/4) {
+                if img.pixels[i*4] > 12 { lit += 1 }
+                assert img.pixels[i*4+1] == 0 && img.pixels[i*4+2] == 0
+            }
+            if radius == 0 { area = lit; assert area > 0 }
+            else { assert lit > 2*area && lit < 300000 }
+        }
+        p.nodes[2] = Node { value: 10,..p.nodes[2] }
+        let .Some(dim) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        p.nodes[4] = Node { value: 0,..p.nodes[4] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(dim)
+    }
+}
