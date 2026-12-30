@@ -1,10 +1,26 @@
-# Vessel launch film
+# Vessel films
 
-[Watch the 24-second cut](../../docs/launch.mp4) · [Open the landing page](https://mubarakmarafa.github.io/vessel/)
+[Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Download the Mac app](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)
+
+## Trailer
+
+The opening is a staged close-up. Five cables connect, the lights cut out, then a single pulse opens Iris. The artwork is rendered by Vessel from the [example graphs](../../examples/) with repeatable test signals. The cursor and the small set of controls in this sequence illustrate an agent at work. Use the walkthrough below to see the native editor.
+
+From the repository root, run `bash tools/launch/rushes.sh` on an Apple Silicon Mac with Blood 0.0.26 and FFmpeg, then use the [Stageshow source](../trailer/) to make the silent picture. For the same 1,840-frame picture edit (30⅔ seconds), `bash tools/launch/finish.sh` pairs it with the approved mix from `docs/trailer.mp4` without re-encoding either stream. To use a different mix, pass `picture.mp4 mix.wav output.mp4` in that order. Paths are relative to the project root.
+
+## Sound
+
+The trailer pairs two original [Eleven Music 2.5](https://elevenlabs.io/docs/api-reference/music/compose) recordings with [ElevenLabs sound effects](https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert). The edit places a click at each socket, leaves a pause for the heartbeat, then brings the strings in as Iris opens. The stereo mix is 48 kHz. [English captions](../../docs/trailer.vtt) describe the important sounds.
+
+The [music](https://elevenlabs.io/music-terms) and [effects](https://elevenlabs.io/creative-terms) have separate terms. They are embedded in the film and excluded from the project’s MIT license. Raw recordings and credentials are outside the repository. Use your own soundtrack for a new production.
+
+## Native walkthrough
+
+[Watch the 24-second walkthrough](../../docs/launch.mp4)
 
 The picture comes from Vessel itself. The [alternate entry point](frames.blood.in) opens Blood's Retina headless window, uses the same hit testing, magnetic sockets, cable shader, graph evaluation and Metal textures as the app, and drives them from a fixed clock. The film adds a pointer, camera moves, captions, meter and lettering. The two connections are checked against the actual Iris sockets. If either misses, rendering stops.
 
-All signals are repeatable test inputs. The launch cut has an original instrumental and effects generated with Sound, mixed at 48 kHz stereo. Two socket clicks land on frames 75 and 171. The 11 key taps follow the event times in the Typing shot. The pictures use synthetic signals and the soundtrack was mixed afterward. No agent logs, system audio or private live measurements enter the render. The autoplaying page loop is silent.
+All signals are repeatable test inputs. The walkthrough has an original instrumental and effects generated with Sound, mixed at 48 kHz stereo. Two socket clicks land on frames 75 and 171. The 11 key taps follow the event times in the Typing shot. The pictures use synthetic signals and the soundtrack was mixed afterward. No agent logs, system audio or private live measurements enter the render. The autoplaying page loop is silent.
 
 ## Render on an Apple Silicon Mac
 

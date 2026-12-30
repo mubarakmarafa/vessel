@@ -4,15 +4,17 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 4.50 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the 24-second walkthrough](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 4.50 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The renderer, MCP server and ten examples are built in.
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 90 node types, ten editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 ![Nebula in the native Vessel editor. Two layers of gas and stars feed Composite, with the result behind the nodes.](docs/nebula.png)
 
 Open **Examples → Nebula** and press **B** to put Output behind the nodes. Pull down the opacity on Composite to watch the stars disappear into the dust. Press **Esc** to bring back the dots.
 
 For a music visualizer, open **Vellum** and choose **Audio → Test bands**. Watch the folds tilt on the kick. Switch to **System audio** to use music playing on your Mac. Click **Pop out** on Output to leave the picture running in its own window while you work.
+
+[How the trailer was made](tools/trailer/README.md) · [Captions](docs/trailer.vtt) · [Download the full-quality film · 274 MB](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/Vessel-trailer.mp4)
 
 ## Build from source (optional)
 
@@ -104,7 +106,9 @@ In **Examples**, hover over **Alpenglow** and click **Remix ↗**. Or open any p
 
 > Keep the mountains and their CPU motion. Turn the sunset into an indigo night. Let the bass swell the moon and give me a Moon size slider. Show me the result for review.
 
-[Open the resulting graph](docs/reference/Indigo-Pass.vessel) · [Follow the remix](docs/remix.md) · [Optional graph skill](skills/vessel-graphs/SKILL.md)
+[Open the resulting graph](docs/reference/Indigo-Pass.vessel) · [Follow the remix](docs/remix.md)
+
+The **[Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md)** teaches Claude Code and Codex how to read a reference, lay out a graph, test quiet and peak inputs, and check GPU timings before proposing an edit. It ships inside the Mac app. You can also [download the skill separately](https://github.com/mubarakmarafa/vessel/releases/latest/download/vessel-graphs.zip). The copied prompt works without a separate skill installation.
 
 To start from a picture, choose **Build** and attach the reference when you paste the prompt. Choose **Inspect** for a tour of an existing board.
 
@@ -114,13 +118,13 @@ Choose **Accept edit** for the finished draft or **Compare** to switch between t
 
 Ask the agent to benchmark complex drafts before you accept. It can compare the [Metal timing and live editor readings](docs/mcp.md#measure-a-draft-before-accepting-it), then check the picture at quiet and peak input.
 
-[Set up MCP](docs/mcp.md) · [See the reference experiments](docs/reference/README.md) · [Connect agent activity as an input](docs/agent-activity.md)
+[Watch the native walkthrough](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Set up MCP](docs/mcp.md) · [See the reference experiments](docs/reference/README.md) · [Connect agent activity as an input](docs/agent-activity.md)
 
 ## Under the hood
 
 - **90 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
-- Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. [See the timing and shadow tests](docs/preview-3.md) and [how the examples were graded](docs/colour.md).
+- Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 
 ```sh
@@ -130,6 +134,6 @@ blood build -o vessel
 make package               # verified arm64 archive and checksum in .build/
 ```
 
-Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-3.md) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
+Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-4.md) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
 
-Vessel’s code is [MIT licensed](LICENSE). The 48 embedded Central icons have [separate terms](docs/icons.md). Builds need no key. Check the license or replace that artwork for an independent product.
+Vessel’s code is [MIT licensed](LICENSE). Separate terms cover the [trailer soundtrack](tools/launch/README.md#sound) and the [48 embedded Central icons](docs/icons.md). Builds need no key. Check the license or replace that artwork for an independent product.
