@@ -1,0 +1,271 @@
+namespace vessel
+
+test "activity hooks project only event, source, hashed session and output tokens" {
+    let .Some(work) = activity_hook(1,r#"{"session_id":"thread-private","hook_event_name":"UserPromptSubmit","prompt":"secret prompt","cwd":"/private/work","transcript_path":"/private/log"}"#) else { assert false; return }
+    let .Some(tool) = activity_hook(1,r#"{"session_id":"thread-private","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"secret command","output_tokens":1000}}"#) else { assert false; return }
+    let .Some(usage) = activity_hook(1,r#"{"session_id":"thread-private","hook_event_name":"PostModelRequest","turn_id":"turn-private","status":"completed","token_usage":{"input_tokens":9000,"output_tokens":73,"reasoning_output_tokens":20,"total_tokens":9073}}"#) else { assert false; return }
+    assert work.source == 1 && work.event == .Work && work.tokens == 0
+    assert tool.event == .Tool && tool.tokens == 0
+    assert usage.event == .Output && usage.tokens == 73
+    assert work.session != 0 && work.session == tool.session && work.session == usage.session
+    let batch: Vec<ActivitySample> = [work,tool,usage]
+    let wire = std.json.encode(batch)
+    for key in ["private","secret","prompt","command","Bash","cwd","transcript_path","tool_input","turn_id","session_id","input_tokens"] {
+        assert !wire.contains(key)
+    }
+    assert std.json.decode<Vec<ActivitySample>>(wire)?[2] == usage
+    assert activity_hook(1,r#"{"session_id":"a","hook_event_name":"PostModelRequest","token_usage":null}"#).is_none()
+    assert activity_hook(2,r#"{"session_id":"a","hook_event_name":"PostModelRequest","token_usage":{"output_tokens":25}}"#).is_none()
+}
+
+test "activity malformed, oversized and unrelated host payloads fail quietly" {
+    for text in ["","[]","null","{",r#"{"hook_event_name":"UserPromptSubmit"}"#,
+        r#"{"session_id":"","hook_event_name":"Stop"}"#,
+        r#"{"session_id":"a","hook_event_name":"Unknown","prompt":"PermissionRequest"}"#,
+        r#"{"session_id":"a","hook_event_name":"SessionStart","source":"startup"}"#,
+        r#"{"session_id":"a","hook_event_name":"Notification","notification_type":"idle_prompt"}"#,
+        r#"{"session_id":"a","hook_event_name":"PostModelRequest","token_usage":{"output_tokens":-2}}"#,
+        r#"{"session_id":"a","hook_event_name":"PostModelRequest","token_usage":{"output_tokens":1.6}}"#,
+        r#"{"session_id":"a","hook_event_name":"PostModelRequest","token_usage":{"output_tokens":1000000001}}"#,
+        r#"{"session_id":"a","context_window":{"total_output_tokens":"7"}}"#,
+        r#"{"session_id":"a","hook_event_name":"Stop"}{}"#] {
+        assert activity_hook(1,text).is_none() && activity_hook(2,text).is_none()
+    }
+    let large = std.bytes.Bytes.new()
+    large.push_str(r#"{"session_id":"a","hook_event_name":"Stop","prompt":""#)
+    for _ in 0..ACTIVITY_INPUT_MAX { large.push_byte(65) }
+    large.push_str("\"}")
+    let stream = ActivityStream {}
+    assert activity_hook(2,large.view_of()).is_none()
+    assert activity_record(1,mut stream,large.view_of()).is_none()
+    assert activity_record(2,mut stream,"{").is_none()
+    assert activity_record(1,mut stream,r#"{"type":"turn.started"}"#).is_none()
+}
+
+test "activity counts sessions independently and permission requests suspend work until resumed" {
+    let a = Activity { enabled: true }
+    for source in [1u16,2u16] {
+        for id in ["same","other"] {
+            let json = "{\"session_id\":\"$id\",\"hook_event_name\":\"UserPromptSubmit\"}"
+            let .Some(work) = activity_hook(source,json) else { assert false; return }
+            activity_apply(mut a,work,0)
+            activity_apply(mut a,work,0)
+        }
+    }
+    let .Some(permission) = activity_hook(1,r#"{"session_id":"same","hook_event_name":"PermissionRequest","tool_name":"Bash"}"#) else { assert false; return }
+    let .Some(notification) = activity_hook(2,r#"{"session_id":"other","hook_event_name":"Notification","notification_type":"permission_prompt","message":"secret message"}"#) else { assert false; return }
+    activity_apply(mut a,permission,1)
+    activity_apply(mut a,notification,1)
+    activity_apply(mut a,notification,2)
+    assert activity_update(mut a,2,0.2)
+    assert activity_count(a,0,0) == 2 && activity_count(a,0,3) == 2
+    assert activity_count(a,1,0) == 1 && activity_count(a,2,3) == 1
+    assert activity_count(a,0,1) == 0 && activity_count(a,0,2) == 0
+    assert activity_level(a,0,0) > activity_level(a,1,0) && activity_level(a,0,3) > 0.0
+    let .Some(resume) = activity_hook(1,r#"{"session_id":"same","hook_event_name":"PostToolUse","tool_response":{"stdout":"ignored"}}"#) else { assert false; return }
+    let .Some(stop) = activity_hook(2,r#"{"session_id":"other","hook_event_name":"Stop","stop_hook_active":false}"#) else { assert false; return }
+    activity_apply(mut a,ActivitySample { event: .Tool,..resume },3)
+    activity_apply(mut a,resume,3)
+    activity_apply(mut a,stop,3)
+    assert activity_update(mut a,3,0.2)
+    assert activity_count(a,1,0) == 2 && activity_count(a,2,0) == 1 && activity_count(a,0,3) == 0
+    assert activity_count(a,0,1) == 1 && activity_count(a,0,2) == 0
+    assert activity_level(a,1,1) > 0.0 && activity_level(a,2,1) == 0.0 && activity_level(a,0,2) == 0.0
+    assert activity_level(a,3,0) == 0.0 && activity_count(a,0,4) == 0
+}
+
+test "activity Claude status redraws, decreases and resets do not fabricate work or replay usage" {
+    let a = Activity { enabled: true }
+    let .Some(ask) = activity_hook(2,r#"{"session_id":"abc","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#) else { assert false; return }
+    activity_apply(mut a,ask,0)
+    for n in [85u64,85,42,42,0,42] {
+        let text = "{\"session_id\":\"abc\",\"context_window\":{\"total_input_tokens\":90,\"total_output_tokens\":$n}}"
+        let .Some(sample) = activity_hook(2,text) else { assert false; return }
+        activity_apply(mut a,sample,0)
+    }
+    assert activity_update(mut a,0,0.5)
+    assert activity_count(a,2,2) == 169 && activity_count(a,2,3) == 1
+    assert activity_count(a,2,0) == 0 && activity_count(a,2,1) == 0
+    let peak = activity_level(a,0,2)
+    assert peak > 0.0 && peak <= 1.0
+    assert activity_update(mut a,1000000000,1.0)
+    assert activity_level(a,2,2) < peak && activity_count(a,0,2) == 169
+    assert activity_update(mut a,ACTIVITY_RECENT_NS,4.0)
+    assert activity_level(a,0,2) == 0.0 && activity_count(a,0,2) == 0
+    assert activity_count(a,0,3) == 1
+    assert activity_update(mut a,ACTIVITY_WAIT_NS,295.0)
+    assert activity_count(a,0,3) == 0 && activity_level(a,0,3) == 0.0
+}
+
+test "activity Codex JSONL ignores text and charges output only once at turn completion" {
+    let stream = ActivityStream {}
+    let a = Activity { enabled: true }
+    for line in [r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
+                 r#"{"type":"turn.started"}"#,
+                 r#"{"type":"item.started","item":{"type":"command_execution","command":"ignored"}}"#,
+                 r#"{"type":"item.completed","item":{"type":"agent_message","text":"command_execution"}}"#,
+                 r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":41}}"#] {
+        if activity_record(1,mut stream,line) is .Some(sample) { activity_apply(mut a,sample,0) }
+    }
+    assert activity_update(mut a,0,0.1)
+    assert activity_count(a,1,0) == 0 && activity_count(a,1,1) == 1 && activity_count(a,1,2) == 122
+    assert activity_count(a,2,2) == 0 && activity_level(a,1,2) > 0.0
+    let .Some(failed) = activity_record(1,mut stream,r#"{"type":"turn.failed","error":{"message":"secret"}}"#) else { assert false; return }
+    assert failed.event == .Stop && failed.tokens == 0
+}
+
+test "activity Claude JSONL deduplicates split assistant usage and reconciles the final total" {
+    let stream = ActivityStream {}
+    let a = Activity { enabled: true }
+    for line in [r#"{"type":"system","subtype":"init","session_id":"claude-live"}"#,
+                 r#"{"type":"assistant","session_id":"claude-live","message":{"id":"msg1","content":[{"type":"text","text":"secret"}],"usage":{"output_tokens":51}}}"#,
+                 r#"{"type":"assistant","session_id":"claude-live","message":{"id":"msg1","content":[{"type":"tool_use","input":{"text":"secret"}}],"usage":{"output_tokens":51}}}"#,
+                 r#"{"type":"assistant","session_id":"claude-live","message":{"id":"msg2","content":[{"type":"text"}],"usage":{"output_tokens":39}}}"#] {
+        let .Some(sample) = activity_record(2,mut stream,line) else { assert false; return }
+        activity_apply(mut a,sample,0)
+    }
+    assert activity_update(mut a,0,0.1)
+    assert activity_count(a,2,0) == 1 && activity_count(a,2,1) == 1 && activity_count(a,2,2) == 90
+    for _ in 0..2 {
+        let .Some(result) = activity_record(2,mut stream,r#"{"type":"result","session_id":"claude-live","usage":{"input_tokens":999,"output_tokens":110}}"#) else { assert false; return }
+        activity_apply(mut a,result,1)
+    }
+    assert activity_update(mut a,1,0.1)
+    assert activity_count(a,2,2) == 110 && activity_count(a,0,0) == 0
+}
+
+test "activity bounds sessions and recent events and expires missing stops" {
+    let a = Activity { enabled: true }
+    for i in 1..400 {
+        activity_apply(mut a,ActivitySample { session: i, source: 1, event: .Tool },i)
+        activity_apply(mut a,ActivitySample { session: i, source: 1, event: .Output, tokens: 50 },i)
+    }
+    activity_apply(mut a,ActivitySample { session: 10, source: 1, event: .Stop },400)
+    assert a.sessions.len() == ACTIVITY_SESSIONS && a.recent.len() == ACTIVITY_PULSES
+    assert activity_update(mut a,400,1.0)
+    assert activity_count(a,0,0) == ACTIVITY_SESSIONS
+    assert activity_count(a,0,1) == ACTIVITY_PULSES/2 && activity_count(a,0,2) == 50*ACTIVITY_PULSES/2
+    for n in a.levels { assert n >= 0.0 && n <= 1.0 }
+    assert activity_update(mut a,400+ACTIVITY_WORK_NS,120.0)
+    assert activity_count(a,0,0) == 0 && a.recent.len() == 0
+    assert !activity_update(mut a,401+ACTIVITY_WORK_NS,0.016)
+    for n in a.levels { assert n == 0.0 }
+}
+
+@timeout(ms: 3000)
+test "activity socket is separate, opt-in, private, one-way and revocable" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Unix.Live, std.sys.Net.Live, std.os.Libc } {
+        let dir = std.test.TempDir.new_in("/tmp","vessel")?
+        defer dir.close_quiet()
+        std.sys.Env.Test.set("HOME",dir.path())
+        std.sys.Fs.make_dir_all(dir.join("Library/Caches")?)?
+        let path = dir.join("Library/Caches/vessel-activity.sock")?
+        let bridge = McpBridge {}
+        defer mcp_close(move bridge)
+        let a = Activity {}
+        assert activity_endpoint() == .Some(path.clone()) && activity_endpoint() != mcp_endpoint()
+        assert !activity_tick(mut bridge,mut a,0,0.0)
+        let batch: Vec<ActivitySample> = [ActivitySample { source: 1, session: 7, event: .Work }]
+        activity_send(path,batch)
+        assert (try std.sys.Fs.lstat(path)) is .Err
+        a.enabled = true
+        assert activity_tick(mut bridge,mut a,0,0.0)
+        assert a.enabled && std.sys.Fs.lstat(path)?.mode == 0o140600
+        let other = McpBridge {}
+        defer mcp_close(move other)
+        let b = Activity { enabled: true }
+        assert activity_tick(mut other,mut b,0,0.0) && !b.enabled
+        let client = std.sys.Unix.connect(path)?
+        defer std.sys.Net.close_quiet(move client)
+        assert mcp_peer_allowed(client)
+        std.sys.Net.send(client,std.json.encode(batch))?
+        assert !activity_tick(mut bridge,mut a,0,0.016)
+        assert bridge.peer.is_some() && activity_count(a,0,0) == 0
+        std.sys.Net.send(client,b"\n")?
+        assert activity_tick(mut bridge,mut a,1,0.016)
+        assert bridge.peer.is_none() && activity_count(a,0,0) == 1
+        let rx = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(client,mut rx,1)? == 0
+        a.enabled = false
+        assert activity_count(a,0,0) == 0 && activity_level(a,1,0) == 0.0
+        assert activity_tick(mut bridge,mut a,2,0.016)
+        assert a.sessions.len() == 0 && bridge.listener.is_none() && (try std.sys.Fs.lstat(path)) is .Err
+        activity_send(path,batch)
+        assert !activity_tick(mut bridge,mut a,3,0.016)
+    }
+}
+
+priv fn activity_test_send(path: str, bytes: [u8]) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let client = std.sys.Unix.connect(path)?
+    defer std.sys.Net.close_quiet(move client)
+    std.sys.Net.send(client,bytes)?
+}
+
+@timeout(ms: 3000)
+test "activity drops bad packets, truncated disconnects and stalled senders without affecting the next event" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Unix.Live, std.sys.Net.Live, std.os.Libc } {
+        let dir = std.test.TempDir.new_in("/tmp","vessel")?
+        defer dir.close_quiet()
+        std.sys.Env.Test.set("HOME",dir.path())
+        let path = dir.join("test.sock")?
+        let bridge = McpBridge {}
+        defer mcp_close(move bridge)
+        assert mcp_bind(mut bridge,path)
+        let a = Activity { enabled: true }
+        for text in ["{}","[",r#"[{"source":2,"event":"Tool","session":1,"text":"not allowed"}]"#,
+                     r#"[{"source":1,"event":"Work","session":7},{"source":3,"event":"Tool","session":2}]"#,
+                     r#"[{"source":1,"event":"Wait","session":0}]"#,
+                     r#"[{"source":1,"event":"Output","session":8,"tokens":1000000001}]"#] {
+            activity_test_send(path,"$text\n")?
+            assert !activity_tick(mut bridge,mut a,0,0.016)
+            assert a.sessions.len() == 0 && bridge.peer.is_none()
+        }
+        let oversize = std.bytes.Bytes.new()
+        for _ in 0..ACTIVITY_PACKET_MAX { oversize.push_byte(32) }
+        oversize.push_byte('\n')
+        activity_test_send(path,oversize.view_of())?
+        assert !activity_tick(mut bridge,mut a,0,0.016)
+        assert bridge.peer.is_none() && a.sessions.len() == 0
+        activity_test_send(path,b"[{")?
+        assert !activity_tick(mut bridge,mut a,0,0.016)
+        assert !activity_tick(mut bridge,mut a,1,0.016)
+        assert bridge.peer.is_none() && a.sessions.len() == 0
+        let stalled = std.sys.Unix.connect(path)?
+        defer std.sys.Net.close_quiet(move stalled)
+        assert !activity_tick(mut bridge,mut a,2,0.016)
+        assert bridge.peer.is_some()
+        let batch: Vec<ActivitySample> = [ActivitySample { source: 2, session: 9, event: .Wait }]
+        activity_send(path,batch)
+        std.sys.Clock.Test.advance(std.time.millis(151))
+        assert activity_tick(mut bridge,mut a,151000002,0.151)
+        assert bridge.peer.is_none() && activity_count(a,2,3) == 1
+    }
+}
+
+@timeout(ms: 5000)
+test "activity CLI streams skip oversized lines, accept final EOF and never echo or decide" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.test.TempDir.new_in("/tmp","vessel")?
+        defer dir.close_quiet()
+        std.sys.Env.Test.set("HOME",dir.path())
+        std.sys.Fs.make_dir_all(dir.join("Library/Caches")?)?
+        std.sys.Env.Test.push_arg("activity")
+        std.sys.Env.Test.push_arg("codex")
+        std.sys.Env.Test.push_arg("--stream")
+        let bridge = McpBridge {}
+        defer mcp_close(move bridge)
+        let a = Activity { enabled: true }
+        assert activity_tick(mut bridge,mut a,0,0.0)
+        let lines = std.bytes.Bytes.new()
+        lines.push_str("{\"type\":\"thread.started\",\"thread_id\":\"private-session\"}\r\n")
+        lines.push_str("{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\",\"usage\":{\"output_tokens\":9000},\"text\":\"")
+        for _ in 0..ACTIVITY_INPUT_MAX { lines.push_byte(65) }
+        lines.push_str("\"}\nnot json\n{\"type\":\"turn.completed\",\"usage\":{\"output_tokens\":37}}")
+        std.sys.Stdio.Capture.feed(lines.view_of())
+        assert activity_cli() == 0
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "" && std.sys.Stdio.Capture.stderr_text()? == ""
+        assert activity_tick(mut bridge,mut a,1,0.016)
+        assert activity_count(a,0,0) == 0 && activity_count(a,1,2) == 37 && activity_count(a,1,1) == 0
+    }
+}

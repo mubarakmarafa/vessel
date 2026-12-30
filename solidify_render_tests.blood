@@ -1,0 +1,32 @@
+namespace vessel
+
+@timeout(ms: 15000)
+test "Solidify fills the Ribbon end caps and Grid walls when seen edge-on" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = Patch { active: 4, nodes: [
+            Node { value: 64, detail: 0, ..node(SPLINE,0.0,0.0) },
+            Node { src: 0, value: 32, detail: 0, ..node(RIBBON,0.0,0.0) },
+            Node { src: 1, value: 30, ..node(SOLIDIFY,0.0,0.0) },
+            Node { src: 2, ..node(RENDER,0.0,0.0) },
+            Node { src: 3, ..node(OUTPUT,0.0,0.0) }
+        ] }
+        // Look down X. Without a cap or wall the centre sees through the shell.
+        set_extra(mut p,4,Settings { ry: 90.0-0.53/RAD, rx: 0.46/RAD })
+        for kind in [RIBBON,MESH_GRID] {
+            if kind == MESH_GRID { p.nodes[1] = node(MESH_GRID,0.0,0.0) }
+            for thickness in [0u32,30] {
+                p.nodes[2] = Node { value: thickness, ..p.nodes[2] }
+                let .Some(encoded) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+                let bytes = std.enc.base64_decode_vec(encoded,.Standard)?
+                let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+                let centre = (img.h.to_u64()/2*img.w.to_u64()+img.w.to_u64()/2)*4
+                assert (img.pixels[centre+1] > 12) == (thickness > 0)
+            }
+        }
+    }
+}

@@ -30,3 +30,26 @@ priv fn curve_mesh(p: Patch, proto: Node, live: Signals, mut data: buf<f32>) -> 
     std.buf.set(mut data,305,strips.to_f32())
     if tube && path.kind == ARC && detail == 360 { segments*sides*6 } else if tube { (segments+1)*sides*6 } else { segments*strips*6 }
 }
+
+priv fn solidify_input(k: u64) -> bool { k == RIBBON || k == MESH_GRID }
+
+// A rectangular lattice has two skins and four boundary walls. Each wall
+// shares all the boundary samples of its adjacent skins. Full arcs have
+// no end walls and a half-turn symmetry in their rectangular cross section.
+priv fn solidify_mesh(proto: Node, thickness: f32, mut data: buf<f32>) -> u64 {
+    let grid = proto.kind == MESH_GRID
+    let spans = std.buf.get(data,11).to_u64()
+    let rows = std.buf.get(data,2).to_u64()
+    let length = if grid { spans-1 } else { spans }
+    let width = if grid { rows-1 } else { std.buf.get(data,305).to_u64() }
+    let closed = !grid && std.buf.get(data,302) == ARC.to_f32() && rows == 360
+    if closed {
+        let half_turns = (proto.detail.to_u64()+90)/180
+        std.buf.set(mut data,304,half_turns.to_f32()*180.0*RAD)
+    }
+    std.buf.set(mut data,0,SOLIDIFY.to_f32())
+    std.buf.set(mut data,11,length.to_f32())
+    std.buf.set(mut data,300,thickness)
+    std.buf.set(mut data,305,width.to_f32())
+    12*(length*width+length+if closed { 0 } else { width })
+}

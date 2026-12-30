@@ -93,12 +93,12 @@ priv fn mcp_output(k: u64) -> Option<str> {
 
 priv fn mcp_unit(k: u64) -> str {
     if point_kind(k) { return "500 points per step" }
-    if k == NOISE || k == NOISE_TEXTURE { return "tenths" }
+    if k == NOISE || k == NOISE_TEXTURE || k == VORONOI { return "tenths" }
     if k == BLUR || k == CHROMATIC || k == FOCUS { return "pixels" }
     if curve_path(k) || k == WAVE { return "count" }
-    if curve_sweep(k) || k == PROXIMITY { return "hundredths of a world unit" }
+    if curve_sweep(k) || k == PROXIMITY || k == SOLIDIFY { return "hundredths of a world unit" }
     if k == MATH || k == VECTOR { return "hundredths" }
-    if k == TWIST || k == ROTATE { return "degrees" }
+    if k == TWIST || k == ROTATE || k == KALEIDOSCOPE { return "degrees" }
     if k == TRAIL { return "hundredths of a second" }
     if k == LFO { return "hundredths of a hertz" }
     if k == BAND { return "Hz" }
@@ -180,6 +180,14 @@ priv fn node_usage(k: u64) -> str {
         69 => "Seeded particles following a Helix, Spline or Arc. Use as the Points input of Instance on Points, or draw with Point Sprites and optional Particle Trails. Speed 100 traverses the curve in eight seconds. Tube controls spread around the centreline."
         70 => "Circular path in XY, with a sweep of 1–360 degrees. Feed a Ribbon, Curve Tube or Flow on Curve. A full revolution shares the seam site."
         71 => "Blur foreground and background solids based on camera depth. Value is maximum blur in output pixels. Focus of 450 means the origin, 4.5 units from the camera. Put directly after Render."
+        72 => "Reed glass over a texture with chromatic refraction and reflected highlights. Detail sets vertical flute count. Zero refraction bypasses it."
+        73 => "Extrude a Grid or Ribbon directly into a closed shell. Insert before material and deformation. Full-circle ribbon twists snap to a half-turn for a seamless closure."
+        74 => "Mirror a wedge of the texture around its centre. Detail sets the number of paired sectors. Angle changes the sampled wedge and can follow a signal."
+        75 => "A 2D cellular field on the XY plane. Choose distance, bright edges or a stable random value per cell. Wire Scene Time into Phase to animate."
+        76 => "Sessions doing work, from optional local agent events. One third per session, saturating at three. Select a host with detail."
+        77 => "Short pulse when an agent uses a tool. Requires the opt-in activity receiver and events from the selected host."
+        78 => "Pulse proportional to reported output tokens per response or turn. Counts arrive in batches, not per token."
+        79 => "Rises when an agent needs attention, falls on work or stop. Requires explicit permission or attention events from an opted-in host."
         _ => ""
     }
 }
@@ -234,7 +242,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
@@ -305,7 +313,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
-    let live = Signals { typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
+    let live = Signals { agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
     for id in 0..app.patch.nodes.len() {
         let n = app.patch.nodes[id]
         if n.kind == NONE || !n.pinned { continue }

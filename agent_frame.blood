@@ -1,0 +1,103 @@
+namespace vessel
+
+// Only numeric levels and trigger ages enter evaluation. The host sessions,
+// socket, and the user's opt-in never become part of the graph document.
+@derive(Copy, std.Json)
+priv struct AgentSample { level: f32 = 0.0, age: f32 = 100.0 }
+
+@derive(Copy, std.Json)
+priv struct AgentChannels {
+    work: AgentSample = AgentSample {}
+    tools: AgentSample = AgentSample {}
+    tokens: AgentSample = AgentSample {}
+    attention: AgentSample = AgentSample {}
+}
+
+@derive(std.Json)
+priv struct AgentFrame {
+    enabled: bool = false
+    both: AgentChannels = AgentChannels {}
+    codex: AgentChannels = AgentChannels {}
+    claude: AgentChannels = AgentChannels {}
+}
+
+priv fn agent_sample(frame: AgentFrame, n: Node) -> AgentSample {
+    if !frame.enabled { return AgentSample {} }
+    let host = match n.detail { 1 => frame.codex, 2 => frame.claude, _ => frame.both }
+    match n.kind {
+        76 => host.work
+        77 => host.tools
+        78 => host.tokens
+        79 => host.attention
+        _ => AgentSample {}
+    }
+}
+
+priv fn agent_channel(a: Activity, source: u16, lane: u64, now: u64) -> AgentSample {
+    let stamp = a.triggered[source.to_u64()*4+lane]
+    let age = if stamp == NONE { 100.0 } else { std.u64.saturating_sub(now,stamp).to_f32()*0.000000001 }
+    AgentSample { level: activity_level(a,source,lane), age }
+}
+
+priv fn agent_channels(a: Activity, source: u16, now: u64) -> AgentChannels {
+    AgentChannels { work: agent_channel(a,source,0,now), tools: agent_channel(a,source,1,now),
+        tokens: agent_channel(a,source,2,now), attention: agent_channel(a,source,3,now) }
+}
+
+priv fn agent_frame(a: Activity, now: u64) -> AgentFrame {
+    if !a.enabled { return AgentFrame {} }
+    AgentFrame { enabled: true, both: agent_channels(a,0,now), codex: agent_channels(a,1,now), claude: agent_channels(a,2,now) }
+}
+
+priv fn sample_agents(mut s: State, mut bridge: McpBridge, now: u64, dt: f32) -> bool needs { std.sys.Unix, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env } {
+    let requested = s.activity.enabled
+    let changed = activity_tick(mut bridge,mut s.activity,now,dt)
+    if requested && !s.activity.enabled {
+        s.note = "Could not listen for activity. Check for another open copy of Vessel."
+        s.menu = 0
+    }
+    // Continue to drain events while paused without changing the held frame.
+    if s.agent_demo { s.live.agents = demo_agents(s.live.seconds) }
+    else if !s.paused || !s.activity.enabled { s.live.agents = agent_frame(s.activity,now) }
+    changed
+}
+
+// A deterministic rehearsal for the four inputs. Never open a socket or
+// install hooks when playing this sequence.
+priv fn demo_channel(phase: f32, start: f32, stop: f32, pause: f32) -> AgentChannels {
+    let tick = phase-start
+    let running = tick >= 0.0 && phase < stop
+    let waiting = running && phase >= pause
+    let work = if running && !waiting { ease(tick/0.19)*(1.0-ease((phase-stop+0.21)/0.21))/3.0 } else { 0.0 }
+    let beat = tick-std.f32.floor(tick/1.14)*1.14
+    let tool = if running && !waiting { 0.92*std.f32.exp(-beat/0.48) } else { 0.0 }
+    let age = if running && !waiting { beat } else { 100.0 }
+    let tokens = if running && !waiting { 0.18+0.7*ease(1.0-std.f32.abs(2.0*beat/1.14-1.0)) } else { 0.0 }
+    let alert = if waiting { ease((phase-pause)/0.08) } else { 0.0 }
+    AgentChannels {
+        work: AgentSample { level: work, age: if running { tick } else { 100.0 } }
+        tools: AgentSample { level: tool, age }
+        tokens: AgentSample { level: tokens, age }
+        attention: AgentSample { level: alert, age: if waiting { phase-pause } else { 100.0 } }
+    }
+}
+
+priv fn mixed_channel(a: AgentSample, b: AgentSample) -> AgentSample {
+    AgentSample { level: clamp(a.level+b.level,0.0,1.0), age: if a.age < b.age { a.age } else { b.age } }
+}
+
+priv fn demo_agents(time: f32) -> AgentFrame {
+    let phase = time-std.f32.floor(time*0.125)*8.0
+    let a = demo_channel(phase,0.65,7.08,5.45)
+    let b = demo_channel(phase,2.15,6.58,7.3)
+    let both = AgentChannels { work: mixed_channel(a.work,b.work), tools: mixed_channel(a.tools,b.tools),
+        tokens: mixed_channel(a.tokens,b.tokens), attention: mixed_channel(a.attention,b.attention) }
+    AgentFrame { enabled: true, both, codex: a, claude: b }
+}
+
+priv fn choose_activity(mut s: State, mode: u8) {
+    s.agent_demo = mode == 1
+    s.activity = Activity { enabled: mode == 2 }
+    s.live.agents = if s.agent_demo { demo_agents(s.live.seconds) } else { AgentFrame {} }
+    s.dirty = true
+}

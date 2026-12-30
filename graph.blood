@@ -73,7 +73,15 @@ priv const ROTATE: u64 = 68
 priv const FLOW: u64 = 69
 priv const ARC: u64 = 70
 priv const FOCUS: u64 = 71
-priv const KINDS: u64 = 72
+priv const FLUTED: u64 = 72
+priv const SOLIDIFY: u64 = 73
+priv const KALEIDOSCOPE: u64 = 74
+priv const VORONOI: u64 = 75
+priv const AGENT_WORK: u64 = 76
+priv const AGENT_TOOLS: u64 = 77
+priv const AGENT_TOKENS: u64 = 78
+priv const AGENT_ATTENTION: u64 = 79
+priv const KINDS: u64 = 80
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -86,9 +94,10 @@ priv fn output_type(id: u64) -> Port {
 }
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
-priv fn source_kind(k: u64) -> bool { (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING }
-priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW }
+priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
+priv fn source_kind(k: u64) -> bool { (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == SOLIDIFY }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -190,6 +199,10 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         69 => 8
         70 => 128
         71 => 6
+        72 => 65
+        73 => 6
+        74 => 0
+        75 => 36
         _ => 100
     }
     let n = Node { kind, x, y, value }
@@ -247,13 +260,14 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
         if to == JOIN { return output_type(from) == .Geometry }
         if to == MATERIAL { return from == RAMP }
         if to == PROXIMITY { return from == TRANSFORM }
-        if to == SCATTER { return primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
+        if to == SCATTER { return from == SOLIDIFY || primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
         if deformation(to) || to == EMISSION { return scalar(from) || source_kind(from) }
         if to == SINE { return from == CLOCK || source_kind(from) }
         return to == POSITION && from == NOISE
     }
+    if to == SOLIDIFY { return solidify_input(from) }
     if curve_sweep(to) || to == FLOW { return curve_path(from) }
-    if to == ENVELOPE { return from == BEAT || from == LFO || from == TYPING || from == GITHUB }
+    if to == ENVELOPE { return from == BEAT || from == LFO || from == TYPING || from == GITHUB || agent_source(from) }
     if deformation(to) { return output_type(from) == .Geometry }
     if to == TRAIL { return point_kind(from) || from == POSITION || from == INSTANCE }
     if scalar(to) || to == RAMP { return scalar(from) || source_kind(from) }
@@ -281,12 +295,12 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
     let base = n.value.to_f32()
     if n.signal == NONE { return base }
     let src = p.nodes[n.signal]
-    if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) { 0.0 } else { base } }
+    if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY { 0.0 } else { base } }
     let level = source_value(p,src,live)
     // A deformer sets its peak travel in world units. Sensitivity decides
     // how soon it reaches that limit, never how far a loud transient can jump.
     if n.kind == STRETCH { return 100.0+(base-100.0)*clamp(level,0.0,1.0) }
-    if deformation(n.kind) { return base*clamp(level,0.0,1.0) }
+    if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == KALEIDOSCOPE { return base*clamp(level,0.0,1.0) }
     if n.kind == SCATTER { return base * level }
     let (lo,hi) = bounds(n.kind)
     if n.kind == EXPOSURE { return clamp(base+200.0*level,lo,hi) }
@@ -316,7 +330,7 @@ priv fn evaluate(p: Patch, time: f32) -> Plan { live_plan(p, time, Signals {}) }
 
 // Pull the active output. Fold repeated operations into the same GPU uniforms.
 priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
-    let live = Signals { seconds: time, ..input }
+    let live = Signals { seconds: time, ..input.clone() }
     let passes: Vec<Pass> = []
     let u = Uniforms { time, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
                        exposure: 0.0, gain: 1.0, instanced: 0.0 }
@@ -341,7 +355,9 @@ priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
                 if passes.len() >= 32 { return Plan { count: 0, uniforms: u, warning: "Limit compositing to 32 passes." } }
                 if k == FOCUS {
                     passes.push(Pass { kind: k, value, gamma: n.detail.to_f32()*0.01 })
-                } else if k == GLARE {
+                } else if k == KALEIDOSCOPE {
+                    passes.push(Pass { kind: k, value: value*RAD, gamma: n.detail.to_f32() })
+                } else if k == GLARE || k == FLUTED {
                     passes.push(Pass { kind: k, value: value/100.0, gamma: n.detail.to_f32() })
                 } else if k == BACKDROP {
                     passes.push(Pass { kind: k, value: value/100.0, gamma: render_colour(n) })

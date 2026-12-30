@@ -84,6 +84,14 @@ priv fn title(id: u64) -> str {
         69 => "Flow on Curve"
         70 => "Arc"
         71 => "Depth of Field"
+        72 => "Fluted Glass"
+        73 => "Solidify"
+        74 => "Kaleidoscope"
+        75 => "Voronoi"
+        76 => "Agent Work"
+        77 => "Tool Calls"
+        78 => "Output Tokens"
+        79 => "Attention"
         _ => "Unknown"
     }
 }
@@ -120,6 +128,10 @@ priv fn parameter(id: u64) -> str {
         69 => "Points"
         70 => "Segments"
         71 => "Blur"
+        72 => "Refraction"
+        73 => "Thickness"
+        74 => "Angle"
+        75 => "Scale"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -185,6 +197,9 @@ priv fn bounds(id: u64) -> (f32, f32) {
         66 => (0.0,1600.0)
         67 => (0.0,300.0)
         71 => (0.0,24.0)
+        72 | 73 => (0.0,100.0)
+        74 => (0.0,360.0)
+        75 => (1.0,240.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -197,8 +212,8 @@ priv fn bounds(id: u64) -> (f32, f32) {
 priv fn display(id: u64, value: u64) -> str {
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
     if curve_path(id) || id == WAVE { return "$value" }
-    if curve_sweep(id) || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
-    if id == TWIST || id == ROTATE { return "$value°" }
+    if curve_sweep(id) || id == SOLIDIFY || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
+    if id == TWIST || id == ROTATE || id == KALEIDOSCOPE { return "$value°" }
     if id == TRAIL { return "${hundredths(value.to_f32()*0.01)} s" }
     if id == LFO { return "${hundredths(value.to_f32()*0.01)} Hz" }
     if id == ENVELOPE { return "$value ms" }
@@ -206,7 +221,7 @@ priv fn display(id: u64, value: u64) -> str {
     if id == BLUR || id == FOCUS || id == CHROMATIC { return "$value px" }
     if point_kind(id) { return "${value * 500}" }
     if id == MESH_GRID || id == LESS || (id >= MESH_LINE && id <= TORUS) { return "$value" }
-    if id == NOISE || id == NOISE_TEXTURE { return "${value / 10}.${value % 10}" }
+    if id == NOISE || id == NOISE_TEXTURE || id == VORONOI { return "${value / 10}.${value % 10}" }
     "${value}%"
 }
 
@@ -219,7 +234,7 @@ priv fn body(k: u64) -> Body {
         5 => .Viewer
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
-        9 | 69 | 70 | 71 => .Detail
+        9 | 69 | 70 | 71 | 72 | 74 | 75 => .Detail
         53 | 54 | 64 | 65 | 66 | 68 => .Deform
         19 => .Instances
         2 | 22 => .Secondary
@@ -228,7 +243,7 @@ priv fn body(k: u64) -> Body {
         35 => .Join
         36 => .Surface
         37 => .Ramp
-        42 | 43 | 63 => .Feed
+        42 | 43 | 63 | 76 | 77 | 78 | 79 => .Feed
         id if source_kind(id) => .Meter
         _ => .Plain
     }
@@ -281,6 +296,8 @@ priv struct State {
     viewport: Point = Point { x: 1220.0, y: 564.0 }
     io: u64 = 0
     keys: TypingMeter = TypingMeter {}
+    activity: Activity = Activity {}
+    agent_demo: bool = false
     audio: AudioMonitor = AudioMonitor {}
     lane: u64 = 0
     stream: Circulation = Circulation {}
@@ -328,7 +345,7 @@ priv struct State {
 
 priv enum Msg {
     Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
-    Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
+    Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -594,6 +611,14 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
             return false
         }
         if body(n.kind) == .Feed && y >= 101.0 && y < 131.0 {
+            if agent_source(n.kind) {
+                if x < 92.0 {
+                    checkpoint(mut s)
+                    s.patch.nodes[id] = Node { detail: (n.detail+1)%3,..n }
+                    trace(mut s,id,NONE)
+                } else { s.menu = 9 }
+                return false
+            }
             if n.kind == TYPING {
                 if s.keys.enabled { choose_typing(mut s,false) } else { s.menu = 7 }
                 return false
@@ -792,7 +817,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -928,6 +953,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
         .StopTyping => choose_typing(mut s,false)
+        .AgentMode(mode) => choose_activity(mut s,mode)
         .Response(attack,ev) => {
             if !(ev.kind is .Cancel) {
                 let r = clamp((ev.x-ev.rect.x-3.0)/(ev.rect.w-6.0),0.0,1.0)

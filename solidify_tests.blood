@@ -1,0 +1,65 @@
+namespace vessel
+
+test "Solidify closes twisted ribbons and leaves the original draw untouched at zero" {
+    let p = Patch { active: 4, nodes: [
+        Node { value: 128, detail: 57, ..node(SPLINE,0.0,0.0) },
+        Node { value: 31, detail: 247, src: 0, ..node(RIBBON,0.0,0.0) },
+        Node { value: 0, src: 1, ..node(SOLIDIFY,0.0,0.0) },
+        Node { src: 1, ..node(RENDER,0.0,0.0) },
+        Node { src: 3, ..node(OUTPUT,0.0,0.0) }
+    ] }
+    let direct = evaluate(p,0.0)
+    p.nodes[3] = Node { src: 2, ..p.nodes[3] }
+    let flat = evaluate(p,0.0)
+    assert flat.mesh.vertices == direct.mesh.vertices && flat.mesh.vertices == 128*4*6
+    for i in 0..DRAW_FLOATS { assert std.buf.get(flat.mesh.data,i) == std.buf.get(direct.mesh.data,i) }
+    p.nodes[2] = Node { value: 8, ..p.nodes[2] }
+    let solid = evaluate(p,0.0)
+    assert solid.count == 1 && solid.warning == "" && solid.mesh.vertices == 12*(128*4+128+4)
+    assert std.buf.get(solid.mesh.data,0) == SOLIDIFY.to_f32()
+    assert std.buf.get(solid.mesh.data,300) == 0.08 && std.buf.get(solid.mesh.data,302) == SPLINE.to_f32()
+    assert std.buf.get(solid.mesh.data,304) == 247.0*RAD
+    p.nodes[0] = Node { value: 96, detail: 360, ..node(ARC,0.0,0.0) }
+    let ring = evaluate(p,0.0)
+    assert ring.mesh.vertices == 12*(96*4+96) && std.buf.get(ring.mesh.data,304) == 180.0*RAD
+    p.nodes[0] = Node { detail: 359, ..p.nodes[0] }
+    let arc = evaluate(p,0.0)
+    assert arc.mesh.vertices == ring.mesh.vertices+4*12 && std.buf.get(arc.mesh.data,304) == 247.0*RAD
+}
+
+test "Solidify preserves shared prototypes and supports a subdivided Grid slab" {
+    let p = Patch { active: 7, nodes: [
+        Node { value: 192, detail: 20, ..node(HELIX,0.0,0.0) },
+        Node { value: 24, detail: 90, src: 0, ..node(RIBBON,0.0,0.0) },
+        Node { value: 7, src: 1, ..node(SOLIDIFY,0.0,0.0) },
+        Node { value: 6, detail: 3, ..node(MESH_GRID,0.0,0.0) },
+        Node { value: 50, src: 2, ..node(TRANSFORM,0.0,0.0) },
+        Node { src: 3, field: 4, ..node(SCATTER,0.0,0.0) },
+        Node { src: 5, ..node(RENDER,0.0,0.0) },
+        Node { src: 6, ..node(OUTPUT,0.0,0.0) }
+    ] }
+    let field = evaluate(p,0.0)
+    assert field.count == 18 && field.mesh.vertices == 12*(192*4+192+4)
+    assert std.buf.get(field.mesh.data,320) == 0.5 && std.buf.get(field.mesh.data,302) == HELIX.to_f32()
+    p.nodes.push(node(CPU,0.0,0.0))
+    p.nodes[2] = Node { signal: 8, ..p.nodes[2] }
+    let low = live_plan(p,0.0,Signals { cpu: 0.25 })
+    let high = live_plan(p,0.0,Signals { cpu: 0.75 })
+    assert std.buf.get(high.mesh.data,300) > std.buf.get(low.mesh.data,300)
+    assert low.mesh.vertices == high.mesh.vertices && high.count == field.count
+    p.nodes[2] = Node { src: 3, value: 100, signal: NONE, ..p.nodes[2] }
+    let slabs = evaluate(p,0.0)
+    assert slabs.count == 18 && slabs.mesh.vertices == 12*(5*2+5+2)
+    assert std.buf.get(slabs.mesh.data,300) == 1.0 && std.buf.get(slabs.mesh.data,302) == 0.0
+    p.nodes[3] = Node { value: 32, detail: 32, ..p.nodes[3] }
+    let over = evaluate(p,0.0)
+    assert over.count == 0 && over.warning != ""
+    p.nodes[3] = Node { value: 6, detail: 3, ..p.nodes[3] }
+    p.nodes[6] = Node { src: 2, ..p.nodes[6] }
+    assert evaluate(p,0.0).mesh.vertices == slabs.mesh.vertices
+    p.nodes[2] = Node { src: 0, ..p.nodes[2] }
+    let bad = evaluate(p,0.0)
+    assert bad.count == 0 && bad.warning != ""
+    p.nodes[2] = Node { src: NONE, ..p.nodes[2] }
+    assert evaluate(p,0.0).warning != ""
+}

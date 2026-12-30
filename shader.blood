@@ -288,7 +288,49 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
     normal=normalize(cross(f.velocity+offset*slope,across));
     return f.point+offset*across;
 }
+// Signed faces of a regular slab. The first two lie on the original
+// tessellation, then come the rails and (on open paths) the two end caps.
+float3 solidVertex(uint v,constant float* d,thread float3& normal) {
+    constexpr uint order[6]={0,1,3,0,3,2};
+    uint spans=uint(d[11]), strips=uint(d[305]), cells=spans*strips;
+    uint face=v/6, edge=v%6;
+    bool skin=face<2*cells;
+    bool rail=!skin && face<2*(cells+spans);
+    uint base=skin ? 0 : rail ? 2*cells : 2*(cells+spans);
+    uint count=skin ? cells : rail ? spans : strips;
+    bool upper=face-base>=count;
+    uint q=order[upper==rail ? 5-edge : edge];
+    uint row=(face-base)%count;
+    float2 uv=float2(q&1,q>>1);
+    float3 corner;
+    if(skin) corner=float3(float2(row/strips,row%strips)+uv,upper);
+    else if(rail) corner=float3(row+uv.x,upper ? strips : 0,uv.y);
+    else corner=float3(upper ? spans : 0,row+uv.x,uv.y);
+    float t=corner.x/float(spans), side=upper ? 1. : -1.;
+    float w=corner.y/float(strips)-.5, h=(corner.z-.5)*d[300];
+    if(d[302]==0) {
+        normal=side*(skin ? float3(0,0,1) : rail ? float3(0,1,0) : float3(1,0,0));
+        return float3(t-.5,w,h);
+    }
+    // Sweep a centred rectangle in the moving path frame. Differentiating
+    // both axes preserves the highlights as the ribbon bends and twists.
+    PathFrame f=pathFrame(int(d[302]),t,d[2]);
+    float3 tangent=normalize(f.velocity);
+    float3 up=cross(tangent,f.side);
+    float3 upSlope=cross(unitSlope(f.velocity,f.acceleration),f.side)+cross(tangent,f.sideSlope);
+    float angle=d[304]*t, c=cos(angle), s=sin(angle);
+    if(t==1 && d[302]==70 && d[2]==360) { c=sign(c); s=0; }
+    float3 across=c*f.side+s*up, depth=c*up-s*f.side;
+    float3 acrossSlope=c*f.sideSlope+s*upSlope+d[304]*depth;
+    float3 depthSlope=c*upSlope-s*f.sideSlope-d[304]*across;
+    w*=d[303];
+    float3 along=f.velocity+w*acrossSlope+h*depthSlope;
+    float3 n=skin ? cross(along,across) : rail ? cross(depth,along) : tangent;
+    normal=side*(dot(n,n)>1.e-12 ? normalize(n) : (skin ? depth : across));
+    return f.point+w*across+h*depth;
+}
 float3 unitMesh(uint v,constant float* d,thread float3& normal) {
+    if(d[0]==73) return solidVertex(v,d,normal);
     if((d[0]>=48 && d[0]<=51) || d[0]==70) return pathVertex(v,d,normal);
     normal=float3(0,0,1);
     if(d[0]==17 && d[2]>0) return bevelVertex(v,uint(d[11]),d[2]*.01,normal);
@@ -321,6 +363,7 @@ float3 unitMesh(uint v,constant float* d,thread float3& normal) {
     return v<12 ? a : v<24 ? a.zxy : a.yzx;
 }
 float meshSmoothness(float kind, float detail) {
+    if(kind==73) return 1.0;
     if(kind==17 && detail>0) return 1.0;
     if(kind==18) return detail>=3 ? 1. : .78;
     if((kind>=48 && kind<=51) || kind==70) return 1.0;
@@ -378,6 +421,27 @@ float volumeNoise(float3 site,float frequency,float phase,uint seed) {
     float2 z=mix(yz.xz,yz.yw,f.y);
     return 2*mix(z.x,z.y,f.z)-1;
 }
+// Stable per-cell seeds travel around small closed orbits. Keep both nearest
+// distances so an edge stays continuous as the winning cell changes.
+float cellular(float2 site,float frequency,float phase,int mode) {
+    float2 p=site*frequency, local=fract(p);
+    int2 base=int2(floor(p));
+    float a=10,b=10,colour=0;
+    for(int j=-1;j<=1;j++) for(int k=-1;k<=1;k++) {
+        int2 cell=int2(j,k);
+        uint2 c=as_type<uint2>(base+cell);
+        uint key=c.x*73856093u^c.y*19349663u;
+        float angle=phase+6.2831853*fieldRandom(key,35);
+        float2 feature=float2(cell)+.5+.31*float2(cos(angle),sin(angle));
+        float2 delta=feature-local;
+        float dist=dot(delta,delta);
+        if(dist<a) { b=a; a=dist; colour=fieldRandom(key,21); }
+        else b=min(b,dist);
+    }
+    if(mode==1) return 1.-smoothstep(0.,.18,sqrt(b)-sqrt(a));
+    return mode==2 ? colour : saturate(sqrt(a)*1.23);
+}
+
 float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 site,
                    constant float* d,constant float* samples,constant float* ram) {
     float v=0;
@@ -396,6 +460,7 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
                 v=fieldRandom(key,uint(d[ptr+2]))*x;
                 break;
             }
+            case 75: v=cellular(site.xy,d[ptr+1]*.1,v,int(d[ptr+2])); break;
             case 33: v=volumeNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2])); break;
             case 41: v=2*saturate(ram[id%1024]*x)-1; break;
             case 52: {
@@ -541,7 +606,7 @@ float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d
     return mix(base,customColor(d[357]),t<m ? .5*t/m : .5+.5*(t-m)/(1-m));
 }
 
-vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]],
+vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
     constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]]) {
     Params sample = params;
     float fade=1.;
@@ -885,6 +950,50 @@ kernel void focusResolve(texture2d<float,access::read> src,depth2d<float,access:
     dst.write(clamp(color,-65504.,65504.),pixel);
 }
 
+// A convex rib refracts each wavelength towards its centre. Mirroring the
+// frame at its boundaries avoids dragging a border texel across the image.
+float4 flutedGlass(texture2d<float> src,float2 p,float amount,float count) {
+    constexpr sampler s(coord::normalized,filter::linear,address::mirrored_repeat);
+    float2 extent=float2(src.get_width(),src.get_height()), uv=p/extent;
+    float pitch=extent.x/clamp(count,2.,160.);
+    float drift=sin(17.*uv.x+3.2*uv.y)+.42*sin(34.*uv.x-4.8*uv.y);
+    float x=2.*fract(p.x/pitch+.009*drift)-1.;
+    float bevel=smoothstep(0.,max(.055,1.9/pitch),1.-abs(x));
+    float2 slope=float2(.99*x*bevel,.047*drift);
+    float3 normal=float3(slope,sqrt(1.-dot(slope,slope)));
+    float3 ray=refract(float3(0,0,-1),normal,1./1.51);
+    float2 delta=ray.xy/(-ray.z)*(amount*min(.84*pitch,180.))/extent;
+    float2 pos=uv+delta;
+
+    // Centre the dispersion on the green ray. Transport coverage with the
+    // samples so compositing over a Backdrop keeps the refracted silhouette.
+    float4 red=src.sample(s,pos-.055*delta);
+    float4 green=src.sample(s,pos);
+    float4 blue=src.sample(s,pos+.055*delta);
+    float4 glass=float4(red.r,green.g,blue.b,(red.a+2.*green.a+blue.a)*.25);
+
+    // Stretched reflections pick up their colour only from the scene.
+    float3 bounce=reflect(float3(0,0,-1),normal);
+    float2 v=uv+bounce.xy*min(.78*pitch,96.)/extent;
+    // Equal-energy pairs approximate a triangular vertical filter.
+    float span=min(.168,3.6*pitch/extent.y);
+    float4 strip=0.;
+    constexpr float offsets[4]={.0646,.2094,.3876,.6464};
+    for(float offset: offsets) {
+        float2 tap=float2(0,span*offset);
+        strip+=src.sample(s,v+tap)+src.sample(s,v-tap);
+    }
+    strip*=.125;
+    float fresnel=.04+.96*pow(1.-normal.z,5.);
+    // Widen subpixel glints on fine ribs and conserve their energy.
+    float line=(abs(x)-.89)/max(.069,1.7/pitch);
+    float ridge=exp2(-line*line)*min(1.,pitch*.041);
+    glass=mix(glass,strip,amount*(fresnel+.19*ridge));
+    glass.rgb*=1.-amount*(.28*x*x+.44*(1.-bevel));
+    glass.rgb+=strip.rgb*(amount*(.92*ridge+1.1*fresnel));
+    return glass;
+}
+
 kernel void finish(texture2d<float> src, texture2d<float> history,
                    texture2d<float, access::write> dst, constant Params &params [[buffer(0)]],
                    uint2 pixel [[thread_position_in_grid]]) {
@@ -931,6 +1040,26 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
             light+=bloom*(.05*amount);
             break;
         }
+        case 74: {
+            // Polar folding in pixel space keeps round things round. Reflect
+            // the source at its bounds to avoid streaks in non-square crops.
+            float halfWedge=3.14159265/clamp(params.frequency,1.,24.);
+            float angle=atan2(q.y,q.x);
+            float folded=abs(fract(angle/(2.*halfWedge)+.5)*2.-1.)*halfWedge;
+            float2 offset=length(q)*float2(cos(folded+amount),sin(folded+amount));
+            float2 uv=(extent+offset)/(extent*2.);
+            constexpr sampler mirrored(coord::normalized,filter::linear,address::mirrored_repeat);
+            sample=src.sample(mirrored,uv);
+            light=sample.rgb;
+            coverage=sample.a;
+            break;
+        }
+        case 72:
+            if(amount<=0) break;
+            sample=flutedGlass(src,p,saturate(amount),params.frequency);
+            light=sample.rgb;
+            coverage=sample.a;
+            break;
         case 67:
             light+=customColor(params.frequency)*amount*(1-saturate(coverage));
             coverage=1;

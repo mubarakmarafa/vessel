@@ -1,0 +1,73 @@
+namespace vessel
+
+test "Fluted Glass keeps its count while a scene oscillator drives refraction" {
+    let p=starter()
+    p.nodes.push(Node {value:25,detail:0,..node(LFO,0.0,0.0)})
+    p.nodes.push(Node { src:6,signal:7,detail:36,value:49,..node(FLUTED,0.0,0.0) })
+    p.nodes[5]=Node { src:8,..p.nodes[5] }
+    let early=evaluate(p,0.0)
+    let late=evaluate(p,2.0)
+    assert early.passes.len()==1 && late.passes.len()==1
+    assert early.passes[0].kind==FLUTED && early.passes[0].gamma==36.0
+    assert early.passes[0].value!=late.passes[0].value
+    assert early.passes[0].value>=0.0 && early.passes[0].value<=1.0
+    assert late.passes[0].value>=0.0 && late.passes[0].value<=1.0
+}
+
+@timeout(ms: 15000)
+test "Fluted Glass zero refraction bypasses exactly and both ends of the count range work" {
+    provide { Metal } {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let device=Metal.device()
+        if device.raw==0 {return}
+        Metal.release(device)
+        let p=starter()
+        let .Some(plain)=mcp_image(p,1.0,Signals {}) else {assert false;return}
+        p.nodes.push(Node { src:6,value:0,detail:36,..node(FLUTED,0.0,0.0) })
+        p.nodes[5]=Node { src:7,..p.nodes[5] }
+        let .Some(zero)=mcp_image(p,1.0,Signals {}) else {assert false;return}
+        assert zero==plain
+        p.nodes[7]=Node {value:85,detail:2,..p.nodes[7]}
+        let .Some(coarse)=mcp_image(p,1.0,Signals {}) else {assert false;return}
+        p.nodes[7]=Node {detail:160,..p.nodes[7]}
+        let .Some(fine)=mcp_image(p,1.0,Signals {}) else {assert false;return}
+        assert coarse!=plain && fine!=plain && coarse!=fine
+        assert mcp_image(p,1.0,Signals {})==.Some(fine)
+    }
+}
+
+@timeout(ms: 15000)
+test "Fluted Glass preserves a transparent layer and keeps a neutral background neutral" {
+    provide { Metal } {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let device=Metal.device()
+        if device.raw==0 {return}
+        Metal.release(device)
+        let neutral=painted(node(BACKDROP,0.0,0.0),HSV { hue:0.0,saturation:0.0,brightness:0.5 })
+        let p=Patch { active:4,nodes:[
+            node(ICO,0.0,0.0),
+            Node {src:0,..node(RENDER,0.0,0.0)},
+            Node {src:1,detail:36,value:100,..node(FLUTED,0.0,0.0)},
+            Node {src:2,..neutral},
+            Node {src:3,..node(OUTPUT,0.0,0.0)}
+        ] }
+        // Move the only mesh outside the camera so the input is completely clear.
+        set_extra(mut p,4,Settings { x:4.0 })
+        let .Some(after)=mcp_image(p,0.0,Signals {}) else {assert false;return}
+        p.nodes[3]=Node {src:1,..p.nodes[3]}
+        let .Some(plain)=mcp_image(p,0.0,Signals {}) else {assert false;return}
+        assert after==plain
+        p.nodes[2]=Node {src:3,..p.nodes[2]}
+        p.nodes[4]=Node {src:2,..p.nodes[4]}
+        let .Some(before)=mcp_image(p,0.0,Signals {}) else {assert false;return}
+        assert before!=plain
+        let bytes=std.enc.base64_decode_vec(before,.Standard)?
+        let img=image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+        for i in 0..(img.pixels.len()/4) {
+            let c=img.pixels[i*4]
+            assert c>0 && c==img.pixels[i*4+1] && c==img.pixels[i*4+2]
+        }
+    }
+}

@@ -32,12 +32,22 @@ $task
 priv fn copy_agent_prompt(mut s: State, sh: ui.Window) needs { ui.WindowHost, DataHost, Sound, Files, Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
-    let claude = s.copy_prompt == 1
+    let id = s.copy_prompt
+    let claude = id == 1 || id == 3 || id == 5
     s.copy_prompt = 0
     s.note = "Could not copy the setup prompt"
     let .Some(exe) = DataHost.executable(Sound.bundle(Sound.bundleClass())) else { return }
     let .Some(bytes) = DataHost.utf8(exe,4) else { return }
     let .Some(path) = data_string(bytes,4096) else { return }
+    if id >= 3 {
+        let .Some(setup) = activity_setup(path,claude,id >= 5) else { return }
+        if sh.clipboard_write(setup) {
+            s.note = if id >= 5 { "Copied  ·  Replace the example prompt in Terminal" }
+                else if claude { "Merge hooks into .claude/settings.local.json" }
+                else { "Merge hooks into .codex/hooks.json  ·  Review in /hooks" }
+        }
+        return
+    }
     let .Some(text) = connection_prompt(path,claude,s.reference) else { return }
     if sh.clipboard_write(text) {
         let target = if claude { "Claude Code" } else { "Codex" }

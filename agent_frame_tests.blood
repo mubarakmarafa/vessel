@@ -1,0 +1,92 @@
+namespace vessel
+
+test "context metadata from Claude tool hooks does not need a status-line payload" {
+    for window in ["200000",r#"{"context_window_size":1000000}"#,"null"] {
+        let pre = "{\"session_id\":\"t\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Read\",\"context_window\":$window}"
+        let .Some(tool) = activity_hook(2,pre) else { assert false; return }
+        assert tool.event == .Tool
+        let .Some(post) = activity_hook(2,pre.replace("PreToolUse","PostToolUse")) else { assert false; return }
+        assert post.event == .Work
+        let .Some(done) = activity_hook(2,pre.replace("PreToolUse","Stop")) else { assert false; return }
+        assert done.event == .Stop
+        let a = Activity { enabled: true }
+        for sample in [tool,post,done] { activity_apply(mut a,sample,2) }
+        assert activity_update(mut a,5,0.02)
+        assert activity_count(a,2,1) == 1 && activity_count(a,0,0) == 0
+    }
+}
+
+test "a Codex start plus completion counts once, and a completion alone still pulses" {
+    let stream = ActivityStream { session: 8 }
+    let a = Activity { enabled: true }
+    for line in [r#"{"type":"item.started","item":{"id":"t0","type":"command_execution"}}"#,
+                 r#"{"type":"item.completed","item":{"id":"t0","type":"command_execution"}}"#,
+                 r#"{"type":"item.completed","item":{"id":"t1","type":"mcp_tool_call"}}"#] {
+        if activity_record(1,mut stream,line) is .Some(sample) { activity_apply(mut a,sample,0) }
+    }
+    assert activity_update(mut a,0,0.02) && activity_count(a,1,1) == 2
+}
+
+test "agent host selection affects pulses, attention, envelopes and local values without leaking to MCP" {
+    let s = State { patch: Patch { nodes: [
+        Node { detail: 1, ..node(AGENT_TOOLS,0.0,0.0) },
+        Node { detail: 2, ..node(AGENT_TOOLS,0.0,0.0) },
+        Node { src: 0, detail: 20, ..node(ENVELOPE,0.0,0.0) },
+        Node { signal: 0, pinned: true, ..node(STRETCH,0.0,0.0) },
+        node(AGENT_ATTENTION,0.0,0.0)
+    ] } }
+    assert accepts(s.patch,0,2,false) && accepts_signal(s.patch,0,3)
+    let saved = encode_patch(s.patch)
+    assert !s.live.agents.enabled
+    let a = Activity { enabled: true }
+    activity_apply(mut a,ActivitySample { source: 1, session: 1, event: .Tool },100)
+    activity_apply(mut a,ActivitySample { source: 2, session: 1, event: .Wait },100)
+    assert activity_update(mut a,20000100,0.4)
+    s.live.agents = agent_frame(a,20000100)
+    assert agent_sample(s.live.agents,s.patch.nodes[0]).level > 0.6
+    assert agent_sample(s.live.agents,s.patch.nodes[1]).level == 0.0
+    assert source_value(s.patch,s.patch.nodes[2],s.live) > 0.99
+    assert source_value(s.patch,s.patch.nodes[4],s.live) > 0.99
+    assert driven(s.patch,s.patch.nodes[3],s.live) > 160.0
+    assert !mcp_signals(s.patch,s.live).agents.enabled
+    assert mcp_controls(s).text.contains("\"driven\":100")
+    assert encode_patch(s.patch) == saved
+    assert decode_patch(saved).is_some()
+}
+
+test "simulation exercises each channel, any host and event envelopes without changing permissions" {
+    let p = Patch { nodes: [node(AGENT_ATTENTION,0.0,0.0),Node { src: 0,..node(ENVELOPE,0.0,0.0) }] }
+    let .Ok(live) = mcp_simulated(p,r#"{"work":0.25,"tools":0.5,"tokens":0.75,"attention":1}"#) else { assert false; return }
+    for lane in 0..4 {
+        for host in 0..3 {
+            let n = Node { detail: host.to_u16(),..node(AGENT_WORK+lane,0.0,0.0) }
+            assert source_level(p,n,live) == (lane+1).to_f32()*0.25
+        }
+    }
+    assert source_level(p,p.nodes[1],live) > 0.99
+    assert mcp_simulated(p,r#"{"tokens":10}"#) is .Err
+    let s = State { patch: move p }
+    let _ = on(mut s,.AgentMode(1),ui.Cmds.new<Msg>())
+    assert s.agent_demo && !s.activity.enabled && s.mcp_mode == 0
+    assert demo_agents(6.0).both.attention.level > 0.99
+    assert demo_agents(3.0).both.work.level > 0.6
+    let _ = on(mut s,.AgentMode(0),ui.Cmds.new<Msg>())
+    assert !s.agent_demo && !s.activity.enabled && !s.live.agents.enabled
+}
+
+test "activity onboarding builds valid hook JSON with a quoted local path" {
+    let path = "/Applications/Artist's Tools/Vessel.app/Contents/MacOS/vessel"
+    for claude in [false,true] {
+        let .Some(config) = activity_setup(path,claude,false) else { assert false; return }
+        let doc = std.json.Doc.parse(config)?
+        let .Some(hooks) = doc.root().get("hooks") else { assert false; return }
+        assert hooks.get("PreToolUse").is_some() && hooks.get("PermissionRequest").is_some()
+        assert hooks.get("PostModelRequest").is_some() != claude
+        assert hooks.get("Notification").is_some() == claude
+        assert !config.contains("mcp") && !config.contains("statusLine")
+        let .Some(stream) = activity_setup(path,claude,true) else { assert false; return }
+        assert stream.contains("tee >('") && stream.contains("'\"'\"'s") && stream.contains("--stream)")
+    }
+    assert activity_setup("/tmp/name\nexit",false,true).is_none()
+    assert activity_setup("relative",true,false).is_none()
+}

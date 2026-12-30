@@ -87,6 +87,8 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
 }
 
 // Layout after the three field programs (0–299) and two tube radii (300–301).
+// Solidify reuses the prototype tube slot (300) for thickness, 11 and 305
+// for span counts, and 302 for the path kind (zero for a flat Grid).
 // 308/320/332: world, prototype and site transforms. 344–353: camera and studio.
 // 354–359: material and ramp. 360–371: spectrum. 372–374: site, prototype
 // and object modifier end offsets. 375/377: trails. 376: optional ramp stop.
@@ -225,25 +227,36 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let sites: u64 = 1
         let material = b.material
         let emission = b.emission
-        if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SCATTER {
+        if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = n.kind != SCATTER
             let model = unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live)
-            if model.id == NONE || !(primitive(p.nodes[model.id].kind) || curve_sweep(p.nodes[model.id].kind)) {
+            let proto_id = model.id
+            let thickness: f32 = 0.0
+            if proto_id != NONE && p.nodes[proto_id].kind == SOLIDIFY {
+                let shell = p.nodes[proto_id]
+                proto_id = shell.src
+                if proto_id >= p.nodes.len() || !solidify_input(p.nodes[proto_id].kind) {
+                    warning = "Connect a Ribbon or Grid directly to Solidify."
+                    continue
+                }
+                thickness = driven(p,shell,live)*0.01
+            }
+            if proto_id == NONE || !(primitive(p.nodes[proto_id].kind) || curve_sweep(p.nodes[proto_id].kind)) {
                 warning = "Instance needs a mesh primitive."
                 continue
             }
             if material == NONE { material = model.material }
             if emission == NONE { emission = model.emission }
-            let proto = p.nodes[model.id]
+            let proto = p.nodes[proto_id]
             let size = driven(p,proto,live)
             std.buf.set(mut data,0,proto.kind.to_f32())
             std.buf.set(mut data,1,if proto.kind == CUBE || proto.kind == ICO { size/100.0 } else { 1.0 })
             std.buf.set(mut data,2,primitive_detail(proto).to_f32())
             std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
-            std.buf.set(mut data,300,extra(p,model.id).tube)
+            std.buf.set(mut data,300,extra(p,proto_id).tube)
             if curve_path(proto.kind) || curve_sweep(proto.kind) {
                 vertices = curve_mesh(p,proto,live,mut data)
-                if vertices == 0 { warning = "Connect a Helix or Spline to the sweep."; continue }
+                if vertices == 0 { warning = "Connect a Helix, Spline or Arc to the sweep."; continue }
             }
             store_pose(mut data,320,model.pose)
             store_pose(mut data,332,Pose {})
@@ -279,6 +292,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 vertices = draw_vertices(proto,segments)
                 std.buf.set(mut data,11,segments.to_f32())
             }
+            if thickness > 0.0 { vertices = solidify_mesh(proto,thickness,mut data) }
             if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
             step += model.steps
         } else {

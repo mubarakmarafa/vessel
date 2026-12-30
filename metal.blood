@@ -290,7 +290,8 @@ priv fn submit(r: Obj, bevel: Option<Obj>, mesh: Mesh, count: u64, u: Uniforms, 
     if count == 0 || (shadow && mesh.vertices == 0) { return }
     Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else { u },48,0)
     Metal.values(r,std.buf.slice<f32>(mesh.data,0,DRAW_FLOATS),DRAW_FLOATS*4,1)
-    if mesh.vertices == 0 { Metal.draw(r,0,0,1,count) }
+    // Point sprites need one vertex per sample. Keep trail layers in their original order.
+    if mesh.vertices == 0 { Metal.draw(r,0,0,count,1) }
     else if mesh.vertices == 132 && std.buf.get(mesh.data,0) == CUBE.to_f32() && bevel is .Some(indices) {
         Metal.indexed(r,3,mesh.vertices,0,indices,0,count)
     } else { Metal.draw(r,3,0,mesh.vertices,count) }
@@ -356,6 +357,7 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
         let op = if i == total { Pass { kind: 0, value: 0.0 } } else { plan.passes[total-i-1] }
         uniforms.strength = if op.kind == FEEDBACK && reset { 0.0 } else { op.value }
         uniforms.frequency = op.gamma
+        if op.kind == FLUTED && op.value <= 0.0 { continue }
         if op.kind == FOCUS {
             if !do_focus || op.value <= 0.0 { continue }
             let target = if ping { gpu.ping } else { gpu.pong }

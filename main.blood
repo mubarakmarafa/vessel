@@ -5,8 +5,9 @@ priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, DataHost, Sound, Metrics, TypingHost, std.sys.Host, std.sys.FsSys } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Files, DataHost, Sound, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
         if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio() }
+        if std.sys.Env.arg(0) is .Some(command) && command == "activity" { return activity_cli() }
         let sh = ui.Window.open(1360.0, 790.0, "Vessel", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
@@ -26,6 +27,8 @@ pub fn main() -> u8 {
         let ram_history = std.buf.filled<f32>(1024,0.0)
         let bridge = McpBridge {}
         defer mcp_close(move bridge)
+        let activity_bridge = McpBridge {}
+        defer mcp_close(move activity_bridge)
         let feeds = Feeds {}
         defer stop_feeds(mut feeds)
         let tap = Tap {}
@@ -86,6 +89,7 @@ pub fn main() -> u8 {
             if fan_cables(mut app,(now-last).to_f32()*0.000000001) { scene.invalidate() }
             feed_tick(mut feeds,mut app,now,(now-last).to_f32()*0.000000001)
             typing_tick(mut app,(now-last).to_f32()*0.000000001)
+            if sample_agents(mut app,mut activity_bridge,now,(now-last).to_f32()*0.000000001) { scene.invalidate() }
             let phase = app.audio.phase
             audio_tick(mut tap,mut app,now,(now-last).to_f32()*0.000000001)
             if app.paused && !app.full && (phase != app.audio.phase || app.audio.phase == .Live) { scene.invalidate() }

@@ -1,0 +1,115 @@
+namespace vessel
+
+priv fn activity_readout(s: State, n: Node) -> str {
+    if s.agent_demo { return "Demo ${level_text(agent_sample(s.live.agents,n).level)}" }
+    if !s.activity.enabled { return "Off" }
+    if s.activity.last_event == NONE { return "Listening" }
+    if s.paused { return "Paused" }
+    let count = activity_count(s.activity,n.detail,n.kind-AGENT_WORK)
+    if n.kind == AGENT_WORK { return "$count working" }
+    if n.kind == AGENT_ATTENTION { return if count == 0 { "Clear" } else { "$count waiting" } }
+    if count >= 1000000 { return "${count/1000000}M / 5s" }
+    if count >= 10000 { return "${count/1000}k / 5s" }
+    "$count / 5s"
+}
+
+priv fn activity_row(mut v: ui.View<Msg>, s: State, n: Node, z: f32) {
+    let host = detail_value(n.kind,n.detail)
+    let state = if s.agent_demo { "Demo" } else if s.activity.enabled { "Input" } else { "Setup" }
+    let style = v.style(ui.Style { bg: .Some(rgb(53,53,55)) })
+    v.row("activity",ui.Box { h: .Fixed(24.0*z),gap: 3.0*z }) { v =>
+        v.row("host",ui.Box { w: .Fixed(78.0*z),style,align: .Center,justify: .Center }) { v =>
+            label(mut v,"pick","$host  ›",ink(),11.5*type_scale(z))
+        }
+        v.row("edit",ui.Box { w: .Fixed(69.0*z),style,align: .Center,justify: .Center }) { v =>
+            label(mut v,"state","$state…",ink(),11.5*type_scale(z))
+        }
+    }
+    v.rect("gap",ui.Box { h: .Fixed(6.0*z) })
+}
+
+priv fn activity_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let a = s.activity
+    let state = if s.agent_demo { "Demo" } else if !a.enabled { "Off" } else if a.last_event == NONE { "Waiting for events" } else { "Listening" }
+    let shade = v.style(ui.Style { bg: .Some(rgb(6,6,7).with_alpha(0.67)) })
+    let panel = v.style(ui.Style { bg: .Some(rgb(28,28,30)),border: .Some(rgb(72,72,76)),border_w: 1.0 })
+    v.col("activity",ui.Box { w: .Fixed(w),h: .Fixed(h),style: shade,align: .Center,justify: .Center }) { v =>
+        v.col("panel",ui.Box { w: .Fixed(468.0),h: .Hug,style: panel,pad: ui.Insets.all(22.0),gap: 11.0 }) { v =>
+            v.row("head",ui.Box { h: .Fixed(26.0),align: .Center,justify: .SpaceBetween }) { v =>
+                heading(mut v,"name","Agent activity",17.0)
+                label(mut v,"status",state,muted(),12.0)
+            }
+            v.row("choice",ui.Box { gap: 4.0 }) { v =>
+                button(mut v,"off","Off",104.0,.AgentMode(0),!a.enabled && !s.agent_demo)
+                button(mut v,"demo","Try demo",132.0,.AgentMode(1),s.agent_demo)
+                button(mut v,"live","Listen on this Mac",178.0,.AgentMode(2),a.enabled)
+            }
+            label(mut v,"privacy","Listen until you switch off or quit. MCP access stays separate.",ink(),13.0)
+            label(mut v,"wire","Only activity and counts reach the board. No prompts or code.",muted(),12.5)
+            rule(mut v,"meters")
+            for kind in AGENT_WORK..=AGENT_ATTENTION {
+                let n = node(kind,0.0,0.0)
+                v.row("row$kind",ui.Box { h: .Fixed(21.0),align: .Center,justify: .SpaceBetween }) { v =>
+                    v.row("lane",ui.Box { w: .Fixed(140.0),gap: 8.0,align: .Center }) { v =>
+                        node_icon(s,kind,1.0,mut v)
+                        label(mut v,"name",title(kind),ink(),13.0)
+                    }
+                    v.canvas("level",ui.Size { w: 150.0,h: 15.0 }) { mut c,_ =>
+                        meter_ticks(mut c,agent_sample(s.live.agents,n).level,ink(),1.0)
+                    }
+                    v.row("status",ui.Box { w: .Fixed(116.0),justify: .End }) { v =>
+                        label(mut v,"count",activity_readout(s,n),muted(),12.5)
+                    }
+                }
+            }
+            rule(mut v,"setup")
+            heading(mut v,"integration","Send activity",14.0)
+            label(mut v,"usage","Copy a terminal example for one run, or merge hooks for a project.",muted(),12.5)
+            for i in 0..2 {
+                v.row("host$i",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+                    v.row("name",ui.Box { w: .Fixed(122.0) }) { v =>
+                        label(mut v,"label",if i == 0 { "Codex" } else { "Claude Code" },ink(),13.0)
+                    }
+                    button(mut v,"cmd","Copy command",146.0,.CopyPrompt(if i == 0 { 6 } else { 5 }),false)
+                    button(mut v,"hooks","Copy hooks",140.0,.CopyPrompt(if i == 0 { 4 } else { 3 }),false)
+                }
+            }
+            label(mut v,"hint","Token counts arrive in batches. For Claude tokens use a command.",muted(),12.0)
+            v.row("end",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+                label(mut v,"add","Add an input with Tab or open the Beacon example.",muted(),12.0)
+                button(mut v,"close","Done",78.0,.Menu(9),true)
+            }
+        }
+    }
+}
+
+// Return text for review. Only the host decides whether a hook may run.
+// Paths use shell quoting inside JSON quoting. No host settings are written.
+priv fn activity_setup(path: str, claude: bool, stream: bool) -> Option<str> {
+    if !path.starts_with("/") || path.contains("\n") || path.contains("\r") { return .None }
+    let quoted = "'${path.replace("'","'\"'\"'")}'"
+    let client = if claude { "claude" } else { "codex" }
+    let command = "$quoted activity $client"
+    if stream {
+        let cli = if claude { "claude -p --output-format stream-json --verbose" } else { "codex exec --json" }
+        return .Some("$cli 'Suggest three names for a new constellation.' | tee >($command --stream)")
+    }
+    let events: Vec<str> = ["UserPromptSubmit","PreToolUse","PermissionRequest","PostToolUse","Stop","SessionEnd"]
+    if claude {
+        events.push("Notification")
+        events.push("PostToolUseFailure")
+    } else {
+        events.push("PreModelRequest")
+        events.push("PostModelRequest")
+        events.push("Interrupt")
+    }
+    let handler = std.json.encode(command)
+    let json = "{\n  \"hooks\": {"
+    for i in 0..events.len() {
+        if i > 0 { json.push(",") }
+        let event = events[i]
+        json.push("\n    \"$event\": [{\"hooks\": [{\"type\": \"command\", \"command\": $handler, \"timeout\": 2}]}]")
+    }
+    json.push("\n  }\n}")
+    .Some(move json)
+}

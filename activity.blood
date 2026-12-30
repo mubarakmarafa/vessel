@@ -1,0 +1,480 @@
+namespace vessel
+
+// Only a typed event, source, session digest and output count cross the socket.
+// No raw host JSON or identifiers are kept in State or written to disk.
+priv const ACTIVITY_INPUT_MAX: u64 = 262144
+priv const ACTIVITY_ID_MAX: u64 = 256
+priv const ACTIVITY_PACKET_MAX: u64 = 4096
+priv const ACTIVITY_BATCH: u64 = 32
+priv const ACTIVITY_TOKEN_MAX: u64 = 1000000000
+
+@derive(Copy, Eq, std.Json)
+priv enum ActivityEvent { Work, Tool, Wait, Stop, Output, Snapshot }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ActivitySample {
+    source: u16
+    session: u64
+    event: ActivityEvent
+    tokens: u64 = 0
+}
+
+priv fn activity_endpoint() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.home_dir() else { return .None }
+    if !home.starts_with("/") { return .None }
+    .Some(std.path.join(home,"Library/Caches/vessel-activity.sock"))
+}
+
+priv fn activity_send(path: str, samples: Vec<ActivitySample>) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.os.Libc } {
+    if samples.len() == 0 || samples.len() > ACTIVITY_BATCH { return }
+    let st = std.sys.Fs.lstat(path) ?? return
+    if st.mode != 0o140600 { return }
+    let fd = std.os.unix_connect_nonblocking(path) ?? return
+    defer std.sys.Net.close_quiet(move fd)
+    if !mcp_peer_allowed(fd) { return }
+    let tx = std.bytes.Bytes.new()
+    tx.push_str(std.json.encode(samples))
+    tx.push_byte('\n')
+    if tx.len() <= ACTIVITY_PACKET_MAX { let _ = std.sys.Net.send_from(fd,tx,0) ?? 0 }
+}
+
+priv fn activity_ready() -> bool needs { std.os.Libc } {
+    let wait = std.os.poll_batch(0,std.os.POLLIN)
+    let ready = std.os.Libc.poll(mut wait,std.ffi.CNfds.from_u64(1),50) ?? return false
+    ready > 0
+}
+
+priv fn activity_hash(id: str) -> u64 {
+    let digest = std.hash.blake3(id)
+    std.bytes.load_u64_le(digest,0)
+}
+
+// Decode a narrow projection. In particular, the hook's prompt, arguments,
+// command result, working directory and transcript path are all skipped.
+@derive(Copy, std.Json)
+priv struct ActivityUsage { output_tokens: u64 }
+
+@derive(Copy, std.Json)
+priv struct ActivityWindow { total_output_tokens: u64 }
+
+@derive(std.Json)
+priv struct ActivityHook {
+    session_id: str
+    hook_event_name: str = ""
+    notification_type: str = ""
+    tool_name: str = ""
+}
+
+// Claude hooks can include context_window as a size rather than a usage
+// report. Only the status-line payload owns the object with token counts.
+@derive(Copy, std.Json)
+priv struct ActivityStatus { context_window: ActivityWindow }
+
+@derive(Copy, std.Json)
+priv struct ActivityReport { token_usage: ActivityUsage }
+
+priv fn activity_hook(source: u16, bytes: [u8]) -> Option<ActivitySample> {
+    if (source != 1 && source != 2) || bytes.len() > ACTIVITY_INPUT_MAX { return .None }
+    let h = std.json.decode_bytes<ActivityHook>(bytes) ?? return .None
+    if h.session_id.is_empty() || h.session_id.len > ACTIVITY_ID_MAX { return .None }
+    let sample = ActivitySample { source, session: activity_hash(h.session_id), event: .Work }
+    match h.hook_event_name {
+        "UserPromptSubmit" => ()
+        "PreModelRequest" => if source != 1 { return .None }
+        "PreToolUse" => sample.event = if source == 2 && (h.tool_name == "AskUserQuestion" || h.tool_name == "ExitPlanMode") { .Wait } else { .Tool }
+        // Pre fires the pulse. Post only resumes a waiting session. Counting
+        // both events would make every ordinary call look like two tools.
+        "PostToolUse" => sample.event = .Work
+        "PostToolUseFailure" => {
+            if source != 2 { return .None }
+            sample.event = .Work
+        }
+        "PermissionRequest" => sample.event = .Wait
+        "Notification" => {
+            if source != 2 { return .None }
+            sample.event = match h.notification_type {
+                "permission_prompt" | "agent_needs_input" | "elicitation_dialog" | "elicitation_url_dialog" => .Wait
+                "elicitation_response" | "elicitation_complete" => .Work
+                "agent_completed" => .Stop
+                _ => return .None
+            }
+        }
+        "PostModelRequest" => {
+            let report = std.json.decode_bytes<ActivityReport>(bytes) ?? return .None
+            if source != 1 || report.token_usage.output_tokens == 0 { return .None }
+            sample.event = .Output
+            sample.tokens = report.token_usage.output_tokens
+        }
+        "Stop" | "SessionEnd" | "StopFailure" | "Interrupt" => sample.event = .Stop
+        "" => {
+            let status = std.json.decode_bytes<ActivityStatus>(bytes) ?? return .None
+            if source != 2 { return .None }
+            sample.event = .Snapshot
+            sample.tokens = status.context_window.total_output_tokens
+        }
+        _ => return .None
+    }
+    if sample.tokens > ACTIVITY_TOKEN_MAX { return .None }
+    .Some(sample)
+}
+
+// A stream belongs to one CLI invocation. Codex supplies its thread id on
+// thread.started. Claude can split a single response across several messages
+// with the same id and usage, then report a cumulative total in result.
+priv struct ActivityStream {
+    session: u64 = 0
+    credited: u64 = 0
+    responses: Vec<u64> = []
+    tools: Vec<u64> = []
+}
+
+priv fn activity_text(obj: std.json.DocNode, key: str) -> str {
+    let .Some(value) = obj.get(key) else { return "" }
+    if value.raw_bytes().len() > 6*ACTIVITY_ID_MAX+2 { return "" }
+    let text = value.as_str() ?? return ""
+    if text.len > ACTIVITY_ID_MAX { return "" }
+    move text
+}
+
+priv fn activity_output(obj: std.json.DocNode) -> u64 {
+    let .Some(usage) = obj.get("usage") else { return 0 }
+    let .Some(count) = usage.get("output_tokens") else { return 0 }
+    let n = count.as_u64() ?? return 0
+    if n > ACTIVITY_TOKEN_MAX { return 0 }
+    n
+}
+
+priv fn activity_codex(mut stream: ActivityStream, obj: std.json.DocNode) -> Option<ActivitySample> {
+    let kind = activity_text(obj,"type")
+    if kind == "thread.started" {
+        let id = activity_text(obj,"thread_id")
+        stream.tools.clear()
+        stream.session = if id.is_empty() { 0 } else { activity_hash(id) }
+        return .None
+    }
+    if stream.session == 0 { return .None }
+    let sample = ActivitySample { source: 1, session: stream.session, event: .Work }
+    match kind {
+        "turn.started" => ()
+        "turn.completed" => { sample.event = .Stop; sample.tokens = activity_output(obj) }
+        "turn.failed" => sample.event = .Stop
+        "item.started" | "item.completed" => {
+            let .Some(item) = obj.get("item") else { return .None }
+            match activity_text(item,"type") {
+                "command_execution" | "file_change" | "mcp_tool_call" | "web_search" | "collab_tool_call" | "dynamic_tool_call" => sample.event = .Tool
+                _ => return .None
+            }
+            let id = activity_text(item,"id")
+            if !id.is_empty() {
+                let key = activity_hash(id)
+                if stream.tools.contains(key) { return .None }
+                if stream.tools.len() >= 128 { let _ = stream.tools.remove(0) ?? 0 }
+                stream.tools.push(key)
+            }
+        }
+        _ => return .None
+    }
+    .Some(sample)
+}
+
+priv fn activity_claude(mut stream: ActivityStream, obj: std.json.DocNode) -> Option<ActivitySample> {
+    let kind = activity_text(obj,"type")
+    let init = kind == "system" && activity_text(obj,"subtype") == "init"
+    if !init && kind != "assistant" && kind != "result" { return .None }
+    let id = activity_text(obj,"session_id")
+    if id.is_empty() { return .None }
+    let session = activity_hash(id)
+    if init || stream.session != session { stream = ActivityStream { session } }
+    let sample = ActivitySample { source: 2, session, event: .Work }
+    if kind == "result" {
+        sample.event = .Stop
+        sample.tokens = std.u64.saturating_sub(activity_output(obj),stream.credited)
+    } else if kind == "assistant" {
+        let .Some(message) = obj.get("message") else { return .None }
+        if !message.is_object() { return .None }
+        if message.get("content") is .Some(content) {
+            let blocks = content.elems()
+            while blocks.next(content) is .Some(block) {
+                if activity_text(block,"type") == "tool_use" { sample.event = .Tool; break }
+            }
+        }
+        let mid = activity_text(message,"id")
+        let tokens = activity_output(message)
+        if !mid.is_empty() && tokens > 0 {
+            let key = activity_hash(mid)
+            if !stream.responses.contains(key) {
+                if stream.responses.len() == 64 { let _ = stream.responses.remove(0) ?? 0 }
+                stream.responses.push(key)
+                sample.tokens = tokens
+            }
+        }
+    }
+    stream.credited = std.u64.saturating_add(stream.credited,sample.tokens)
+    .Some(sample)
+}
+
+priv fn activity_record(source: u16, mut stream: ActivityStream, bytes: [u8]) -> Option<ActivitySample> {
+    if bytes.len() == 0 || bytes.len() > ACTIVITY_INPUT_MAX { return .None }
+    let doc = std.json.Doc.parse_bytes_with(bytes,std.json.ParseOptions { max_depth: 48, surrogates: .Reject }) ?? return .None
+    if source == 1 { return activity_codex(mut stream,doc.root()) }
+    if source == 2 { return activity_claude(mut stream,doc.root()) }
+    .None
+}
+
+// A stream may wait for more input. A hook has a short deadline, even when
+// a caller leaves the pipe open. Neither mode waits for an editor response.
+priv fn activity_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.os.Libc } {
+    let .Some(name) = std.sys.Env.arg(1) else { return 0 }
+    let source: u16 = match name { "codex" => 1, "claude" => 2, _ => return 0 }
+    let streaming = std.sys.Env.arg(2) is .Some(flag) && flag == "--stream"
+    if (!streaming && std.sys.Env.arg(2).is_some()) || std.sys.Env.arg(3).is_some() || std.sys.Stdio.is_tty(0) { return 0 }
+    let .Some(path) = activity_endpoint() else { return 0 }
+    let line = std.bytes.Bytes.new()
+    let pending: Vec<ActivitySample> = []
+    if !streaming {
+        let start = std.sys.Clock.now()
+        loop {
+            if std.u64.saturating_sub(std.sys.Clock.now(),start) >= 100000000 || !activity_ready() { break }
+            let n = std.sys.Stdio.read_in_max(mut line,ACTIVITY_INPUT_MAX+1-line.len()) ?? return 0
+            if line.len() > ACTIVITY_INPUT_MAX { return 0 }
+            if n == 0 { break }
+        }
+        if activity_hook(source,line.view_of()) is .Some(sample) {
+            pending.push(sample)
+            activity_send(path,pending)
+        }
+        return 0
+    }
+    let stream = ActivityStream {}
+    let chunk = std.bytes.Bytes.with_capacity(16384)
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in_max(mut chunk,16384) ?? return 0
+        // One extra byte marks an oversized line. Skip to the next newline,
+        // preserving the framing of subsequent records. Accept a final EOF.
+        if n == 0 { chunk.push_byte('\n') }
+        for byte in chunk.view_of() {
+            if byte != '\n' {
+                if line.len() <= ACTIVITY_INPUT_MAX { line.push_byte(byte) }
+                continue
+            }
+            if activity_record(source,mut stream,line.view_of()) is .Some(sample) {
+                pending.push(sample)
+                if pending.len() == ACTIVITY_BATCH { activity_send(path,pending); pending.clear() }
+            }
+            line.clear()
+        }
+        activity_send(path,pending)
+        pending.clear()
+        if n == 0 { break }
+    }
+    0
+}
+
+priv const ACTIVITY_SESSIONS: u64 = 64
+priv const ACTIVITY_PULSES: u64 = 256
+priv const ACTIVITY_RECENT_NS: u64 = 5000000000
+priv const ACTIVITY_WORK_NS: u64 = 120000000000
+priv const ACTIVITY_WAIT_NS: u64 = 300000000000
+priv const ACTIVITY_PEER_NS: u64 = 150000000
+
+@derive(Copy)
+priv struct ActivitySession {
+    source: u16
+    session: u64
+    state: ActivityEvent = .Stop
+    last: u64 = 0
+    snapshot: u64 = 0
+}
+
+@derive(Copy)
+priv struct ActivityPulse {
+    source: u16
+    time: u64
+    tool: bool
+    tokens: u64
+}
+
+// Opt-in state belongs to the process, outside the saved patch and Signals.
+// Four lanes for Both, then Codex, then Claude. Graph reads are constant time.
+priv struct Activity {
+    enabled: bool = false
+    sessions: Vec<ActivitySession> = []
+    recent: Vec<ActivityPulse> = []
+    counts: [u64; 12] = [0; 12]
+    levels: [f32; 12] = [0.0; 12]
+    triggered: [u64; 12] = [NONE; 12]
+    last_event: u64 = NONE
+}
+
+priv fn activity_level(a: Activity, source: u16, lane: u64) -> f32 {
+    if !a.enabled || source > 2 || lane > 3 { return 0.0 }
+    a.levels[source.to_u64()*4+lane]
+}
+
+priv fn activity_count(a: Activity, source: u16, lane: u64) -> u64 {
+    if !a.enabled || source > 2 || lane > 3 { return 0 }
+    a.counts[source.to_u64()*4+lane]
+}
+
+// Keep completed sessions for repeated Claude status updates, but reuse an
+// idle slot first when the bounded set fills.
+priv fn activity_slot(mut a: Activity, sample: ActivitySample) -> Option<u64> {
+    let oldest: u64 = 0
+    for i in 0..a.sessions.len() {
+        let s = a.sessions[i]
+        if s.source == sample.source && s.session == sample.session { return .Some(i) }
+        let prior = a.sessions[oldest]
+        let idle = s.state == .Stop
+        let prior_idle = prior.state == .Stop
+        if (idle && !prior_idle) || (idle == prior_idle && s.last < prior.last) { oldest = i }
+    }
+    // A late stop or usage report must never evict an active session.
+    if sample.event == .Stop || sample.event == .Output { return .None }
+    let entry = ActivitySession { source: sample.source, session: sample.session }
+    if a.sessions.len() < ACTIVITY_SESSIONS {
+        a.sessions.push(entry)
+        return .Some(a.sessions.len()-1)
+    }
+    if sample.event == .Snapshot && a.sessions[oldest].state != .Stop { return .None }
+    a.sessions[oldest] = entry
+    .Some(oldest)
+}
+
+priv fn activity_valid(sample: ActivitySample) -> bool {
+    if (sample.source != 1 && sample.source != 2) || sample.session == 0 || sample.tokens > ACTIVITY_TOKEN_MAX { return false }
+    match sample.event {
+        .Wait => sample.tokens == 0
+        .Snapshot => sample.source == 2
+        .Output => sample.source == 1 && sample.tokens > 0
+        .Work | .Tool => sample.tokens == 0 || sample.source == 2
+        .Stop => true
+    }
+}
+
+priv fn activity_apply(mut a: Activity, sample: ActivitySample, now: u64) {
+    if !a.enabled || !activity_valid(sample) { return }
+    a.last_event = now
+    if activity_slot(mut a,sample) is .Some(i) {
+        let current = a.sessions[i]
+        match sample.event {
+            .Snapshot => {
+                // A status redraw repeats the latest response, even when idle.
+                if current.snapshot == sample.tokens { return }
+                current.snapshot = sample.tokens
+                if current.state == .Stop { current.last = now }
+            }
+            .Output => if current.state == .Work { current.last = now }
+            .Work | .Tool => { current.state = .Work; current.last = now }
+            .Wait | .Stop => { current.state = sample.event; current.last = now }
+        }
+        if current.state != a.sessions[i].state && current.state != .Stop {
+            let lane: u64 = if current.state == .Wait { 3 } else { 0 }
+            a.triggered[lane] = now
+            a.triggered[sample.source.to_u64()*4+lane] = now
+        }
+        a.sessions[i] = current
+    } else if sample.event == .Snapshot { return }
+    if sample.event == .Tool { a.triggered[1] = now; a.triggered[sample.source.to_u64()*4+1] = now }
+    if sample.tokens > 0 { a.triggered[2] = now; a.triggered[sample.source.to_u64()*4+2] = now }
+    if sample.event == .Tool || sample.tokens > 0 {
+        if a.recent.len() >= ACTIVITY_PULSES { let _ = a.recent.remove(0) ?? return }
+        a.recent.push(ActivityPulse { source: sample.source, time: now, tool: sample.event == .Tool, tokens: sample.tokens })
+    }
+}
+
+priv fn activity_update(mut a: Activity, now: u64, dt: f32) -> bool {
+    let counts: [u64; 12] = [0; 12]
+    let levels: [f32; 12] = [0.0; 12]
+    for i in 0..a.sessions.len() {
+        let s = a.sessions[i]
+        if s.state == .Stop { continue }
+        let waiting = s.state == .Wait
+        let timeout = if waiting { ACTIVITY_WAIT_NS } else { ACTIVITY_WORK_NS }
+        if std.u64.saturating_sub(now,s.last) >= timeout { a.sessions[i].state = .Stop; continue }
+        let lane: u64 = if waiting { 3 } else { 0 }
+        counts[s.source.to_u64()*4+lane] += 1
+    }
+    if a.recent.len() > 0 && std.u64.saturating_sub(now,a.recent[0].time) >= ACTIVITY_RECENT_NS {
+        a.recent.retain(|pulse: ActivityPulse| -> bool { std.u64.saturating_sub(now,pulse.time) < ACTIVITY_RECENT_NS })
+    }
+    for pulse in a.recent {
+        let age = std.u64.saturating_sub(now,pulse.time)
+        let offset = pulse.source.to_u64()*4
+        let seconds = age.to_f32()*0.000000001
+        if pulse.tool {
+            counts[offset+1] += 1
+            levels[offset+1] += 0.78*std.f32.exp(-seconds/0.48)
+        }
+        if pulse.tokens > 0 {
+            counts[offset+2] += pulse.tokens
+            let n = pulse.tokens.to_f32()
+            levels[offset+2] += (0.15+0.85*n/(n+80.0))*std.f32.exp(-seconds/1.05)
+        }
+    }
+    let elapsed = if std.f32.is_finite(dt) && dt > 0.0 { dt } else { 0.0 }
+    let changed = false
+    for k in 0..12 {
+        let lane = k%4
+        if k < 4 {
+            counts[k] = counts[k+4]+counts[k+8]
+            levels[k] = levels[k+4]+levels[k+8]
+        }
+        if lane == 0 || lane == 3 {
+            let target = if counts[k] == 0 { 0.0 } else if lane == 3 { 1.0 } else { clamp(counts[k].to_f32()/3.0,0.0,1.0) }
+            let value = smooth(a.levels[k],target,elapsed,if target > 0.0 { 0.07 } else { 0.22 })
+            levels[k] = if std.f32.abs(value-target) < 0.001 { target } else { value }
+        } else {
+            levels[k] = clamp(levels[k],0.0,1.0)
+        }
+        if a.counts[k] != counts[k] || a.levels[k] != levels[k] { changed = true }
+    }
+    a.counts = counts
+    a.levels = levels
+    changed
+}
+
+// One bounded newline-terminated batch per same-user connection. Keep only
+// an incomplete prefix between frames and abandon a stalled sender quickly.
+priv fn activity_read(fd: std.os.Fd, mut io: McpExchange, mut a: Activity, now: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if std.u64.saturating_sub(std.sys.Clock.now(),io.start) >= ACTIVITY_PEER_NS { return true }
+    let n = std.sys.Net.recv_upto(fd,mut io.rx,ACTIVITY_PACKET_MAX+1-io.rx.len())?
+    if n == 0 || io.rx.len() > ACTIVITY_PACKET_MAX { return true }
+    if io.rx.byte(io.rx.len()-1) != '\n' { return false }
+    let samples = std.json.decode_bytes<Vec<ActivitySample>>(io.rx.view_of()) ?? return true
+    if samples.len() > ACTIVITY_BATCH { return true }
+    for sample in samples { if !activity_valid(sample) { return true } }
+    for sample in samples { activity_apply(mut a,sample,now) }
+    true
+}
+
+priv fn activity_tick(mut bridge: McpBridge, mut a: Activity, now: u64, dt: f32) -> bool needs { std.sys.Unix, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env } {
+    if !a.enabled {
+        if bridge.listener.is_none() && a.sessions.len() == 0 && a.recent.len() == 0 { return false }
+        mcp_close(std.mem.replace(mut bridge,McpBridge {}))
+        a = Activity {}
+        return true
+    }
+    let starting = bridge.listener.is_none()
+    if starting {
+        if !(activity_endpoint() is .Some(path) && (try std.path.parent(path)) is .Ok(dir) &&
+             (try std.sys.Fs.make_dir_all(dir)) is .Ok && mcp_bind(mut bridge,path)) {
+            a = Activity {}
+            return true
+        }
+    }
+    for _ in 0..8 {
+        if bridge.peer.is_none() && !mcp_accept(mut bridge) { break }
+        let done = if bridge.peer is .Some(fd) {
+            match try activity_read(fd,mut bridge.io,mut a,now) {
+                .Ok(finished) => finished
+                .Err(e) => !(e.kind is .WouldBlock)
+            }
+        } else { true }
+        if !done { break }
+        mcp_drop_fd(bridge.peer.take())
+        bridge.io = McpExchange {}
+    }
+    activity_update(mut a,now,dt) || starting
+}
