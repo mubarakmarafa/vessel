@@ -1,0 +1,54 @@
+namespace vessel
+
+test "incremental previews keep operations and arrangement but forget time, view, review and simulation" {
+    let d = McpDrafts {}
+    let app = State { patch: Patch {},mcp_mode: 1, can_review: true }
+    let first = r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Hop"}],"arrange":false,"time":2.5,"view":"board","review":true,"simulate":{"bass":1}}"#
+    let .Ok(setup) = expand_preview(d,first) else { assert false; return }
+    assert remember_preview(mut d,move setup) == r#"{"preview_id":1,"base_revision":0,"operations":1}"#
+    let again = r#"{"base_revision":0,"from_preview":1}"#
+    let .Ok(copy) = expand_preview(d,again) else { assert false; return }
+    assert copy.arrange == .Some(false) && copy.from_preview.is_none()
+    assert copy.time.is_none() && copy.view.is_none() && copy.review.is_none() && copy.simulate == ""
+    let result = mcp_preview(mut app,std.json.encode(copy))
+    assert result.frame && !offer_ready(app) && app.revision == 0 && app.undo.len() == 0
+    let info = std.json.decode<McpFrame>(result.text)?
+    assert !info.board && info.time == 0.0 && info.live.bass == 0.0
+    let next = r#"{"base_revision":0,"from_preview":1,"arrange":true,"ops":[{"op":"set_layout","id":0,"x":16,"y":25}]}"#
+    let .Ok(branch) = expand_preview(d,next) else { assert false; return }
+    assert branch.ops.len() == 2 && branch.arrange == .Some(true)
+    assert d.entries[0].ops.len() == 1 && d.entries[0].arrange == .Some(false)
+    assert mcp_preview(mut app,std.json.encode(branch)).frame
+    assert expand_preview(d,r#"{"base_revision":1,"from_preview":1}"#) is .Err
+    assert expand_preview(McpDrafts {},again) is .Err
+    assert mcp_preview(mut app,again).failed
+    app.mcp_mode = 2
+    assert mcp_apply(mut app,next).failed && app.revision == 0 && empty_patch(app.patch)
+    for i in 1..=MCP_DRAFT_LIMIT {
+        let .Ok(more) = expand_preview(d,first) else { assert false; return }
+        let _ = remember_preview(mut d,move more)
+    }
+    assert d.entries.len() == MCP_DRAFT_LIMIT && expand_preview(d,again) is .Err
+    assert expand_preview(d,r#"{"base_revision":0,"from_preview":9}"#) is .Ok
+}
+
+test "a large staged scene accepts one initial parameter per node and remains bounded and atomic" {
+    let s = State { patch: Patch {},mcp_mode: 2 }
+    let a = r#"{"op":"add_node","id":0,"kind":"Cube","value":77}"#
+    let b = r#"{"op":"add_node","id":1,"kind":"Set Material","parameter":"colour","hex":"05DD73"}"#
+    let c = r#"{"op":"set_param","id":0,"parameter":"pinned","enabled":true}"#
+    let batch = "{\"base_revision\":0,\"ops\":[$a,$b"
+    for i in 2..MCP_OP_LIMIT { batch.push(",$c") }
+    let full = "$batch]}"
+    let too_big = "$batch,$c]}"
+    assert mcp_apply(mut s,too_big).failed && s.undo.len() == 0 && s.revision == 0
+    assert mcp_apply(mut s,full.replace("77","777777")).failed && s.revision == 0
+    let preview = std.json.decode<McpPreview>(full)?
+    let drafts = McpDrafts {}
+    let _ = remember_preview(mut drafts,move preview)
+    assert expand_preview(drafts,"{\"base_revision\":0,\"from_preview\":1,\"ops\":[$c]}") is .Err
+    assert !mcp_apply(mut s,full).failed
+    assert s.revision == 1 && s.undo.len() == 1 && s.patch.nodes.len() == 2
+    assert s.patch.nodes[0].value == 77 && s.patch.nodes[0].pinned
+    assert hex_colour(colour_of(s.patch.nodes[1])).contains("05DD73")
+}

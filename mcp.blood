@@ -1,10 +1,12 @@
 namespace vessel
 
-priv const MCP_INSTRUCTIONS: str = "Read vessel_get_graph for revision and integer IDs. Inspect kinds and input lanes with vessel_list_nodes and vessel_describe_node. Preview a complete proposal with vessel_preview_patch, then inspect its PNG. Each preview starts from the current graph. Iterate with the full batch. Inspect view=board before offering the result. If positions are crowded, try arrange=true and preview again. To test a reactive patch, compare simulate levels of 0 and 1 at the same time in preview or render. If can_review is true, use review=true on the final preview to offer it in Vessel and wait for the user. Do not repeat a locally accepted edit. When explicitly authorised to edit directly, commit the same base_revision, ops and arrange once with vessel_apply_patch, omitting time, simulate, view and review. On a conflict read the graph again and preview the rebased proposal. Check the result with vessel_render_frame. Agent access does not enable capture, data loading, code execution or export."
+priv const MCP_INSTRUCTIONS: str = "Read vessel_get_graph for revision and integer IDs. Inspect kinds and input lanes with vessel_list_nodes and vessel_describe_node. Preview a complete proposal with vessel_preview_patch, then inspect its PNG. Each successful preview returns a preview_id. Use from_preview with the same base_revision to try another time, simulate, view or review without resending ops. Append just the edits in ops. Omit from_preview for a complete new batch. Inspect view=board before offering the result. If positions are crowded, try arrange=true and preview again. To test a reactive patch, compare simulate levels of 0 and 1 at the same time in preview or render. If can_review is true, use review=true on the final preview to offer it in Vessel and wait for the user. Do not repeat a locally accepted edit. When explicitly authorised to edit directly, commit the same base_revision, ops and arrange once with vessel_apply_patch, omitting from_preview, time, simulate, view and review. On a conflict read the graph again and preview the rebased proposal. Check the result with vessel_render_frame. Agent access does not enable capture, data loading, code execution or export."
 priv fn mcp_patch_schema(preview: bool) -> str {
+    let required = if preview { r#"["base_revision"]"# } else { r#"["base_revision","ops"]"# }
     let option = if preview {
         """
         ${mcp_frame_properties()},
+        "from_preview": {"type":"integer","minimum":1,"description":"Reuse a returned preview_id from this connection at the same base_revision. Omit ops to render it again, or append only new ops. Inherits arrange. Time, view, simulate and review must be specified again."},
         "review": {"type":"boolean","default":false,"description":"Only when vessel_get_graph.can_review is true. Show the final candidate for local review in the live editor. Requires a user click to change the board."}
         """
     } else { r#""dry_run": {"type": "boolean", "default": false}"# }
@@ -12,13 +14,13 @@ priv fn mcp_patch_schema(preview: bool) -> str {
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["base_revision", "ops"],
+  "required": $required,
   "properties": {
     "base_revision": {"type": "integer", "minimum": 0},
     $option,
     "arrange": {"type": "boolean", "description": "Arrange all nodes after the batch. Defaults to true for additions with no coordinates."},
     "ops": {
-      "type": "array", "minItems": 1, "maxItems": 128,
+      "type": "array", "minItems": 1, "maxItems": $MCP_OP_LIMIT,
       "items": {
         "type": "object", "required": ["op"], "additionalProperties": false,
         "properties": {
@@ -43,7 +45,7 @@ priv fn mcp_patch_schema(preview: bool) -> str {
           "lane": {"type": "integer", "minimum": 0, "maximum": 4, "description": "Input index from vessel_describe_node. Defaults to 0."},
           "x": {"type": "number", "description": "Canvas X for add_node or set_layout."},
           "y": {"type": "number", "description": "Canvas Y for add_node or set_layout."},
-          "parameter": {"type": "string", "description": "For set_param, defaults to value. See vessel_describe_node for additional keys."},
+          "parameter": {"type": "string", "description": "For set_param or a single initial setting on add_node, defaults to value. See vessel_describe_node for additional keys."},
           "value": {"type": "number", "description": "Numeric setting. Main control is an integer in the range listed for the node."},
           "hex": {"type": "string", "description": "Six RGB hex digits for colour, middle_colour or end_colour."},
           "enabled": {"type": "boolean", "description": "Value for the pinned setting. Use false alone to remove middle_colour."}
@@ -76,8 +78,8 @@ priv fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
             mcp_tool("vessel_get_diagnostics","Check disconnected inputs and renderer limits for the active output.",empty)?,
             mcp_tool("vessel_get_controls","Read pinned controls and their current values.",empty)?,
             mcp_tool("vessel_list_presets","List built-in patches. A preset operation replaces the graph.",empty)?,
-            mcp_tool("vessel_preview_patch","Validate edits on a copy and render its active Output as an 864 × 540 PNG or use view=board to inspect the fitted canvas. Available in Observe. Does not change the graph, undo history or file. Each preview starts from the current revision. With can_review, set review=true on your final preview to show it in Vessel. Use simulate to test input levels for one frame.",mcp_patch_schema(true))?,
-            mcp_tool("vessel_apply_patch","Validate or commit one atomic edit. Omit time, simulate, view and review. Use dry_run for validation without a PNG. Only clear and preset replace the graph. Read vessel://docs/authoring for examples.",mcp_patch_schema(false),true)?,
+            mcp_tool("vessel_preview_patch","Validate edits on a copy and render its active Output as an 864 × 540 PNG or use view=board to inspect the fitted canvas. Available in Observe. Does not change the graph, undo history or file. Send ops, or from_preview with a recent preview_id and optionally extra ops. Use the same base_revision. Last eight successful previews per session. Up to $MCP_OP_LIMIT operations total. With can_review, set review=true on your final preview to show it in Vessel. Use simulate to test input levels for one frame.",mcp_patch_schema(true))?,
+            mcp_tool("vessel_apply_patch","Validate or commit one atomic edit. Send full ops. Omit from_preview, time, simulate, view and review. Use dry_run for validation without a PNG. Only clear and preset replace the graph. Read vessel://docs/authoring for examples.",mcp_patch_schema(false),true)?,
             mcp_tool("vessel_render_frame","Render a fresh PNG with Metal. Use view=board for the graph and its Output. Use simulate to test reactions without live input. Feedback and CPU/RAM history start empty. Does not advance the live preview.",frame)?
         ],
         resources: .Static([
@@ -167,9 +169,11 @@ priv fn mcp_resource(mut file: McpFile, uri: str) -> Option<mcp.Resource.Content
 Start with vessel_get_graph. IDs are numbers. Connections reference the destination id and input lane.
 Preview one sphere on a blank graph with vessel_preview_patch. Substitute the current revision for 0.
 {"base_revision":0,"time":0,"ops":[{"op":"add_node","id":0,"kind":"Ico Sphere"},{"op":"add_node","id":1,"kind":"Render"},{"op":"add_node","id":2,"kind":"Output"},{"op":"connect","source":0,"id":1},{"op":"connect","source":1,"id":2}]}
-On a populated graph choose unused IDs and preserve existing branches. Inspect the PNG. Revise and
-resend the full proposal for each preview. Use arrange=true for automatic layout. Keep each batch
-within 128 operations. Check the final placement via "view":"board" on a preview. Keep outputs
+On a populated graph choose unused IDs and preserve existing branches. Inspect the PNG. The result includes a preview_id.
+To reuse preview 1 at revision 0, send {"base_revision":0,"from_preview":1,"time":2} to vessel_preview_patch.
+Append ops to it to try adjustments. Use the latest returned preview_id. Only the last eight survive per client.
+No time, simulate, view or review flag is inherited. Omit from_preview to start over with a full proposal.
+Use arrange=true for automatic layout. Keep each expanded batch within $MCP_OP_LIMIT operations and 64 KiB. Check the final placement via "view":"board" on a preview. Keep outputs
 to the right of the nodes that feed them. Inspect for crossed wires, backward cables, blank space,
 crowded groups and clipped labels. Retry with arrange=true on a new graph. Incomplete graphs can be validated with vessel_apply_patch and dry_run=true.
 Use vessel_describe_node to inspect compatible sources and control bounds. For set_param use
@@ -183,7 +187,7 @@ If vessel_get_graph includes can_review=true, use review=true on your strongest 
 Tell the user to choose Review edit in Vessel. This lets them accept it while staying in Observe.
 Never apply it again if the user has already accepted. A local edit dismisses the pending offer.
 For explicitly authorised direct edits, send the same base_revision, ops and arrange to vessel_apply_patch once.
-Drop time, simulate, view and review.
+Commit the complete batch. Drop from_preview, time, simulate, view and review.
 Check isError and read the exact error text. On a conflict, re-read the graph, rebase and preview again.
 An agent commit requires Patch access or --allow-patch for files. Inspect it with vessel_render_frame.
 """
@@ -216,12 +220,13 @@ priv fn mcp_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sy
         }
         let session = mcp.Session.new(move config,move catalog)?
         let runner = mcp.stdio.Runner.new()
+        let drafts = McpDrafts {}
         while runner.next(mut session)? is .Some(event) {
             match move event {
                 .CallTool(call) => {
                     let request = McpRequest { name: call.name, arguments: call.arguments_raw }
-                    let answer = mcp_route(mut file,request)
-                    let _ = session.reply_tool(call.id,mcp_result(move answer))
+                    let result = mcp_client_call(mut file,mut drafts,move request)
+                    let _ = session.reply_tool(call.id,move result)
                 }
                 .ReadResource(req) => {
                     match move mcp_resource(mut file,req.uri) {

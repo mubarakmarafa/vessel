@@ -4,17 +4,17 @@ namespace vessel
 @std.Json(deny_unknown_fields)
 priv struct McpOp {
     op: str
-    group: Option<McpGroup>
-    id: Option<u64>
-    kind: Option<str>
-    source: Option<u64>
-    lane: Option<u64>
-    x: Option<f32>
-    y: Option<f32>
-    parameter: Option<str>
-    value: Option<f32>
-    hex: Option<str>
-    enabled: Option<bool>
+    @std.Json(omit_empty: true) group: Option<McpGroup>
+    @std.Json(omit_empty: true) id: Option<u64>
+    @std.Json(omit_empty: true) kind: Option<str>
+    @std.Json(omit_empty: true) source: Option<u64>
+    @std.Json(omit_empty: true) lane: Option<u64>
+    @std.Json(omit_empty: true) x: Option<f32>
+    @std.Json(omit_empty: true) y: Option<f32>
+    @std.Json(omit_empty: true) parameter: Option<str>
+    @std.Json(omit_empty: true) value: Option<f32>
+    @std.Json(omit_empty: true) hex: Option<str>
+    @std.Json(omit_empty: true) enabled: Option<bool>
 }
 
 @derive(std.Json)
@@ -30,12 +30,13 @@ priv struct McpBatch {
 @std.Json(deny_unknown_fields)
 priv struct McpPreview {
     base_revision: u64
+    @std.Json(omit_empty: true) from_preview: Option<u64>
     review: Option<bool>
     view: Option<str>
     time: Option<f32>
     @std.Json(raw, omit_empty: true) simulate: str = ""
     arrange: Option<bool>
-    ops: Vec<McpOp>
+    ops: Vec<McpOp> = []
 }
 
 priv struct McpPrepared {
@@ -215,7 +216,7 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     if key != "add_node" && key != "preset" && op.kind is .Some { return "Unexpected kind." }
     if key != "connect" && op.source is .Some { return "Unexpected source." }
     if key != "connect" && key != "disconnect" && op.lane is .Some { return "Unexpected lane." }
-    if key != "set_param" && (op.parameter is .Some || op.value is .Some || op.hex is .Some || op.enabled is .Some) {
+    if key != "set_param" && key != "add_node" && (op.parameter is .Some || op.value is .Some || op.hex is .Some || op.enabled is .Some) {
         return "Use a set_param operation to edit controls."
     }
     if key != "set_layout" && key != "add_node" && (op.x is .Some || op.y is .Some) { return "Unexpected canvas position." }
@@ -247,6 +248,9 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
         stage.patch.nodes[id] = node(k,x,y)
         set_extra(mut stage.patch,id,Settings {})
         if k == OUTPUT { stage.patch.active = id }
+        if op.parameter.is_some() || op.value.is_some() || op.hex.is_some() || op.enabled.is_some() {
+            return mcp_param(mut stage.patch,id,op)
+        }
         return ""
     }
     if id >= stage.patch.nodes.len() || stage.patch.nodes[id].kind == NONE { return "Unknown node ID $id." }
@@ -298,7 +302,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     if edit.base_revision != app.revision {
         return .Err("Revision conflict. Current revision ${app.revision}, ${mcp_node_count(app.patch)} nodes. Read vessel_get_graph and rebase your edit.")
     }
-    if edit.ops.len() == 0 || edit.ops.len() > 128 { return .Err("Use 1 to 128 operations per patch.") }
+    if edit.ops.len() == 0 || edit.ops.len() > MCP_OP_LIMIT { return .Err("Use 1 to $MCP_OP_LIMIT operations per patch.") }
     if app.menu == REVIEW_MENU { return .Err("Finish reviewing the pending proposal in Vessel first.") }
     if app.action != .Idle || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
         return .Err("Editor busy. Finish the current gesture before patching.")
@@ -339,6 +343,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
 
 priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
     let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time, simulate, view, review or arrange.")
+    if req.from_preview.is_some() { return mcp_error("Reuse a preview through its original stdio client.") }
     let review = req.review.unwrap_or(false)
     if review && !app.can_review { return mcp_error("In-app review needs a live editor. Omit review in file mode.") }
     let batch = McpBatch { base_revision: req.base_revision, ops: move req.ops, arrange: req.arrange, dry_run: .Some(true) }

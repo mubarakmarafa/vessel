@@ -1,0 +1,63 @@
+namespace vessel
+
+// A short history lives only in the client's stdio process. Keep operations,
+// never simulated values, frames, a snapshot of the app or permission to edit.
+// Every replay goes back through normal revision, permission and graph checks.
+priv const MCP_OP_LIMIT: u64 = 512
+priv const MCP_DRAFT_LIMIT: u64 = 8
+
+priv struct McpDraft {
+    id: u64
+    revision: u64
+    ops: Vec<McpOp>
+    arrange: Option<bool>
+}
+
+priv struct McpDrafts {
+    next: u64 = 1
+    entries: Vec<McpDraft> = []
+}
+
+priv fn expand_preview(drafts: McpDrafts, text: str) -> Result<McpPreview,str> {
+    let req = std.json.decode<McpPreview>(text) ?? return .Err("Supply base_revision, ops or from_preview, and optional arrange, time, simulate, view or review.")
+    if req.from_preview.take() is .Some(id) {
+        for base in drafts.entries {
+            if base.id != id { continue }
+            if base.revision != req.base_revision { return .Err("Preview $id belongs to revision ${base.revision}. Read the graph and rebase the full proposal.") }
+            if base.ops.len()+req.ops.len() > MCP_OP_LIMIT { return .Err("Expanded preview exceeds $MCP_OP_LIMIT operations. Resend a shorter proposal.") }
+            let combined = base.ops.clone()
+            for entry in req.ops { combined.push(entry.clone()) }
+            req.ops = move combined
+            if req.arrange.is_none() { req.arrange = base.arrange }
+            return .Ok(move req)
+        }
+        return .Err("Unknown preview $id. Reuse one of this client's last eight previews or resend the full proposal.")
+    }
+    if req.ops.len() == 0 { return .Err("Supply ops for a new preview or from_preview to reuse one.") }
+    .Ok(move req)
+}
+
+priv fn remember_preview(mut drafts: McpDrafts,move req: McpPreview) -> str {
+    let id = drafts.next
+    drafts.next += 1
+    let count = req.ops.len()
+    let draft = McpDraft { id, revision: req.base_revision, ops: move req.ops, arrange: req.arrange }
+    if drafts.entries.len() < MCP_DRAFT_LIMIT { drafts.entries.push(move draft) }
+    else { drafts.entries[(id-1)%MCP_DRAFT_LIMIT] = move draft }
+    "{\"preview_id\":$id,\"base_revision\":${req.base_revision},\"operations\":$count}"
+}
+
+priv fn mcp_client_call(mut file: McpFile,mut drafts: McpDrafts,move call: McpRequest) -> mcp.Tool.Result needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    if call.name != "vessel_preview_patch" {
+        return mcp_result(mcp_route(mut file,call))
+    }
+    let req = match move expand_preview(drafts,call.arguments) {
+        .Err(reason) => return mcp.Tool.Result.error(move reason)
+        .Ok(value) => move value
+    }
+    let args = std.json.encode(req)
+    if args.len > 65536 { return mcp.Tool.Result.error("Expanded preview exceeds 64 KiB. Resend a shorter proposal.") }
+    let result = mcp_result(mcp_route(mut file,McpRequest { name: call.name, arguments: move args }))
+    if !result.is_error() { result.content.push(.Text(remember_preview(mut drafts,move req))) }
+    move result
+}
