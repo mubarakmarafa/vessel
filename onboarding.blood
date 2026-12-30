@@ -15,7 +15,7 @@ Start with an early vessel_preview_patch using view="board" so I can watch. Exte
 
 For a complex scene, read vessel_get_guide with topic="performance". Test the strongest output preview with benchmark=true before review. Check the slow frames and the art together.
 
-For a live proposal when can_review, send the best complete draft with review=true. Tell me how to use Review edit and which control to try, then wait. Keep Observe on. Never repeat a locally applied edit. Only if I explicitly ask for direct editing and can_patch is true, commit the full approved base_revision, ops and arrange once via vessel_apply_patch. On conflict, read again and re-preview. Verify direct edits with vessel_get_diagnostics and vessel_render_frame.
+For a live proposal when can_review, send the best complete draft with review=true. Tell me to use Accept edit or Compare, and which control to try, then wait. Keep Observe on. Never repeat a locally applied edit. Only if I explicitly ask for direct editing and can_patch is true, commit the full approved base_revision, ops and arrange once via vessel_apply_patch. On conflict, read again and re-preview. Verify direct edits with vessel_get_diagnostics and vessel_render_frame.
 """
 
 @derive(Copy, Eq)
@@ -32,7 +32,7 @@ Use vessel_preview_patch with the current base_revision. Inspect both the output
 
 For a complex scene, read vessel_get_guide with topic="performance". Test the strongest output preview with benchmark=true before review. Check the slow frames and the art together.
 
-When can_review, send the complete proposal with review=true. Explain the changes, which control to try and how to compare and apply in Review edit. Wait for me. Leave Observe on. Only if I explicitly request a direct edit and can_patch is true, send the approved base_revision, ops and arrange once with vessel_apply_patch. Never repeat an applied edit. On conflict, reread and preview again. Verify any direct edit with vessel_get_diagnostics and vessel_render_frame. Leave saving a new copy to me.
+When can_review, send the complete proposal with review=true. Explain the changes, which control to try and how to use Compare and Accept edit. Wait for me. Leave Observe on. Only if I explicitly request a direct edit and can_patch is true, send the approved base_revision, ops and arrange once with vessel_apply_patch. Never repeat an applied edit. On conflict, reread and preview again. Verify any direct edit with vessel_get_diagnostics and vessel_render_frame. Leave saving a new copy to me.
 """
 
 priv fn reference_prompt() -> str {
@@ -61,6 +61,27 @@ $task
 """)
 }
 
+priv fn prompt_copied(mut s: State,claude: bool) {
+    let target = if claude { "Claude Code" } else { "Codex" }
+    s.draft.waiting = s.can_review && s.prompt != .Inspect
+    if s.draft.waiting {
+        // Keep the active board and any previous offer until a *new* frame.
+        s.draft.open = false
+        s.draft.hidden = false
+        if s.mcp_mode == 0 {
+            s.menu = 2
+            s.note = "Copied  ·  Choose Observe to watch the build"
+            return
+        }
+        s.menu = 0
+    }
+    s.note = match s.prompt {
+        .Build => "Copied  ·  Paste in $target with your idea or reference"
+        .Remix => "Copied  ·  Tell $target how to remix this board"
+        .Inspect => "Copied  ·  Paste in $target to connect"
+    }
+}
+
 priv fn copy_agent_prompt(mut s: State, sh: ui.Window) needs { ui.WindowHost, DataHost, Sound, Files, Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
@@ -81,14 +102,7 @@ priv fn copy_agent_prompt(mut s: State, sh: ui.Window) needs { ui.WindowHost, Da
         return
     }
     let .Some(text) = connection_prompt(path,claude,s.prompt) else { return }
-    if sh.clipboard_write(text) {
-        let target = if claude { "Claude Code" } else { "Codex" }
-        s.note = match s.prompt {
-            .Build => "Copied  ·  Paste in $target with your idea or reference"
-            .Remix => "Copied  ·  Tell $target how to remix this board"
-            .Inspect => "Copied  ·  Paste in $target to connect"
-        }
-    }
+    if sh.clipboard_write(text) { prompt_copied(mut s,claude) }
 }
 
 test "agent instructions quote the running executable and never grant access" {

@@ -16,6 +16,8 @@ priv struct AgentDraft {
     layout: DraftLayout = DraftLayout {}
     panel: Review = Review {}
     build: Assembly = Assembly {}
+    // Armed only after a successful in-app copy. No clipboard monitoring.
+    waiting: bool = false
     open: bool = false
     hidden: bool = false
     submitted: bool = false
@@ -23,7 +25,14 @@ priv struct AgentDraft {
 }
 
 @derive(Copy, Eq)
-priv enum DraftAction { Watch, Replay, Back }
+priv enum DraftAction { Watch, Replay, Back, Accept(u64,u64) }
+
+// A click must belong to the exact completed preview the person saw. A
+// different client can replace the proposal between draw and mouse-up.
+priv fn can_accept_draft(s: State) -> bool {
+    watching(s) && s.draft.submitted && offer_ready(s) && !assembling(s.draft.build) &&
+        s.draft.panel.rendered && !s.draft.panel.failed && !s.draft.panel.original
+}
 
 priv fn has_draft(s: State) -> bool {
     s.can_review && s.mcp_mode > 0 && s.draft.panel.offer is .Some(o) && o.edit.base_revision == s.revision
@@ -33,8 +42,8 @@ priv fn watching(s: State) -> bool {
 }
 
 priv fn show_draft(mut s: State,move draft: Proposal,submitted: bool) {
-    let initial = !has_draft(s)
-    let open = !s.full && (s.draft.open || (initial && !s.draft.hidden && empty_patch(s.patch) && !s.controls))
+    let initial = s.draft.waiting || !has_draft(s)
+    let open = !s.full && (s.draft.open || s.draft.waiting || (initial && !s.draft.hidden && empty_patch(s.patch) && !s.controls))
     let stage = State { patch: draft.data.patch.clone() }
     sync_faces(mut stage)
     let layout = DraftLayout {}
@@ -72,12 +81,22 @@ priv fn show_draft(mut s: State,move draft: Proposal,submitted: bool) {
 }
 
 priv fn draft_action(mut s: State,action: DraftAction) {
-    if !has_draft(s) || s.menu != 0 || s.action != .Idle || s.full { return }
+    if s.menu != 0 || s.action != .Idle || s.full { return }
     if action == .Back {
+        s.draft.waiting = false
+        s.note = ""
         s.draft.open = false
         s.draft.hidden = true
         return
     }
+    if !has_draft(s) { return }
+    if action is .Accept(revision,generation) {
+        if revision != s.revision || generation != s.draft.generation || !can_accept_draft(s) { return }
+        let .Some(accepted) = s.review.offer.take() else { return }
+        land_patch(mut s,move accepted.data,accepted.edit,true)
+        return
+    }
+    s.draft.waiting = false
     let .Some(o) = s.draft.panel.offer else { return }
     let stage = State { patch: o.data.patch.clone() }
     sync_faces(mut stage)
@@ -120,9 +139,12 @@ priv fn draft_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     let .Some(o) = s.draft.panel.offer else { return }
     let preview = draft_state(s,w,h)
     let review = s.draft.submitted && offer_ready(s)
-    let title = if review { "Draft ready" } else { "Agent draft" }
+    let ready = can_accept_draft(s)
+    let title = if ready { "Draft ready" } else { "Agent draft" }
     let status = if s.draft.panel.failed { "Output unavailable" }
-        else if o.data.candidates == 0 { "Waiting for Output" } else { "Preview only" }
+        else if o.data.candidates == 0 { "Waiting for Output" }
+        else if ready && o.simulated { "Test inputs" } else if ready { "Preview" }
+        else if review { "Finishing…" } else { "Preview only" }
     let count = if o.data.nodes == 1 { "1 node" } else { "${o.data.nodes} nodes" }
     v.stack("agent-preview",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
         v.key(.Escape,ui.Mods {},.Escape)
@@ -136,8 +158,11 @@ priv fn draft_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
                 label(mut v,"status","$count    ·    $status",muted(),12.5)
                 divider(mut v,"right")
                 button(mut v,"replay","Replay",70.0,.Draft(.Replay),false)
-                button(mut v,"back","Back   Esc",90.0,.Draft(.Back),false)
-                if review { button(mut v,"review","Review edit",100.0,.Proposal(.Open),true) }
+                button(mut v,"back","Back to live   Esc",138.0,.Draft(.Back),false)
+                if review {
+                    button(mut v,"review","Compare",84.0,.Proposal(.Open),false)
+                    acceptance(s,o,ready,.Draft(.Accept(s.revision,s.draft.generation)),mut v)
+                }
             }
         }
     }

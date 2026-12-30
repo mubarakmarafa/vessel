@@ -16,7 +16,7 @@ Start with [Alpenglow](../examples/Alpenglow.vessel) and a simple constraint. Ke
 
 > Keep the mountain silhouettes and CPU motion. Turn the sunset into a moonlit indigo sky. Make the moon swell when the bass hits and give me a Moon size slider. Show me a quiet frame and a bass hit at the same moment. Send the edit for review.
 
-4. Choose **Review edit**. Compare **Current** and **Proposed**, then switch between **Graph** and **Output**. Keep the proposal with **Apply edit** or discard it. **⌘Z** reverses the whole change. Save your own copy with **⌘S**.
+4. Choose **Compare**. Compare **Current** and **Proposed**, then switch between **Graph** and **Output**. Keep the proposal with **Accept edit** or discard it. **⌘Z** reverses the whole change. Save your own copy with **⌘S**.
 5. Try **Audio → Test bands**. Open **Controls** with **⌘I** and move **Moon size**. Switch to **System audio** when you want to use real music. Turn agent access off when you finish.
 
 ![The proposed board with a Bass node feeding the Moon group](reference/indigo-review.png)

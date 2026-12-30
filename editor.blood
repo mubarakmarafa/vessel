@@ -1050,7 +1050,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Proposal(action) => review_action(mut s,action)
         .Draft(action) => draft_action(mut s,action)
         .Access(mode) => {
-            if mode != s.mcp_mode { s.review = Review {}; s.draft = AgentDraft {} }
+            let watch = s.mcp_mode == 0 && mode != 0 && s.draft.waiting && s.menu == 2
+            if mode != s.mcp_mode || mode == 0 { s.review = Review {}; s.draft = AgentDraft { waiting: watch } }
+            if watch { s.menu = 0 }
             s.mcp_mode = mode
             s.note = match mode { 1 => "MCP can read this session", 2 => "MCP can edit this session  ·  ⌘Z to undo", _ => "MCP off" }
         }
@@ -1155,6 +1157,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             else if s.full { toggle_stage(mut s) }
             else if s.palette { s.palette = false; s.pending = NONE }
             else if lassoing || s.lasso_on { s.lasso_on = false }
+            else if s.draft.waiting && was_idle { draft_action(mut s,.Back) }
             else if s.canvas_output && was_idle { toggle_canvas_output(mut s) }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
         }
@@ -1212,6 +1215,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Insert(k,w,h) => insert_visible(mut s,k,w,h)
         .Choose(w,h) => { if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) } }
     }
+    if s.mcp_mode == 0 && s.menu != 2 { s.draft.waiting = false }
     if !agent_open && s.menu == 2 {
         let key = if s.mcp_mode == 2 { "write" } else if s.mcp_mode == 1 { "read" } else { "off" }
         cmds.focus(ui.key("root").child("menu").child("choices").child("agent").child("access").child(key))

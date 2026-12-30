@@ -7,9 +7,9 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 1. On a fresh board use **⌘N → Build with an agent**. For a starting point, hover over a tile in **Examples** and choose **Remix ↗** or highlight the tile and press **⌥Return**. For an open file press **⌘K**. Tab and Shift-Tab move between options. Return selects one.
 2. Choose **Observe**. Under **Copy a prompt**, choose **Build** for a new idea, **Remix** to edit the current board or **Inspect** for a walkthrough. Copy for Codex or Claude Code and paste in your host with a reference or a description. Opening the gallery or copying text never changes access.
 3. Review the setup command in the host. It uses an absolute path to the running executable. You may need to refresh the host after registering the server. Copying a prompt leaves your host settings alone.
-4. A blank board shows the draft as it grows. On an existing board, choose **Watch build**. **Replay** redraws the latest draft. **Back** or Esc returns to your work. When the agent submits a proposal, choose **Review edit**.
-5. Compare **Current** and **Proposed**, or press Tab. **Graph** shows a fitted board. **Output** shows the artwork. You can play the proposal with fixed input levels and try **Arrange** or **Undo layout** before accepting. **Back** leaves the proposal available. **Discard** clears it.
-6. **Apply edit** or **Replace board** installs the exact staged graph as one undo step. You can stay in **Observe** the whole time. A local edit invalidates an outstanding proposal. Turn MCP **Off** when finished.
+4. After you copy a Build or Remix prompt, **Waiting for agent** appears. The first draft opens automatically. Click **×** to cancel the wait. **Back to live** or **Esc** returns to your board and keeps you there through later previews. Use **Watch build** to return to the draft, or **View edit** when it is ready. **Replay** redraws the latest graph. Inspect and prompts copied outside Vessel do not arm this switch.
+5. Once the agent submits a complete proposal and it finishes drawing, choose **Accept edit** right there. A replacement is labelled **Replace board**. For a closer look choose **Compare**, then switch between **Current** and **Proposed** and between **Graph** and **Output**. You can also adjust the layout or discard it there.
+6. Acceptance takes one undo step. You can stay in **Observe** the whole time. Local edits invalidate the proposal. Turn MCP **Off** when finished.
 
 ![A woven scene proposed by Claude Code in the native review window](review.png)
 
@@ -21,13 +21,13 @@ The host interprets the reference. Its ability to view a link, image or clip dep
 
 The copied prompt points the agent at the installed version of Vessel. It can ask for the library one section at a time, check the real socket names and limits, render a board, then use the layout report to correct overlaps and unreadable labels. See [the Alpenglow walkthrough](remix.md) for a complete example.
 
-For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel-graphs/SKILL.md). The same folder ships in `Vessel.app/Contents/Resources/skills/vessel-graphs` and as [a zip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/vessel-graphs.zip). Put the entire `vessel-graphs` folder inside [Codex’s `~/.agents/skills/`](https://developers.openai.com/codex/skills/) or [Claude Code’s `~/.claude/skills/`](https://code.claude.com/docs/en/skills). This adds graph authoring instructions. MCP registration and app access stay separate.
+For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel-graphs/SKILL.md). The same folder ships in `Vessel.app/Contents/Resources/skills/vessel-graphs` and as [a zip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/vessel-graphs.zip). Put the entire `vessel-graphs` folder inside [Codex’s `~/.agents/skills/`](https://developers.openai.com/codex/skills/) or [Claude Code’s `~/.claude/skills/`](https://code.claude.com/docs/en/skills). This adds graph authoring instructions. MCP registration and app access stay separate.
 
 ## Watch the graph take shape
 
 Each successful, changed preview can reveal new nodes and draw their connections in dependency order. Vessel can only show operations the host has sent. To show a work in progress, send an initial branch with `view: "board"` even before wiring Output. Use the returned `preview_id` as `from_preview` and append the next branch. Changing just the time or test inputs keeps existing cards in place. A single complete batch also plays as a sequence.
 
-The moving draft is a separate view. **Review edit** is available for a complete proposal submitted with `review: true`. A preview by itself never writes the document. Applying a fully assembled draft keeps its nodes in place. With direct Patch access the editor commits the entire batch at once, then animates the change. You can start editing immediately or undo the whole batch with ⌘Z.
+The moving draft is a separate view. **Accept edit** is available for a complete proposal submitted with `review: true`. A preview by itself never writes the document. Applying a fully assembled draft keeps its nodes in place. With direct Patch access the editor commits the entire batch at once, then animates the change. You can start editing immediately or undo the whole batch with ⌘Z.
 
 ## Manual setup
 
@@ -86,17 +86,31 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `beads` or `trails`. The last two include worked patches. |
-| `vessel_list_nodes` | Discover the 87 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
+| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `beads` or `trails`. The last two include worked patches. |
+| `vessel_list_nodes` | Discover the 90 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
-| `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, and compositing pass count. |
+| `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
 | `vessel_list_presets` | Read the ten gallery names under `presets`. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
-| `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view` and `simulate` options as a preview. |
+| `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
 
 Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. Prompts include `build_from_reference`, `make_abstract_loop` and `remix_this_graph`.
+
+## Measure a draft before accepting it
+
+Use `vessel_get_guide` with topic `performance`. For a baseline call `vessel_render_frame` with `{"time":0,"simulate":{},"benchmark":true}`. Then call `vessel_preview_patch` on an existing draft, replacing both identifiers below with your own.
+
+```json
+{"base_revision":12,"from_preview":2,"time":0,"simulate":{},"benchmark":true}
+```
+
+The PNG still shows the requested instant. The text result includes `benchmark.gpu` with `median_ms`, `p95_ms`, `over_60hz`, resolution and frame count. Vessel renders 20 warmup frames and 180 measured frames across eight seconds of scene time. The input levels stay fixed and histories start empty. The GPU sweep runs in the local MCP process and shares the Mac’s GPU with the editor. It stops after eight seconds of GPU work. Only request it for Output, separately from `review`. Reusing a preview ID does not repeat a benchmark unless you opt in again.
+
+Compare one change per run, on the same Mac and at the same input levels. Check the PNG with quiet and peak inputs. The entire frame has 16.67 ms at 60 Hz, including work outside the Metal scene. For the live graph, `vessel_get_diagnostics.performance` reports the last 180 scene times or fewer, including preview filtering, plus editor submissions per second. The window resets on edits, display resolution changes and pauses. A file or inactive board can return null. Neither metric measures physical display refresh.
+
+For local files use `vessel benchmark --json path.vessel`. Without a name the CLI prints one JSON object per built-in scene. `--no-msaa` and `--no-shadows` help isolate costs without writing the project.
 
 ## Make a change
 

@@ -47,7 +47,7 @@ For complex or interactive work, use `vessel_get_guide` with topic `performance`
 
 1. For a new build, preview the first branch with `vessel_preview_patch` and `view:"board"` so the user can watch. Extend with the returned `preview_id` as `from_preview`, the same `base_revision` and just the added ops. Keep the complete batch for direct editing. A new batch without `from_preview` starts from the document.
 2. Inspect both the board PNG and the Output. Read layout hints, fix overlaps and trace the signal visually. Sample different times. At the same time compare `simulate:{}` with one source high, such as `simulate:{"bass":1}`. The next request needs its own simulation. Say which inputs were simulated. Feedback and history start empty in stills.
-3. In a live session with `can_review`, offer the strongest complete preview with `review:true` and explain **Review edit**. Stop there. Never reapply an accepted draft. For preview-only work or read-only files, leave a preview.
+3. In a live session with `can_review`, offer the strongest complete preview with `review:true` and point to **Accept edit** or **Compare**. A replacement is labelled **Replace board**. **Back to live** leaves the graph unchanged. Stop there. Never reapply an accepted draft. For preview-only work or read-only files, leave a preview.
 4. Only for an explicitly requested direct edit with `can_patch`, send the full approved `base_revision`, `ops` and `arrange` once to `vessel_apply_patch`. After a conflict read the graph and re-preview. Check diagnostics and a fresh render after applying.
 
 Tell the user what to try, which controls change it, and any visible difference from the brief.
