@@ -224,3 +224,97 @@ test "inserting a complete board keeps its interfaces, its loose nodes and the o
     assert s.patch.nodes[count+2].group == 0 && s.patch.nodes[count].group != s.patch.nodes[count+4].group
     assert s.patch.nodes[count+4].src == count+2 && s.patch.nodes[count+5].src == count+4
 }
+
+@timeout(ms: 20000)
+test "exploring a dense grouped board preserves the exact design even across save and reopen" {
+    let checked: u64 = 0
+    for name in preset_names() {
+        let .Some(p) = preset(name) else { assert false; return }
+        if p.groups.len() == 0 { continue }
+        let original = encode_patch(p)
+        for g in p.groups {
+            let s = State { patch: p.clone() }
+            fit(mut s,1360.0,790.0)
+            toggle_group(mut s,g.id)
+            assert !folded_group(s.patch,g.id) && !opened_overlaps(s,g.id)
+            for i in 0..p.nodes.len() {
+                let n = p.nodes[i]
+                if n.group != g.id { assert n.x == s.patch.nodes[i].x && n.y == s.patch.nodes[i].y }
+            }
+            let .Some(saved) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+            let again = State { patch: move saved }
+            toggle_group(mut again,g.id)
+            assert encode_patch(again.patch) == original
+            checked += 1
+        }
+    }
+    assert checked >= 32
+}
+
+test "MCP opening a dense group has the same footprint as the editor and can be undone" {
+    let s = State { patch: beacon(), mcp_mode: 2 }
+    let original = encode_patch(s.patch)
+    let result = mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"set_group","group":{"id":1,"collapsed":false}}]}"#)
+    assert !result.failed && !opened_overlaps(s,1)
+    let editor = State { patch: beacon() }
+    toggle_group(mut editor,1)
+    assert encode_patch(s.patch) == encode_patch(editor.patch)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original
+}
+
+test "drag into an open frame, edit one node, detach it and preserve the interface" {
+    let s = State { patch: Patch { nodes: [
+        Node { selected: true,..node(CUBE,150.0,220.0) },
+        Node { selected: true,src: 0,..node(RENDER,666.0,220.0) },
+        node(BASS,422.0,482.0)
+    ] } }
+    group_nodes(mut s,false)
+    edit_group(mut s,1)
+    port_edit(mut s,.Name("Waves"))
+    port_edit(mut s,.Add(0,2))
+    port_edit(mut s,.Label(0,"Size"))
+    port_edit(mut s,.Apply(false))
+    let original = encode_patch(s.patch)
+    let _ = start(mut s,point(470.0,496.0),false,1)
+    motion(mut s,point(458.0,245.0),false)
+    assert drop_frame(s) == 1 && s.patch.nodes[2].group == 0
+    motion(mut s,point(458.0,245.0),true)
+    assert s.patch.nodes[2].group == 1 && s.patch.groups[0].name == "Waves"
+    assert s.patch.groups[0].ports[0].label == "Size"
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    let _ = start(mut s,point(190.0,230.0),false,1)
+    motion(mut s,point(180.0,250.0),true)
+    assert s.patch.nodes[0].x == 140.0 && s.patch.nodes[1].x == 666.0
+    assert s.patch.nodes[0].selected && !s.patch.nodes[2].selected
+    copy_nodes(mut s,false)
+    assert s.clipboard is .Some(clip) && clip.nodes[0].group == 0 && clip.groups.len() == 0
+    let _ = start(mut s,point(458.0,245.0),false,1)
+    motion(mut s,point(458.0,245.0),true)
+    group_nodes(mut s,true)
+    assert s.patch.nodes[2].group == 0 && s.patch.nodes[0].group == 1
+    s.patch.nodes[1] = Node { selected: true,..s.patch.nodes[1] }
+    group_nodes(mut s,false)
+    assert s.patch.nodes[2].group == 1 && s.patch.groups[0].ports[0].label == "Size"
+    assert s.patch.groups[0].name == "Waves"
+}
+
+test "a collapsed frame moves and focuses as one while its contents stay individually editable" {
+    let s = State { patch: iris() }
+    fit(mut s,1360.0,790.0)
+    let board_scale = s.scale
+    select_group(mut s.patch,1,false)
+    let _ = on(mut s,.Focus(1360.0,790.0),ui.Cmds.new<Msg>())
+    assert s.scale > board_scale && !s.fitted
+    toggle_group(mut s,1)
+    for n in s.patch.nodes {
+        if n.group != 1 { continue }
+        let a = screen(s,n.x,n.y)
+        let b = screen(s,n.x+wide(n),n.y+tall(n))
+        assert a.x >= 20.0 && a.y > 80.0 && b.x <= 1340.0 && b.y < 720.0
+    }
+    let _ = on(mut s,.Fit(1360.0,790.0),ui.Cmds.new<Msg>())
+    assert s.fitted && on_board(s)
+}

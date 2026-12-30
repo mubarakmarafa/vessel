@@ -3,7 +3,7 @@ namespace vessel
 priv const CARD: f32 = 176.0
 priv const TALL: f32 = 142.0
 
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Point { x: f32, y: f32 }
 priv fn point(x: f32, y: f32) -> Point { Point { x, y } }
 priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
@@ -344,7 +344,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -390,6 +390,27 @@ priv fn fit(mut s: State, w: f32, h: f32) {
     let sy = (h - 196.0)/(b-t)
     s.scale = clamp(if sx < sy { sx } else { sy }, 0.01, 1.5)
     s.pan = point((w - (r+l)*s.scale)*0.5, (h - (b+t)*s.scale)*0.5 + 6.0)
+}
+
+priv fn fit_selection(mut s: State,w: f32,h: f32) {
+    sync_faces(mut s)
+    let box = SelectionBox {}
+    for id in 0..s.patch.nodes.len() {
+        if !s.patch.nodes[id].selected { continue }
+        let .Some(r) = visible_rect(s,id) else { continue }
+        if r.x < box.left { box.left = r.x }
+        if r.y < box.top { box.top = r.y }
+        if r.x+r.w > box.right { box.right = r.x+r.w }
+        if r.y+r.h > box.bottom { box.bottom = r.y+r.h }
+        box.count += 1
+    }
+    if box.count == 0 { fit(mut s,w,h); return }
+    s.fitted = false
+    s.viewport = point(w,h)
+    let sx = (w-116.0)/(box.right-box.left)
+    let sy = (h-226.0)/(box.bottom-box.top)
+    s.scale = clamp(if sx < sy { sx } else { sy },0.01,1.5)
+    s.pan = point((w-(box.left+box.right)*s.scale)*0.5,(h-(box.top+box.bottom)*s.scale)*0.5+12.0)
 }
 
 priv fn refit_history(mut s: State) {
@@ -444,6 +465,7 @@ priv fn add(mut s: State, option: u64) {
     let y = if !linked { pos.y-30.0 } else if s.upstream { pos.y-58.0 } else {
         pos.y-port_y(node(kind,0.0,0.0),lane)
     }
+    let group = frame_at(s.patch,pos)
     let n = node(kind,x,y)
     let i = put(mut s.patch, Node { selected: true, ..n })
     if kind == OUTPUT { s.patch.active = i }
@@ -452,6 +474,7 @@ priv fn add(mut s: State, option: u64) {
         let dst = if s.upstream { s.pending } else { i }
         if compatible(s.patch,src,dst,lane) { attach(mut s,src,dst,lane) }
     }
+    if group != 0 { add_members(mut s.patch,group) }
     s.palette = false
     s.pending = NONE
 }
@@ -577,9 +600,8 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
             s.before = .Some(s.patch.clone())
             return false
         }
-        if !shift && !n.selected { select_all(mut s.patch, false) }
+        if !shift && (!n.selected || (n.group != 0 && one_selected_group(s.patch) == n.group)) { select_all(mut s.patch, false) }
         s.patch.nodes[id] = Node { selected: !shift || !n.selected, ..n }
-        expand_selection(mut s.patch,id)
         if shift { return false }
         let pos = world(s, p)
         if n.kind == OUTPUT {
@@ -796,6 +818,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
     if end {
         if s.before is .Some(old) && (if s.action != .Move { old.nodes[s.pin] != s.patch.nodes[s.pin] || extra(old,s.pin) != extra(s.patch,s.pin) } else { dx != 0.0 || dy != 0.0 }) {
+            let target = drop_frame(s)
+            if target != 0 { add_members(mut s.patch,target) }
             let prior = old.clone()
             save(mut s, move prior)
             if picking || s.action == .Dial || s.action == .Scrub || s.action == .Detail { trace(mut s,s.pin,NONE) }
@@ -950,6 +974,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; projects_baseline(mut s); s.fitted = false; s.scale = 1.0; s.pan = point(0.0,0.0) }
         .Screen => { s.full = !s.full; s.controls = false; cmds.fullscreen() }
         .Fit(w,h) => fit(mut s, w, h)
+        .Focus(w,h) => fit_selection(mut s,w,h)
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
         .StopTyping => choose_typing(mut s,false)

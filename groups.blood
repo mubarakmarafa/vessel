@@ -24,6 +24,7 @@ priv struct NodeGroup {
     collapsed: bool
     offset_x: f32 = 0.0, offset_y: f32 = 0.0
     ports: Vec<Portal> = []
+    @std.Json(omit_empty: true) lift: Option<Point> = .None
 }
 
 priv fn group_index(p: Patch, id: u16) -> u64 {
@@ -61,6 +62,7 @@ priv fn valid_groups(p: Patch) -> bool {
     for g in p.groups {
         if g.id == 0 || !used.contains(g.id) || seen.contains(g.id) || !valid_label(g.name) || g.ports.len() > GROUP_PORT_LIMIT { return false }
         if !(g.offset_x >= -10000000.0 && g.offset_x <= 10000000.0 && g.offset_y >= -10000000.0 && g.offset_y <= 10000000.0) { return false }
+        if g.lift is .Some(d) && !(std.f32.abs(d.x) <= 20000000.0 && std.f32.abs(d.y) <= 20000000.0) { return false }
         let _ = seen.insert(g.id)
         for i in 0..g.ports.len() {
             let port = g.ports[i]
@@ -79,7 +81,7 @@ priv fn prune_groups(mut p: Patch) {
         if !used.contains(g.id) { continue }
         let ports: Vec<Portal> = []
         for x in g.ports { if portal_valid(p,g.id,x.node,x.lane) { ports.push(x.clone()) } }
-        keep.push(NodeGroup { id: g.id, name: g.name.clone(), collapsed: g.collapsed, offset_x: g.offset_x, offset_y: g.offset_y, ports: move ports })
+        keep.push(NodeGroup { id: g.id, name: g.name.clone(), collapsed: g.collapsed, offset_x: g.offset_x, offset_y: g.offset_y, lift: g.lift, ports: move ports })
     }
     p.groups = move keep
 }
@@ -100,7 +102,7 @@ priv fn copy_groups(source: Patch, mut dest: Patch, ids: Vec<u64>) {
             let mapped = mapped_socket(ids,x.node)
             if mapped != NONE { ports.push(Portal { node: mapped, lane: x.lane, label: x.label.clone() }) }
         }
-        dest.groups.push(NodeGroup { id, name: g.name.clone(), collapsed: g.collapsed, offset_x: g.offset_x, offset_y: g.offset_y, ports: move ports })
+        dest.groups.push(NodeGroup { id, name: g.name.clone(), collapsed: g.collapsed, offset_x: g.offset_x, offset_y: g.offset_y, lift: g.lift, ports: move ports })
     }
 }
 
@@ -243,11 +245,20 @@ priv fn toggle_group(mut s: State, group: u16) {
     select_group(mut s.patch,group,false)
     set_interface(mut s.patch,move g)
     place_group(mut s,group)
-    if !folded_group(s.patch,group) && opened_overlaps(s,group) {
-        layout_positions(mut s,false)
-        s.note = "Made room for the expanded group"
-    }
+    if !folded_group(s.patch,group) { unpack_frame(mut s,group) }
     if s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
+    else {
+        for i in 0..s.patch.nodes.len() {
+            if s.patch.nodes[i].group != group { continue }
+            let .Some(r) = visible_rect(s,i) else { continue }
+            let a = screen(s,r.x,r.y)
+            let b = screen(s,r.x+r.w,r.y+r.h)
+            if b.x < 16.0 || b.y < 84.0 || a.x > s.viewport.x-16.0 || a.y > s.viewport.y-76.0 {
+                fit_selection(mut s,s.viewport.x,s.viewport.y)
+                break
+            }
+        }
+    }
 }
 
 // When the published controls make a closed card larger than its contents,
@@ -265,6 +276,8 @@ priv fn room_for_face(s: State, f: GroupFace, dx: f32, dy: f32) -> bool {
 }
 
 priv fn place_group(mut s: State, group: u16) {
+    let index = group_index(s.patch,group)
+    if index != NONE && s.patch.groups[index].collapsed { restore_frame(mut s.patch,index) }
     sync_faces(mut s)
     let target = for i in 0..s.faces.len() {
         if s.faces[i].leader == i && s.patch.nodes[i].group == group { break i }
@@ -311,4 +324,68 @@ priv fn opened_overlaps(s: State, group: u16) -> bool {
         }
     }
     false
+}
+
+// Only a folded face was guaranteed a place on the board. Unpack its
+// contents as a rigid frame, keeping the user's arrangement inside and
+// outside the frame. Remember the automatic displacement across save/load.
+// Folding removes that displacement, including after a deliberate drag.
+priv fn shift_members(mut p: Patch, id: u16, d: Point) -> bool {
+    for n in p.nodes {
+        if n.group != id { continue }
+        if !(std.f32.abs(n.x+d.x) <= 10000000.0 && std.f32.abs(n.y+d.y) <= 10000000.0) { return false }
+    }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.group == id { p.nodes[i] = Node { x: n.x+d.x, y: n.y+d.y, ..n } }
+    }
+    true
+}
+
+priv fn unpack_frame(mut s: State, group: u16) {
+    sync_faces(mut s)
+    let index = group_index(s.patch,group)
+    if index == NONE || s.patch.groups[index].collapsed || s.patch.groups[index].lift.is_some() { return }
+    let box = SelectionBox {}
+    for n in s.patch.nodes { if n.group == group { include_card(mut box,n) } }
+    if box.count == 0 { return }
+    let up: f32 = 0.0
+    let down: f32 = 0.0
+    let left: f32 = 0.0
+    let right: f32 = 0.0
+    let blocked = false
+    // Reserve the label, sockets and breathing room around each frame.
+    for i in 0..s.patch.nodes.len() {
+        if s.patch.nodes[i].group == group { continue }
+        let .Some(r) = visible_rect(s,i) else { continue }
+        let across = r.x < box.right+42.0 && r.x+r.w > box.left-42.0
+        let beside = r.y < box.bottom+44.0 && r.y+r.h > box.top-58.0
+        if across && beside { blocked = true }
+        if across {
+            if r.y-box.bottom-76.0 < up { up = r.y-box.bottom-76.0 }
+            if r.y+r.h-box.top+84.0 > down { down = r.y+r.h-box.top+84.0 }
+        }
+        if beside {
+            if r.x-box.right-88.0 < left { left = r.x-box.right-88.0 }
+            if r.x+r.w-box.left+88.0 > right { right = r.x+r.w-box.left+88.0 }
+        }
+    }
+    if !blocked { return }
+    let best = point(0.0,0.0)
+    let distance: f32 = 1.0e20
+    for d in [point(0.0,up),point(0.0,down),point(left,0.0),point(right,0.0)] {
+        if box.left+d.x < -10000000.0 || box.right+d.x > 10000000.0 || box.top+d.y < -10000000.0 || box.bottom+d.y > 10000000.0 { continue }
+        let cost = std.f32.abs(d.x)+std.f32.abs(d.y)
+        if cost < distance { best = d; distance = cost }
+    }
+    if distance >= 1.0e20 { return }
+    if shift_members(mut s.patch,group,best) { s.patch.groups[index].lift = .Some(best) }
+}
+
+priv fn restore_frame(mut p: Patch, index: u64) {
+    if p.groups[index].lift is .Some(d) {
+        let group = p.groups[index].id
+        let _ = shift_members(mut p,group,point(-d.x,-d.y))
+        p.groups[index].lift = .None
+    }
 }

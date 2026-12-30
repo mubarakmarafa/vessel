@@ -21,6 +21,7 @@ priv fn mcp_group(mut stage: State, request: McpGroup, remove: bool) -> str {
         if request.members.is_some() || request.ports.is_some() || request.name.is_some() || request.collapsed.is_some() {
             return "Supply only the group ID to ungroup."
         }
+        reveal_members(mut stage,group)
         for i in 0..stage.patch.nodes.len() {
             let n = stage.patch.nodes[i]
             if n.group == group { stage.patch.nodes[i] = Node { group: 0,..n } }
@@ -28,6 +29,7 @@ priv fn mcp_group(mut stage: State, request: McpGroup, remove: bool) -> str {
         prune_groups(mut stage.patch)
         return ""
     }
+    let opening = folded_group(stage.patch,group) && request.collapsed == .Some(false)
     if request.members is .Some(ids) {
         if ids.len() < 2 || ids.len() > 512 { return "Supply 2–512 distinct nodes." }
         let members = std.Set.new<u64>()
@@ -53,5 +55,6 @@ priv fn mcp_group(mut stage: State, request: McpGroup, remove: bool) -> str {
     set_interface(mut stage.patch,move g)
     if !valid_groups(stage.patch) { return "Use short names and up to 64 unique member ports. Check node and lane." }
     if changed || request.members.is_some() { place_group(mut stage,group) }
+    if opening { unpack_frame(mut stage,group) }
     ""
 }

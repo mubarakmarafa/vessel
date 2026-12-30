@@ -1,17 +1,5 @@
 namespace vessel
 
-// Groups are editor metadata. A click follows the clicked member's new state,
-// whereas a marquee extends the selection to every group it touched.
-priv fn expand_selection(mut p: Patch, id: u64) {
-    if id >= p.nodes.len() { return }
-    let hit = p.nodes[id]
-    if hit.kind == NONE || hit.group == 0 { return }
-    for i in 0..p.nodes.len() {
-        let n = p.nodes[i]
-        if n.kind != NONE && n.group == hit.group { p.nodes[i] = Node { selected: hit.selected, ..n } }
-    }
-}
-
 priv fn selected_groups(p: Patch) -> std.Set<u16> {
     let groups = std.Set.new<u16>()
     for n in p.nodes {
@@ -20,13 +8,57 @@ priv fn selected_groups(p: Patch) -> std.Set<u16> {
     move groups
 }
 
+// Expanded members can be edited independently. The frame header always
+// selects the whole group, as does any part of a folded face.
 priv fn expand_box_selection(mut p: Patch) {
     let groups = selected_groups(p)
     if groups.len() == 0 { return }
+    let closed = std.Set.new<u16>()
+    for g in p.groups { if g.collapsed && groups.contains(g.id) { let _ = closed.insert(g.id) } }
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
-        if n.kind != NONE && groups.contains(n.group) { p.nodes[i] = Node { selected: true, ..n } }
+        if n.kind != NONE && closed.contains(n.group) { p.nodes[i] = Node { selected: true,..n } }
     }
+}
+
+priv fn frame_at(p: Patch, at: Point) -> u16 {
+    for box in group_boxes(p) {
+        if at.x < box.left-16.0 || at.x > box.right+16.0 || at.y < box.top-36.0 || at.y > box.bottom+16.0 { continue }
+        if !folded_group(p,box.group) { return box.group }
+    }
+    0
+}
+
+// Retain authored port choices. Only automatically publish sockets on the
+// newly added nodes, respecting the existing order, labels and hidden ports.
+priv fn add_members(mut p: Patch, group: u16) {
+    let g = current_interface(p,group)
+    let added = std.Set.new<u64>()
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind != NONE && n.selected && n.group == 0 {
+            p.nodes[i] = Node { group,..n }
+            let _ = added.insert(i)
+        }
+    }
+    for port in new_interface(p,group).ports {
+        if added.contains(port.node) { publish(mut g,port.node,port.lane) }
+    }
+    set_interface(mut p,move g)
+}
+
+priv fn drop_frame(s: State) -> u16 {
+    if s.action != .Move { return 0 }
+    for n in s.patch.nodes { if n.selected && n.group != 0 { return 0 } }
+    frame_at(s.patch,world(s,s.pointer))
+}
+
+priv fn reveal_members(mut s: State, group: u16) {
+    let index = group_index(s.patch,group)
+    if index == NONE || !s.patch.groups[index].collapsed { return }
+    s.patch.groups[index].collapsed = false
+    sync_faces(mut s)
+    if opened_overlaps(s,group) { unpack_frame(mut s,group) }
 }
 
 priv fn used_groups(p: Patch) -> std.Set<u16> {
@@ -55,18 +87,35 @@ priv fn group_nodes(mut s: State, ungroup: bool) {
         if groups.len() == 0 { s.note = "Select at least two nodes to group." }
         return
     }
+    if !ungroup && groups.len() == 1 {
+        let target = for n in s.patch.nodes {
+            if n.selected && n.group != 0 { break n.group }
+        } else { return }
+        checkpoint(mut s)
+        reveal_members(mut s,target)
+        add_members(mut s.patch,target)
+        select_group(mut s.patch,target,false)
+        sync_faces(mut s)
+        if s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
+        return
+    }
     let next: u16 = 1
     let group = if ungroup { 0 } else { fresh_group(used_groups(s.patch),mut next) }
     checkpoint(mut s)
+    for j in 0..s.patch.groups.len() {
+        let previous = s.patch.groups[j].id
+        if groups.contains(previous) { reveal_members(mut s,previous) }
+    }
     for i in 0..s.patch.nodes.len() {
         let n = s.patch.nodes[i]
-        if n.kind != NONE && (groups.contains(n.group) || (n.selected && !ungroup)) {
+        if n.kind != NONE && (n.selected || (!ungroup && groups.contains(n.group))) {
             s.patch.nodes[i] = Node { group, selected: true, ..n }
         }
     }
     prune_groups(mut s.patch)
     if !ungroup { let g = new_interface(s.patch,group); set_interface(mut s.patch,move g) }
     sync_faces(mut s)
+    if s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
 }
 
 @derive(Copy)
@@ -113,6 +162,10 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
     // Wrap plain files in one movable frame. Keep authored interfaces intact
     // even when a shared patch contains several groups and standalone nodes.
     let frame = if mode == .Insert && source.groups.len() == 0 { fresh_group(used,mut next) } else { 0 }
+    let partial = std.Set.new<u16>()
+    for n in source.nodes {
+        if n.kind != NONE && n.group != 0 && !n.selected { let _ = partial.insert(n.group) }
+    }
     let slot: u64 = 0
     let active = NONE
     for i in 0..source.nodes.len() {
@@ -122,7 +175,7 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
             if mode == .Duplicate { ids[i] = i }
             continue
         }
-        let group = n.group
+        let group: u16 = if partial.contains(n.group) { 0 } else { n.group }
         if frame != 0 { group = frame }
         else if group != 0 && mode != .Copy {
             if groups.get_cloned(group) is .Some(id) { group = id } else {
@@ -257,7 +310,7 @@ priv fn paste_nodes(mut s: State, at: Point) {
     let anchor = world(s,at)
     let offset = point(anchor.x-0.5*(box.right+box.left),anchor.y-0.5*(box.bottom+box.top))
     if !can_place(clip,offset) { s.note = "Paste nearer the centre of the board."; return }
-    if box.count == 0 || !room(mut s,box.count) { return }
+    if box.count == 0 || !room(mut s,selection_box(clip).count) { return }
     checkpoint(mut s)
     select_all(mut s.patch,false)
     if s.clipboard is .Some(source) { transfer_nodes(source,mut s.patch,offset,.Paste) }
@@ -307,6 +360,7 @@ priv fn group_frame(box: SelectionBox, mut c: ui.canvas.Ctx) {
 }
 
 priv fn group_backdrops(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let target = drop_frame(s)
     let frames: Vec<SelectionBox> = []
     let z = s.scale
     for box in group_boxes(s.patch) {
@@ -315,7 +369,7 @@ priv fn group_backdrops(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         let a = screen(s,box.left-16.0,box.top-36.0)
         let b = screen(s,box.right+16.0,box.bottom+16.0)
         if b.x < 0.0 || b.y < 0.0 || a.x > w || a.y > h { continue }
-        frames.push(SelectionBox { left: clamp(a.x,-2.0,w), top: clamp(a.y,-2.0,h),
+        frames.push(SelectionBox { selected: box.selected || target == box.group,left: clamp(a.x,-2.0,w), top: clamp(a.y,-2.0,h),
             right: clamp(b.x,0.0,w+2.0), bottom: clamp(b.y,0.0,h+2.0), ..box })
     }
     // Respect the package's per-canvas budgets of 256 strokes and 128 triangles.

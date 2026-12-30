@@ -84,13 +84,11 @@ test "selection groups merge, expand and ungroup without changing graph evaluati
     group_nodes(mut s,false)
     assert s.revision == 1 && s.patch.nodes[0].group == 1 && s.patch.nodes[1].group == 1
     s.patch.nodes[0] = Node { selected: false, ..s.patch.nodes[0] }
-    expand_selection(mut s.patch,0)
-    assert !s.patch.nodes[1].selected
-    s.patch.nodes[1] = Node { selected: true, ..s.patch.nodes[1] }
-    expand_selection(mut s.patch,1)
-    assert s.patch.nodes[0].selected && !s.patch.nodes[2].selected
-    s.patch.nodes[4] = Node { selected: true, ..s.patch.nodes[4] }
     expand_box_selection(mut s.patch)
+    assert !s.patch.nodes[0].selected && s.patch.nodes[1].selected
+    select_group(mut s.patch,1,false)
+    assert s.patch.nodes[0].selected && !s.patch.nodes[2].selected
+    select_group(mut s.patch,65535,true)
     assert s.patch.nodes[5].selected && !s.patch.nodes[3].selected
     group_nodes(mut s,false)
     assert s.patch.nodes[0].group == 2 && s.patch.nodes[5].group == 2
@@ -173,12 +171,13 @@ test "selection keyboard commands route through the editor and frame the moving 
     let .Some(rect) = scene.rect_of(name) else { assert false; return }
     assert rect.x == 200.0 && rect.y+rect.h < 200.0
     let _ = start(mut s,point(220.0,214.0),true,1)
-    assert !s.patch.nodes[0].selected && !s.patch.nodes[1].selected
+    assert !s.patch.nodes[0].selected && s.patch.nodes[1].selected
     let _ = start(mut s,point(176.0,178.0),true,1)
     motion(mut s,point(211.0,209.0),true)
     assert s.patch.nodes[0].selected && s.patch.nodes[1].selected
-    let _ = start(mut s,point(220.0,214.0),false,1)
-    motion(mut s,point(255.0,240.0),true)
+    // The frame header still moves all members together.
+    let _ = start(mut s,point(270.0,178.0),false,1)
+    motion(mut s,point(305.0,204.0),true)
     assert s.patch.nodes[0].x == 235.0 && s.patch.nodes[1].x == 535.0 && s.undo.len() == 2
     scene.invalidate()
     let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
