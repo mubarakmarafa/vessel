@@ -6,7 +6,7 @@ Open **Examples** in Vessel. Hover over any of the ten tiles to play a silent si
 | --- | --- |
 | [Vellum](Vellum.vessel) | A strip of paper folds into bands of plum, vermilion and cream. Try the ribbon width before adding bass. |
 | [Iris](Iris.vessel) | Fine gold filaments mark the frequency spectrum. Try **Audio → Test bands**. |
-| [Alpenglow](Alpenglow.vessel) | A paper-cut sky ripples as CPU activity lifts distant peaks. Move the sun with the Horizon control. |
+| [Alpenglow](Alpenglow.vessel) | Local time moves the sun and moon. CPU load lifts the peaks. Drag Time to preview an hour, then click Go live. |
 | [Nebula](Nebula.vessel) | A layer of 12,500 stars reacts to treble over drifting copper and blue dust. Try the Composite slider and press B. |
 | [Torque](Torque.vessel) | Two waves carry motion and red light around a loop of metal fins. |
 | [Loom](Loom.vessel) | A three-colour weave responds to agent activity and token counts. Try **☰ → Agent activity → Try demo**. |

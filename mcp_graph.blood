@@ -101,6 +101,7 @@ priv fn mcp_output(k: u64) -> Option<str> {
 }
 
 priv fn mcp_unit(k: u64) -> str {
+    if k == TIME_OF_DAY { return "minutes after midnight, 1440 = live" }
     if k == ASPECT { return "0=16:10, 1=16:9, 2=21:9, 3=4:3, 4=1:1, 5=4:5, 6=9:16" }
     if point_kind(k) { return "500 points per step" }
     if k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI { return "tenths" }
@@ -174,7 +175,7 @@ priv fn node_usage(k: u64) -> str {
         53 => "Offset sites before Instance on Points or deform a mesh directly. Weight is a field. A signal on Distance drives lift. The rest setting (0–1) is the fraction of peak distance at silence."
         54 => "Vary rotation with position along the selected axis, in degrees per unit. Weight accepts a signed field."
         55 => "Add tapered time samples to a moving point source or Point Sprites. Duration is in hundredths of a second."
-        56 => "Math on a scalar field, with operand value/100. Divide by zero yields zero. Power retains sign. Absolute also applies gain."
+        56 => "Math on a scalar field, with operand value/100. Divide by zero yields zero. Power retains sign. Absolute applies gain. Cosine (6) uses turns, then gain. Time of Day into Cosine gives +1 at midnight, 0 at 06:00 and 18:00, and -1 at noon with gain 100."
         57 => "Read a position component, length, XY angle divided by pi or dot with the XY diagonal. Factor is in hundredths."
         58 => "Repeating 0 to 1 signal. A value of 25 is a four-second period."
         59 => "One eased rise and release per onset. Trigger with Beat, Typing, GitHub or the start of each LFO cycle. Unwired repeats every second."
@@ -193,6 +194,7 @@ priv fn node_usage(k: u64) -> str {
         72 => "Reed glass over a texture with chromatic refraction and reflected highlights. Detail sets vertical flute count. Zero refraction bypasses it."
         73 => "Extrude a Grid or Ribbon directly into a closed shell. Insert before material and deformation. Full-circle ribbon twists snap to a half-turn for a seamless closure."
         74 => "Mirror a wedge of the texture around its centre. Detail sets the number of paired sectors. Angle changes the sampled wedge and can follow a signal."
+        90 => "Local clock as a 0–1 signal. Midnight = 0, noon = 0.5, then it wraps at midnight. Use 1440 for live time or 0–1439 to hold a minute. Unlike Scene Time, animation speed and looping do not change it. Preview live mode with simulate.hour."
         89 => "Blend two textures. Connect the lower layer to Background (source) and the upper layer to Foreground (field). Opacity is 0–100%. Blend modes 0–4 are Alpha Over, Add, Screen, Multiply and Difference. Put Depth of Field before Composite."
         88 => "Seeded stars with depth, parallax and a range of brightness. Points are in steps of 500. Use Point Sprites for size, Set Material for colour, Emission for brightness or instance your own geometry."
         87 => "Layered signed 3D noise. Frequency is in tenths, Octaves (1–9) adds finer detail. Drive Phase from Scene Time or another field. Use with Displace or Colour Ramp → Surface Texture for clouds, stone and ridges."
@@ -331,6 +333,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
         if source_kind(n.kind) && signal_available(n.kind,live) {
             if n.kind == BEAT { out.beat = live.beat; out.bpm = live.bpm; out.beat_age = live.beat_age }
             if n.kind == GITHUB { out.github_age = live.github_age }
+            if n.kind == TIME_OF_DAY && n.value == LOCAL_CLOCK { out.local_seconds = live.local_seconds }
             if n.kind == CPU { out.cpu = live.cpu }
             if n.kind == RAM { out.ram = live.ram }
             if n.kind == AUDIO { out.audio = live.audio }
@@ -411,7 +414,7 @@ priv fn example_idea(name: str) -> str {
     match name {
         "Vellum" => "Layers of folded paper, sunset colours and soft cast shadows."
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."
-        "Alpenglow" => "A displaced mountain landscape under a golden sun. CPU activity lifts the ridges."
+        "Alpenglow" => "Sun, moon and stars follow local Time of Day. Scrub the hour to preview the light. CPU activity lifts the ridges."
         "Torque" => "A ring of sculpted fins that spread apart on the low end."
         "Nebula" => "Copper dust and ion-blue gas glow behind a separate star field. Treble brightens the stars."
         "Porcelain" => "Twisted ceramic ribbons with a travelling blue and blush glaze."

@@ -1,0 +1,95 @@
+namespace vessel
+
+test "Time of Day is a local signal and never reads the animation playhead" {
+    let p = Patch { nodes: [
+        node(TIME_OF_DAY,0.0,0.0),node(MATH,260.0,0.0),
+        Node { signal: 0, value: 360, ..node(ROTATE,520.0,0.0) }
+    ] }
+    let clock = p.nodes[0]
+    assert clock.value == LOCAL_CLOCK && output_type(clock.kind) == .Signal
+    assert accepts(p,0,1,false) && accepts_signal(p,0,2) && !accepts_signal(p,2,0)
+    assert matches(State { query: "clock" })[0] == TIME_OF_DAY
+    assert matches(State { query: "time of day" })[0] == TIME_OF_DAY
+    assert display(TIME_OF_DAY,0) == "00:00" && display(TIME_OF_DAY,305) == "05:05"
+    assert display(TIME_OF_DAY,1439) == "23:59" && display(TIME_OF_DAY,1440) == "Live"
+    assert reading(TIME_OF_DAY,Signals { local_seconds: 0 }) == 0.0
+    assert reading(TIME_OF_DAY,Signals { local_seconds: 43200 }) == 0.5
+    assert reading(TIME_OF_DAY,Signals { local_seconds: 86399 }) < 1.0
+    for minute in 0..1440 {
+        let fraction = minute.to_f32()/1440.0
+        let live = Signals { local_seconds: (minute*60).to_u32(), seconds: 218.75 }
+        assert control_value(p,0,live).to_u64() == minute
+        assert source_value(p,clock,live) == fraction
+        let fixed = Node { value: minute.to_u32(), ..clock }
+        assert std.f32.abs(source_value(p,fixed,Signals {})-fraction) < 0.000001
+    }
+    let sunrise = Signals { local_seconds: 21600, seconds: 123.0 }
+    assert driven(p,p.nodes[2],sunrise) == 90.0
+    assert driven(p,p.nodes[2],Signals { local_seconds: 64800 }) == 270.0
+}
+
+test "the clock scrubs from now, saves a fixed minute and goes live with undo" {
+    let s = State { patch: Patch { nodes: [node(TIME_OF_DAY,24.0,120.0)] }, live: Signals { local_seconds: 43200 } }
+    let row = 120.0+port_y(s.patch.nodes[0],2)
+    let origin = point(80.0,row)
+    let _ = start(mut s,origin,false,1)
+    motion(mut s,origin,true)
+    assert s.patch.nodes[0].value == LOCAL_CLOCK && s.undo.len() == 0
+    let _ = start(mut s,origin,false,1)
+    motion(mut s,point(105.0,row),false)
+    motion(mut s,point(130.0,row),true)
+    assert s.patch.nodes[0].value == 1080 && s.undo.len() == 1
+    s.live.local_seconds = 5400
+    assert source_value(s.patch,s.patch.nodes[0],s.live) == 0.75
+    let .Some(saved) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert saved.nodes[0].value == 1080
+    let _ = start(mut s,point(62.0,120.0+JACK),false,1)
+    assert s.patch.nodes[0].value == LOCAL_CLOCK && s.undo.len() == 2
+    assert control_value(s.patch,0,s.live) == 90.0
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[0].value == 1080
+    let _ = start(mut s,origin,false,2)
+    assert s.patch.nodes[0].value == LOCAL_CLOCK
+    let .Some(live) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert live.nodes[0].value == LOCAL_CLOCK
+}
+
+test "MCP can audition a local hour without modifying the clock or another input" {
+    let .Some(p) = preset("Alpenglow") else { assert false; return }
+    let s = State { patch: move p, revision: 4, mcp_mode: 1, live: Signals { local_seconds: 54000, cpu: 0.72 } }
+    let original = encode_patch(s.patch)
+    let id = for i in 0..s.patch.nodes.len() { if s.patch.nodes[i].kind == TIME_OF_DAY { break i } } else { NONE }
+    assert id != NONE && s.patch.nodes[id].value == LOCAL_CLOCK
+    assert mcp_signals(s.patch,s.live).local_seconds == 54000
+    assert mcp_signals(starter(),s.live).local_seconds == Signals {}.local_seconds
+    let snap = mcp_dispatch(mut s,McpRequest { name: "vessel_render_frame", arguments: r#"{"time":3.0,"simulate":{"hour":6.5}}"# })
+    let frame = std.json.decode<McpFrame>(snap.text)?
+    assert frame.time == 3.0 && frame.live.cpu == 0.0
+    assert control_value(s.patch,id,frame.live) == 390.0
+    for invalid in [r#"{"hour":-1}"#,r#"{"hour":24}"#,r#"{"hour":true}"#,r#"{"hour":"07:30"}"#] {
+        assert mcp_simulated(s.patch,invalid) is .Err(_)
+    }
+    assert encode_patch(s.patch) == original && s.revision == 4 && s.live.local_seconds == 54000
+    s.patch.nodes[id] = Node { value: 120, ..s.patch.nodes[id] }
+    assert control_value(s.patch,id,frame.live) == 120.0
+    assert mcp_signals(s.patch,s.live).local_seconds == Signals {}.local_seconds
+}
+
+@timeout(ms: 20000)
+test "Alpenglow on Metal follows the clock and still responds to CPU at the same animation time" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(p) = preset("Alpenglow") else { assert false; return }
+        let noon = Signals { local_seconds: 43200, cpu: 0.05 }
+        let .Some(day) = mcp_image(p,22.4,noon) else { assert false; return }
+        let .Some(night) = mcp_image(p,22.4,Signals { local_seconds: 0, ..noon.clone() }) else { assert false; return }
+        let .Some(peak) = mcp_image(p,22.4,Signals { cpu: 0.85, ..noon.clone() }) else { assert false; return }
+        assert day != night && day != peak
+        let id = for i in 0..p.nodes.len() { if p.nodes[i].kind == TIME_OF_DAY { break i } } else { NONE }
+        p.nodes[id] = Node { value: 0, ..p.nodes[id] }
+        let .Some(held) = mcp_image(p,22.4,noon) else { assert false; return }
+        assert held == night
+    }
+}

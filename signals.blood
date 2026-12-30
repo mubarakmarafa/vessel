@@ -5,6 +5,10 @@ namespace vessel
 @derive(std.Json)
 priv struct Signals {
     seconds: f32 = 0.0
+    // Keep wall time integral until it enters the graph. At a minute
+    // boundary, rounding a phase back to minutes can show the previous one.
+    // Files and synthetic frames default to 17:00, independent of play time.
+    local_seconds: u32 = 61200
     typing: f32 = 0.0
     key_age: f32 = 100.0
     typing_ready: bool = false
@@ -37,7 +41,7 @@ priv fn signal_available(k: u64, live: Signals) -> bool {
     // An absent agent is an idle agent. In particular, a count threshold
     // must stay at zero instead of falling back to its unwired default.
     if agent_source(k) { return true }
-    if k == LFO || k == ENVELOPE { return true }
+    if k == TIME_OF_DAY || k == LFO || k == ENVELOPE { return true }
     if k == DATA { return live.data_ready }
     if k == GITHUB { return live.github_ready }
     k == CPU || k == RAM || k == CONTROL
@@ -45,6 +49,7 @@ priv fn signal_available(k: u64, live: Signals) -> bool {
 
 priv fn reactive_reading(k: u64, live: Signals) -> f32 {
     if k == CONTROL { return 1.0 }
+    if k == TIME_OF_DAY { return live.local_seconds.to_f32()/86400.0 }
     if k == CPU { return live.cpu }
     if k == RAM { return live.ram }
     if k == AUDIO { return live.audio }
@@ -59,10 +64,40 @@ priv fn reactive_reading(k: u64, live: Signals) -> f32 {
 }
 
 priv extern service Metrics {
+    @objc_class("NSCalendar") fn calendarClass() -> Obj
+    @objc("autoupdatingCurrentCalendar") fn calendar(cls: Obj) -> Obj
+    @objc_class("NSDate") fn dateClass() -> Obj
+    @objc("date") fn date(cls: Obj) -> Obj
+    @objc("getHour:minute:second:nanosecond:fromDate:") fn parts(calendar: Obj, mut hour: i64, mut minute: i64, mut second: i64, unused: u64, date: Obj)
     fn host() -> u32 = "mach_host_self"
     fn stats(host: u32, flavor: i32, @ptr mut data: [u32], mut count: u32) -> i32 = "host_statistics64"
     fn page_size() -> i32 = "getpagesize"
     fn sysctl(name: std.ffi.CStr, mut value: u64, mut len: u64, data: u64, size: u64) -> i32 = "sysctlbyname"
+}
+
+// 0..1439 are fixed minutes for auditioning a look. The last detent
+// reconnects the clock and is the only thing a live graph serializes.
+priv const LOCAL_CLOCK: u32 = 1440
+
+priv fn clock_label(minute: u64) -> str {
+    if minute >= LOCAL_CLOCK.to_u64() { return "Live" }
+    let h = minute/60
+    let m = minute%60
+    let hours = if h < 10 { "0$h" } else { "$h" }
+    let minutes = if m < 10 { "0$m" } else { "$m" }
+    "$hours:$minutes"
+}
+
+priv fn local_clock() -> u32 needs { Metrics, Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let hour: i64 = 0
+    let minute: i64 = 0
+    let second: i64 = 0
+    let calendar = Metrics.calendar(Metrics.calendarClass())
+    let now = Metrics.date(Metrics.dateClass())
+    Metrics.parts(calendar,mut hour,mut minute,mut second,0,now)
+    (hour*3600+minute*60+second).to_u32()
 }
 
 priv struct Sampler {
@@ -85,8 +120,9 @@ priv fn smooth(value: f32, target: f32, dt: f32, seconds: f32) -> f32 {
     value + (target - value) * (1.0 - std.f32.exp(-dt/seconds))
 }
 
-priv fn sample(mut m: Sampler, mut live: Signals, now: u64, dt: f32) needs { Metrics } {
+priv fn sample(mut m: Sampler, mut live: Signals, now: u64, dt: f32) needs { Metrics, Metal } {
     if m.last == 0 || now - m.last >= 250000000 {
+        live.local_seconds = local_clock()
         let count: u32 = 4
         let data = std.buf.slice_mut<u32>(mut m.data,0,128)
         if Metrics.stats(m.host,3,mut data,mut count) == 0 {

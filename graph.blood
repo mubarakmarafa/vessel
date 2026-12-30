@@ -91,7 +91,8 @@ priv const CONTROL: u64 = 86
 priv const FRACTAL: u64 = 87
 priv const STARS: u64 = 88
 priv const COMPOSITE: u64 = 89
-priv const KINDS: u64 = 90
+priv const TIME_OF_DAY: u64 = 90
+priv const KINDS: u64 = 91
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -105,7 +106,7 @@ priv fn output_type(id: u64) -> Port {
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
-priv fn source_kind(k: u64) -> bool { k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn source_kind(k: u64) -> bool { k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
 priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
@@ -217,12 +218,13 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         73 => 6
         74 => 0
         75 => 36
-        88 => 16
         80 => 0
         81 => 2
         82 => 50
         84 => 25
         85 => 1
+        88 => 16
+        90 => LOCAL_CLOCK
         _ => 100
     }
     let n = Node { kind, x, y, value,pinned: kind == CONTROL }
@@ -355,6 +357,7 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
 // the GPU, folded controls, the open card and MCP pin readings.
 priv fn control_value(p: Patch,id: u64,live: Signals) -> f32 {
     let n = p.nodes[id]
+    if n.kind == TIME_OF_DAY && n.value == LOCAL_CLOCK { return (live.local_seconds/60).to_f32() }
     let value = driven(p,n,live)
     if n.kind != DISPLACE || n.signal == NONE { return value }
     value+(peak(p,n)-value)*extra(p,id).rest

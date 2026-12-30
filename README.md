@@ -4,9 +4,9 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 4.50 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 4.51 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 90 node types, ten editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 91 node types, ten editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 ![Nebula in the native Vessel editor. Two layers of gas and stars feed Composite, with the result behind the nodes.](docs/nebula.png)
 
@@ -41,7 +41,7 @@ Hover over any of the ten examples to preview it with simulated inputs. Open one
 | --- | --- |
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
-| [Alpenglow](examples/Alpenglow.vessel) | Move the horizon, grow the sun, then watch CPU activity lift the mountain ridges. [Remix it into a night scene](docs/remix.md). |
+| [Alpenglow](examples/Alpenglow.vessel) | Watch local time carry the sun and moon across a sky of shifting colour. CPU load lifts the ridges. [Remix the moon](docs/remix.md). |
 | [Nebula](examples/Nebula.vessel) | Fade the star layer with Composite, then let treble brighten the points while the dust keeps drifting. |
 | [Torque](examples/Torque.vessel) | Raise Bass lift on Fin array to push the fins apart. |
 | [Loom](examples/Loom.vessel) | Choose **☰ → Agent activity → Try demo**. Work twists the coral threads. Generated tokens lift the gold. |
@@ -49,6 +49,8 @@ Hover over any of the ten examples to preview it with simulated inputs. Open one
 | [Keystroke](examples/Keystroke.vessel) | Enable **Count typing…** and type in another app. The petals respond to the number of presses. Vessel never reads the characters. |
 | [Topograph](examples/Topograph.vessel) | Start **Agent activity → Try demo**. Work and output tokens lift the ridges. Add bass for a smaller ripple. |
 | [Cardinal](examples/Cardinal.vessel) | [Connect an agent](docs/agent-activity.md) and watch each tool call light up a sheet of particles. |
+
+**[Try a whole day in a few seconds](docs/preview-5.md).** Open **Alpenglow** and drag **Time** on the **Time of Day** node. Click **Go live** to return to your Mac’s clock. This is an illustrated day with a fixed 24-hour orbit. It needs no location access. **Scene Time** keeps the terrain moving independently.
 
 Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. System audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
 
@@ -104,9 +106,9 @@ A `.vessel` file is editable JSON. It keeps the patch, layout, notes, camera, gr
 
 In **Examples**, hover over **Alpenglow** and click **Remix ↗**. Or open any project, press **⌘K** and choose **Remix**. Choose **Observe**, then copy the prompt for your host. Paste it with a direction like this one.
 
-> Keep the mountains and their CPU motion. Turn the sunset into an indigo night. Let the bass swell the moon and give me a Moon size slider. Show me the result for review.
+> Keep the mountains and their CPU motion. Hold Time of Day at midnight. Let the bass swell the moon and give me a Moon size slider. Show me the result for review.
 
-[Open the resulting graph](docs/reference/Indigo-Pass.vessel) · [Follow the remix](docs/remix.md)
+[Open the original night remix](docs/reference/Indigo-Pass.vessel) · [Follow the remix](docs/remix.md)
 
 The **[Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md)** teaches Claude Code and Codex how to read a reference, lay out a graph, test quiet and peak inputs, and check GPU timings before proposing an edit. It ships inside the Mac app. You can also [download the skill separately](https://github.com/mubarakmarafa/vessel/releases/latest/download/vessel-graphs.zip). The copied prompt works without a separate skill installation.
 
@@ -122,9 +124,9 @@ Ask the agent to benchmark complex drafts before you accept. It can compare the 
 
 ## Under the hood
 
-- **90 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **91 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
-- Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
+- Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 
 ```sh
@@ -134,6 +136,6 @@ blood build -o vessel
 make package               # verified arm64 archive and checksum in .build/
 ```
 
-Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-4.md) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
+Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-5.md#checks) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
 
 Vessel’s code is [MIT licensed](LICENSE). Separate terms cover the [trailer soundtrack](tools/launch/README.md#sound) and the [48 embedded Central icons](docs/icons.md). Builds need no key. Check the license or replace that artwork for an independent product.

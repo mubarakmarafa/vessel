@@ -8,13 +8,15 @@ Start with [Alpenglow](../examples/Alpenglow.vessel) and a simple constraint. Ke
 
 [Open the finished board](reference/Indigo-Pass.vessel) · [Download the file](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/Indigo-Pass.vessel)
 
+The screenshots and Indigo Pass file use the [original sunset version of Alpenglow](https://github.com/mubarakmarafa/vessel/blob/v0.1.0-preview.4/examples/Alpenglow.vessel). The current example already has a moon. Use **Time of Day** to hold the scene at midnight while you work on the bass response.
+
 ## Make your own variation
 
 1. Open **Examples**, hover over **Alpenglow** and click **Remix ↗**. With a keyboard, highlight the tile and press **⌥Return**. To start from your edits, stay on the board and press **⌘K → Remix**.
 2. Choose **Observe**. Copy the prompt for Claude Code or Codex and paste it in the host with your direction. The [connection guide](mcp.md) covers setup, the optional skill and what gets shared.
 3. Ask for a change you can see and a control you can play.
 
-> Keep the mountain silhouettes and CPU motion. Turn the sunset into a moonlit indigo sky. Make the moon swell when the bass hits and give me a Moon size slider. Show me a quiet frame and a bass hit at the same moment. Send the edit for review.
+> Keep the mountain silhouettes and CPU motion. Set Time of Day to midnight and keep the indigo sky. Make the moon swell when the bass hits and give me a Moon size slider. Show me a quiet frame and a bass hit at the same moment. Send the edit for review.
 
 4. Choose **Compare**. Compare **Current** and **Proposed**, then switch between **Graph** and **Output**. Keep the proposal with **Accept edit** or discard it. **⌘Z** reverses the whole change. Save your own copy with **⌘S**.
 5. Try **Audio → Test bands**. Open **Controls** with **⌘I** and move **Moon size**. Switch to **System audio** when you want to use real music. Turn agent access off when you finish.

@@ -14,9 +14,10 @@ priv fn mcp_frame_properties() -> str {
     "time": {"type":"number","minimum":0,"maximum":86400,"description":"Seconds. Defaults to the live playhead or zero for a file."},
     "simulate": {
       "type":"object","additionalProperties":false,
-      "description":"Replace all live inputs for this frame only. Unspecified levels are zero. Compare low and high CPU or audio at the same time. Positive typing, beat, github, work, tools, tokens and attention trigger an Envelope. Agent levels apply to any host selection.",
+      "description":"Replace all live inputs for this frame only. Unspecified levels are zero and the default hour is 17. Compare low and high CPU or audio at the same time. Positive typing, beat, github, work, tools, tokens and attention trigger an Envelope. Agent levels apply to any host selection.",
       "properties":{
         $controls
+        "hour":{"type":"number","minimum":0,"exclusiveMaximum":24,"default":17,"description":"Local hour for live Time of Day nodes, e.g. 6.5 for 06:30. Independent of animation time."},
         "spectrum":{"type":"array","minItems":12,"maxItems":12,"items":$level,
           "description":"Twelve levels from low to high. Defaults to four bins each of bass, mid and treble."}
       }
@@ -57,6 +58,12 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
         let key = field.key_str()
         if seen.contains(key) { return .Err("Repeated simulate input.") }
         seen.push(key.clone())
+        if key == "hour" {
+            let .Some(hour) = field.value.as_f64() else { return .Err("simulate.hour must be numeric.") }
+            if !(hour >= 0.0 && hour < 24.0) { return .Err("simulate.hour must be at least 0 and below 24.") }
+            s.local_seconds = (hour*3600.0).to_u32()
+            continue
+        }
         if key == "spectrum" {
             if !field.value.is_array() || field.value.len() != SPECTRUM_BINS {
                 return .Err("simulate.spectrum requires exactly 12 levels, low to high.")

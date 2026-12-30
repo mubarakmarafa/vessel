@@ -173,10 +173,16 @@ Both image tools accept `view: "output"` (default) and `view: "board"` (1920 × 
 
 A board preview includes a `layout` report. Use the card bounds, fit percentage and issues to check overlaps, obstructed cables and long labels. Text hints estimate available space. Inspect the actual board PNG too. At most 96 cards, 192 cables and eight issues are inspected or reported before `truncated` signals a partial result. Try `arrange: true` on new boards. On an existing board, use `arrange: false` and place additions explicitly to preserve the artist’s layout.
 
-The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted channels in a simulation are zero. Simulated inputs, `time`, `view` and `review` never carry over to another request.
+The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted levels in a simulation are zero. The clock defaults to 17:00. Simulated inputs, `time`, `view` and `review` never carry over to another request.
 
 - Numbers from 0 to 1 are valid for `cpu`, `ram`, `audio`, `bass`, `mid`, `treble`, `beat`, `typing`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
 - `spectrum` takes exactly 12 levels in order from low to high. Without it, each broad band supplies four bins. Synthetic agent levels apply to any host selection.
+
+### Preview a local hour
+
+Use `time` for animation seconds and `simulate.hour` for the clock. In [Alpenglow](../examples/Alpenglow.vessel), try `{"time":22.4,"simulate":{"hour":6.5,"cpu":0.25}}` for 06:30, then change just `hour` to 12 or 21. Both image tools accept a decimal hour from 0 up to, but excluding, 24. Simulating a frame leaves the saved board and the system clock untouched.
+
+**Time of Day** outputs the fraction of the local day since midnight. Its `value` of 1440 follows the Mac in the live editor. A file session or a simulation without an hour uses 17:00 for reproducibility. A fixed `value` from 0 to 1439 holds that minute even when a simulated hour is supplied. To restore the live clock, set it back to 1440.
 
 ### Direct editing
 

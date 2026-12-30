@@ -97,12 +97,16 @@ test "remixing an example never grants access and a labelled edit is one undoabl
         assert !text.contains("--allow-patch")
     }
     assert !guide_answer(r#"{"topic":"remix"}"#).failed
-    let edit = r#"{"base_revision":1,"arrange":false,"ops":[{"op":"set_label","id":55,"label":"Moon size"},{"op":"set_param","id":55,"parameter":"value","value":74}]}"#
+    let sun = for id in pinned_ids(s.patch) { if control_name(s.patch,id) == "Sun size" { break id } } else { NONE }
+    assert sun != NONE && s.patch.groups[3].ports[1].node == sun
+    let edit = """
+    {"base_revision":1,"arrange":false,"ops":[{"op":"set_label","id":$sun,"label":"Moon size"},{"op":"set_param","id":$sun,"parameter":"value","value":74}]}
+    """
     assert mcp_apply(mut s,edit).failed && encode_patch(s.patch) == old
     let _ = on(mut s,.Access(2),ui.Cmds.new<Msg>())
     assert !mcp_apply(mut s,edit).failed && s.revision == 2
     let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
-    assert control_name(p,55) == "Moon size" && p.nodes[55].value == 74
+    assert control_name(p,sun) == "Moon size" && p.nodes[sun].value == 74
     assert p.groups[3].ports[1].label == "Moon size" && mcp_controls(s).text.contains("Moon size")
     let .Some(fresh) = preset("Alpenglow") else { assert false; return }
     assert encode_patch(fresh) == old

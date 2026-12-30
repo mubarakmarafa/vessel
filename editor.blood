@@ -113,6 +113,7 @@ priv fn title(id: u64) -> str {
         87 => "Fractal Noise"
         88 => "Star Field"
         89 => "Composite"
+        90 => "Time of Day"
         76 => "Agent Work"
         77 => "Tool Calls"
         78 => "Output Tokens"
@@ -171,6 +172,7 @@ priv fn parameter(id: u64) -> str {
         85 => "Frame"
         86 => "Value"
         89 => "Opacity"
+        90 => "Time"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -245,6 +247,7 @@ priv fn bounds(id: u64) -> (f32, f32) {
         83 => (1.0,1000.0)
         85 => (0.0,6.0)
         86 | 89 => (0.0,100.0)
+        90 => (0.0,1440.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -256,6 +259,7 @@ priv fn bounds(id: u64) -> (f32, f32) {
 
 priv fn display(id: u64, value: u64) -> str {
     if id == ASPECT { return format_name(value) }
+    if id == TIME_OF_DAY { return clock_label(value) }
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
     if curve_path(id) || id == WAVE || id == SUBDIVIDE { return "$value" }
     if curve_sweep(id) || id == SOLIDIFY || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
@@ -278,7 +282,7 @@ priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Det
 priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
-        86 => .Plain
+        86 | 90 => .Plain
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
         9 | 69 | 70 | 71 | 72 | 74 | 75 | 83 | 87 | 88 => .Detail
@@ -769,6 +773,14 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         if n.kind == PROXIMITY && row_hit(y,SECOND_START+STRIDE) { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
         if (n.kind == TORUS || n.kind == FLOW) && row_hit(y,BODY_START+STRIDE) { begin_dial(mut s,id,.Tube,clicks); return false }
         if n.kind == DISPLACE && n.signal != NONE && row_hit(y,SECOND_START+STRIDE) { begin_dial(mut s,id,.Rest,clicks); return false }
+        if n.kind == TIME_OF_DAY && ((clicks >= 2 && row_hit(y,tall(n)-GUTTER-ROW_H)) ||
+                (n.value != LOCAL_CLOCK && y >= CAP && y < BODY_START && x < CARD*0.5)) {
+            if n.value != LOCAL_CLOCK {
+                checkpoint(mut s)
+                s.patch.nodes[id] = Node { value: LOCAL_CLOCK, ..s.patch.nodes[id] }
+            }
+            return false
+        }
         let metal_y = if n.field == NONE { SECOND_START+STRIDE } else { SECOND_START }
         if n.kind == MATERIAL && row_hit(y,metal_y) { begin_dial(mut s,id,.Metalness,clicks); return false }
         let chip = chip_y(n.kind)
@@ -941,7 +953,11 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             let (lo, hi) = bounds(n.kind)
             let ramp_bar = !folded(s,s.pin) && n.kind == RAMP && row_hit(world(s,s.origin).y-n.y,BODY_START)
             let step = if ramp_bar { 100.0/RAMP_W } else { (hi-lo)/200.0 }
-            let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),dx) } else { clamp(n.value.to_f32() + dx*step, lo, hi) }
+            let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),dx) }
+                else if n.kind == TIME_OF_DAY && dx != 0.0 {
+                    let from = control_value(old,s.pin,s.live)
+                    clamp(from+dx*step,0.0,1439.0)
+                } else { clamp(n.value.to_f32() + dx*step, lo, hi) }
             s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u32(), ..n }
             s.dirty = true
         }

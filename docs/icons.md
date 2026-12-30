@@ -2,7 +2,7 @@
 
 Vessel embeds 48 icons from [Central by Iconists](https://iconists.co/) in the node headers and search palette. The artwork is © David & Storm GbR. The [Central licence](https://iconists.co/license) covers the artwork. The copy [included with the package](central-licence.md) describes public source and open-source builds under “Embedding icons in public projects”.
 
-The other 42 node symbols are original Vessel artwork in [glyphs.blood](../glyphs.blood). The Mac icon lives separately in the layered [Icon Composer project](../assets/AppIcon.icon) and [flattened PNG](../assets/AppIcon.png). If Xcode’s asset compiler is available, the app build packages the layers and an ICNS. With Command Line Tools alone the build creates an ICNS from the PNG.
+The other 43 node symbols are original Vessel artwork in [glyphs.blood](../glyphs.blood). The Mac icon lives separately in the layered [Icon Composer project](../assets/AppIcon.icon) and [flattened PNG](../assets/AppIcon.png). If Xcode’s asset compiler is available, the app build packages the layers and an ICNS. With Command Line Tools alone the build creates an ICNS from the PNG.
 
 ## Building Vessel
 
