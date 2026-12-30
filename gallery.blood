@@ -28,7 +28,8 @@ priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
 // gallery visit never samples a private input or overwrites live feedback.
 priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, small: bool) -> Option<Obj> needs { Metal } {
     let .Some(patch) = preset(name) else { return .None }
-    let plan = evaluate(patch,time)
+    let live = if name == "Beacon" { Signals { agents: demo_agents(time) } } else { Signals {} }
+    let plan = live_plan(patch,time,live)
     if plan.count == 0 || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
     gpu.previous = .None
@@ -58,6 +59,8 @@ priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, s
 
 priv fn gallery_time(name: str) -> f32 {
     match name {
+        "Iris" => 1.7, "Beacon" => 5.8, "Porcelain" => 0.0, "Ripple" => 2.0
+        "Prism" => 1.7, "Chime" => 1.7, "Topograph" => 1.7, "Orrery" => 0.875
         "Eclipse" => 1.4, "Keystroke" => 2.3, "Spectrum" => 0.9, "Relay" => 3.25
         "Plume" => 1.5, "Vellum" => 0.05, "Ion" => 1.75, "Rotor" => 0.05
         _ => 0.625
@@ -67,7 +70,7 @@ priv fn gallery_time(name: str) -> f32 {
 priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool) -> bool needs { Metal, ui.MacUnsafeHost, ui.WindowHost } {
     let names = preset_names()
     // Warm one card per frame. Large graphs never block a menu open on
-    // sixteen renders. With the picker idle only the active card animates.
+    // a full set of renders. With the picker idle only the active card animates.
     if g.ready.len() < names.len() {
         let id = g.ready.len()
         let ok = false
@@ -91,20 +94,32 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     true
 }
 
+priv const GALLERY_COLS: u64 = 6
+
 @derive(Copy)
 priv struct GalleryBox { x: f32, y: f32, w: f32, h: f32, rows: u64 }
 priv fn gallery_box(w: f32, h: f32, count: u64) -> GalleryBox {
-    let rows = (count+3)/4
-    let height = std.f32.floor(clamp((h-98.0)/rows.to_f32()-37.0,60.0,clamp((w-104.0)*0.15625,60.0,133.0)))
+    let rows = (count+GALLERY_COLS-1)/GALLERY_COLS
+    let columns = GALLERY_COLS.to_f32()
+    let gaps = 10.0*(columns-1.0)
+    let height = std.f32.floor(clamp((h-98.0)/rows.to_f32()-37.0,60.0,clamp((w-72.0-gaps)/(1.6*columns),60.0,178.0)))
     let width = std.f32.floor(height*1.6)
-    let x = (w-4.0*width-30.0)*0.5
+    let x = (w-columns*width-gaps)*0.5
     let y = (h-rows.to_f32()*(height+37.0)+54.0)*0.5
     GalleryBox { x,y,w: width,h: height,rows }
 }
 
 priv fn example_hint(name: str) -> str {
     match name {
-        "Spectrum" => "Bass · Mids · Highs"
+        "Iris" => "Spectrum"
+        "Beacon" => "Agents"
+        "Prism" => "JSON"
+        "Chime" => "Mids"
+        "Topograph" => "GitHub"
+        "Porcelain" => "Bass"
+        "Orrery" => "CPU"
+        "Ripple" => "Bass"
+        "Spectrum" => "Audio"
         "Siren" => "Spectrum · Beat"
         "Keystroke" => "Typing"
         "Eclipse" => "CPU"
@@ -130,21 +145,21 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let index = s.gallery.cursor
     v.key(.Left,ui.Mods {},.Browse((index+count-1)%count))
     v.key(.Right,ui.Mods {},.Browse((index+1)%count))
-    v.key(.Up,ui.Mods {},.Browse((index+count-4)%count))
-    v.key(.Down,ui.Mods {},.Browse((index+4)%count))
+    v.key(.Up,ui.Mods {},.Browse((index+count-GALLERY_COLS)%count))
+    v.key(.Down,ui.Mods {},.Browse((index+GALLERY_COLS)%count))
     if index < count { v.key(.Enter,ui.Mods {},.Example(names[index].clone(),w,h)) }
     let pad = ui.Insets { left: box.x-16.0,top: box.y-60.0,right: 0.0,bottom: 0.0 }
     v.col("gallery",ui.Box { w: .Fixed(w),h: .Fixed(h),pad,style: v.style(ui.Style { bg: .Some(rgb(5,5,6).with_alpha(0.72)) }) }) { v =>
         let panel = v.style(ui.Style { bg: .Some(rgb(28,28,29)), border_w: 1.0,border: .Some(rgb(76,76,80)) })
         v.col("panel",ui.Box { w: .Hug,h: .Hug,style: panel,pad: ui.Insets.all(16.0),gap: 10.0 }) { v =>
-            v.row("top",ui.Box { w: .Fixed(box.w*4.0+30.0),h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
+            v.row("top",ui.Box { w: .Fixed((box.w+10.0)*GALLERY_COLS.to_f32()-10.0),h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
                 heading(mut v,"title","Examples",16.0)
                 label(mut v,"tip",if s.paused { "Paused     ↵  Open     Esc  Close" } else { "Hover to play     ↵  Open     Esc  Close" },muted(),12.0)
             }
             for row in 0..box.rows {
                 v.row("row$row",ui.Box { gap: 10.0 }) { v =>
-                    for column in 0..4 {
-                        let i = row*4+column
+                    for column in 0..GALLERY_COLS {
+                        let i = row*GALLERY_COLS+column
                         if i >= count { continue }
                         let name = names[i]
                         let hint = example_hint(name)

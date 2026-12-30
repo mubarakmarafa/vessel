@@ -23,7 +23,7 @@ test "each example and the picker fit a compact window even after a resize" {
     let box = gallery_box(960.0,540.0,names.len())
     assert box.x >= 16.0 && box.y >= 60.0 && box.w >= 100.0
     assert box.y+(box.h+37.0)*box.rows.to_f32()+6.0 <= 540.0
-    assert box.x+box.w*4.0+46.0 <= 960.0
+    assert box.x+(box.w+10.0)*GALLERY_COLS.to_f32()+6.0 <= 960.0
     for name in names {
         let .Some(p) = preset(name) else { assert false; return }
         let s = State { patch: move p }
@@ -64,4 +64,47 @@ test "gallery thumbnails and motion leave the live Metal feedback texture intact
         let .Some(live) = gpu.previous else { assert false; return }
         assert live.raw == saved
     }
+}
+
+// Sample the exact visible route, including the common inlet/outlet stems.
+// A wire may run behind its own endpoints but must not cross a third card.
+test "folded example cables clear other cards and their sockets" {
+    let checked: u64 = 0
+    for name in preset_names() {
+        let .Some(p) = preset(name) else { assert false; return }
+        if p.groups.len() == 0 { continue }
+        let s = State { patch: move p, pointer: point(-1000.0,-1000.0) }
+        fit(mut s,1360.0,790.0)
+        for dst in 0..s.patch.nodes.len() {
+            for lane in 0..5 {
+                let src = link(s.patch.nodes[dst],lane)
+                if src == NONE || inside_group(s,src,dst) { continue }
+                let path = route(s,src,dst,lane)
+                checked += 1
+                for i in 0..s.patch.nodes.len() {
+                    if i == src || i == dst || inside_group(s,src,i) || inside_group(s,dst,i) { continue }
+                    let .Some(r) = visible_rect(s,i) else { continue }
+                    for step in 0..=64 {
+                        let a = world(s,along(path,step.to_f32()/64.0))
+                        assert a.x < r.x-6.0 || a.x > r.x+r.w+6.0 || a.y < r.y-6.0 || a.y > r.y+r.h+6.0
+                    }
+                }
+            }
+        }
+    }
+    assert checked >= 60
+}
+
+test "a 128 by 128 grid remains instanced and respects the shared vertex budget" {
+    let p = spheres()
+    p.nodes[0] = Node { value: 128,detail: 128,..p.nodes[0] }
+    p.nodes[1] = Node { detail: 2,..p.nodes[1] }
+    let .Some(loaded) = decode_patch(encode_patch(p)) else { assert false; return }
+    let valid = evaluate(loaded,0.0)
+    assert valid.count == 16384 && valid.mesh.vertices == 240 && valid.warning == ""
+    p.nodes[1] = Node { detail: 3,..p.nodes[1] }
+    let heavy = evaluate(p,0.0)
+    assert heavy.count == 0 && heavy.warning.contains("budget")
+    p.nodes[0] = Node { detail: 129,..p.nodes[0] }
+    assert decode_patch(encode_patch(p)) is .None
 }
