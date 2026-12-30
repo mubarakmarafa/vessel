@@ -25,7 +25,7 @@ Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and 
 
 ## Design with the installed library
 
-Call `vessel_get_guide` for the installed shelves. Ask for `topic` **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
+Call `vessel_get_guide` for the installed shelves. Ask for `topic` **volumes**, **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
@@ -39,6 +39,14 @@ Call `vessel_get_guide` for the installed shelves. Ask for `topic` **beads** or 
 - **Data** · Give the strongest signal an unmistakable change of shape. Leave a good pose at zero. Map Range maps −1…1 to two endpoints, so a zero signal gets their midpoint. Let the user choose capture sources. Never enable an input or grant access on their behalf.
 
 A wire names the destination and its lane. For example, `{"op":"connect","source":1,"id":3,"lane":1}` feeds 1 into the second inlet of 3. Assign each additional parameter in its own `set_param` operation. Use `hex` for colours and `enabled` for pins.
+
+### Clouds, smoke and fog
+
+Trace the existing Output before adding a branch. On a duplicate of Cumulus, inspect Gusts, Density and Sun first. Preserve the controls and any existing sensor routes. To start from a blank board, request `vessel_get_guide` with `topic="volumes"` and preview the returned operations.
+
+- Run Curl Noise → Volume Noise → Volume → Volume Material → Multiple Scattering → Volumetric Light → Render → Output. Pick a silhouette and camera first. Use Volume lane 0 for the pattern, 1 for a density mask and 2 for peak density. Keep a little wind at rest. Break up the contour with erosion before adding more light.
+- Use the light's sky mode for a standalone scene or Clear for Composite. With a straight camera (Output rx=26.356, ry=-30.367), light angles near zero give backlight. Move the sun toward a thin edge. Check that the core still casts a shadow before adding a little haze or Glare.
+- Merge up to four transformed densities with Smooth Union before the material. Use a second Render for another material or light. Each active medium adds a density and lighting pass. Check `benchmark.volumes` and the GPU timings for each draft. For voice, compare identical times with `simulate.microphone` at 0 and 1, then inspect motion in the editor. Single stills have independent history.
 
 ## Make the board usable
 

@@ -115,6 +115,13 @@ priv fn title(id: u64) -> str {
         89 => "Composite"
         90 => "Time of Day"
         91 => "Microphone"
+        92 => "Volume"
+        93 => "Volume Noise"
+        94 => "Curl Noise"
+        95 => "Smooth Union"
+        96 => "Volume Material"
+        97 => "Volumetric Light"
+        98 => "Multiple Scattering"
         76 => "Agent Work"
         77 => "Tool Calls"
         78 => "Output Tokens"
@@ -174,6 +181,13 @@ priv fn parameter(id: u64) -> str {
         86 => "Value"
         89 => "Opacity"
         90 => "Time"
+        92 => "Density"
+        93 => "Scale"
+        94 => "Strength"
+        95 => "Blend radius"
+        96 => "Extinction"
+        97 => "Intensity"
+        98 => "Bounce"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -249,6 +263,9 @@ priv fn bounds(id: u64) -> (f32, f32) {
         85 => (0.0,6.0)
         86 | 89 => (0.0,100.0)
         90 => (0.0,1440.0)
+        92 | 96 | 97 => (0.0,500.0)
+        93 => (1.0,140.0)
+        94 | 95 | 98 => (0.0,150.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -263,7 +280,7 @@ priv fn display(id: u64, value: u64) -> str {
     if id == TIME_OF_DAY { return clock_label(value) }
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
     if curve_path(id) || id == WAVE || id == SUBDIVIDE { return "$value" }
-    if curve_sweep(id) || id == SOLIDIFY || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
+    if id == SMOOTH_UNION || curve_sweep(id) || id == SOLIDIFY || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
     if id == TWIST || id == ROTATE || id == KALEIDOSCOPE { return "$value°" }
     if id == TRAIL { return "${hundredths(value.to_f32()*0.01)} s" }
     if id == LFO { return "${hundredths(value.to_f32()*0.01)} Hz" }
@@ -272,7 +289,7 @@ priv fn display(id: u64, value: u64) -> str {
     if id == BLUR || id == FOCUS || id == CHROMATIC { return "$value px" }
     if point_kind(id) { return "${value * 500}" }
     if id == MESH_GRID || id == LESS || (id >= MESH_LINE && id <= TORUS) { return "$value" }
-    if id == NOISE || id == NOISE_TEXTURE || id == FRACTAL || id == VORONOI { return "${value / 10}.${value % 10}" }
+    if id == VOLUME_NOISE || id == NOISE || id == NOISE_TEXTURE || id == FRACTAL || id == VORONOI { return "${value / 10}.${value % 10}" }
     "${value}%"
 }
 
@@ -284,6 +301,9 @@ priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
         86 | 90 => .Plain
+        92 | 96 | 97 => .Deform
+        93 | 94 | 98 => .Detail
+        95 => .Secondary
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
         9 | 69 | 70 | 71 | 72 | 74 | 75 | 83 | 87 | 88 => .Detail
@@ -311,12 +331,15 @@ priv fn tall(n: Node) -> f32 {
         .Plain | .Colour => MAIN_H
         .Meter => MAIN_H+STRIP
         .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE
-        .Detail => MAIN_H+if n.kind == TORUS || n.kind == FLOW { STRIDE*2.0 } else { STRIDE }
+        .Detail => MAIN_H+if n.kind == TORUS || n.kind == FLOW || n.kind == VOLUME_NOISE { STRIDE*2.0 } else { STRIDE }
         .Ramp => MAIN_H+STRIDE
         .Transform => MAIN_H+STRIDE*3.0
         .Join => BODY_START+SOCKET_ROW+10.0
         .Secondary => SECOND_START+ROW_H+GUTTER
         .Deform => {
+            if n.kind == VOLUME_MATERIAL || n.kind == VOLUME_LIGHT {
+                return SECOND_START+ROW_H+GUTTER+STRIDE*if n.kind == VOLUME_LIGHT { 5.0 } else { 4.0 }
+            }
             let extra_axis = n.kind == PROXIMITY || (n.kind == DISPLACE && n.signal != NONE)
             SECOND_START+ROW_H+GUTTER+if extra_axis { STRIDE*2.0 } else { STRIDE }
         }
@@ -337,6 +360,7 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 priv fn row_hit(y: f32, top: f32) -> bool { y >= top && y < top+ROW_H }
 priv fn chip_y(k: u64) -> f32 {
     if body(k) == .Colour { JACK }
+    else if k == VOLUME_MATERIAL || k == VOLUME_LIGHT { SECOND_START+STRIDE+ROW_H*0.5 }
     else if k == MATERIAL { SECOND_START+ROW_H*0.5 }
     else { BODY_START+ROW_H*0.5 }
 }
@@ -426,6 +450,7 @@ priv struct State {
     note: str = ""
     warning: str = ""
     sites: u64 = 0
+    volume_layers: u64 = 0
     palette: bool = false
     query: str = ""
     cursor: u64 = 0
@@ -780,6 +805,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
             return false
         }
         if n.kind == PROXIMITY && row_hit(y,SECOND_START+STRIDE) { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
+        if n.kind == VOLUME_NOISE && row_hit(y,BODY_START+STRIDE) { begin_dial(mut s,id,.Seed,clicks); return false }
         if (n.kind == TORUS || n.kind == FLOW) && row_hit(y,BODY_START+STRIDE) { begin_dial(mut s,id,.Tube,clicks); return false }
         if n.kind == DISPLACE && n.signal != NONE && row_hit(y,SECOND_START+STRIDE) { begin_dial(mut s,id,.Rest,clicks); return false }
         if n.kind == TIME_OF_DAY && ((clicks >= 2 && row_hit(y,tall(n)-GUTTER-ROW_H)) ||
@@ -789,6 +815,12 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 s.patch.nodes[id] = Node { value: LOCAL_CLOCK, ..s.patch.nodes[id] }
             }
             return false
+        }
+        for j in 0..medium_rows(n.kind) {
+            if row_hit(y,SECOND_START+(2.0+j.to_f32())*STRIDE) {
+                begin_dial(mut s,id,medium_dial(n.kind,j),clicks)
+                return false
+            }
         }
         let metal_y = if n.field == NONE { SECOND_START+STRIDE } else { SECOND_START }
         if n.kind == MATERIAL && row_hit(y,metal_y) { begin_dial(mut s,id,.Metalness,clicks); return false }
@@ -1189,7 +1221,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 }
                 _ => ()
             }
-            if !was_open && s.palette { cmds.focus(ui.key("root").child("dialog").child("palette").child("query")) }
+            if !was_open && s.palette { cmds.focus(ui.key("root").child("dialog").child("palette").child("search").child("query")) }
         }
         .Escape => {
             if s.menu != 0 { s.menu = 0 }
@@ -1248,7 +1280,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Delete => edit_selection(mut s, false)
         .Add => {
             palette(mut s,NONE,false)
-            cmds.focus(ui.key("root").child("dialog").child("palette").child("query"))
+            cmds.focus(ui.key("root").child("dialog").child("palette").child("search").child("query"))
         }
         .Hex(text) => s.hex = move text
         .ApplyHex => apply_hex(mut s)

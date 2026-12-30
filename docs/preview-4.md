@@ -38,7 +38,7 @@ For GPU time we used the released executable's `benchmark --json` command. Metal
 | [Vellum](../examples/Vellum.vessel) | 59.78 | 16.73 | 13.47 | 16.90 | 13 |
 | [Alpenglow](../examples/Alpenglow.vessel) | 50.48 | 19.81 | 14.59 | 18.80 | 37 |
 | [Topograph](../examples/Topograph.vessel) | 49.75 | 20.10 | 16.11 | 20.19 | 72 |
-| [Loom](../examples/Loom.vessel) | 46.05 | 21.71 | 17.31 | 23.64 | 110 |
+| [Loom](../examples/archive/Loom.vessel) | 46.05 | 21.71 | 17.31 | 23.64 | 110 |
 
 The archived [Pulse](../examples/archive/Pulse.vessel) graph submitted 50,000 instances at 60.0 fps on the same setup. **Loom** and **Topograph** are useful stress cases. Their slower frames exceed the 60 Hz budget. Use the same board, input levels, time and display settings when comparing machines or changes.
 

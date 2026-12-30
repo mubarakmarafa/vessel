@@ -1,0 +1,220 @@
+namespace vessel
+
+// One bounded density program per Render. The CPU emits transforms, field
+// instructions and coefficients only. Density, optical depth and radiance
+// never leave Metal. Four independently transformed leaves fit in 3 KiB.
+priv const MEDIUM_FLOATS: u64 = 768
+priv const MEDIUM_POSE: u64 = 40
+priv const MEDIUM_FIELD: u64 = 384
+priv const MEDIUM_LIMIT: u64 = 4
+
+priv struct Medium { data: buf<f32> }
+
+// Each independent Render layer can have both meshes and a single
+// integrated medium. Smooth Union operands share its grid and light.
+priv fn medium_counts(plan: Plan) -> (u64,u64) {
+    if plan.medium is .Some(m) { return (1,if std.buf.get(m.data,27) > 0.0 { 1 } else { 0 }) }
+    let layers: u64 = 0
+    let temporal: u64 = 0
+    for branch in plan.branches {
+        let (n,t) = medium_counts(branch)
+        layers += n
+        temporal += t
+    }
+    (layers,temporal)
+}
+
+priv fn volume_label(count: u64, volumes: u64) -> str {
+    if volumes == 0 { return if count == 1 { "1 site" } else { "$count sites" } }
+    let name = if volumes == 1 { "1 volume" } else { "$volumes volumes" }
+    if count <= volumes { return name }
+    let sites = count-volumes
+    if sites == 1 { return "1 site + $name" }
+    "$sites sites + $name"
+}
+
+@derive(Copy)
+priv struct MediumStep {
+    id: u64, pose: Pose, merging: bool = false, inside: bool = false
+}
+@derive(Copy)
+priv struct MediumBounds {
+    low: V3 = V3 { x: 1000.0,y: 1000.0,z: 1000.0 }
+    high: V3 = V3 { x: -1000.0,y: -1000.0,z: -1000.0 }
+}
+
+priv fn include_medium(mut box: MediumBounds, pose: Pose, profile: u16) {
+    let size = match profile {
+        0 => V3 { x: 1.60,y: 1.02,z: 0.98 }
+        3 => V3 { x: 1.85,y: 0.64,z: 1.50 }
+        4 => V3 { x: 1.04,y: 1.26,z: 1.04 }
+        _ => V3 { x: 1.06,y: 1.06,z: 1.06 }
+    }
+    for i in 0..8 {
+        let corner = V3 { x: if i%2 == 0 { size.x } else { -size.x },
+                          y: if i/2%2 == 0 { size.y } else { -size.y },
+                          z: if i < 4 { size.z } else { -size.z } }
+        let v = projected(pose,corner,pose.origin)
+        if v.x < box.low.x { box.low.x = v.x }
+        if v.y < box.low.y { box.low.y = v.y }
+        if v.z < box.low.z { box.low.z = v.z }
+        if v.x > box.high.x { box.high.x = v.x }
+        if v.y > box.high.y { box.high.y = v.y }
+        if v.z > box.high.z { box.high.z = v.z }
+    }
+}
+
+priv fn medium_input(p: Patch,id: u64,live: Signals,neutral: f32 = 1.0) -> f32 {
+    if id == NONE { return neutral }
+    let n = p.nodes[id]
+    if n.kind == CLOCK { return driven(p,n,live)*0.01 }
+    if !source_active(p,n,live) { return neutral }
+    source_value(p,n,live)
+}
+
+// Record layout for a leaf: 12 pose floats, shape, density, scale, erosion,
+// curl, advection phase, mask size, mask interval, inverse scale² and scale.
+priv fn medium_leaf(p: Patch,n: Node,pose: Pose,live: Signals,mut data: buf<f32>,leaf: u64) -> bool {
+    let at = MEDIUM_POSE+24*leaf
+    let x = pose.right
+    let scale2 = x.x*x.x+x.y*x.y+x.z*x.z
+    let scale = std.f32.sqrt(scale2)
+    store_pose(mut data,at,pose)
+    std.buf.set(mut data,at+12,n.detail.to_f32())
+    std.buf.set(mut data,at+13,if scale < 0.0001 { 0.0 } else { driven(p,n,live)*0.01 })
+    std.buf.set(mut data,at+20,if scale < 0.0001 { 0.0 } else { 1.0/scale2 })
+    std.buf.set(mut data,at+21,scale)
+    if n.src != NONE || n.detail == 0 || n.detail == 3 || n.detail == 4 {
+        let pattern = if n.src == NONE { node(VOLUME_NOISE,0.0,0.0) } else { p.nodes[n.src] }
+        std.buf.set(mut data,at+14,driven(p,pattern,live)*0.1)
+        std.buf.set(mut data,at+15,pattern.detail.to_f32()*0.01)
+        std.buf.set(mut data,at+22,extra(p,n.src).seed)
+        if pattern.src != NONE {
+            let curl = p.nodes[pattern.src]
+            std.buf.set(mut data,at+16,driven(p,curl,live)*0.01)
+            // Modulating elapsed time directly would make an audio transient
+            // jump further and further as a live session runs.
+            let phase = live.seconds
+            let rate = curl.detail.to_f32()*0.01
+            if curl.src != NONE {
+                if p.nodes[curl.src].kind == CLOCK { rate *= medium_input(p,curl.src,live) }
+                else { phase += 2.0*medium_input(p,curl.src,live,0.0) }
+            }
+            std.buf.set(mut data,at+17,phase*rate)
+            if rate != 0.0 { std.buf.set(mut data,27,1.0) }
+        }
+    }
+    if n.field != NONE {
+        let mask = p.nodes[n.field]
+        if source_kind(mask.kind) && !source_active(p,mask,live) { return true }
+        let count: u64 = 0
+        if !write_field(p,n.field,live,live.seconds,mut data,MEDIUM_FIELD+leaf*96,mut count,0) { return false }
+        for i in 0..count {
+            let opcode = std.buf.get(data,MEDIUM_FIELD+leaf*96+3*i)
+            if opcode == CLOCK.to_f32() || opcode == HISTORY.to_f32() || opcode == RAM_HISTORY.to_f32() {
+                std.buf.set(mut data,27,1.0)
+            }
+        }
+        std.buf.set(mut data,at+18,count.to_f32())
+        std.buf.set(mut data,at+19,colour_interval(p,n.field,live))
+    }
+    true
+}
+
+priv fn medium_plan(p: Patch, b: Branch, live: Signals, view: Settings, studio: Settings) -> Result<Medium,str> {
+    let data = std.buf.filled<f32>(MEDIUM_FLOATS,0.0)
+    if b.spinning { std.buf.set(mut data,27,1.0) }
+    let steps: Vec<MediumStep> = [MediumStep { id: b.id,pose: b.pose }]
+    let material = NONE
+    let light = NONE
+    let scatter = NONE
+    let visits: u64 = 0
+    let leaves: u64 = 0
+    let ops: u64 = 0
+    let box = MediumBounds {}
+    // Emit a postfix tree so nested unions retain their individual blending
+    // radii. The visit cap also bounds repeated references to the same tree.
+    while steps.try_pop() is .Some(step) {
+        if step.id == NONE { return .Err("Connect each Volume input before rendering.") }
+        visits += 1
+        if visits > 64 { return .Err("Simplify the volume tree to 64 steps.") }
+        let n = p.nodes[step.id]
+        if step.merging {
+            std.buf.set(mut data,32+ops,-1.0-driven(p,n,live)*0.01)
+            ops += 1
+        } else if n.kind == SMOOTH_UNION {
+            steps.push(MediumStep { merging: true,..step })
+            steps.push(MediumStep { id: n.field,inside: true,..step })
+            steps.push(MediumStep { id: n.src,inside: true,..step })
+        } else if n.kind == TRANSFORM {
+            let settings = extra(p,step.id)
+            if settings.spin != 0.0 { std.buf.set(mut data,27,1.0) }
+            let pose = compose(step.pose,settings,driven(p,n,live)*0.01,live.seconds)
+            steps.push(MediumStep { id: n.src,pose,..step })
+        } else if volume_finish(n.kind) {
+            if step.inside { return .Err("Put material and lighting after Smooth Union.") }
+            if n.kind == VOLUME_MATERIAL && material == NONE { material = step.id }
+            else if n.kind == VOLUME_LIGHT && light == NONE { light = step.id }
+            else if n.kind == MULTIPLE_SCATTER && scatter == NONE { scatter = step.id }
+            else { return .Err("Use one material, one light and one Multiple Scattering per volume.") }
+            steps.push(MediumStep { id: n.src,..step })
+        } else if n.kind == VOLUME {
+            if leaves >= MEDIUM_LIMIT { return .Err("Limit Smooth Union to four volumes per Render.") }
+            if !medium_leaf(p,n,step.pose,live,mut data,leaves) { return .Err("Limit each volume mask to 32 field instructions.") }
+            include_medium(mut box,step.pose,n.detail)
+            std.buf.set(mut data,32+ops,leaves.to_f32())
+            leaves += 1
+            ops += 1
+        } else { return .Err("A volume input needs Volume or Smooth Union. Combine meshes using Join Geometry.") }
+    }
+    // Conservative cutoff for an empty sample. Even combined union
+    // radii and the widest edge falloff cannot pull it into the visible set.
+    let padding: f32 = 0.0
+    let largest: f32 = 0.0
+    for i in 0..ops {
+        let op = std.buf.get(data,32+i)
+        if op < 0.0 { padding += -op-1.0 }
+    }
+    for i in 0..leaves {
+        let scale = std.buf.get(data,MEDIUM_POSE+24*i+21)
+        if scale > largest { largest = scale }
+    }
+    std.buf.set(mut data,28,padding+largest*0.07)
+    let span = V3 { x: box.high.x-box.low.x,y: box.high.y-box.low.y,z: box.high.z-box.low.z }
+    if !(span.x <= 200.0 && span.y <= 200.0 && span.z <= 200.0) { return .Err("Keep volumes within 200 world units.") }
+    std.buf.set(mut data,0,live.seconds)
+    std.buf.set(mut data,1,view.x)
+    std.buf.set(mut data,2,view.y)
+    std.buf.set(mut data,3,std.f32.exp2(view.z))
+    std.buf.set(mut data,4,view.rx*RAD-0.46)
+    std.buf.set(mut data,5,view.ry*RAD+0.53)
+    std.buf.set(mut data,6,ops.to_f32())
+    store_v3(mut data,7,box.low)
+    store_v3(mut data,10,span)
+    let m = if material == NONE { node(VOLUME_MATERIAL,0.0,0.0) } else { p.nodes[material] }
+    let t = extra(p,material)
+    std.buf.set(mut data,13,driven(p,m,live)*0.01)
+    std.buf.set(mut data,14,clamp(t.scattering*medium_input(p,m.field,live),0.0,1.0))
+    std.buf.set(mut data,15,t.emission)
+    std.buf.set(mut data,16,(m.detail.to_f32()-90.0)*0.01)
+    std.buf.set(mut data,17,render_colour(m))
+    let sun = if light == NONE { node(VOLUME_LIGHT,0.0,0.0) } else { p.nodes[light] }
+    let setup = if light == NONE { Settings { rx: 42.0,ry: -65.0 } } else { extra(p,light) }
+    let pitch = (setup.rx+90.0*medium_input(p,sun.field,live,0.0)+studio.rx)*RAD
+    let yaw = (setup.ry+studio.ry)*RAD
+    let key = V3 { x: std.f32.cos(pitch)*std.f32.sin(yaw), y: std.f32.sin(pitch), z: -std.f32.cos(pitch)*std.f32.cos(yaw) }
+    std.buf.set(mut data,18,render_colour(sun))
+    std.buf.set(mut data,19,driven(p,sun,live)*0.01*studio.light)
+    store_v3(mut data,20,key)
+    std.buf.set(mut data,23,sun.detail.to_f32())
+    std.buf.set(mut data,24,setup.haze)
+    if scatter != NONE {
+        let bounce = p.nodes[scatter]
+        std.buf.set(mut data,25,driven(p,bounce,live)*0.01)
+        std.buf.set(mut data,26,bounce.detail.to_f32())
+    }
+    if live.listening {
+        for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
+    }
+    .Ok(Medium { data: move data })
+}

@@ -8,6 +8,10 @@ The opening is a staged close-up. Five cables connect, the lights cut out, then 
 
 From the repository root, run `bash tools/launch/rushes.sh` on an Apple Silicon Mac with Blood 0.0.26 and FFmpeg, then use the [Stageshow source](../trailer/) to make the silent picture. For the same 1,840-frame picture edit (30⅔ seconds), `bash tools/launch/finish.sh` pairs it with the approved mix from `docs/trailer.mp4` without re-encoding either stream. To use a different mix, pass `picture.mp4 mix.wav output.mp4` in that order. Paths are relative to the project root.
 
+## Cumulus
+
+Run `bash tools/launch/rushes.sh Cumulus` for the [Preview 8 clip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Cumulus.mp4). The plate renderer supplies three simulated microphone swells over eight seconds. It never starts capture. The file has 480 silent frames at 1728 × 1080. The video frame rate describes the offline encode. Use `./vessel benchmark Cumulus` for live rendering costs.
+
 ## Sound
 
 The trailer pairs two original [Eleven Music 2.5](https://elevenlabs.io/docs/api-reference/music/compose) recordings with [ElevenLabs sound effects](https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert). The edit places a click at each socket, leaves a pause for the heartbeat, then brings the strings in as Iris opens. The stereo mix is 48 kHz. [English captions](../../docs/trailer.vtt) describe the important sounds.

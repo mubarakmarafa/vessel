@@ -2,7 +2,7 @@ namespace vessel
 
 // Extra rows live on just the nodes that use them, keyed by stable patch ID.
 // Angles are degrees, spin is turns per 8 seconds and camera zoom is log2.
-@derive(Copy, Eq, std.Json)
+@derive(Eq, std.Json)
 priv struct Settings {
     x: f32 = 0.0
     y: f32 = 0.0
@@ -16,13 +16,17 @@ priv struct Settings {
     rest: f32 = 0.0
     light: f32 = 1.0
     shadow: f32 = 0.0
+    scattering: f32 = 0.98
+    emission: f32 = 0.0
+    haze: f32 = 0.0
+    seed: f32 = 0.0
     end_colour: u32 = 16755264
     @std.Json(omit_empty: true) middle_colour: Option<u32> = .None
 }
 
 priv fn extra(p: Patch, id: u64) -> Settings {
     if id >= p.settings.len() { return Settings {} }
-    p.settings[id]
+    p.settings[id].clone()
 }
 priv fn set_extra(mut p: Patch, id: u64, t: Settings) {
     if id >= p.nodes.len() || id >= 4096 { return }
@@ -31,7 +35,7 @@ priv fn set_extra(mut p: Patch, id: u64, t: Settings) {
         p.settings.reserve(id+1-p.settings.len())
         while p.settings.len() <= id { p.settings.push(Settings {}) }
     }
-    p.settings[id] = t
+    p.settings[id] = t.clone()
 }
 
 priv fn valid_extra(k: u64, t: Settings) -> bool {
@@ -44,6 +48,16 @@ priv fn valid_extra(k: u64, t: Settings) -> bool {
             t.end_colour <= 0xFFFFFF && t.middle_colour.unwrap_or(0) <= 0xFFFFFF
     }
     if !(t.rx >= -360.0 && t.rx <= 360.0 && t.ry >= -360.0 && t.ry <= 360.0) { return false }
+    if k == VOLUME_NOISE {
+        return t == Settings { seed: t.seed } && t.seed >= 0.0 && t.seed <= 9999.0 && std.f32.floor(t.seed) == t.seed
+    }
+    if k == VOLUME_MATERIAL {
+        return t == Settings { scattering: t.scattering,emission: t.emission } &&
+            t.scattering >= 0.0 && t.scattering <= 1.0 && t.emission >= 0.0 && t.emission <= 4.0
+    }
+    if k == VOLUME_LIGHT {
+        return t == Settings { rx: t.rx,ry: t.ry,haze: t.haze } && t.haze >= 0.0 && t.haze <= 1.0
+    }
     if k == RENDER {
         return t == Settings { rx: t.rx, ry: t.ry, light: t.light, shadow: t.shadow } &&
             t.light >= 0.0 && t.light <= 4.0 && t.shadow >= 0.0 && t.shadow <= 1.0
@@ -88,6 +102,12 @@ priv fn detail_bounds(k: u64) -> (u16,u16) {
         74 => (1,24)
         75 | 82 => (0,5)
         87 => (1,9)
+        92 => (0,5)
+        93 => (0,100)
+        94 => (0,400)
+        96 => (0,180)
+        97 => (0,2)
+        98 => (1,4)
         76 | 77 | 78 | 79 | 83 => (0,2)
         84 => (0,1)
         59 => (1,500)
@@ -96,5 +116,5 @@ priv fn detail_bounds(k: u64) -> (u16,u16) {
     }
 }
 
-priv fn colour_control(k: u64) -> bool { k == COLOUR || k == MATERIAL || k == RAMP || k == BACKDROP }
+priv fn colour_control(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == COLOUR || k == MATERIAL || k == RAMP || k == BACKDROP }
 priv fn has_value(k: u64) -> bool { k != OUTPUT && k != JOIN && k != NOTE && k != NONE }

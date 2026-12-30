@@ -4,6 +4,14 @@ namespace vessel
 // time the same scene command buffer. PNG encoding is outside the interval.
 priv const BENCH_USAGE: str = "vessel benchmark [Example | path.vessel] [--json] [--no-msaa] [--no-shadows]\n"
 
+@derive(Copy, std.Json)
+priv struct VolumeTiming {
+    layers: u64
+    temporal_layers: u64
+    ray_width: u64
+    ray_height: u64
+}
+
 @derive(std.Json)
 priv struct Benchmark {
     scope: str = "metal_scene_fixed_inputs"
@@ -14,6 +22,7 @@ priv struct Benchmark {
     msaa_samples: u64
     shadows: bool
     passes: u64
+    @std.Json(omit_empty: true) volumes: Option<VolumeTiming> = .None
 }
 
 priv fn uses_shadows(plan: Plan) -> bool {
@@ -28,6 +37,7 @@ priv fn measure_scene(p: Patch,mut gpu: Renderer,start: f32,live: Signals,bounde
     let samples: u64 = 1
     let shadows = false
     let passes: u64 = 0
+    let volumes: Option<VolumeTiming> = .None
     let busy_ns: u64 = 0
     gpu.measured_ns = .Some(0)
     for i in 0..(WARM_UP+SAMPLE_COUNT) {
@@ -40,7 +50,11 @@ priv fn measure_scene(p: Patch,mut gpu: Renderer,start: f32,live: Signals,bounde
         }
         if has_surface(plan) && gpu.coverage is .Some(aa) { samples = aa.count }
         if uses_shadows(plan) { shadows = true }
-        if i == 0 { passes = pass_count(plan) }
+        if i == 0 {
+            passes = pass_count(plan)
+            let (layers,temporal_layers) = medium_counts(plan)
+            if layers > 0 { volumes = .Some(VolumeTiming { layers,temporal_layers,ray_width: MEDIUM_PIXELS.width,ray_height: MEDIUM_PIXELS.height }) }
+        }
         let tex = frame(mut gpu,plan,zero,zero,i == 0)
         let ns = gpu.measured_ns.unwrap_or(0)
         if tex == 0 || ns == 0 { return .Err("Metal could not render or time the scene.") }
@@ -51,7 +65,7 @@ priv fn measure_scene(p: Patch,mut gpu: Renderer,start: f32,live: Signals,bounde
         if i >= WARM_UP { times.push(ns) }
     }
     let .Some(stats) = timing(move times) else { return .Err("No samples.") }
-    .Ok(Benchmark { gpu: stats,start_seconds: start,msaa_samples: samples,shadows,passes })
+    .Ok(Benchmark { gpu: stats,start_seconds: start,msaa_samples: samples,shadows,passes,volumes })
 }
 
 // Run only in the stdio process after the live editor released its snapshot.
@@ -85,7 +99,8 @@ priv fn benchmark_scene(name: str,mut gpu: Renderer,no_shadows: bool,json: bool)
     }
     let median = hundredths(report.gpu.median_ms)
     let p95 = hundredths(report.gpu.p95_ms)
-    std.sys.Stdio.write_out("$name   ${report.msaa_samples}×   shadows=${report.shadows}   median $median ms   p95 $p95 ms   over 16.67 ms ${report.gpu.over_60hz}/${report.gpu.frames}\n") ?? return 5
+    let volume = if report.volumes is .Some(info) { "   ${volume_label(info.layers,info.layers)}, ${info.ray_width}×${info.ray_height} rays" } else { "" }
+    std.sys.Stdio.write_out("$name   ${report.msaa_samples}×   mesh shadows=${report.shadows}$volume   median $median ms   p95 $p95 ms   over 16.67 ms ${report.gpu.over_60hz}/${report.gpu.frames}\n") ?? return 5
     0
 }
 

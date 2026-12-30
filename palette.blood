@@ -11,6 +11,13 @@ priv fn palette(mut s: State, pending: u64, upstream: bool) {
 
 priv fn port_name(k: u64, lane: u64) -> str {
     if lane == 2 { return parameter(k) }
+    if k == CURL_NOISE { return "Phase" }
+    if k == VOLUME_NOISE { return "Warp" }
+    if k == VOLUME { return if lane == 0 { "Pattern" } else { "Mask" } }
+    if k == SMOOTH_UNION { return if lane == 0 { "Volume A" } else { "Volume B" } }
+    if k == VOLUME_LIGHT && lane == 1 { return "Elevation +90°" }
+    if k == VOLUME_MATERIAL && lane == 1 { return "Drive scattering" }
+    if volume_finish(k) { return "Volume" }
     if k == COMPOSITE { return if lane == 0 { "Background" } else { "Foreground" } }
     if k == JOIN { return if lane == 0 { "Geometry A" } else { "Geometry B" } }
     if k == MATERIAL && lane == 1 { return "Colour" }
@@ -74,6 +81,9 @@ priv fn matches(s: State) -> Vec<u64> {
         let score = rank(std.text.ascii_lower_str(title(i)),q)
         if i == TIME_OF_DAY && (q == "clock" || q == "local time" || q == "wall clock" || q == "hour") { score = 0 }
         if i == MICROPHONE && (q == "mic" || q == "voice" || q == "audio input") { score = 0 }
+        if i == VOLUME && (q == "cloud" || q == "fog" || q == "smoke") { score = 0 }
+        if i == VOLUME_NOISE && (q == "perlin" || q == "worley") { score = 0 }
+        if i == VOLUME_LIGHT && (q == "sun" || q == "god rays" || q == "sky") { score = 0 }
         for lane in 0..5 {
             if !linked || s.upstream {
                 if lane != 0 { break }
@@ -117,10 +127,10 @@ priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
 priv fn library(s: State) -> bool { s.pending == NONE && s.query.is_empty() }
 // Note is a separate action in the header. The four shelves contain signal and rendering nodes.
 priv const SHELVED: u64 = KINDS-1
-priv const SHELF_SIZE: u64 = 24
+priv const SHELF_SIZE: u64 = 26
 // The shelves match their names even when a section gains a single item.
 priv fn shelf_start(column: u64) -> u64 {
-    match column { 0 => 0, 1 => 22, 2 => 44, 3 => 68, _ => SHELVED }
+    match column { 0 => 0, 1 => 24, 2 => 48, 3 => 72, _ => SHELVED }
 }
 priv fn shelf_cursor(index: u64,forward: bool) -> u64 {
     for i in 0..4 {
@@ -138,12 +148,13 @@ priv fn shelf(column: u64) -> str {
 priv fn catalogue() -> Vec<u64> {
     [
         SPIRAL, GRID_POINTS, RANDOM, STARS, CIRCLE, FLOW, MESH_LINE, MESH_CIRCLE, MESH_GRID, SUBDIVIDE, CUBE, ICO, CYLINDER, CONE, TORUS,
-        HELIX, SPLINE, ARC, RIBBON, CURVE_TUBE, SOLIDIFY, INSTANCE,
-        POSITION, SCATTER, TRANSFORM, JOIN, DISPLACE, TWIST, STRETCH, ROTATE, PROXIMITY, WAVE, VECTOR, MATH, NOISE, NOISE_TEXTURE, FRACTAL,
+        HELIX, SPLINE, ARC, RIBBON, CURVE_TUBE, SOLIDIFY, INSTANCE, VOLUME, SMOOTH_UNION,
+        POSITION, SCATTER, TRANSFORM, JOIN, DISPLACE, TWIST, STRETCH, ROTATE, PROXIMITY, WAVE, VECTOR, MATH, NOISE, NOISE_TEXTURE, FRACTAL, VOLUME_NOISE, CURL_NOISE,
         VORONOI, MIX_FIELDS, RANDOM_VALUE, INDEX, SINE, MAP_RANGE, LESS,
         CONTROL, CLOCK, TIME_OF_DAY, CPU, RAM, HISTORY, RAM_HISTORY, DATA, GITHUB, TYPING, AGENT_WORK, AGENT_TOOLS, AGENT_TOKENS, AGENT_ATTENTION,
         AUDIO, MICROPHONE, BASS, MID, TREBLE, BEAT, BAND, SPECTRUM, LFO, ENVELOPE,
-        TRAIL, MATERIAL, RAMP, SURFACE_TEXTURE, BUMP, EMISSION, RENDER, COMPOSITE, FOCUS, BACKDROP, COLOUR, EXPOSURE, GLARE, BLUR, LENS,
+        TRAIL, MATERIAL, RAMP, SURFACE_TEXTURE, BUMP, EMISSION, RENDER, VOLUME_MATERIAL, VOLUME_LIGHT, MULTIPLE_SCATTER,
+        COMPOSITE, FOCUS, BACKDROP, COLOUR, EXPOSURE, GLARE, BLUR, LENS,
         FLUTED, KALEIDOSCOPE, CHROMATIC, VIGNETTE, GRAIN, FEEDBACK, ASPECT, OUTPUT
     ]
 }

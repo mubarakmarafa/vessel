@@ -1,0 +1,145 @@
+namespace vessel
+
+// Transient grids are shared by all the volume branches in submission order.
+// Only the reconstructed layer is saved, keyed by the Composite tree path.
+priv const MEDIUM_GRID: Size3 = Size3 { width: 168,height: 104,depth: 96 }
+priv const WEATHER_TILE: Size3 = Size3 { width: 96,height: 96,depth: 96 }
+priv const MEDIUM_PIXELS: Size3 = Size3 { width: GRID.width/2,height: GRID.height/2 }
+priv const MEDIUM_GROUP: Size3 = Size3 { width: 8,height: 4,depth: 4 }
+
+priv struct MediumGPU {
+    build: Obj, light: Obj, march: Obj, resolve: Obj
+    pattern: Obj, curl: Obj, density: Obj, lit: Obj, rays: Obj, weights: Obj, occupied: Obj
+}
+priv fn grid_texture(device: Obj, size: Size3, format: u64) -> Option<Obj> needs { Metal } {
+    let desc = Metal.descriptor(Metal.textureClass(),format,size.width,size.height,false)
+    Metal.textureType(desc,7)
+    Metal.setDepthSize(desc,size.depth)
+    Metal.usage(desc,SHADER_READ | SHADER_WRITE)
+    Metal.storage(desc,2)
+    Metal.texture(device,desc)
+}
+priv fn open_medium(device: Obj,lib: Obj,queue: Obj) -> Option<MediumGPU> needs { Metal } {
+    let .Some(seed) = compute_pipeline(device,lib,c"weatherTile") else { return .None }
+    defer Metal.release(seed)
+    let .Some(wind) = compute_pipeline(device,lib,c"weatherFlow") else { return .None }
+    defer Metal.release(wind)
+    let .Some(build) = compute_pipeline(device,lib,c"mediumDensity") else { return .None }
+    defer Metal.release(build)
+    let .Some(light) = compute_pipeline(device,lib,c"mediumLight") else { return .None }
+    defer Metal.release(light)
+    let .Some(march) = compute_pipeline(device,lib,c"mediumMarch") else { return .None }
+    defer Metal.release(march)
+    let .Some(resolve) = compute_pipeline(device,lib,c"mediumResolve") else { return .None }
+    defer Metal.release(resolve)
+    let .Some(pattern) = grid_texture(device,WEATHER_TILE,70) else { return .None }
+    defer Metal.release(pattern)
+    let .Some(curl) = grid_texture(device,WEATHER_TILE,70) else { return .None }
+    defer Metal.release(curl)
+    let .Some(density) = grid_texture(device,MEDIUM_GRID,25) else { return .None }
+    defer Metal.release(density)
+    let cells = Size3 { width: MEDIUM_GRID.width/MEDIUM_GROUP.width,height: MEDIUM_GRID.height/MEDIUM_GROUP.height,depth: MEDIUM_GRID.depth/MEDIUM_GROUP.depth }
+    let .Some(occupied) = grid_texture(device,cells,10) else { return .None }
+    defer Metal.release(occupied)
+    let .Some(weights) = grid_texture(device,MEDIUM_GRID,70) else { return .None }
+    defer Metal.release(weights)
+    let .Some(lit) = grid_texture(device,MEDIUM_GRID,RGBA16_FLOAT) else { return .None }
+    defer Metal.release(lit)
+    let .Some(rays) = sized_texture(device,SHADER_READ | SHADER_WRITE,MEDIUM_PIXELS) else { return .None }
+    defer Metal.release(rays)
+    let cb = Metal.buffer(queue)
+    for i in 0..2 {
+        let c = Metal.compute(cb)
+        Metal.setCompute(c,if i == 0 { seed } else { wind })
+        Metal.bind(c,pattern,0)
+        if i == 1 { Metal.bind(c,curl,1) }
+        Metal.dispatch(c,WEATHER_TILE,MEDIUM_GROUP)
+        Metal.end(c)
+    }
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 {
+        if Metal.error(cb) is .Some(error) { Metal.report(error.raw) }
+        return .None
+    }
+    .Some(MediumGPU {
+        build: Metal.retain(build),light: Metal.retain(light),march: Metal.retain(march),resolve: Metal.retain(resolve)
+        pattern: Metal.retain(pattern),curl: Metal.retain(curl),density: Metal.retain(density),lit: Metal.retain(lit),rays: Metal.retain(rays),weights: Metal.retain(weights),occupied: Metal.retain(occupied)
+    })
+}
+priv fn close_medium(m: MediumGPU) needs { Metal } {
+    Metal.release(m.build)
+    Metal.release(m.light)
+    Metal.release(m.march)
+    Metal.release(m.resolve)
+    Metal.release(m.pattern)
+    Metal.release(m.curl)
+    Metal.release(m.density)
+    Metal.release(m.weights)
+    Metal.release(m.occupied)
+    Metal.release(m.lit)
+    Metal.release(m.rays)
+}
+
+priv fn prior_medium(images: Vec<LayerHistory>, path: u64, time: f32) -> Option<LayerHistory> {
+    for e in images {
+        if e.sample != 0 && e.path == path && time > e.seconds && time-e.seconds <= 0.10 { return .Some(e) }
+    }
+    .None
+}
+
+priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32>,ram: buf<f32>,
+                      opaque: bool,dst: Obj,path: u64,reset: bool,mut next: Vec<LayerHistory>) -> bool needs { Metal } {
+    if gpu.media.is_none() { gpu.media = open_medium(gpu.device,gpu.library,gpu.queue) }
+    let .Some(m) = gpu.media else { return false }
+    let seconds = std.buf.get(program.data,0)
+    let temporal = std.buf.get(program.data,27) != 0.0
+    // Static scenes have no reconstruction history. Bind an unused, writable
+    // target to the dormant save slot instead of allocating another full frame.
+    let saved = gpu.ping
+    if temporal {
+        let .Some(fresh) = texture(gpu.device,SHADER_READ | SHADER_WRITE) else { return false }
+        saved = fresh
+    }
+    let old: Option<LayerHistory> = if reset || !temporal { .None } else { prior_medium(gpu.trails,path,seconds) }
+    let number: u64 = if old is .Some(prev) { prev.sample%4096+1 } else { 1 }
+    let frame_info: Vec<f32> = [number.to_f32(), if opaque { 1.0 } else { 0.0 }, if old.is_some() { 1.0 } else { 0.0 },0.0]
+    for i in 0..4 {
+        let c = Metal.compute(cb)
+        Metal.setCompute(c,match i { 0 => m.build, 1 => m.light, 2 => m.march, _ => m.resolve })
+        Metal.computeValues(c,std.buf.slice<f32>(program.data,0,MEDIUM_FLOATS),MEDIUM_FLOATS*4,0)
+        if i == 0 {
+            Metal.bind(c,m.pattern,0)
+            Metal.bind(c,m.curl,1)
+            Metal.bind(c,gpu.lattice,2)
+            Metal.bind(c,m.density,3)
+            Metal.bind(c,m.weights,4)
+            Metal.bind(c,m.occupied,5)
+            Metal.computeValues(c,std.buf.slice<f32>(history,0,1024),4096,1)
+            Metal.computeValues(c,std.buf.slice<f32>(ram,0,1024),4096,2)
+        } else if i == 1 {
+            Metal.bind(c,m.density,0)
+            Metal.bind(c,m.lit,1)
+        } else if i == 2 {
+            Metal.bind(c,m.lit,0)
+            Metal.bind(c,m.pattern,1)
+            Metal.bind(c,gpu.depth,2)
+            Metal.bind(c,m.rays,3)
+            Metal.bind(c,m.weights,4)
+            Metal.bind(c,m.occupied,5)
+        } else {
+            Metal.bind(c,m.rays,0)
+            Metal.bind(c,if old is .Some(prev) { prev.texture } else { gpu.field },1)
+            Metal.bind(c,gpu.field,2)
+            Metal.bind(c,saved,3)
+            Metal.bind(c,dst,4)
+            Metal.bind(c,m.pattern,5)
+        }
+        if i >= 2 { Metal.computeValues(c,frame_info.slice(0,4),16,1) }
+        Metal.dispatch(c,if i < 2 { MEDIUM_GRID } else if i == 2 { MEDIUM_PIXELS } else { GRID },
+            if i < 2 { MEDIUM_GROUP } else { Size3 { width: 16,height: 16 } })
+        Metal.end(c)
+    }
+    if temporal { next.push(LayerHistory { path,texture: saved,sample: number,seconds }) }
+    true
+}

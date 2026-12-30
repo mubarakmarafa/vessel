@@ -41,7 +41,7 @@ Apple M4 Mac mini, macOS 27.2.1 (26B131), 60 Hz display, Blood 0.0.26 (#26b18274
 | [Alpenglow](../examples/Alpenglow.vessel) | 114 | 15.062826 | 16.736 | 59.75 |
 | [Porcelain](../examples/Porcelain.vessel) | 25 | 14.999794 | 16.666 | 60.00 |
 | [Torque](../examples/Torque.vessel) | 126 | 15.000415 | 16.667 | 60.00 |
-| [Loom](../examples/Loom.vessel) | 46 | 14.999981 | 16.667 | 60.00 |
+| [Loom](../examples/archive/Loom.vessel) | 46 | 14.999981 | 16.667 | 60.00 |
 | [Spectrum](../examples/Spectrum.vessel) | 896 | 14.999711 | 16.666 | 60.00 |
 | [Keystroke](../examples/Keystroke.vessel) | 164,000 | 14.999829 | 16.666 | 60.00 |
 | [Topograph](../examples/Topograph.vessel) | 3,600 | 14.999417 | 16.666 | 60.00 |

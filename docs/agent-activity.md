@@ -1,6 +1,6 @@
 # Visualize an agent at work
 
-Open **Examples → Beacon**, then **☰ → Agent activity → Try demo**. The outer mechanism turns as sessions work. Tools and generated tokens move separate parts. The red center lights up when an agent needs attention. [Cardinal](../examples/Cardinal.vessel) makes a stream of particles react to tools. [Loom](../examples/Loom.vessel) weaves work and token activity into waves.
+Open [Beacon](../examples/archive/Beacon.vessel) with **⌘O**, then **☰ → Agent activity → Try demo**. The outer mechanism turns as sessions work. Tools and generated tokens move separate parts. The red center lights up when an agent needs attention. [Cardinal](../examples/Cardinal.vessel) makes a stream of particles react to tools. [Loom](../examples/archive/Loom.vessel) weaves work and token activity into waves.
 
 The demo runs on a repeatable eight-second clock. It opens no listener. To connect a real session choose **Listen on this Mac**, then use one of the methods below. The default is **Off**. The listener lasts until you turn it off or quit.
 

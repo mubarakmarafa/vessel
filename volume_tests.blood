@@ -1,0 +1,226 @@
+namespace vessel
+
+test "medium sockets preserve the difference between a warp, a density, a mask and geometry" {
+    let p = Patch { nodes: [
+        node(CLOCK,0.0,0.0),node(CURL_NOISE,0.0,0.0),node(VOLUME_NOISE,0.0,0.0),
+        node(VOLUME,0.0,0.0),node(VORONOI,0.0,0.0),node(SMOOTH_UNION,0.0,0.0),
+        node(VOLUME_MATERIAL,0.0,0.0),node(ICO,0.0,0.0),node(RENDER,0.0,0.0),
+        node(MICROPHONE,0.0,0.0),node(VOLUME_LIGHT,0.0,0.0),node(MULTIPLE_SCATTER,0.0,0.0)
+    ] }
+    assert accepts(p,0,1,false) && accepts(p,1,2,false) && accepts(p,2,3,false)
+    assert !accepts(p,1,3,false) && !accepts(p,1,3,true) && !accepts(p,2,3,true)
+    assert !accepts(p,4,3,false) && accepts(p,4,3,true) && accepts(p,9,3,true)
+    assert accepts(p,3,5,false) && accepts(p,3,5,true) && accepts(p,5,8,false)
+    assert !accepts(p,7,5,false) && !accepts(p,6,5,true) && !accepts(p,2,8,false)
+    assert accepts(p,3,6,false) && accepts(p,9,6,true) && accepts(p,9,10,true)
+    assert accepts(p,6,10,false) && accepts(p,10,11,false) && accepts(p,11,8,false)
+    p.nodes[10] = Node { src: 6,..p.nodes[10] }
+    assert !accepts(p,10,6,false)
+}
+
+test "Cumulus keeps a breeze at silence, maps voice to wind and preserves authoring settings" {
+    let p = cumulus()
+    assert !valid_extra(VOLUME_NOISE,Settings { seed: 0.4 })
+    assert !valid_extra(VOLUME_MATERIAL,Settings { emission: 4.1 })
+    assert !valid_extra(VOLUME_LIGHT,Settings { haze: -0.1 })
+    assert !valid_extra(VOLUME,Settings { scattering: 1.0 })
+    assert dial_move(Settings { seed: 42.0 },.Seed,7.0).seed == 44.0
+    let op = std.json.decode<McpOp>(r#"{"op":"set_param","id":2,"parameter":"seed","value":928}"#)?
+    assert mcp_param(mut p,2,op) == ""
+    set_extra(mut p,4,Settings { scattering: 0.71,emission: 0.25 })
+    let saved = encode_patch(p)
+    let .Some(restored) = decode_patch(saved) else { assert false; return }
+    assert encode_patch(restored) == saved && board_report(restored).issues.is_empty()
+    let quiet = evaluate(restored,2.0)
+    assert quiet.warning == "" && quiet.count == 1 && !has_surface(quiet)
+    assert medium_counts(quiet) == (1,1)
+    assert volume_label(1,1) == "1 volume" && volume_label(3,1) == "2 sites + 1 volume"
+    let .Some(a) = quiet.medium else { assert false; return }
+    let .Some(b) = live_plan(restored,2.0,Signals { mic_ready: true }).medium else { assert false; return }
+    let .Some(c) = live_plan(restored,2.0,Signals { mic_ready: true,microphone: 0.95 }).medium else { assert false; return }
+    let wind = std.buf.get(a.data,MEDIUM_POSE+16)
+    assert wind > 0.47 && wind < 0.49 && wind == std.buf.get(b.data,MEDIUM_POSE+16)
+    assert std.buf.get(c.data,MEDIUM_POSE+16) > wind*2.2
+    assert std.buf.get(c.data,MEDIUM_POSE+17) > 1.1 && std.buf.get(c.data,MEDIUM_POSE+22) == 928.0
+    assert std.buf.get(c.data,14) == 0.71 && std.buf.get(c.data,15) == 0.25
+    assert std.buf.get(c.data,21) > 0.09 && std.buf.get(c.data,21) < 0.11
+    assert std.buf.get(c.data,24) == 0.94 && std.buf.get(c.data,26) == 3.0
+    assert std.buf.get(c.data,27) == 1.0
+    p.nodes[1] = Node { detail: 0,..p.nodes[1] }
+    assert medium_counts(evaluate(p,2.0)) == (1,0)
+    let pair = volume_pair()
+    set_extra(mut pair,1,Settings { spin: 0.5 })
+    assert medium_counts(evaluate(pair,2.0)) == (1,1)
+}
+
+priv fn volume_pair() -> Patch {
+    let p = Patch { active: 5,nodes: [
+        Node { detail: 1,..node(VOLUME,0.0,0.0) },
+        Node { src: 0,..node(TRANSFORM,0.0,0.0) },
+        Node { src: 0,field: 1,value: 20,..node(SMOOTH_UNION,0.0,0.0) },
+        Node { src: 2,..node(VOLUME_MATERIAL,0.0,0.0) },
+        Node { src: 3,..node(RENDER,0.0,0.0) },
+        Node { src: 4,..node(OUTPUT,0.0,0.0) }
+    ] }
+    set_extra(mut p,1,Settings { x: 0.85 })
+    p
+}
+
+test "nested unions retain per-leaf transforms and masks, stop at four leaves and fail visibly" {
+    let p = volume_pair()
+    p.nodes.push(node(VORONOI,0.0,0.0))
+    p.nodes[0] = Node { field: 6,..p.nodes[0] }
+    p.nodes.push(Node { src: 2,field: 2,value: 63,..node(SMOOTH_UNION,0.0,0.0) })
+    p.nodes[3] = Node { src: 7,..p.nodes[3] }
+    let .Some(a) = evaluate(p,0.0).medium else { assert false; return }
+    assert std.buf.get(a.data,6) == 7.0 && std.buf.get(a.data,27) == 0.0
+    assert std.buf.get(a.data,32) == 0.0 && std.buf.get(a.data,33) == 1.0
+    assert std.buf.get(a.data,34) < -1.19 && std.buf.get(a.data,38) < -1.62
+    for i in 0..4 {
+        assert std.buf.get(a.data,MEDIUM_POSE+24*i+9) == (if i%2 == 0 { 0.0 } else { 0.85 })
+        assert std.buf.get(a.data,MEDIUM_POSE+24*i+18) == 1.0
+        assert std.buf.get(a.data,MEDIUM_FIELD+96*i) == VORONOI.to_f32()
+    }
+    p.nodes.push(Node { src: 7,field: 0,..node(SMOOTH_UNION,0.0,0.0) })
+    p.nodes[3] = Node { src: 8,..p.nodes[3] }
+    assert evaluate(p,0.0).warning.contains("four volumes")
+    p.nodes[3] = Node { src: 2,..p.nodes[3] }
+    p.nodes[2] = Node { field: NONE,..p.nodes[2] }
+    assert evaluate(p,0.0).warning.contains("each Volume")
+    p.nodes[2] = Node { field: 1,..p.nodes[2] }
+    p.nodes[1] = Node { src: 6,..p.nodes[1] }
+    p.nodes[6] = node(ICO,0.0,0.0)
+    p.nodes[0] = Node { field: NONE,..p.nodes[0] }
+    assert evaluate(p,0.0).warning.contains("Join Geometry")
+}
+
+test "a volume mask observes the field budget, including the final instruction" {
+    let p = volume_pair()
+    p.nodes.push(node(CLOCK,0.0,0.0))
+    for i in 0..32 { p.nodes.push(Node { src: 6+i,..node(SINE,0.0,0.0) }) }
+    p.nodes[0] = Node { field: 37,..p.nodes[0] }
+    let .Some(a) = evaluate(p,0.0).medium else { assert false; return }
+    assert std.buf.get(a.data,MEDIUM_POSE+18) == 32.0 && std.buf.get(a.data,27) == 1.0
+    p.nodes[0] = Node { field: 38,..p.nodes[0] }
+    assert evaluate(p,0.0).warning.contains("32 field")
+}
+
+@timeout(ms: 30000)
+test "Metal integrates along the ray and stops at a visible mesh, including zero density" {
+    provide { Metal } {
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = two_lights()
+        // Place the existing green emitter behind a non-scattering sphere,
+        // then bring it in front. At the centre we expect one full diameter
+        // of absorption, followed by no absorption once it is in front.
+        p.nodes.push(Node { detail: 1,value: 100,..node(VOLUME,0.0,0.0) })
+        p.nodes.push(Node { src: 11,value: 100,..node(VOLUME_MATERIAL,0.0,0.0) })
+        p.nodes.push(Node { src: 6,..node(TRANSFORM,0.0,0.0) })
+        p.nodes.push(Node { src: 12,field: 13,..node(JOIN,0.0,0.0) })
+        p.nodes[7] = Node { src: 14,..p.nodes[7] }
+        p.nodes[10] = Node { src: 7,..p.nodes[10] }
+        set_extra(mut p,10,Settings { rx: 26.356,ry: -30.367 })
+        set_extra(mut p,12,Settings { scattering: 0.0 })
+        let scene = evaluate(p,0.0)
+        assert scene.warning.is_empty() && scene.count == 2 && has_surface(scene)
+        for i in 0..5 {
+            set_extra(mut p,13,Settings { z: if i == 3 { 1.6 } else { -1.6 } })
+            p.nodes[11] = Node { value: if i == 0 { 0 } else if i == 1 { 3 } else { 100 },..p.nodes[11] }
+            if i == 4 { set_extra(mut p,12,Settings { scattering: 0.0,emission: 0.6 }) }
+            let .Some(encoded) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            let bytes = std.enc.base64_decode_vec(encoded,.Standard)?
+            let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+            let center = (img.h.to_u64()/2*img.w.to_u64()+img.w.to_u64()/2)*4
+            let red = img.pixels[center]
+            let green = img.pixels[center+1]
+            if i == 0 || i == 3 { assert green > 200 && red == 0 }
+            if i == 1 { assert green > 70 && green < 190 && red == 0 }
+            if i == 2 { assert green == 0 && red == 0 }
+            if i == 4 { assert red > 165 && green == red }
+        }
+    }
+}
+
+@timeout(ms: 30000)
+test "Metal Cumulus is repeatable in isolation and responds to the mic, sun, seed, wind and bounce" {
+    provide { Metal } {
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = cumulus()
+        let .Some(base) = mcp_image(p,2.5,Signals {}) else { assert false; return }
+        assert mcp_image(p,2.5,Signals { mic_ready: true }) == .Some(base.clone())
+        for i in 0..5 {
+            let variant = p.clone()
+            if i == 0 { set_extra(mut variant,2,Settings { seed: 11.0 }) }
+            if i == 1 { set_extra(mut variant,6,Settings { rx: 61.0 }) }
+            if i == 2 { variant.nodes[5] = Node { value: 0,..variant.nodes[5] } }
+            let live = Signals { mic_ready: i == 3,microphone: 1.0 }
+            let .Some(changed) = mcp_image(variant,if i == 4 { 4.0 } else { 2.5 },live) else { assert false; return }
+            assert changed != base
+        }
+    }
+}
+
+@timeout(ms: 30000)
+test "temporal volume history is independent of Feedback and other Composite branches" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        assert gpu.media.is_none()
+        let p = cumulus()
+        let id = p.nodes.len()
+        p.nodes.push(Node { src: 7,value: 35,..node(FEEDBACK,0.0,0.0) })
+        p.nodes.push(Node { src: id,field: 8,..node(COMPOSITE,0.0,0.0) })
+        p.nodes[9] = Node { src: id+1,..p.nodes[9] }
+        let zero = std.buf.filled<f32>(1024,0.0)
+        let scene = evaluate(p,1.0)
+        assert scene.warning.is_empty() && medium_counts(scene) == (2,2)
+        assert frame(mut gpu,scene,zero,zero,true) != 0 && gpu.trails.len() == 3
+        let .Some(a) = prior_medium(gpu.trails,2,1.02) else { assert false; return }
+        let .Some(b) = prior_medium(gpu.trails,3,1.02) else { assert false; return }
+        let .Some(trail) = prior_texture(gpu,2) else { assert false; return }
+        assert a.texture.raw != b.texture.raw && a.texture.raw != trail.raw && prior_texture(gpu,3).is_none()
+        assert prior_medium(gpu.trails,2,0.98).is_none() && prior_medium(gpu.trails,3,1.12).is_none()
+        let .Some(tile) = isolated_frame(mut gpu,zero,evaluate(cumulus(),9.0),420) else { assert false; return }
+        Metal.release(tile)
+        assert gpu.trails.len() == 3
+        assert frame(mut gpu,evaluate(p,1.02),zero,zero,false) != 0
+        let .Some(second) = prior_medium(gpu.trails,2,1.04) else { assert false; return }
+        assert second.sample == 2
+        assert frame(mut gpu,evaluate(p,1.04),zero,zero,true) != 0
+        let .Some(cut) = prior_medium(gpu.trails,2,1.06) else { assert false; return }
+        assert cut.sample == 1
+        assert frame(mut gpu,evaluate(volume_pair(),0.0),zero,zero,true) != 0 && gpu.trails.is_empty()
+    }
+}
+
+@timeout(ms: 30000)
+test "Metal uses a local field mask and distinguishes a muted sensor from a measured zero" {
+    provide { Metal } {
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = volume_pair()
+        p.nodes.push(node(MICROPHONE,0.0,0.0))
+        p.nodes.push(Node { detail: 3,value: 37,..node(VORONOI,0.0,0.0) })
+        p.nodes[0] = Node { field: 6,..p.nodes[0] }
+        let .Some(open) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        let .Some(silent) = mcp_image(p,0.0,Signals { mic_ready: true }) else { assert false; return }
+        assert open != silent
+        p.nodes[0] = Node { field: NONE,..p.nodes[0] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(open.clone())
+        p.nodes[0] = Node { field: 7,..p.nodes[0] }
+        let .Some(cells) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        assert cells != open && cells != silent
+        p.nodes[0] = Node { field: NONE,value: 0,..p.nodes[0] }
+        assert mcp_image(p,0.0,Signals {}) == .Some(silent)
+    }
+}

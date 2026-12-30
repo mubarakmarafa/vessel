@@ -9,7 +9,7 @@ Open **Examples** in Vessel. Hover over any of the ten tiles to play a silent si
 | [Alpenglow](Alpenglow.vessel) | Local time moves the sun and moon. CPU load lifts the peaks. Drag Time to preview an hour, then click Go live. |
 | [Nebula](Nebula.vessel) | A layer of 12,500 stars reacts to treble over drifting copper and blue dust. Try the Composite slider and press B. |
 | [Torque](Torque.vessel) | Two waves carry motion and red light around a loop of metal fins. |
-| [Loom](Loom.vessel) | A three-colour weave responds to agent activity and token counts. Try **☰ → Agent activity → Try demo**. |
+| [Cumulus](Cumulus.vessel) | Press **⌘I** and nudge Sun from 55% to 60%. Adjust Gusts or enable Microphone to stir the cloud. [How it works](../docs/volumes.md). |
 | [Spectrum](Spectrum.vessel) | Bass, mids and treble deform a ring of spheres in different ways. Disconnect one band to isolate its motion. |
 | [Keystroke](Keystroke.vessel) | Bursts of typing push trails of copper light outwards. **Count typing** uses the number of presses across apps. |
 | [Topograph](Topograph.vessel) | Agent work and output tokens lift mint ridges. Bass adds a second, gentler ripple. |
@@ -17,4 +17,4 @@ Open **Examples** in Vessel. Hover over any of the ten tiles to play a silent si
 
 Click **›** on a group to see the nodes behind its controls. Press **N** to leave a note of your own. Choose **Pop out** on Output to put the visualizer in a separate window.
 
-Earlier studies are in the [archive](archive/). Open any of them with **⌘O** or pass the file to the executable. [Pulse](archive/Pulse.vessel) uses live CPU and memory. [Prism](archive/Prism.vessel) follows a number in a local JSON file.
+Earlier studies are in the [archive](archive/). Open any of them with **⌘O** or pass the file to the executable. [Loom](archive/Loom.vessel) weaves signals from coding agents. [Pulse](archive/Pulse.vessel) uses live CPU and memory. [Prism](archive/Prism.vessel) follows a number in a local JSON file.

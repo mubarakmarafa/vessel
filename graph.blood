@@ -93,13 +93,21 @@ priv const STARS: u64 = 88
 priv const COMPOSITE: u64 = 89
 priv const TIME_OF_DAY: u64 = 90
 priv const MICROPHONE: u64 = 91
-priv const KINDS: u64 = 92
+priv const VOLUME: u64 = 92
+priv const VOLUME_NOISE: u64 = 93
+priv const CURL_NOISE: u64 = 94
+priv const SMOOTH_UNION: u64 = 95
+priv const VOLUME_MATERIAL: u64 = 96
+priv const VOLUME_LIGHT: u64 = 97
+priv const MULTIPLE_SCATTER: u64 = 98
+priv const KINDS: u64 = 99
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
 priv enum Port { Geometry, Field, Texture, Signal, Colour }
 
 priv fn output_type(id: u64) -> Port {
+    if id == VOLUME_NOISE || id == CURL_NOISE { return .Field }
     if id == RAMP || id == SURFACE_TEXTURE { return .Colour }
     if source_kind(id) { return .Signal }
     if id == NOISE || scalar(id) { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
@@ -109,7 +117,9 @@ priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == FLOW || (
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
 priv fn source_kind(k: u64) -> bool { k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
 priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
+priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
+priv fn has_input(k: u64) -> bool { (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -133,6 +143,7 @@ priv struct Uniforms {
 priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0 }
 
 priv struct Plan {
+    medium: Option<Medium> = .None
     branches: Vec<Plan> = []
     blend: Pass = Pass { kind: 0, value: 0.0 }
     passes: Vec<Pass> = []
@@ -226,16 +237,24 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         85 => 1
         88 => 16
         90 => LOCAL_CLOCK
+        93 => 22
+        94 => 35
+        95 => 24
+        98 => 70
         _ => 100
     }
     let n = Node { kind, x, y, value,pinned: kind == CONTROL }
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
     let detail: u16 = match kind {
+        93 => 62, 94 => 55, 96 => 145, 98 => 3
         87 => 6, 86 => 60, 18 => 4, 23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
         _ => primitive_detail(n)
     }
-    Node { detail, ..n }
+    n.detail = detail
+    if kind == VOLUME_MATERIAL { return painted(n,HSV { hue: 0.0,saturation: 0.0,brightness: 1.0 }) }
+    if kind == VOLUME_LIGHT { return painted(n,HSV { hue: 0.105,saturation: 0.33,brightness: 1.0 }) }
+    n
 }
 
 priv fn starter() -> Patch {
@@ -279,6 +298,20 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
+    // A 3D coordinate warp, a density pattern and a scalar are distinct.
+    // Combining media happens before shading. Transform Geometry can sit
+    // on either side of a union, and Render can mix media and opaque draws.
+    if to == CURL_NOISE { return !field && (from == CLOCK || source_kind(from)) }
+    if to == VOLUME_NOISE { return !field && from == CURL_NOISE }
+    if to == VOLUME { return if field { scalar(from) || source_kind(from) } else { from == VOLUME_NOISE } }
+    if to == SMOOTH_UNION { return volume_shape(from) || from == TRANSFORM }
+    if volume_finish(to) {
+        if field { return (to == VOLUME_MATERIAL || to == VOLUME_LIGHT) && source_kind(from) }
+        return volume_shape(from) || volume_finish(from) || from == TRANSFORM
+    }
+    if volume_shape(from) || volume_finish(from) {
+        return to == JOIN || (!field && (to == TRANSFORM || to == RENDER))
+    }
     if field {
         if to == COMPOSITE { return output_type(from) == .Texture }
         if to == JOIN { return output_type(from) == .Geometry }
@@ -428,7 +461,7 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                 let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active))
                 if scene.layers.len() == 0 {
                     budget.draws += 1
-                    budget.vertices += scene.count*(if scene.mesh.vertices == 0 { 1 } else { scene.mesh.vertices })
+                    budget.vertices += (scene.count-if scene.medium.is_some() { 1 } else { 0 })*(if scene.mesh.vertices == 0 { 1 } else { scene.mesh.vertices })
                 } else {
                     for layer in scene.layers {
                         budget.draws += 1

@@ -91,6 +91,9 @@ priv fn mcp_kind(name: str) -> u64 {
 
 priv fn mcp_output(k: u64) -> Option<str> {
     if k == OUTPUT || k == NOTE { return .None }
+    if k == CURL_NOISE { return .Some("Curl") }
+    if k == VOLUME_NOISE { return .Some("Density") }
+    if volume_shape(k) || volume_finish(k) { return .Some("Volume") }
     .Some(match output_type(k) {
         .Geometry => "Geometry"
         .Texture => "Texture"
@@ -104,10 +107,10 @@ priv fn mcp_unit(k: u64) -> str {
     if k == TIME_OF_DAY { return "minutes after midnight, 1440 = live" }
     if k == ASPECT { return "0=16:10, 1=16:9, 2=21:9, 3=4:3, 4=1:1, 5=4:5, 6=9:16" }
     if point_kind(k) { return "500 points per step" }
-    if k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI { return "tenths" }
+    if k == VOLUME_NOISE || k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI { return "tenths" }
     if k == BLUR || k == CHROMATIC || k == FOCUS { return "pixels" }
     if curve_path(k) || k == WAVE || k == SUBDIVIDE { return "count" }
-    if curve_sweep(k) || k == PROXIMITY || k == SOLIDIFY { return "hundredths of a world unit" }
+    if k == SMOOTH_UNION || curve_sweep(k) || k == PROXIMITY || k == SOLIDIFY { return "hundredths of a world unit" }
     if k == MATH || k == VECTOR { return "hundredths" }
     if k == TWIST || k == ROTATE || k == KALEIDOSCOPE { return "degrees" }
     if k == TRAIL { return "hundredths of a second" }
@@ -194,6 +197,13 @@ priv fn node_usage(k: u64) -> str {
         72 => "Reed glass over a texture with chromatic refraction and reflected highlights. Detail sets vertical flute count. Zero refraction bypasses it."
         73 => "Extrude a Grid or Ribbon directly into a closed shell. Insert before material and deformation. Full-circle ribbon twists snap to a half-turn for a seamless closure."
         74 => "Mirror a wedge of the texture around its centre. Detail sets the number of paired sectors. Angle changes the sampled wedge and can follow a signal."
+        92 => "Ray-marched density. Connect to Render. Optional Volume Noise on Pattern, scalar field or signal on Mask, Control or signal on Density. Use Transform Geometry to place a volume. Use Smooth Union before shading."
+        93 => "Three-dimensional Perlin–Worley noise for Volume. Scale is in tenths. Change seed (integer 0–9999) to reroll the pattern. Increase erosion for broken, wispy edges. Optional Curl Noise warps the sampling coordinates."
+        94 => "Divergence-free warp for Volume Noise. Speed is a percentage. Scene Time scales the clock. A signal offsets phase by up to two seconds at unit level. Set Speed to zero for a still."
+        95 => "Merge two volumes before shading. Blend radius is in hundredths of a world unit. Offset one with Transform Geometry. Up to four Volume leaves per Render."
+        96 => "Tint, extinction and emission for a volume. Scattering is the fraction of light scattered instead of absorbed. Anisotropy 90 is isotropic, 145 gives a bright forward halo. Use after Smooth Union."
+        97 => "Directional sun, internal shadows and optional sky. rx is elevation and ry is azimuth in degrees from −Z. Haze reveals shafts. Set detail to 0 for transparency, 1 for sky or 2 for wisps of high cirrus. The second input adds 90 degrees per unit of signal to elevation."
+        98 => "Approximate indirect illumination in a volume with one to four orders of wider, more weakly shadowed scattering. Bounce controls the contribution."
         91 => "Microphone loudness. Connect to a value socket or a Control. Preview with simulate.microphone (0–1). Only the user can start the mic. Real mic levels and mic-driven bands stay local."
         90 => "Local clock as a 0–1 signal. Midnight = 0, noon = 0.5, then it wraps at midnight. Use 1440 for live time or 0–1439 to hold a minute. Unlike Scene Time, animation speed and looping do not change it. Preview live mode with simulate.hour."
         89 => "Blend two textures. Connect the lower layer to Background (source) and the upper layer to Foreground (field). Opacity is 0–100%. Blend modes 0–4 are Alpha Over, Add, Screen, Multiply and Difference. Put Depth of Field before Composite."
@@ -280,11 +290,12 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == VOLUME || n.kind == CURL_NOISE || n.kind == VOLUME_NOISE || n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
         if n.kind == COMPOSITE && n.field == NONE { missing.push("$i Composite needs Foreground.") }
+        if n.kind == SMOOTH_UNION && n.field == NONE { missing.push("$i Smooth Union needs Volume B.") }
         if n.kind == MIX_FIELDS && n.field == NONE { missing.push("$i Mix Fields needs Field B.") }
         if n.kind == BUMP && n.field == NONE { missing.push("$i Bump needs Height.") }
         if n.kind == SCATTER && n.field == NONE { missing.push("$i Instance on Points needs Instance.") }
@@ -424,6 +435,7 @@ priv struct ExampleInfo { name: str, driver: str, idea: str, controls: Vec<str> 
 priv fn example_idea(name: str) -> str {
     match name {
         "Vellum" => "Layers of folded paper, sunset colours and soft cast shadows."
+        "Cumulus" => "Wind rolls through a backlit cloud. Microphone stirs the edges. The Sun dial moves and brightens the light."
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."
         "Alpenglow" => "Sun, moon and stars follow local Time of Day. Scrub the hour to preview the light. CPU activity lifts the ridges."
         "Torque" => "A ring of sculpted fins that spread apart on the low end."

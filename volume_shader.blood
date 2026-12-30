@@ -1,0 +1,445 @@
+namespace vessel
+
+// Linked after the shared field evaluator in shader.blood.
+priv fn volume_shader() -> str {
+    """
+// Generate periodic gradient and cellular potentials once, not for each
+// step of each camera ray. Wrap feature coordinates, never their distances.
+float3 weatherHash(int3 cell,int period) {
+    uint3 v=uint3((cell+period)%period);
+    uint r=(v.x*185179u+v.y*578209u+v.z*113491u+72613u);
+    uint3 h=r*uint3(1597334677u,3812015801u,2798796415u);
+    h=(h^(h>>16u))*0x7feb352du;
+    h=(h^(h>>15u))*0x846ca68bu;
+    return float3(h^(h>>16u))*2.32830643654e-10;
+}
+float weatherPerlin(float3 uv,int period) {
+    float3 p=uv*float(period),f=fract(p);
+    float3 w=f*f*f*(f*(6.*f-15.)+10.);
+    float sum=0.;
+    for(int z=0;z<=1;z++) for(int y=0;y<=1;y++) for(int x=0;x<=1;x++) {
+        int3 i=int3(x,y,z);
+        float3 weight=mix(1.-w,w,float3(i));
+        float3 grad=2.*weatherHash(int3(floor(p))+i,period)-1.;
+        sum+=weight.x*weight.y*weight.z*dot(normalize(grad),f-float3(i));
+    }
+    return sum;
+}
+float weatherCell(float3 uv,int period) {
+    float3 p=uv*float(period),f=fract(p);
+    float d=2.;
+    for(int z=-1;z<=1;z++) for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        int3 i=int3(x,y,z);
+        float3 delta=float3(i)+.08+.84*weatherHash(int3(floor(p))+i,period)-f;
+        d=min(d,dot(delta,delta));
+    }
+    return saturate(1.-sqrt(d));
+}
+kernel void weatherTile(texture3d<half,access::write> pattern [[texture(0)]],uint3 q [[thread_position_in_grid]]) {
+    float3 uv=(float3(q)+.5)/float(pattern.get_width());
+    float perlin=weatherPerlin(uv,5)+.49*weatherPerlin(uv,10)+.24*weatherPerlin(uv,20);
+    float lo=weatherCell(uv,5);
+    float mid=weatherCell(uv,10);
+    float fine=weatherCell(uv,20);
+    pattern.write(half4(saturate(.5+perlin),lo,mid,fine),q);
+}
+float3 flowPotential(texture3d<half> pattern, float3 uv) {
+    constexpr sampler tri(coord::normalized,address::repeat,filter::linear);
+    return float3(pattern.sample(tri,uv).r,pattern.sample(tri,uv+float3(.37,.71,.14)).r,
+                  pattern.sample(tri,uv+float3(.91,.11,.57)).r);
+}
+kernel void weatherFlow(texture3d<half> pattern [[texture(0)]],texture3d<half,access::write> curl [[texture(1)]],
+                        uint3 q [[thread_position_in_grid]]) {
+    float3 uv=(float3(q)+.5)/float(curl.get_width());
+    float3 h=float3(1./float(curl.get_width()),0,0);
+    float3 dx=flowPotential(pattern,uv+h.xyz)-flowPotential(pattern,uv-h.xyz);
+    float3 dy=flowPotential(pattern,uv+h.yxz)-flowPotential(pattern,uv-h.yxz);
+    float3 dz=flowPotential(pattern,uv+h.zyx)-flowPotential(pattern,uv-h.zyx);
+    // Curl of a vector potential. Keeping the magnitude avoids normalising
+    // the curl into a field with non-zero divergence.
+    curl.write(half4(float4(.5+1.1*float3(dy.z-dz.y,dz.x-dx.z,dx.y-dy.x),1.)),q);
+}
+
+float3 mediumVector(constant float *d) { return float3(d[0],d[1],d[2]); }
+float softMax(float a,float b,float k) {
+    float w=max(0.,k-abs(a-b));
+    return max(a,b)+.25*w*w/max(1e-6,k);
+}
+// Profiles are signed inside distances. The base and cap of a convecting
+// column have different falloffs so the lobes can share a condensation level.
+float billow(float3 p,float3 center,float3 radii) {
+    return (1.-length((p-center)/radii))*min(radii.x,min(radii.y,radii.z));
+}
+float mediumProfile(float3 p,int mode) {
+    if(mode==1) return .67-length(p);
+    if(mode==2) {
+        float3 q=abs(p)-.56;
+        return .045-length(max(q,0.))-min(0.,max(q.x,max(q.y,q.z)));
+    }
+    if(mode==3) return billow(p,float3(0),float3(1.53,.21,1.16));
+    if(mode==4) {
+        float h=saturate(.5+.5*p.y);
+        float radius=.055+h*(.55-.38*h);
+        float2 axis=float2(.17*sin(6.*h),.08*cos(7.*h));
+        return min(1.-abs(p.y),radius-length(p.xz-axis));
+    }
+    if(mode==5) return .17-length(float2(length(p.xy)-.62,p.z));
+    float a=billow(p,float3(-.07,-.18,0),float3(1.19,.36,.62));
+    a=softMax(a,billow(p,float3(-.61,.024,-.11),float3(.46,.43,.44)),.18);
+    a=softMax(a,billow(p,float3(-.14,.240,.04),float3(.48,.515,.48)),.17);
+    a=softMax(a,billow(p,float3(.33,.13,-.16),float3(.40,.36,.40)),.14);
+    a=softMax(a,billow(p,float3(.70,.01,.09),float3(.40,.32,.36)),.14);
+    a=softMax(a,billow(p,float3(.24,-.04,.44),float3(.36,.32,.25)),.12);
+    a=softMax(a,billow(p,float3(-1.09,-.17,.12),float3(.24,.18,.27)),.11);
+    a=softMax(a,billow(p,float3(1.18,-.265,-.21),float3(.22,.145,.18)),.08);
+    return min(a,p.y+.43);
+}
+
+// One entry per primitive. Work in local coordinates even when a shared
+// profile has been placed more than once by Transform Geometry.
+float3 mediumShape(float3 world,uint id,uint index,constant float *d,
+                   constant float *samples,constant float *ram,texture3d<half> lattice,
+                   texture3d<half> pattern,texture3d<half> curl) {
+    constexpr sampler tri(coord::normalized,address::repeat,filter::linear);
+    constant float *m=d+$MEDIUM_POSE+24*index;
+    float3 v=world-mediumVector(m+9);
+    float3 p=float3(dot(v,mediumVector(m)),dot(v,mediumVector(m+3)),dot(v,mediumVector(m+6)))*m[20];
+    int mode=int(m[12]);
+    float density=m[13];
+    // For a true distance or a conservative bound, first reject anything
+    // the maximum warp and all positive lobes of the noise cannot reach.
+    float reach=(m[14]>0. ? .138+.428*m[15]+.278*m[16] : 0.);
+    if((mode==1 || mode==2 || mode==5) &&
+       (mediumProfile(p,mode)+reach)*m[21] < -d[28]) return float3(0.);
+    float t=m[17];
+    float3 uvw=p*(m[14]*.2)+float3(.71,.32,.95)+fract(m[22]*float3(.618034,.414214,.732051));
+    float3 drift=float3(-.013,-.006,.004)*t;
+    if(mode==4) drift=float3(-.004,-.048,.003)*t;
+    if(m[16]>0.) {
+        float3 flow=float3(curl.sample(tri,uvw*.34+drift*.45).xyz)-.5;
+        p+=flow*m[16]*.32;
+        uvw+=flow*m[16]*.21;
+    }
+    float dist=mediumProfile(p,mode);
+    if((dist+.138+.428*m[15])*m[21] < -d[28]) return float3(0.);
+    if(m[14]>0.) {
+        float4 a=float4(pattern.sample(tri,uvw+drift));
+        float4 b=float4(pattern.sample(tri,uvw*2.16+float3(.33,.44,.25)+drift*1.27));
+        float grad=(a.r-.5)*.66+(b.r-.5)*.34;
+        float lobes=(a.g-.50)+.53*(a.b-.5)+.27*(a.a-.5);
+        float fine=b.g+.47*b.b+.25*b.a-.86;
+        float rough=m[15]*(mode==3 ? .69 : 1.);
+        float noise=.275*grad+rough*(.335*lobes+.167*fine-.018);
+        if(mode==0) noise*=mix(.38,1.,smoothstep(-.46,-.15,p.y));
+        dist+=noise;
+    }
+    if(m[18]>0. && (dist>-.20 || d[6]>1.)) {
+        float mask=fieldValueAt($MEDIUM_FIELD+96*index,uint(m[18]),id,d[0],p,d,samples,ram,lattice);
+        density*=saturate((mask+m[19])/(1.+m[19]));
+    }
+    return float3(dist*m[21],density,m[21]);
+}
+kernel void mediumDensity(texture3d<half> pattern [[texture(0)]],texture3d<half> curl [[texture(1)]],
+                          texture3d<half> lattice [[texture(2)]],texture3d<half,access::write> density [[texture(3)]],
+                          texture3d<half,access::write> weights [[texture(4)]],
+                          texture3d<half,access::write> occupied [[texture(5)]], uint slot [[thread_index_in_threadgroup]],
+                          uint3 cell [[threadgroup_position_in_grid]],
+                          constant float *d [[buffer(0)]],constant float *samples [[buffer(1)]],
+                          constant float *ram [[buffer(2)]],uint3 q [[thread_position_in_grid]]) {
+    uint3 res=uint3(density.get_width(),density.get_height(),density.get_depth());
+    float3 uv=(float3(q)+.5)/float3(res);
+    float3 p=mediumVector(d+7)+uv*mediumVector(d+10);
+    uint id=q.x+res.x*(q.y+res.y*q.z);
+    float3 stack[4];
+    float4 parts[4];
+    uint n=0;
+    for(uint j=0;j<uint(d[6]);j++) {
+        float op=d[32+j];
+        if(op>=0.) {
+            parts[n]=0.;
+            parts[n][uint(op)]=1.;
+            stack[n++]=mediumShape(p,id,uint(op),d,samples,ram,lattice,pattern,curl);
+        } else {
+            float k=-op-1.;
+            float3 b=stack[--n],a=stack[n-1];
+            float w=saturate(.5+.5*(a.x-b.x)/max(1e-5,k));
+            float gap=softMax(a.x,b.x,k);
+            // Merge equal media without doubling density in their overlap.
+            if(a.y==0.) { stack[n-1]=b; parts[n-1]=parts[n]; }
+            else if(b.y!=0.) {
+                stack[n-1]=float3(gap,mix(b.yz,a.yz,w));
+                parts[n-1]=mix(parts[n],parts[n-1],w);
+            }
+        }
+    }
+    float3 edge=min(uv,1.-uv)*float3(res);
+    float fade=smoothstep(.5,3.,min(edge.x,min(edge.y,edge.z)));
+    float r=stack[0].x/max(.0001,stack[0].z);
+    float rho=smoothstep(-.068,.119,r);
+    float value=35.*rho*stack[0].y*fade;
+    density.write(half4(value),q);
+    if(d[6]>1.) weights.write(half4(value>0. ? parts[0] : float4(0.)),q);
+
+    // One occupancy bit per threadgroup. Reject whole intervals of empty
+    // space without skipping through a thin wisp at the edge of a cell.
+    threadgroup atomic_uint used;
+    if(!slot) atomic_store_explicit(&used,0u,memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(value>0.) atomic_store_explicit(&used,1u,memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(!slot) occupied.write(half4(atomic_load_explicit(&used,memory_order_relaxed)),cell);
+}
+
+// Integrate toward the light at volume grid points. All the camera rays
+// that cross a voxel can reuse its visibility and sky occlusion. The extra
+// orders approximate a wider incident distribution and less extinction.
+kernel void mediumLight(texture3d<half> rho [[texture(0)]],texture3d<half,access::write> lit [[texture(1)]],
+                        constant float *d [[buffer(0)]],uint3 q [[thread_position_in_grid]]) {
+    constexpr sampler linear(coord::normalized,address::clamp_to_zero,filter::linear);
+    float3 res=float3(rho.get_width(),rho.get_height(),rho.get_depth());
+    float3 uv=(float3(q)+.5)/res;
+    float3 span=max(mediumVector(d+10),float3(1e-4));
+    float density=rho.read(q).x;
+    // Empty cells still carry visibility for shafts in the surrounding air.
+    if(density==0. && d[24]==0.) {
+        lit.write(half4(0.,1.,0.,1.),q);
+        return;
+    }
+
+    float step=max(span.x/res.x,max(span.y/res.y,span.z/res.z));
+    float3 dir=mediumVector(d+20)/span;
+    float tau=0., dist=0.;
+    for(uint i=0;i<22;i++) {
+        float len=step*(.78+.026*i*i);
+        float3 p=uv+dir*(dist+.48*len);
+        if(any(p<0.) || any(p>1.) || tau*d[13]>52.) break;
+        tau+=float(rho.sample(linear,p).r)*len;
+        dist+=len;
+    }
+    tau*=d[13];
+    float direct=exp(-tau),bounce=0.;
+    float energy=.52*d[25]*d[14], depth=tau;
+    for(uint i=0;i<uint(d[26]);i++) {
+        depth*=.43;
+        bounce+=energy*exp(-depth);
+        energy*=.62*d[14];
+    }
+    // Approximate a sky cone with a widening spiral of samples. A single
+    // vertical ray would print the silhouette of every upper lobe below it.
+    float sky=1.;
+    if(density>0.) {
+        float depthSky=0.;
+        float2 spiral=float2(1.,0.);
+        for(int i=0;i<15;i++) {
+            float h=step*(.6+.187*i*i);
+            float3 p=uv+float3(spiral.x*.55,1.,spiral.y*.55)*h/span;
+            depthSky+=float(rho.sample(linear,p).r)*step*(1.+.2*i);
+            spiral=float2(-.73737*spiral.x-.67549*spiral.y,.67549*spiral.x-.73737*spiral.y);
+        }
+        sky=exp(-.21*d[13]*depthSky);
+    }
+    lit.write(half4(density,direct,bounce,sky),q);
+}
+
+float2 rayBox(float3 eye,float3 dir,float3 low,float3 span) {
+    float3 inv=copysign(1./max(abs(dir),float3(1.e-6)),dir);
+    float3 a=(low-eye)*inv,b=a+span*inv;
+    float3 l=min(a,b),h=max(a,b);
+    return float2(max(0.,max(l.x,max(l.y,l.z))),min(h.x,min(h.y,h.z)));
+}
+float3 worldView(float3 v,constant float *d) {
+    v.yz=turn(v.yz,-d[4]);
+    v.xz=turn(v.xz,-d[5]);
+    return v;
+}
+float3 lensRay(float2 uv,constant float *d) {
+    float2 xy=(float2(uv.x,1.-uv.y)*2.-1.-float2(d[1],d[2]))*float2(1.6,1.)/d[3];
+    return worldView(normalize(float3(xy,-4.5)),d);
+}
+float mediumPhase(float mu,float g) {
+    float x=max(.01,1.+g*g-2.*g*mu);
+    return (1.-g*g)*rsqrt(x)/x;
+}
+float2 sampleOffset(float4 info) {
+    if(info.z==0.) return 0.;
+    return float2((uint(info.x)&1u) ? .25 : -.25,(uint(info.x)&2u) ? .25 : -.25);
+}
+// Extend the transmittance field outside the grid along each incoming
+// light ray. This lets a cloud cast shafts through much thinner air.
+float shaftVisibility(float3 p,float3 light,float3 low,float3 span,texture3d<half> lit) {
+    constexpr sampler tri(coord::normalized,address::clamp_to_edge,filter::linear);
+    float2 hit=rayBox(p,light,low,span);
+    if(hit.y<=hit.x) return 1.;
+    float3 uv=(p+hit.x*light-low)/span;
+    return lit.sample(tri,uv).g;
+}
+
+// Fine erosion follows each leaf's local coordinates and its own wind.
+// A smooth join blends the patterns as well as their macro densities.
+float fineErosion(float3 world,constant float *m,texture3d<half> pattern) {
+    if(m[14]==0. || m[15]==0.) return 0.;
+    constexpr sampler tile(coord::normalized,address::repeat,filter::linear);
+    float3 p=world-mediumVector(m+9);
+    float3 v=float3(dot(p,mediumVector(m)),dot(p,mediumVector(m+3)),dot(p,mediumVector(m+6)))*m[20];
+    float3 wind=(m[12]==4. ? float3(.004,.045,-.002) : float3(.014,.007,-.005))*m[17];
+    float3 freq=(v-wind)*(m[14]*.68)+fract(m[22]*float3(.414214,.732051,.618034));
+    float4 f=float4(pattern.sample(tile,freq));
+    float4 g=float4(pattern.sample(tile,freq*2.37));
+    float detail=dot(f-.5,float4(.72,.86,.53,.35))+dot(g-.5,float4(.37,.32,.23,.21));
+    return m[15]*(detail-.18);
+}
+
+kernel void mediumMarch(texture3d<half> lit [[texture(0)]],texture3d<half> pattern [[texture(1)]],
+                        depth2d<float,access::read> depth [[texture(2)]],texture2d<half,access::write> rays [[texture(3)]],
+                        texture3d<half> weights [[texture(4)]],texture3d<half> occupied [[texture(5)]],
+                        constant float *d [[buffer(0)]],constant float4& info [[buffer(1)]],uint2 q [[thread_position_in_grid]]) {
+    constexpr sampler tri(coord::normalized,address::clamp_to_zero,filter::linear);
+    float2 uv=(float2(q)+.5+sampleOffset(info))/float2(rays.get_width(),rays.get_height());
+    float3 eye=worldView(float3(0.,0.,4.5),d);
+    float3 dir=lensRay(uv,d),sun=mediumVector(d+20);
+    float3 low=mediumVector(d+7),span=max(float3(.00001),mediumVector(d+10));
+    float2 hit=rayBox(eye,dir,low,span);
+    float cosine=dot(dir,-eye/4.5);
+    float stop=10./cosine;
+    if(info.y>0.) {
+        float z=depth.read(uint2(uv*float2(depth.get_width(),depth.get_height())));
+        stop=min(stop,.1/(max(.01,1.01-z)*cosine));
+    }
+    hit.x=max(.1,hit.x);
+    hit.y=min(hit.y,stop);
+    float jitter=fract(52.982*fract(dot(float2(q),float2(.06711056,.00583715)))+.61803399*info.x);
+    float mu=dot(dir,sun);
+    float T=1.;
+    float3 radiance=0.;
+    float3 beam=customColor(d[18])*d[19];
+    if(hit.y>hit.x) {
+        float3 dims=float3(lit.get_width(),lit.get_height(),lit.get_depth());
+        float3 delta=dir/span;
+        float len=hit.y-hit.x;
+        // A still has no temporal neighbours. Use closer strata on the first frame.
+        float steps=clamp(ceil(len*length(delta*dims)*(info.z>0. ? .87 : 1.56)),8.,190.);
+        float dt=len/steps;
+        float3 start=eye+dir*(hit.x+dt*jitter);
+        float3 begin=(start-low)/span;
+        float3 sum=0.;
+        float total=0.;
+        float3 u=float3(occupied.get_width(),occupied.get_height(),occupied.get_depth());
+        float3 inv=1./max(float3(.000001),dt*abs(delta)*u);
+        float3 halfCell=.5*u/dims;
+        int next=0;
+        for(int i=0;i<int(steps);i++) {
+            float3 pos=begin+delta*(dt*i);
+            if(i>=next) {
+                float3 base=floor(pos*u-.5);
+                // Read the midpoint of the eight enclosing blocks. Sampling
+                // exactly on a centre would assign a neighbour zero weight.
+                if(occupied.sample(tri,(base+1.)/u).x==0.) {
+                    float3 f=pos*u-.5-base;
+                    float3 reach=(.5+select(f,1.-f,delta>0.)-halfCell-.002)*inv;
+                    int skip=max(1,int(ceil(min(reach.x,min(reach.y,reach.z)))));
+                    i+=skip-1;
+                    continue;
+                }
+                next=i+5;
+            }
+            float4 s=float4(lit.sample(tri,pos));
+            if(s.x>.0001) {
+                float3 p=low+pos*span;
+                float detail=0.;
+                if(d[6]==1.) detail=fineErosion(p,d+$MEDIUM_POSE,pattern);
+                else {
+                    float4 influence=float4(weights.sample(tri,pos));
+                    influence/=max(dot(influence,float4(1.)),.0001);
+                    for(uint j=0;j<4;j++) if(influence[j]>.001)
+                        detail+=influence[j]*fineErosion(p,d+$MEDIUM_POSE+24*j,pattern);
+                }
+                float rho=max(0.,s.x+detail*min(4.4*s.x,56.));
+                float atten=exp(-rho*d[13]*dt);
+                float weight=T*(1.-atten);
+                sum+=weight*s.yzw;
+                // Integrate emission over the segment with the same attenuation.
+                total+=d[13]>.0001 ? weight/d[13] : T*rho*dt;
+                T*=atten;
+                if(T<.0002) break;
+            }
+        }
+        float3 tint=customColor(d[17]);
+        // The broader secondary lobe must vanish at the isotropic setting.
+        float phase=.36*mediumPhase(mu,d[16])+.64*mediumPhase(mu,clamp(-.36*d[16],-.18,.18));
+        float3 diffuse=float3(.035,.054,.100)*(1.-T)+float3(.215,.319,.52)*sum.z;
+        float3 direct=beam*(1.42*phase*sum.x+1.62*sum.y);
+        radiance=tint*(d[14]*(diffuse+direct)+d[15]*total);
+    }
+    if(d[24]>0. && d[19]>0.) {
+        float rayEnd=min(stop,max(.1,dot(low+.5*span-eye,dir)));
+        float vis=0.;
+        for(int i=0;i<20;i++) {
+            float3 p=eye+dir*((i+jitter)*(rayEnd/20.));
+            vis+=shaftVisibility(p,sun,low,span,lit);
+        }
+        float absorb=1.-exp(-.108*d[24]*rayEnd);
+        float shaft=vis/20.*(.06+.13*mediumPhase(mu,.72));
+        radiance=mix(radiance,beam*shaft,absorb);
+        T*=1.-absorb;
+    }
+    rays.write(half4(float4(radiance,1.-T)),q);
+}
+float3 skyLight(float3 dir,constant float *d,texture3d<half> pattern) {
+    float3 sun=mediumVector(d+20);
+    float r=length(dir-sun);
+    float h=smoothstep(-.23,.29,dir.y);
+    float twilight=1.-smoothstep(.03,.32,sun.y);
+    float3 zenith=mix(float3(.009,.089,.264),float3(.008,.036,.101),twilight);
+    float3 horizon=mix(float3(.42,.78,1.32),float3(.58,.237,.24),twilight);
+    float3 sky=mix(horizon,zenith,pow(h,.38));
+    sky+=float3(1.4,.36,.105)*twilight*exp(-abs(dir.y+.218)*17.);
+    float3 light=customColor(d[18])*d[19];
+    if(d[23]>1.) {
+        // A high, distant veil. Project a noise sheet on the view ray so
+        // it follows the same pan, dolly and orbit as the sun.
+        constexpr sampler tile(coord::normalized,address::repeat,filter::linear);
+        float t=d[$MEDIUM_POSE+17]*.0017;
+        float3 p=dir*float3(1.4,3.9,1.4)+float3(.24-t,.04,.53);
+        float4 b=float4(pattern.sample(tile,p));
+        float4 f=float4(pattern.sample(tile,p*2.15+(b.r-.5)*.19));
+        float4 w=float4(pattern.sample(tile,p*6.26-t));
+        float cloud=dot(b,float4(.60,.24,.06,.1))+.37*(f.r-.5)+.22*(w.r-.5);
+        cloud=smoothstep(.58,.93,cloud)*.48;
+        sky=mix(sky,sky*.78+light*(.32+.72*exp(-r*5.)),cloud);
+    }
+    float disc=1.-smoothstep(.016,.017,r);
+    return sky+light*(disc*13.+1.8*exp(-r*29.)+.085*exp(-r*8.));
+}
+
+// Subpixel reconstruction in linear, premultiplied space. Clamp history to
+// the four current neighbours and reject it when opacity or light jumps.
+kernel void mediumResolve(texture2d<half> rays [[texture(0)]],texture2d<half,access::read> old [[texture(1)]],
+                          texture2d<half,access::read> scene [[texture(2)]],texture2d<half,access::write> saved [[texture(3)]],
+                          texture2d<half,access::write> dst [[texture(4)]],texture3d<half> pattern [[texture(5)]],
+                          constant float *d [[buffer(0)]],
+                          constant float4& info [[buffer(1)]],uint2 q [[thread_position_in_grid]]) {
+    constexpr sampler bilinear(coord::pixel,address::clamp_to_edge,filter::linear);
+    constexpr sampler nearestPixel(coord::pixel,address::clamp_to_edge,filter::nearest);
+    float2 px=float2(q)+.5, center=.5*px-sampleOffset(info);
+    float4 fog=float4(rays.sample(bilinear,center));
+    if(info.z>0.) {
+        float4 a=float4(rays.sample(nearestPixel,center+float2(-.5,-.5)));
+        float4 b=float4(rays.sample(nearestPixel,center+float2(.5,-.5)));
+        float4 c=float4(rays.sample(nearestPixel,center+float2(-.5,.5)));
+        float4 e=float4(rays.sample(nearestPixel,center+float2(.5,.5)));
+        float4 low=min(min(a,b),min(c,e)),high=max(max(a,b),max(c,e));
+        float4 prior=float4(old.read(q));
+        float diff=abs(prior.a-fog.a)+.35*length(prior.rgb-fog.rgb)/(1.+length(fog.rgb));
+        float w=.78*(1.-smoothstep(.055,.32,diff));
+        fog=mix(fog,clamp(prior,low,high),w);
+    }
+    if(d[27]>0.) saved.write(half4(fog),q);
+    float4 back=info.y>0. ? float4(scene.read(q)) : float4(0.);
+    if(d[23]>0.) {
+        float2 uv=px/float2(dst.get_width(),dst.get_height());
+        back+=float4(skyLight(lensRay(uv,d),d,pattern),1.)*(1.-back.a);
+    }
+    dst.write(half4(fog+back*(1.-fog.a)),q);
+}
+"""
+}

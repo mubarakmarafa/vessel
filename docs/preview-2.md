@@ -23,7 +23,7 @@ Each scene ran in a fresh process from the extracted arm64 app, with a separate 
 | [Iris](../examples/Iris.vessel) | 577 | 15.000259 | 16.667 | 60.00 |
 | [Porcelain](../examples/Porcelain.vessel) | 25 | 15.001043 | 16.668 | 60.00 |
 | [Torque](../examples/Torque.vessel) | 126 | 14.999721 | 16.666 | 60.00 |
-| [Loom](../examples/Loom.vessel) | 46 | 14.993608 | 16.660 | 60.03 |
+| [Loom](../examples/archive/Loom.vessel) | 46 | 14.993608 | 16.660 | 60.03 |
 | [Spectrum](../examples/Spectrum.vessel) | 896 | 14.999583 | 16.666 | 60.00 |
 | [Keystroke](../examples/Keystroke.vessel) | 164,000 | 14.998123 | 16.665 | 60.01 |
 | [Topograph](../examples/Topograph.vessel) | 3,600 | 15.000626 | 16.667 | 60.00 |

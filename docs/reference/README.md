@@ -11,7 +11,7 @@ These are visual studies, not pixel-match scores. Each image is one instant. The
 | ![Gold ring with red bouncing beads](Ruby-ref.png) | ![Codex study in red and gold](Ruby.png) |
 | A still from [Hop](../../examples/archive/Hop.vessel) | **Codex** · [Ruby](Ruby.vessel) · [Graph](Ruby-board.png) · 27 nodes in 3 groups |
 | ![Three overlapping families of colored lines](Weave-ref.png) | ![Claude Code study of a woven surface](Weave.png) |
-| A still from [Loom](../../examples/Loom.vessel) | **Claude Code** · [Weave](Weave.vessel) · [Graph](Weave-board.png) · 36 nodes in 5 groups |
+| A still from [Loom](../../examples/archive/Loom.vessel) | **Claude Code** · [Weave](Weave.vessel) · [Graph](Weave-board.png) · 36 nodes in 5 groups |
 | ![A sculptural ring of red and silver plates](TidalOrbit-ref.png) | ![Codex interpretation with silver and red fins](TidalOrbit.png) |
 | A still from [Torque](../../examples/Torque.vessel) | **Codex** · [Tidal Orbit](TidalOrbit.vessel) · [Graph](TidalOrbit-board.png) · 25 nodes in 4 groups |
 

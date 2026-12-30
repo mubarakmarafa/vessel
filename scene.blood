@@ -16,6 +16,7 @@ priv struct Pose {
 priv struct Branch {
     id: u64
     pose: Pose = Pose {}
+    spinning: bool = false
     material: u64 = NONE
     emission: u64 = NONE
     bump: u64 = NONE
@@ -71,7 +72,9 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
         if !wrapper(n.kind) && !deformation(n.kind) { break }
         if depth >= 32 { return Branch { id: NONE } }
         if n.kind == TRANSFORM {
-            b.pose = compose(b.pose,extra(p,b.id),driven(p,n,live)*0.01,time)
+            let settings = extra(p,b.id)
+            if settings.spin != 0.0 { b.spinning = true }
+            b.pose = compose(b.pose,settings,driven(p,n,live)*0.01,time)
         } else if deformation(n.kind) {
             if b.steps >= MAX_WARPS { b.steps += 1; break }
             b.warps[b.steps] = packed(b.id)
@@ -260,6 +263,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
     let count: u64 = 0
     let submitted: u64 = 0
     let joined = false
+    let medium: Option<Medium> = .None
     let shadows = false
     let visits: u64 = 0
     let warning = ""
@@ -277,6 +281,18 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             joined = true
             if n.field != NONE { stack.push(Branch { id: n.field, ..b }) }
             if n.src != NONE { stack.push(Branch { id: n.src, ..b }) }
+            continue
+        }
+        if volume_shape(n.kind) || volume_finish(n.kind) {
+            if medium.is_some() { warning = "Combine volumes with Smooth Union before lighting, or Composite two Renders."; continue }
+            if b.bump != NONE || b.material != NONE || b.emission != NONE || b.steps != 0 {
+                warning = "Use Volume Material, Volume Noise or Mask on a volume. Keep mesh modifiers on the mesh branch."
+                continue
+            }
+            match medium_plan(p,b,live,view,studio) {
+                .Ok(program) => { medium = .Some(move program); count += 1 }
+                .Err(issue) => { warning = move issue }
+            }
             continue
         }
         let u = base
@@ -402,8 +418,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         layers.push(Draw { mesh: Mesh { vertices, data: move data }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
-        let Draw { mesh, uniforms, count: sites } = move single
-        return Plan { count: sites, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
+        let Draw { mesh, uniforms, count: _ } = move single
+        return Plan { count, medium: move medium, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
     }
-    Plan { count, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
+    Plan { count, medium: move medium, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
 }

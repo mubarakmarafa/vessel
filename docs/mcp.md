@@ -88,7 +88,7 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `beads` or `trails`. The last two include worked patches. |
+| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `volumes`, `beads` or `trails`. The last three include worked patches. |
 | `vessel_list_nodes` | Discover the 90 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
@@ -111,6 +111,8 @@ Use `vessel_get_guide` with topic `performance`. For a baseline call `vessel_ren
 The PNG still shows the requested instant. The text result includes `benchmark.gpu` with `median_ms`, `p95_ms`, `over_60hz`, resolution and frame count. Vessel renders 20 warmup frames and 180 measured frames across eight seconds of scene time. The input levels stay fixed and histories start empty. The GPU sweep runs in the local MCP process and shares the Mac’s GPU with the editor. It stops after eight seconds of GPU work. Only request it for Output, separately from `review`. Reusing a preview ID does not repeat a benchmark unless you opt in again.
 
 Compare one change per run, on the same Mac and at the same input levels. Check the PNG with quiet and peak inputs. The entire frame has 16.67 ms at 60 Hz, including work outside the Metal scene. For the live graph, `vessel_get_diagnostics.performance` reports the last 180 scene times or fewer, including preview filtering, plus editor submissions per second. The window resets on edits, display resolution changes and pauses. A file or inactive board can return null. Neither metric measures physical display refresh.
+
+For a [volume](volumes.md) scene, `benchmark.volumes` gives the number of active layers, the layers using temporal reconstruction and the ray grid dimensions. The shadow switch reports mesh shadows. Volume self-shadowing stays active. Inspect a moving preview as well as the independent stills.
 
 For local files use `vessel benchmark --json path.vessel`. Without a name the CLI prints one JSON object per built-in scene. `--no-msaa` and `--no-shadows` help isolate costs without writing the project.
 
