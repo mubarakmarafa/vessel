@@ -10,6 +10,12 @@ For a first patch, open **Examples → Spectrum**. Choose **Audio → Test bands
 
 These are actual frames from [Spectrum](../examples/Spectrum.vessel) at 0.72 seconds with one band at full strength and the other two at zero.
 
+## Follow a signal
+
+Turn on **☰ → Signal flow**. On Spectrum, watch for a bass attack. A brief reflection follows the rim of the source, travels along the cable and lights nearby grid dots. Follow the light through Bounce and Pearls to Output. A sustained level can keep the geometry displaced after the flash has faded. The meters show the current levels.
+
+Only active branches light up. The editor looks for new onsets in audio and events, and meaningful changes in slower inputs such as CPU or memory. Scene Time alone never starts a sweep. The animation is paced for reading a patch and runs independently of GPU timing. Turning it off leaves the visualizer running.
+
 ## Listen to the Mac
 
 Use the app bundle and choose **Audio → System audio**. macOS can ask for permission to capture system playback. Play audio in another app and watch the monitor. **Live** means levels are arriving. **Silent** means buffers are arriving without an audible level. **Waiting** or **No input** means Vessel is still waiting for buffers. Try **Restart input** after changing output devices. Choose **Off** to stop the tap and clear the meters. Pausing holds the displayed frame and leaves the input armed.

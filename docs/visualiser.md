@@ -1,6 +1,6 @@
 # Vessel as a live visualizer
 
-Make your own version of a classic music visualizer. Pick an input, decide what moves, and leave the Output fullscreen. Try these pairings, then move a cable to see what else works.
+Make your own version of a classic music visualizer. Pick an input, decide what moves, and give the picture its own window. Try these pairings, then move a cable to see what else works. Files in the [archive](../examples/archive/) open with **⌘O**.
 
 | Source | Scene | What moves |
 | --- | --- | --- |
@@ -13,6 +13,12 @@ Make your own version of a classic music visualizer. Pick an input, decide what 
 | An agent calling a tool | [Cardinal](../examples/Cardinal.vessel) | A stream of red particles flares |
 | A pending approval | [Beacon](../examples/archive/Beacon.vessel) | A red lamp lights up in the center |
 
-Use **⌘I** to see pinned controls on the canvas and **Tab** while presenting. You can stay in the editor, toggle **Signal flow** and follow the red pulses from the sources to the active Output. The pulses trace dependencies and activity. Their speed is designed for readability and is independent of GPU timing.
+## Leave it running
+
+Click **Pop out** on Output or press **⇧⌘P**. Drag the new window to another display, resize it, or use **⌥⌘P** to keep it above other windows. The image keeps its 16∶10 aspect ratio. The board stays editable and the **Popped out** tile marks the active Output. Both windows share one clock, one render and one feedback history.
+
+In the viewer, **⌘P** pauses or resumes. Double-click or press **⌃⌘F** for fullscreen. **Esc** leaves fullscreen and a second **Esc** closes the viewer. Click **Bring back** on the board or use **⌘W** in the viewer to return the picture to its node.
+
+For a performance with controls, present from the board with **⌃⌘F**. Use **⌘I** to see pinned controls on the canvas and **Tab** while presenting. To see which signals are arriving, enable [Signal flow](reactivity.md#follow-a-signal) in the editor.
 
 [Live signals](reactivity.md) · [Agent activity](agent-activity.md) · [Reusable groups](groups.md) · [How the example studies work](benchmarks.md)

@@ -4,7 +4,7 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 
 ## Start with a reference
 
-1. Start on a fresh board with **⌘N → Build with an agent**. To work on an existing patch choose **☰ → Connect an agent → Build from reference**.
+1. Start on a fresh board with **⌘N → Build with an agent**. On an existing board press **⌘K** or use **☰ → Connect an agent** and choose **Build from reference**. The panel opens on the current access level. Use Tab and Shift-Tab to move and Return to choose.
 2. Choose **Observe** and **Copy for Codex** or **Copy for Claude Code**. Paste the prompt in that host with an image, video or accessible link. Choose **Connect** for a tour of the current graph.
 3. Review the setup command in the host. It uses an absolute path to the running executable. You may need to refresh the host after registering the server. Copying a prompt leaves your host settings alone.
 4. A blank board shows the draft as it grows. On an existing board, choose **Watch build**. **Replay** redraws the latest draft. **Back** or Esc returns to your work. When the agent submits a proposal, choose **Review edit**.
@@ -21,7 +21,7 @@ The host interprets the reference. Its ability to view a link, image or clip dep
 
 Each successful, changed preview can reveal new nodes and draw their connections in dependency order. Vessel can only show operations the host has sent. To show a work in progress, send an initial branch with `view: "board"` even before wiring Output. Use the returned `preview_id` as `from_preview` and append the next branch. Changing just the time or test inputs keeps existing cards in place. A single complete batch also plays as a sequence.
 
-The moving draft is a separate view. **Review edit** is available for a complete proposal submitted with `review: true`. A preview by itself never writes the document. With direct Patch access the editor commits the entire batch at once, then animates the change. You can start editing immediately or undo the whole batch with ⌘Z.
+The moving draft is a separate view. **Review edit** is available for a complete proposal submitted with `review: true`. A preview by itself never writes the document. Applying a fully assembled draft keeps its nodes in place. With direct Patch access the editor commits the entire batch at once, then animates the change. You can start editing immediately or undo the whole batch with ⌘Z.
 
 ## Manual setup
 
@@ -169,6 +169,7 @@ Check the MCP result’s `isError` field and read its text before continuing. A 
 | `disconnect` | Destination `id` and input `lane` (default 0). |
 | `set_param` | `id`, `parameter` (default `value`), and one of `value`, `hex` or `enabled` according to the setting's `input`. |
 | `set_layout` | `id`, `x` and `y` in canvas coordinates. |
+| `set_note` | A Note node's `id` and a `note` object with both `title` and `text`. Replaces both fields. |
 | `set_output` | The `id` of the Output to activate. |
 | `set_group` | `group` with integer `id` (1–65535), `members` (at least two IDs on creation), optional `name`, `collapsed` and ordered `ports`. Omitted ports are inferred on creation. Lane 2 exposes a numeric control, lane 5 an output. |
 | `ungroup` | `group` containing only its `id`. Keeps the member nodes and their wires. |
@@ -181,6 +182,16 @@ For **Instance on Points**, lane 0 takes points, 1 takes a prototype, 2 takes sc
 **Map Range** takes a signed field. Its `detail` is the percent scale at −1 and `value` is the percent scale at +1. The endpoints can run in either direction. Missing settings have the defaults from `vessel_describe_node`.
 
 **Exposure + Gamma** takes exposure in hundredths of an EV with a 400 offset. Set `value` to 400 for 0 EV or 500 for +1 EV. Set `detail` to 100 for a gamma of 1.0. **Blur** and **Chromatic Aberration** use pixels, and **Vignette** uses percent.
+
+### Explain a patch on the canvas
+
+Use a Note to point out a gesture or explain one surprising connection. Position it beside the branch it describes. A Note has no sockets, takes no part in evaluation and appears in board renders only. On an empty patch the following operation can be the first entry in `ops`. On an existing board choose an unused ID.
+
+```json
+{"op":"add_node","kind":"Note","id":0,"x":40,"y":16,"note":{"title":"Follow the kick","text":"Follow Bass to the fins. Each kick opens a gap."}}
+```
+
+To revise it, send `{"op":"set_note","id":0,"note":{"title":"Follow the kick","text":"Turn up Bass lift to push the fins apart."}}` with the current base revision. Keep each field on one line without control characters. The heading accepts up to 96 UTF-8 bytes and the paragraph up to 480. The editor wraps the paragraph on the card.
 
 ## Current limits
 

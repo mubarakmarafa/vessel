@@ -12,7 +12,7 @@ Open [Iris](../examples/Iris.vessel). **Aperture** holds the geometry and materi
 4. Choose **Save & collapse**. You can now scrub the group’s controls and patch its exposed sockets directly. **Done** keeps the current fold state. **Esc** cancels the interface edit.
 5. Click the chevron, double-click the header or press **⌘Return** to switch views. Drag the header to move the group. On an open frame, rearrange individual members, add a node with Tab inside the frame, or drag a loose node into it. **⌘2** frames the selection. **⇧⌘G** ungroups it.
 
-Vessel initially exposes connections that cross the frame and controls you pinned before grouping. The cables gather at the closed card. Move over it or drag a connection to fan them out. A hidden socket keeps its existing wire, and removing a port with **×** leaves its node intact. Each published control edits the same value inside the group.
+Vessel initially exposes connections that cross the frame and controls you pinned before grouping. Cables gather at each side of the closed card and stay put when you move the pointer across it. Connect to an exposed socket and the new cable lights that socket before joining the bundle. A hidden socket keeps its existing wire, and removing a port with **×** leaves its node intact. Each published control edits the same value inside the group.
 
 For a tidy presentation, leave your live inputs and Output outside. Group the sources of each shape, then put the lighting and post effects in a second group. A small number of clearly named ports makes it easy to swap a signal during playback.
 
