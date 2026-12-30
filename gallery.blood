@@ -24,18 +24,28 @@ priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
     if g.preview is .Some(obj) { Metal.release(obj) }
 }
 
-// All thumbnails use the same Metal renderer, in a separate history. A
-// gallery visit never samples a private input or overwrites live feedback.
-priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, small: bool) -> Option<Obj> needs { Metal } {
-    let .Some(patch) = preset(name) else { return .None }
-    let live = if name == "Beacon" { Signals { agents: demo_agents(time) } } else { Signals {} }
-    let plan = live_plan(patch,time,live)
+// Gallery and review frames never sample or advance the board's history.
+priv fn isolated_frame(mut gpu: Renderer, zero: buf<f32>, plan: Plan) -> Option<Obj> needs { Metal } {
     if plan.count == 0 || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
     gpu.previous = .None
     let _ = frame(mut gpu,plan,zero,zero,true)
     let result = gpu.previous
     gpu.previous = saved
+    result
+}
+
+// All thumbnails use the same Metal renderer, in a separate history. A
+// gallery visit never samples a private input or overwrites live feedback.
+priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, small: bool) -> Option<Obj> needs { Metal } {
+    let .Some(patch) = preset(name) else { return .None }
+    let live = if name == "Beacon" || name == "Loom" || name == "Cardinal" {
+        Signals { agents: demo_agents(time) }
+    } else if name == "Hop" {
+        Signals { listening: true,bass: 0.74,beat: 0.83,beat_age: 0.03 }
+    } else { Signals {} }
+    let plan = live_plan(patch,time,live)
+    let result = isolated_frame(mut gpu,zero,plan)
     if !small { return result }
     let .Some(img) = result else { return .None }
     defer Metal.release(img)
@@ -59,7 +69,7 @@ priv fn gallery_image(mut gpu: Renderer, zero: buf<f32>, name: str, time: f32, s
 
 priv fn gallery_time(name: str) -> f32 {
     match name {
-        "Torque" => 0.0, "Cardinal" => 1.52
+        "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
         "Iris" => 1.7, "Beacon" => 5.8, "Porcelain" => 0.0, "Ripple" => 2.0
         "Prism" => 1.7, "Chime" => 1.7, "Topograph" => 1.7, "Orrery" => 0.875
         "Eclipse" => 1.4, "Keystroke" => 2.3, "Spectrum" => 0.9, "Relay" => 3.25
@@ -112,6 +122,8 @@ priv fn gallery_box(w: f32, h: f32, count: u64) -> GalleryBox {
 
 priv fn example_hint(name: str) -> str {
     match name {
+        "Loom" => "Agents"
+        "Hop" => "Bass · Beat"
         "Torque" => "Bass"
         "Cardinal" => "Tools"
         "Iris" => "Spectrum"
