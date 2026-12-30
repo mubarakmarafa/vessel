@@ -64,7 +64,7 @@ test "MCP preset and subsequent edits share one undo and preserve the active out
 }
 
 test "MCP preview is independent, validates revisions and matches a single undoable commit" {
-    let app = State { revision: 13, patch: starter(), elapsed: 2500000000, note: "untouched", redo: [pulse()] }
+    let app = State { revision: 13, patch: starter(), elapsed: 2500000000, note: "untouched", redo: [HistoryStep { patch: pulse() }] }
     let before = encode_patch(app.patch)
     let batch = r#"{"base_revision":13,"arrange":true,"ops":[{"op":"clear"},{"op":"add_node","kind":"Cube","id":0},{"op":"add_node","kind":"Render","id":1},{"op":"add_node","kind":"Output","id":2},{"op":"connect","source":0,"id":1},{"op":"connect","source":1,"id":2}]}"#
     let call = McpRequest { name: "vessel_preview_patch", arguments: batch.clone() }
@@ -120,7 +120,7 @@ test "MCP edits obey permission, gesture, revision and one undo boundaries" {
     assert mcp_apply(mut s,batch).failed
     s.action = .Idle
     assert !mcp_apply(mut s,batch).failed
-    assert s.revision == 1 && s.undo.len() == 1 && encode_patch(s.undo[0]) == prior
+    assert s.revision == 1 && s.undo.len() == 1 && encode_patch(s.undo[0].patch) == prior
     assert s.patch.nodes[0].value == 32 && s.patch.nodes[6].pinned
     assert s.patch.nodes[3].selected
     assert hex_colour(colour_of(s.patch.nodes[6])) == "#47DDAF"

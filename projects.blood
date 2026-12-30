@@ -1,30 +1,44 @@
 namespace vessel
 
-// All paths and revisions are local to this editor. Recovery stores only the
-// normal graph document, never a window, live measurements or permissions.
+// Private library identity travels in editor history only. Nothing about a
+// local path, revision, live measurement or grant enters a .vessel file.
+priv struct HistoryStep { patch: Patch, session: u64 = 0 }
+priv struct PendingProject { session: u64, patch: Patch, agent: bool }
+
 priv struct Projects {
     root: str = ""
     recent: Vec<str> = []
     recovery: str = ""
-    slot: str = ""
+    sessions: Vec<LocalProject> = [LocalProject {}]
+    current: u64 = 0
+    pending: Vec<PendingProject> = []
+    last: str = ""
+    remember: bool = false
+    force: bool = false
+    forked: bool = false
     saved: u64 = 0
     due: u64 = 0
-    outgoing: Option<Patch> = .None
     warned: bool = false
 }
 
 priv const PROJECT_LIMIT: u64 = 4194304
 priv const PROJECT_INTERVAL: u64 = 2000000000
-priv const PROJECT_WARNING: str = "Recovery unavailable  ·  Save your board with ⌘S"
+priv const PROJECT_WARNING: str = "Autosave unavailable  ·  Save a copy with ⌘S"
 
 priv fn project_name(path: str) -> str {
     let leaf = std.path.file_name(path) ?? path.clone()
-    let label = leaf.replace("\n"," ").replace("\r"," ").replace("\t"," ")
-    if std.text.str_width(label) <= 24 { return move label }
+    short_title(leaf,24)
+}
+
+// A local title can contain a slash. Only use file_name for actual paths.
+priv fn short_title(raw: str,max_width: u64) -> str {
+    let label = raw.replace("\n"," ").replace("\r"," ").replace("\t"," ")
+    if label.len <= max_width*4 && std.text.str_width(label) <= max_width { return move label }
     let end: u64 = 0
     let width: u64 = 0
-    while end < label.len && width < 22 {
+    while end < label.len && width+2 < max_width {
         let cell = std.text.cluster_in(label,end,label.len)
+        if cell.end+3 > max_width*4 { break }
         end = cell.end
         width += cell.width
     }
@@ -78,8 +92,7 @@ priv fn remember_project(mut docs: Projects, path: str) -> bool needs { std.sys.
 
 priv struct Recovery { path: str, modified: i64, closed: bool }
 
-// An editor writes one private slot. On exit it retires that slot. Only retired
-// snapshots participate in pruning, so open windows never reclaim one another.
+// Previous builds stored a recovery slot per editor. Leave these untouched.
 priv fn recoveries(root: str) -> Vec<Recovery> needs { std.sys.Fs } {
     let out: Vec<Recovery> = []
     let folder = std.sys.Fs.lstat(root) ?? return move out
@@ -117,85 +130,182 @@ priv fn projects_start(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     let .Some(home) = std.sys.home_dir() else { s.note = PROJECT_WARNING; return }
     if !home.starts_with("/") { s.note = PROJECT_WARNING; return }
     s.projects = projects_at(std.path.join(home,"Library/Application Support/Vessel"),s.revision)
+    s.projects.sessions[0].title = "Iris"
+    if s.projects.recovery != "" && !project_root(s.projects.root) {
+        s.note = "Earlier boards available  ·  ⌘J → Earlier saves"
+    }
 }
 
-// Called just after switching boards. checkpoint put the previous graph at
-// the end of undo. Preserve unsaved edits even inside the two-second interval.
-priv fn projects_baseline(mut s: State) {
-    s.prompt = if empty_patch(s.patch) { .Build } else { .Remix }
-    if s.keys.enabled { choose_typing(mut s,false) }
-    stop_mic(mut s)
-    if s.projects.root != "" && s.revision > s.projects.saved+1 && s.undo.len() > 0 {
-        let previous = s.undo[s.undo.len()-1]
-        if !empty_patch(previous) { s.projects.outgoing = .Some(previous.clone()) }
+// Only a successful local save or a deliberate library open can set Current.
+// Imported files always open as detached boards, never autosave destinations.
+priv fn projects_resume(mut s: State) -> bool needs { std.sys.Fs } {
+    let root = s.projects.root
+    if !project_root(root) { return false }
+    let key = project_read("$root/Projects/Current",48) ?? return false
+    if !valid_project_key(key) || archived(root,key) { return false }
+    let editions = project_editions(root,key)
+    if editions.len() == 0 { s.note = "Project unavailable  ·  Open Projects with ⌘J"; return false }
+    let title = read_title("$root/Projects/$key")
+    for i in 0..editions.len() {
+        let row = editions[i]
+        let .Some(p) = read_project(row.path) else { continue }
+        s.patch = move p
+        s.projects.sessions[0] = LocalProject { key: key.clone(), title: title.clone(), version: row.version,modified: row.modified }
+        s.prompt = if empty_patch(s.patch) { .Build } else { .Remix }
+        if i != 0 { s.note = "Recovered an earlier version  ·  Edits will save to a new copy" }
+        return true
     }
-    s.projects.saved = s.revision
+    s.note = "Could not resume project  ·  Open Projects with ⌘J"
+    false
+}
+
+priv fn working_project(docs: Projects) -> LocalProject {
+    docs.sessions[docs.current].clone()
+}
+
+priv fn dirty_project(s: State) -> bool {
+    s.projects.force || s.revision != s.projects.saved
+}
+
+priv fn pending_project(mut docs: Projects,p: Patch,agent: bool) {
+    if docs.root == "" { return }
+    if !docs.force && empty_patch(p) && docs.sessions[docs.current].key == "" { return }
+    docs.pending.push(PendingProject { session: docs.current,patch: p.clone(),agent })
+    docs.due = 0
+}
+
+// Record the actual graph before an agent transaction, even if it lands
+// before the ordinary two-second autosave. Proposals and dry runs skip this.
+priv fn before_agent(mut s: State) {
+    if s.projects.root == "" { return }
+    pending_project(mut s.projects,s.patch,true)
+    s.projects.force = true
     s.projects.due = 0
 }
 
-priv fn project_snapshot(mut docs: Projects, p: Patch) -> bool needs { std.sys.Fs } {
-    let text = std.json.encode(patch_document(p))
-    if text.is_empty() || text.len > PROJECT_LIMIT || !project_directory(docs.root) { return false }
-    if docs.slot == "" {
-        let (pid,seed) = std.sys.Fs.temp_seed("Vessel")
-        let slot = "$pid-$seed.recovery"
-        let start = std.sys.Fs.open("${docs.root}/Open-$slot",.CreateNew) ?? return false
-        std.sys.Fs.close_quiet(move start)
-        docs.slot = move slot
+priv fn switch_project(mut s: State, previous: Patch, session: u64) {
+    if s.projects.force || s.revision > s.projects.saved+1 { pending_project(mut s.projects,previous,false) }
+    s.projects.current = session
+    s.projects.saved = s.revision
+    s.projects.due = 0
+    s.projects.force = false
+    s.projects.remember = s.projects.sessions[session].key != ""
+    s.prompt = if empty_patch(s.patch) { .Build } else { .Remix }
+    if s.keys.enabled { choose_typing(mut s,false) }
+    stop_mic(mut s)
+}
+
+priv fn projects_baseline(mut s: State, move doc: LocalProject = LocalProject {}) {
+    let next = s.projects.sessions.len()
+    s.projects.sessions.push(move doc)
+    if s.undo.len() > 0 {
+        let previous = s.undo[s.undo.len()-1].patch.clone()
+        switch_project(mut s,previous,next)
+    } else { switch_project(mut s,Patch {},next) }
+}
+
+// Undo and redo can cross New, Open, and example loads. Keep each graph
+// attached to its original editing session across those boundaries.
+priv fn project_history(mut s: State, move step: HistoryStep, redo: bool) {
+    let prior = HistoryStep { patch: s.patch.clone(), session: s.projects.current }
+    s.revision += 1
+    s.patch = move step.patch
+    if step.session != prior.session { switch_project(mut s,prior.patch,step.session) }
+    if redo { s.undo.push(move prior) } else { s.redo.push(move prior) }
+    s.dirty = true
+    refit_history(mut s)
+}
+
+priv fn store_session(mut docs: Projects,id: u64,p: Patch,agent: bool) -> bool needs { std.sys.Fs } {
+    let doc = docs.sessions[id].clone()
+    if !store_version(docs.root,mut doc,p,agent) { return false }
+    if docs.sessions[id].key != "" && docs.sessions[id].key != doc.key { docs.forked = true }
+    if docs.sessions[id].version != doc.version || docs.sessions[id].key != doc.key {
+        docs.last = doc.key.clone()
     }
-    let path = "${docs.root}/Open-${docs.slot}"
-    if !project_write(path,text) { return false }
-    docs.recovery = move path
+    docs.sessions[id] = move doc
+    true
+}
+
+priv fn commit_projects(mut s: State) -> bool needs { std.sys.Fs } {
+    // Never sacrifice a departing board if the next one was also edited
+    // in this input batch. Retain any failed job for the retry or quit.
+    let pending = std.mem.replace(mut s.projects.pending,[])
+    for i in 0..pending.len() {
+        let job = pending[i]
+        if !store_session(mut s.projects,job.session,job.patch,job.agent) {
+            for j in i..pending.len() { s.projects.pending.push(pending[j].clone()) }
+            return false
+        }
+    }
+    let id = s.projects.current
+    if dirty_project(s) {
+        let current = if s.before is .Some(before) { before } else { s.patch }
+        if s.projects.force || !empty_patch(current) || s.projects.sessions[id].key != "" {
+            if !store_session(mut s.projects,id,current,false) { return false }
+            s.projects.remember = true
+        }
+        s.projects.saved = s.revision
+        s.projects.force = false
+    }
+    if s.projects.remember {
+        let key = s.projects.sessions[id].key
+        if key != "" { s.projects.last = key.clone() }
+        s.projects.remember = false
+    }
+    if s.projects.last != "" {
+        if !project_root(s.projects.root) || !project_write("${s.projects.root}/Projects/Current",s.projects.last) { return false }
+        s.projects.last = ""
+    }
     true
 }
 
 priv fn projects_flush(mut s: State) -> bool needs { std.sys.Fs } {
-    let ok = true
-    let current = if s.before is .Some(before) { before } else { s.patch }
-    if s.revision != s.projects.saved && !empty_patch(current) {
-        ok = project_snapshot(mut s.projects,current)
-        if ok { s.projects.outgoing = .None }
-    } else if s.projects.outgoing.take() is .Some(old) {
-        ok = project_snapshot(mut s.projects,old)
-        if !ok { s.projects.outgoing = .Some(move old) }
-    }
-    if ok { s.projects.saved = s.revision }
-    if !ok && !s.projects.warned { s.note = PROJECT_WARNING }
-    if ok && s.projects.warned && s.note == PROJECT_WARNING { s.note = "" }
+    let ok = commit_projects(mut s)
+    if !ok { s.note = PROJECT_WARNING }
+    else if s.projects.forked {
+        s.note = "Project changed elsewhere  ·  Saved your work as a copy"
+        s.projects.forked = false
+    } else if s.projects.warned && s.note == PROJECT_WARNING { s.note = "" }
     s.projects.warned = !ok
     ok
 }
 
 priv fn projects_tick(mut s: State, now: u64) -> bool needs { std.sys.Fs } {
     if s.projects.root == "" || s.action != .Idle { return false }
-    if s.revision == s.projects.saved && s.projects.outgoing.is_none() { return false }
-    if s.projects.due == 0 && s.projects.outgoing.is_none() { s.projects.due = now+PROJECT_INTERVAL }
+    let urgent = s.projects.remember || s.projects.force || !s.projects.pending.is_empty() || s.projects.last != ""
+    if !urgent && !dirty_project(s) { return false }
+    if s.projects.due == 0 && !urgent { s.projects.due = now+PROJECT_INTERVAL }
     if now < s.projects.due { return false }
     let ok = projects_flush(mut s)
     s.projects.due = if ok { 0 } else { now+PROJECT_INTERVAL*5 }
     true
 }
 
+// If a second window still holds the library lock as we quit, we cannot
+// wait for the retry timer. Save each outstanding board outside Projects,
+// in the same private recovery format the previous build understands.
+priv fn emergency_copy(root: str,graph: Patch) needs { std.sys.Fs } {
+    let text = std.json.encode(patch_document(graph))
+    if text.is_empty() || text.len > PROJECT_LIMIT || decode_patch(text).is_none() { return }
+    let (pid,seed) = std.sys.Fs.temp_seed("VesselRecovery")
+    let path = "$root/Open-$pid-$seed.recovery"
+    if (try std.sys.Fs.lstat(path)) is .Err { let _ = project_write(path,text) }
+}
+
 priv fn projects_finish(mut s: State) needs { std.sys.Fs } {
-    if s.projects.root == "" { return }
-    let _ = projects_flush(mut s)
-    if s.projects.slot == "" || !project_directory(s.projects.root) { return }
-    let path = "${s.projects.root}/Saved-${s.projects.slot}"
-    std.sys.Fs.rename("${s.projects.root}/Open-${s.projects.slot}",path) ?? return
-    s.projects.recovery = move path
-    s.projects.slot = ""
-    let kept: u64 = 0
-    for draft in recoveries(s.projects.root) {
-        if !draft.closed { continue }
-        kept += 1
-        if kept > 5 { std.sys.Fs.remove(draft.path) ?? () }
+    if s.projects.root == "" || projects_flush(mut s) || !project_directory(s.projects.root) { return }
+    for job in s.projects.pending { emergency_copy(s.projects.root,job.patch) }
+    if dirty_project(s) {
+        let current = if s.before is .Some(before) { before } else { s.patch }
+        emergency_copy(s.projects.root,current)
     }
 }
 
-priv fn install_project(mut s: State, move p: Patch) {
+priv fn install_project(mut s: State, move p: Patch, move doc: LocalProject = LocalProject {}) {
     checkpoint(mut s)
     s.patch = move p
-    projects_baseline(mut s)
+    projects_baseline(mut s,move doc)
     s.controls = false
     stop_flow(mut s)
     fit(mut s,s.viewport.x,s.viewport.y)
@@ -209,7 +319,7 @@ priv fn read_project(path: str) -> Option<Patch> needs { std.sys.Fs } {
 
 priv fn open_project(mut s: State, path: str) needs { std.sys.Fs } {
     let .Some(p) = read_project(path) else { s.note = "Could not open this Vessel project"; return }
-    install_project(mut s,move p)
+    install_project(mut s,move p,LocalProject { title: file_title(path) })
     if !remember_project(mut s.projects,path) { s.note.push("  ·  Could not update recent files") }
 }
 

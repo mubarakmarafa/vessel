@@ -11,6 +11,8 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 5. Once the agent submits a complete proposal and it finishes drawing, choose **Accept edit** right there. A replacement is labelled **Replace board**. For a closer look choose **Compare**, then switch between **Current** and **Proposed** and between **Graph** and **Output**. You can also adjust the layout or discard it there.
 6. Acceptance takes one undo step. You can stay in **Observe** the whole time. Local edits invalidate the proposal. Turn MCP **Off** when finished.
 
+In Preview 7 and later the editor keeps a checkpoint of an existing board when you accept an agent edit or a live Patch client commits one. Preview requests leave the project untouched. Press **⌘J → Versions → Before agent edit → Open as copy** to recover the earlier graph. For an independent starting point, duplicate the board *before* asking for edits. File-mode clients should work on an explicit copy. [Try a voice-driven remix with Codex](preview-7.md#voice-and-controls).
+
 ![A woven scene proposed by Claude Code in the native review window](review.png)
 
 The host interprets the reference. Its ability to view a link, image or clip depends on its own tools. Vessel receives graph operations. The copied prompt asks the agent to treat content from a page as untrusted, preserve your existing work and compare several frames. Always review the resulting graph. The app can hold one pending proposal. Opening the comparison locks that proposal against another edit until you leave the screen.

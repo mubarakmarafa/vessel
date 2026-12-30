@@ -1,0 +1,202 @@
+namespace vessel
+
+// Truncate the display, never the name stored in the library.
+priv fn fitted_project(mut v: ui.View<Msg>,name: str,span: f32,size: f32) -> str {
+    let font = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }
+    if v.measure_text(name,font) <= span { return name.clone() }
+    let end: u64 = 0
+    while end < name.len {
+        let next = std.text.cluster_in(name,end,name.len).end
+        if v.measure_text(name[0..next],font) > span-15.0 { break }
+        end = next
+    }
+    "${name[0..end]}…"
+}
+
+priv fn project_chip(mut v: ui.View<Msg>,s: State,span: f32) {
+    let docs = s.projects
+    let title = docs.sessions[docs.current].title
+    let failed = docs.warned || docs.root == ""
+    let saving = dirty_project(s) || docs.pending.len() > 0
+    let saved = docs.sessions[docs.current].version > 0
+    let status = if failed { "Autosave unavailable" } else if saving { "Saving" } else if saved { "Autosaved" } else { "Save to Projects" }
+    let chip = v.style(ui.Style { hover_bg: .Some(rgb(53,53,55)),pressed_bg: .Some(rgb(68,68,70)) })
+    let name = fitted_project(mut v,title,span,13.0)
+    v.row("projects",ui.Box { w: .Hug,h: .Fixed(34.0),align: .Center,gap: 8.0,pad: ui.Insets.xy(9.0,0.0),style: chip }) { v =>
+        v.on_click(.Menu(PROJECTS_MENU))
+        v.describe_click_label("Projects  ·  $title  ·  $status  ⌘J")
+        label(mut v,"title",name,ink(),13.0)
+        v.canvas("saved",ui.Size { w: 13.0,h: 13.0 }) { mut c,_ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.6,ink: if failed { rgb(248,109,97) } else { rgb(173,173,178) } }
+            if failed {
+                stroke(mut c,pen,6.5,1.0,6.5,8.0)
+                stroke(mut c,pen,6.5,10.0,6.5,12.0)
+            } else if saving {
+                for i in 0..3 {
+                    let x = i.to_f32()*4.0+2.5
+                    stroke(mut c,pen,x,5.5,x,7.5)
+                }
+            } else if saved {
+                stroke(mut c,pen,1.0,6.5,4.9,10.5)
+                stroke(mut c,pen,4.0,10.5,12.0,2.5)
+            } else {
+                stroke(mut c,pen,2.0,5.0,7.0,9.0)
+                stroke(mut c,pen,6.0,9.0,11.0,5.0)
+            }
+        }
+    }
+}
+
+priv fn project_button(mut v: ui.View<Msg>,key: str,name: str,w: f32,move action: ProjectAction,primary: bool = false) {
+    let style = v.style(ui.Style { bg: .Some(if primary { ink() } else { rgb(48,48,51) }),
+        hover_bg: .Some(if primary { rgb(255,255,255) } else { rgb(66,66,69) }),
+        pressed_bg: .Some(if primary { muted() } else { rgb(76,76,80) }),
+        font: ui.Font { size_pt: 12.5,face: ui.FACE_MEDIUM,align: .Center },
+        color: .Some(if primary { rgb(23,23,25) } else { ink() }) })
+    v.button_box(key,name,.Fixed(w),.Fixed(32.0),style,.Project(move action))
+}
+
+priv fn project_sidebar(mut v: ui.View<Msg>,page: ProjectPicker) {
+    let count = page.rows.len()
+    let start = page.selected/PROJECT_ROWS*PROJECT_ROWS
+    v.col("list",ui.Box { w: .Fixed(262.0),h: .Fixed(348.0),justify: .SpaceBetween }) { v =>
+        v.col("cards",ui.Box { gap: 3.0 }) { v =>
+            for id in start..start+PROJECT_ROWS {
+                if id >= count { break }
+                let item = page.rows[id]
+                let active = id == page.selected
+                let style = v.style(ui.Style { bg: .Some(if active { rgb(55,55,59) } else { rgb(32,32,34) }),
+                    hover_bg: .Some(if active { rgb(58,58,62) } else { rgb(42,42,45) }),pressed_bg: .Some(rgb(62,62,66)) })
+                let title = fitted_project(mut v,item.name,if item.current { 182.0 } else { 232.0 },13.0)
+                v.col("row$id",ui.Box { w: .Fixed(262.0),h: .Fixed(57.0),pad: ui.Insets.xy(12.0,7.0),gap: 5.0,justify: .Center,style }) { v =>
+                    if !page.editing {
+                        v.on_click(.Project(.Select(id)))
+                        v.describe_click_label("Preview ${item.name} · ${item.date}")
+                    }
+                    v.row("first",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+                        heading(mut v,"name",title,13.0)
+                        if item.current { label(mut v,"active","Open",ink(),11.0) }
+                    }
+                    label(mut v,"date",item.date,if active { rgb(195,195,199) } else { muted() },12.0)
+                }
+            }
+        }
+        v.row("pages",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+            let unit = if page.tab == .Versions { "version" } else if page.tab == .Legacy { "copy" } else { "project" }
+            let suffix = if count == 1 { unit.clone() } else if page.tab == .Legacy { "copies" } else { "${unit}s" }
+            label(mut v,"count","$count $suffix",muted(),12.0)
+            if count > PROJECT_ROWS && !page.editing {
+                v.row("nav",ui.Box { w: .Hug,gap: 4.0,align: .Center }) { v =>
+                    if start > 0 { project_button(mut v,"prev","Prev",55.0,.Select(start-PROJECT_ROWS)) }
+                    if start+PROJECT_ROWS < count { project_button(mut v,"next","Next",55.0,.Select(start+PROJECT_ROWS)) }
+                }
+            }
+        }
+    }
+}
+
+priv fn project_detail(mut v: ui.View<Msg>,page: ProjectPicker) {
+    if page.selected >= page.rows.len() {
+        v.col("empty",ui.Box { w: .Fixed(380.0),h: .Fixed(348.0),align: .Center,justify: .Center,gap: 10.0 }) { v =>
+            heading(mut v,"title",if page.tab == .Archive { "Archive is empty" } else { "No saved versions" },16.0)
+            project_button(mut v,"back","My projects",110.0,.Show(.Boards))
+        }
+        return
+    }
+    let row = page.rows[page.selected]
+    let tab = page.tab
+    let title = fitted_project(mut v,row.doc.title,282.0,16.0)
+    v.col("detail",ui.Box { w: .Fixed(380.0),h: .Fixed(348.0),justify: .SpaceBetween }) { v =>
+        v.col("frame",ui.Box { w: .Fixed(380.0),h: .Fixed(226.0),align: .Center,justify: .Center,
+            style: v.style(ui.Style { bg: .Some(rgb(12,12,14)),clip_children: true }) }) { v =>
+            if page.preview is .Some(p) && page.ready {
+                let ratio = picture_ratio(p)
+                let size = viewer_size(380.0,226.0,false,ratio)
+                picture(mut v,size.w,ratio,STUDY)
+            } else {
+                let state = if page.render { "Rendering…" } else if page.preview.is_none() { "Could not open this version" } else { "No Output preview" }
+                label(mut v,"empty",state,muted(),13.0)
+            }
+        }
+        if page.editing {
+            v.field("title","Project name",page.draft,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Project(.Title(move q)))
+        } else {
+            v.row("name",ui.Box { align: .Center,justify: .SpaceBetween,h: .Fixed(32.0) }) { v =>
+                heading(mut v,"title",title,16.0)
+                if tab == .Boards { project_button(mut v,"rename","Rename",78.0,.Rename) }
+            }
+        }
+        if page.notice != "" { label(mut v,"notice",page.notice,rgb(254,158,136),12.0) }
+        else if page.editing { label(mut v,"hint","Local name · up to 48 characters",muted(),12.0) }
+        else if page.preview is .Some(p) {
+            let count = mcp_node_count(p)
+            let nodes = if count == 1 { "1 node" } else { "$count nodes" }
+            let hint = if tab == .Versions { "Opens as a separate copy" } else if tab == .Legacy { "Earlier build" }
+                else if tab == .Archive { "Archived" } else if row.temporary { "Autosaves on your first edit" } else { "Autosaved on this Mac" }
+            label(mut v,"detail","$nodes   ·   $hint",muted(),12.0)
+        }
+        v.row("buttons",ui.Box { gap: 6.0,align: .Center,justify: .End,h: .Fixed(32.0) }) { v =>
+            if page.editing {
+                project_button(mut v,"cancel","Cancel",80.0,.Close)
+                project_button(mut v,"done","Done",90.0,.Apply,true)
+            } else if tab == .Archive {
+                project_button(mut v,"restore","Unarchive",112.0,.Archive,true)
+            } else if tab == .Versions || tab == .Legacy {
+                if page.preview.is_some() { project_button(mut v,"copy","Open as copy",128.0,.Duplicate,true) }
+            } else {
+                if !row.temporary {
+                    if !row.current { project_button(mut v,"archive","Archive",76.0,.Archive) }
+                    project_button(mut v,"versions","Versions",80.0,.Show(.Versions))
+                }
+                if page.preview.is_some() {
+                    if row.temporary { project_button(mut v,"keep","Save in Projects",130.0,.Keep) }
+                    else { project_button(mut v,"duplicate","Duplicate",90.0,.Duplicate) }
+                    project_button(mut v,"open",if row.current { "Back to board" } else { "Open" },if row.current { 119.0 } else { 86.0 },.Open,true)
+                }
+            }
+        }
+    }
+}
+
+priv fn projects_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
+    let page = s.picker_projects
+    let id = page.selected
+    v.stack("projects",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Char { ch: 106 },ui.Mods { cmd: true },.Escape)
+        if page.editing { v.key(.Enter,ui.Mods {},.Project(.Apply)) }
+        else {
+            if id > 0 { v.key(.Up,ui.Mods {},.Project(.Select(id-1))) }
+            if id+1 < page.rows.len() { v.key(.Down,ui.Mods {},.Project(.Select(id+1))) }
+            if page.tab != .Archive {
+                v.key(.Enter,ui.Mods {},.Project(if page.tab == .Boards { .Open } else { .Duplicate }))
+            }
+        }
+        canvas(s,w,h,mut v)
+        let mask = v.style(ui.Style { bg: .Some(rgb(5,5,6).with_alpha(0.76)) })
+        v.col("shade",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: mask }) { v =>
+            let frame = v.style(ui.Style { bg: .Some(rgb(27,27,29)),border_w: 1.0,border: .Some(rgb(69,69,73)) })
+            v.col("window",ui.Box { w: .Fixed(702.0),h: .Hug,pad: ui.Insets.all(20.0),style: frame,gap: 15.0 }) { v =>
+                v.row("header",ui.Box { align: .Center,justify: .SpaceBetween,h: .Fixed(32.0) }) { v =>
+                    heading(mut v,"title",if page.editing { "Rename project" } else if page.tab == .Versions { "Version history" }
+                        else if page.tab == .Legacy { "Earlier saves" } else if page.tab == .Archive { "Archived" } else { "Projects" },18.0)
+                    v.row("nav",ui.Box { w: .Hug,gap: 6.0 }) { v =>
+                        if !page.editing {
+                            if page.tab != .Boards { project_button(mut v,"all","‹  My projects",113.0,.Show(.Boards)) }
+                            if page.tab == .Boards {
+                                if !s.projects.recovery.is_empty() { project_button(mut v,"legacy","Earlier saves",110.0,.Show(.Legacy)) }
+                                project_button(mut v,"archive","Archived",86.0,.Show(.Archive))
+                            }
+                        }
+                        if !page.editing { project_button(mut v,"close","Close",65.0,.Close) }
+                    }
+                }
+                rule(mut v,"line")
+                v.row("body",ui.Box { gap: 20.0 }) { v =>
+                    project_sidebar(mut v,page)
+                    project_detail(mut v,page)
+                }
+            }
+        }
+    }
+}

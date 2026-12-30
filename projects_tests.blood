@@ -1,6 +1,6 @@
 namespace vessel
 
-test "Recovery is opt-in to restore, graph only, undoable and throttled" {
+test "Project autosave resumes the graph only and is throttled" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer dir.close_quiet()
@@ -16,7 +16,9 @@ test "Recovery is opt-in to restore, graph only, undoable and throttled" {
         assert !projects_tick(mut s,PROJECT_INTERVAL+24)
         assert projects_tick(mut s,PROJECT_INTERVAL+25)
         assert !projects_tick(mut s,PROJECT_INTERVAL*2+25)
-        let path = s.projects.recovery.clone()
+        let doc = working_project(s.projects)
+        assert doc.version == 1 && doc.title == "Spheres"
+        let path = project_editions(root,doc.key)[0].path.clone()
         assert std.sys.Fs.lstat(path)?.mode == 0o100600
         let .Some(text) = project_read(path,PROJECT_LIMIT) else { assert false; return }
         assert text == std.json.encode(patch_document(s.patch))
@@ -24,13 +26,12 @@ test "Recovery is opt-in to restore, graph only, undoable and throttled" {
         let reopened = State { projects: projects_at(root.clone(),0) }
         let original = encode_patch(starter())
         assert encode_patch(reopened.patch) == original
-        assert reopened.projects.recovery.ends_with(".recovery") && reopened.projects.recent.len() == 0
-        reopen_project(mut reopened,5)
+        assert reopened.projects.recent.len() == 0 && projects_resume(mut reopened)
+        assert working_project(reopened.projects).key == doc.key
         assert encode_patch(reopened.patch) == encode_patch(s.patch)
         assert reopened.mcp_mode == 0 && !reopened.live.listening && !reopened.live.data_ready
-        assert reopened.undo.len() == 1 && reopened.revision == 1
-        let _ = on(mut reopened,.Undo,ui.Cmds.new<Msg>())
-        assert encode_patch(reopened.patch) == original
+        assert reopened.undo.len() == 0 && reopened.revision == 0
+        assert !projects_tick(mut reopened,PROJECT_INTERVAL*3)
     }
 }
 
@@ -51,14 +52,14 @@ test "Switching to a fresh board or closing before the timer preserves edits" {
         let blank = State { projects: projects_at(root.clone(),0) }
         let _ = on(mut blank,.New,ui.Cmds.new<Msg>())
         projects_finish(mut blank)
-        assert recoveries(root).len() == 1
+        assert local_projects(root).len() == 1
         let s2 = State { projects: projects_at(root.clone(),0) }
-        reopen_project(mut s2,5)
+        assert projects_resume(mut s2)
         assert encode_patch(s2.patch) == edited
         add(mut s2,CUBE)
         projects_finish(mut s2)
         let s3 = State { projects: projects_at(root.clone(),0) }
-        reopen_project(mut s3,5)
+        assert projects_resume(mut s3)
         assert encode_patch(s3.patch) == encode_patch(s2.patch)
     }
 }
@@ -73,15 +74,22 @@ test "Recovery distinguishes windows and ignores invalid, linked or unrelated fi
         add(mut a,CUBE)
         add(mut b,CONE)
         assert projects_flush(mut a) && projects_flush(mut b)
-        assert a.projects.recovery != b.projects.recovery
+        assert working_project(a.projects).key != working_project(b.projects).key
+        assert local_projects(root).len() == 2
+        // Earlier versions left one .recovery per window. These files stay
+        // available for rollback and are never used as project destinations.
+        let old = "$root/Open-2-3.recovery"
+        let closed = "$root/Saved-4-5.recovery"
+        assert project_write(old,encode_patch(a.patch))
+        assert project_write(closed,encode_patch(b.patch))
         assert recoveries(root).len() == 2
         let link = "$root/Saved-1-2.recovery"
-        std.sys.Fs.symlink(a.projects.recovery,link)?
+        std.sys.Fs.symlink(old,link)?
         assert project_write("$root/Saved-other.recovery",encode_patch(starter()))
         assert recoveries(root).len() == 2
         let observer = State { projects: projects_at(root.clone(),0) }
         projects_finish(mut b)
-        assert project_write(b.projects.recovery,"{")
+        assert project_write(closed,"{")
         assert recoveries(root).len() == 2
         reopen_project(mut observer,5)
         assert encode_patch(observer.patch) == encode_patch(a.patch)
@@ -90,8 +98,11 @@ test "Recovery distinguishes windows and ignores invalid, linked or unrelated fi
             add(mut another,CUBE)
             projects_finish(mut another)
         }
-        assert recoveries(root).len() == 6
-        assert read_project(a.projects.recovery).is_some()
+        assert recoveries(root).len() == 2 && local_projects(root).len() == 9
+        assert read_project(old).is_some() && project_read(closed,20) == .Some("{")
+        assert observer.undo.len() == 1 && observer.revision == 1
+        let _ = on(mut observer,.Undo,ui.Cmds.new<Msg>())
+        assert encode_patch(observer.patch) == encode_patch(starter())
         assert read_project("$root/Saved-other.recovery").is_some()
     }
 }
@@ -122,7 +133,9 @@ test "Recents merge editors, cap at five, and never become autosave destinations
         add(mut s,CUBE)
         projects_finish(mut s)
         assert project_read(file,PROJECT_LIMIT) == .Some(original.clone())
-        assert read_project(s.projects.recovery).is_some()
+        let doc = working_project(s.projects)
+        assert doc.title == "Field study 一"
+        assert read_project(project_editions(root,doc.key)[0].path).is_some()
         assert projects_at(root.clone(),0).recent[0] == file
     }
 }
@@ -134,6 +147,7 @@ test "Panel path decoding and menu labels safely handle local Unicode filenames"
         let encoded = Metal.string(Metal.stringClass(),c"file:///tmp/Studio%20%E2%99%A5.vessel")
         let .Some(url) = DataHost.url(DataHost.urlClass(),encoded) else { assert false; return }
         assert project_path(url) == .Some("/tmp/Studio ♥.vessel")
+        assert file_title("/tmp/Visions of the sun and moon.vessel") == "Visions of the sun and moon"
         assert project_name("/tmp/Studio ♥.vessel") == "Studio ♥.vessel"
         assert project_name("/tmp/Scene\n3.vessel") == "Scene 3.vessel"
         assert project_name("/tmp/abcdefghijklmnopqrstu👩‍💻12345.vessel") == "abcdefghijklmnopqrstu👩‍💻…"
@@ -159,7 +173,324 @@ test "A failed recovery retries later without writing through a linked directory
         assert !projects_tick(mut s,21)
         assert projects_tick(mut s,20+PROJECT_INTERVAL*5)
         assert !s.projects.warned && s.note == ""
-        reopen_project(mut s,5)
-        assert encode_patch(s.patch) == edited
+        let retry = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut retry)
+        assert encode_patch(retry.patch) == edited
+    }
+}
+
+test "Project autosave keeps all rapid changes and follows Undo across project switches" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CONE)
+        let original = encode_patch(s.patch)
+        let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+        add(mut s,CUBE)
+        let second = encode_patch(s.patch)
+        let _ = on(mut s,.Example("Spheres",1200.0,800.0),ui.Cmds.new<Msg>())
+        add(mut s,ICO)
+        let third = encode_patch(s.patch)
+        assert projects_tick(mut s,1)
+        assert local_projects(root).len() == 3
+        let expected = [original.clone(),second.clone(),third.clone()]
+        for i in 0..3 {
+            let doc = s.projects.sessions[i]
+            let row = project_editions(root,doc.key)
+            assert row.len() == 1
+            let .Some(p) = read_project(row[0].path) else { assert false; return }
+            assert encode_patch(p) == expected[i]
+        }
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert s.projects.current == 1 && encode_patch(s.patch) == second
+        assert projects_tick(mut s,2)
+        let restored = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut restored) && encode_patch(restored.patch) == second
+        let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+        let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+        assert s.projects.current == 2 && encode_patch(s.patch) == third
+        projects_finish(mut s)
+        let last = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut last) && encode_patch(last.patch) == third
+        assert local_projects(root).len() == 3
+    }
+}
+
+test "Project autosave forks stale windows and recovers a damaged latest edition without overwriting it" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let one = State { projects: projects_at(root.clone(),0) }
+        add(mut one,CUBE)
+        assert projects_flush(mut one)
+        let key = working_project(one.projects).key.clone()
+        let first = encode_patch(one.patch)
+        let other = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut other)
+        add(mut other,CONE)
+        projects_finish(mut other)
+        add(mut one,ICO)
+        assert projects_flush(mut one)
+        assert working_project(one.projects).key != key && one.note.contains("copy")
+        let versions = project_editions(root,key)
+        assert versions.len() == 2
+        let .Some(unchanged) = read_project(versions[0].path) else { assert false; return }
+        assert encode_patch(unchanged) == encode_patch(other.patch)
+        assert project_write("$root/Projects/Current",key)
+        assert project_write(versions[0].path,"truncated")
+        let recovered = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut recovered) && encode_patch(recovered.patch) == first
+        add(mut recovered,CONE)
+        assert projects_flush(mut recovered) && working_project(recovered.projects).key != key
+        assert project_read(versions[0].path,100) == .Some("truncated")
+        assert local_projects(root).len() == 3
+    }
+}
+
+test "Project versions preserve the board before an agent commit and leave dry runs alone" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0),mcp_mode: 2 }
+        let previous = encode_patch(s.patch)
+        let dry = mcp_apply(mut s,r#"{"base_revision":0,"dry_run":true,"ops":[{"op":"preset","kind":"Spectrum"}]}"#)
+        assert !dry.failed && !projects_tick(mut s,1) && local_projects(root).is_empty()
+        let applied = mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Spectrum"}]}"#)
+        assert !applied.failed && projects_tick(mut s,2)
+        let doc = working_project(s.projects)
+        let rows = project_editions(root,doc.key)
+        assert rows.len() == 2 && rows[1].agent && !rows[0].agent
+        let .Some(old) = read_project(rows[1].path) else { assert false; return }
+        let .Some(new) = read_project(rows[0].path) else { assert false; return }
+        assert encode_patch(old) == previous && encode_patch(new) == encode_patch(s.patch)
+        for i in 0..16 {
+            add(mut s,CUBE)
+            assert projects_flush(mut s)
+        }
+        let history = project_editions(root,doc.key)
+        assert history.len() >= KEEP_AUTOSAVES+1 && history.len() <= KEEP_AUTOSAVES+2
+        assert read_project(rows[1].path).is_some()
+        if history[0].modified/HISTORY_WINDOW == rows[0].modified/HISTORY_WINDOW {
+            assert (try std.sys.Fs.lstat(rows[0].path)) is .Err
+        }
+    }
+}
+
+test "Project autosave ignores drafts mid-drag and linked folders, and saves a deliberately emptied board" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CONE)
+        let prior = encode_patch(s.patch)
+        s.before = .Some(s.patch.clone())
+        s.action = .Move
+        s.patch.nodes[0].x = 671.0
+        assert !projects_tick(mut s,PROJECT_INTERVAL*5)
+        projects_finish(mut s)
+        let reopened = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut reopened) && encode_patch(reopened.patch) == prior
+        checkpoint(mut reopened)
+        reopened.patch = Patch {}
+        assert projects_flush(mut reopened)
+        let empty = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut empty) && empty_patch(empty.patch)
+        let key = working_project(empty.projects).key
+        assert project_editions(root,key).len() == 2
+        let file = "$root/Projects/Current"
+        assert project_write(file,"../Other")
+        assert !projects_resume(mut empty)
+        let directory = dir.join("Linked")?
+        assert project_directory(directory)
+        std.sys.Fs.symlink("$root/Projects","$directory/Projects")?
+        let target = LocalProject {}
+        assert !store_version(directory,mut target,starter(),false)
+        assert local_projects(root).len() == 1 && local_projects(directory).is_empty()
+    }
+}
+
+test "Project recovery keeps both outgoing and current work on quit if the library is busy" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        assert project_directory(root) && project_directory("$root/Projects")
+        let lock = std.sys.Fs.open("$root/Projects/Write.lock",.ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move lock)
+        std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CONE)
+        let first = encode_patch(s.patch)
+        let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+        add(mut s,CUBE)
+        let second = encode_patch(s.patch)
+        projects_finish(mut s)
+        assert s.projects.warned && local_projects(root).is_empty()
+        let copies = recoveries(root)
+        assert copies.len() == 2
+        let found_first = false
+        let found_second = false
+        for copy in copies {
+            let .Some(p) = read_project(copy.path) else { assert false; return }
+            assert std.sys.Fs.lstat(copy.path)?.mode == 0o100600
+            if encode_patch(p) == first { found_first = true }
+            if encode_patch(p) == second { found_second = true }
+        }
+        assert found_first && found_second
+    }
+}
+
+priv fn library_action(mut s: State,move action: ProjectAction) needs { std.sys.Fs, Metal, Files, DataHost } {
+    let _ = on(mut s,.Project(move action),ui.Cmds.new<Msg>())
+    if s.io == PROJECTS_FILE { file_dialog(mut s) }
+}
+
+test "Projects picker edits a Unicode name, makes a separate copy and reverses an archive" {
+    provide { std.sys.Host, Files, Metal, DataHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0) }
+        let _ = on(mut s,.Menu(PROJECTS_MENU),ui.Cmds.new<Msg>())
+        file_dialog(mut s)
+        assert s.picker_projects.rows.len() == 1 && s.picker_projects.rows[0].temporary
+        library_action(mut s,.Rename)
+        library_action(mut s,.Title("  "))
+        library_action(mut s,.Apply)
+        assert s.picker_projects.editing && !s.picker_projects.notice.is_empty()
+        library_action(mut s,.Title("  Sunset / 波 ♥  "))
+        library_action(mut s,.Apply)
+        assert !s.picker_projects.editing && s.picker_projects.rows.len() == 1
+        let original = working_project(s.projects)
+        assert original.title == "Sunset / 波 ♥" && valid_project_key(original.key)
+        assert local_projects(root)[0].title == original.title
+        library_action(mut s,.Rename)
+        library_action(mut s,.Title("Rejected"))
+        library_action(mut s,.Close)
+        assert working_project(s.projects).title == original.title && s.menu == PROJECTS_MENU
+        library_action(mut s,.Duplicate)
+        let copy = working_project(s.projects)
+        assert copy.key != original.key && copy.title == "Sunset / 波 ♥ copy" && s.menu == 0
+        assert local_projects(root).len() == 2
+        add(mut s,CONE)
+        let _ = on(mut s,.Menu(PROJECTS_MENU),ui.Cmds.new<Msg>())
+        file_dialog(mut s)
+        assert project_editions(root,copy.key).len() == 2 && project_editions(root,original.key).len() == 1
+        for i in 0..s.picker_projects.rows.len() {
+            if s.picker_projects.rows[i].doc.key == original.key { library_action(mut s,.Select(i)); break }
+        }
+        library_action(mut s,.Archive)
+        assert archived(root,original.key) && s.picker_projects.rows.len() == 1
+        library_action(mut s,.Show(.Archive))
+        assert s.picker_projects.rows.len() == 1 && s.picker_projects.rows[0].doc.key == original.key
+        library_action(mut s,.Archive)
+        assert !archived(root,original.key) && s.picker_projects.rows.len() == 2
+        library_action(mut s,.Open)
+        assert s.menu == 0 && working_project(s.projects).key == original.key
+        assert encode_patch(s.patch) == encode_patch(starter())
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert working_project(s.projects).key == copy.key
+        assert s.patch.nodes.len() == starter().nodes.len()+1
+    }
+}
+
+test "Project versions and previous-build recovery are imported as independent copies" {
+    provide { std.sys.Host, Files, Metal, DataHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        assert project_directory(root)
+        let prior = encode_patch(starter())
+        let earlier = "$root/Saved-121-987.recovery"
+        assert project_write(earlier,prior)
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CUBE)
+        let v1 = encode_patch(s.patch)
+        assert projects_flush(mut s)
+        let original = working_project(s.projects)
+        add(mut s,CONE)
+        let v2 = encode_patch(s.patch)
+        let _ = on(mut s,.Menu(PROJECTS_MENU),ui.Cmds.new<Msg>())
+        file_dialog(mut s)
+        library_action(mut s,.Show(.Versions))
+        assert s.picker_projects.rows.len() == 2 && s.picker_projects.rows[0].current
+        library_action(mut s,.Select(1))
+        assert encode_patch(s.patch) == v2
+        library_action(mut s,.Duplicate)
+        let restored = working_project(s.projects)
+        assert restored.key != original.key && encode_patch(s.patch) == v1
+        let _ = on(mut s,.Menu(PROJECTS_MENU),ui.Cmds.new<Msg>())
+        file_dialog(mut s)
+        library_action(mut s,.Show(.Legacy))
+        assert s.picker_projects.rows.len() == 1
+        library_action(mut s,.Duplicate)
+        assert encode_patch(s.patch) == prior
+        add(mut s,ICO)
+        projects_finish(mut s)
+        assert project_read(earlier,PROJECT_LIMIT) == .Some(prior.clone())
+        assert local_projects(root).len() == 3
+        let .Some(live) = read_project(project_editions(root,original.key)[0].path) else { assert false; return }
+        assert encode_patch(live) == v2
+    }
+}
+
+test "Project history retains earlier intervals and five agent checkpoints through a burst of edits" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let older: Vec<Edition> = []
+        let now = 30*HISTORY_WINDOW
+        for i in 0..60 {
+            let file = dir.join("$i.vessel")?
+            assert project_write(file,"$i")
+            let period = if i < 30 { 0 } else { 1+(i-30)/3 }
+            older.push(Edition { version: 100-i,path: move file,modified: now-period.to_i64()*HISTORY_WINDOW,agent: i < 8 })
+        }
+        trim_editions(older,false,now)
+        let kept = std.sys.Fs.list(dir.path())?
+        assert kept.len() == KEEP_AUTOSAVES-1+KEEP_BEFORE_AGENT+KEEP_EARLIER
+        for i in 0..60 {
+            let should_keep = i < 5 || (i >= 8 && i < 19) || (i >= 30 && i < 48 && i%3 == 0)
+            assert project_read(older[i].path,64).is_some() == should_keep
+        }
+    }
+}
+
+test "Projects protect a pending proposal while browsing and commit just once after acceptance" {
+    provide { std.sys.Host, Files, Metal, DataHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0),mcp_mode: 1,can_review: true }
+        let initial = encode_patch(s.patch)
+        let offer = mcp_preview(mut s,REVIEW_TORQUE)
+        assert offer.frame && offer_ready(s) && !dirty_project(s)
+        let _ = on(mut s,.Menu(PROJECTS_MENU),ui.Cmds.new<Msg>())
+        file_dialog(mut s)
+        assert local_projects(root).is_empty()
+        library_action(mut s,.Keep)
+        library_action(mut s,.Duplicate)
+        assert s.menu == PROJECTS_MENU && offer_ready(s) && !s.picker_projects.notice.is_empty()
+        assert local_projects(root).len() == 1 && encode_patch(s.patch) == initial
+        library_action(mut s,.Close)
+        let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+        s.review.rendered = true
+        let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+        assert projects_tick(mut s,2)
+        assert s.undo.len() == 1 && !offer_ready(s) && s.mcp_mode == 1
+        let versions = project_editions(root,working_project(s.projects).key)
+        assert versions.len() == 3 && versions[1].agent && !versions[0].agent
+        let .Some(checkpoint) = read_project(versions[1].path) else { assert false; return }
+        assert encode_patch(checkpoint) == initial && encode_patch(s.patch) != initial
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        projects_finish(mut s)
+        let after = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut after) && encode_patch(after.patch) == initial
     }
 }

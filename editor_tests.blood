@@ -62,7 +62,7 @@ test "one history entry for an entire multi-node drag" {
     motion(mut s,point(72.0,120.0),false)
     motion(mut s,point(160.0,160.0),true)
     assert s.patch.nodes[0].x == 145.0 && s.patch.nodes[1].x == 145.0
-    assert s.undo.len() == 1 && s.undo[0].nodes[0].x == 45.0
+    assert s.undo.len() == 1 && s.undo[0].patch.nodes[0].x == 45.0
 }
 
 test "scrub clamps and field input can be pulled off and reconnected" {
@@ -160,7 +160,7 @@ test "Colour node and resized Output preview survive a patch round trip" {
     let hue = point(s.pop.x+80.0,s.pop.y+159.0)
     assert !start(mut s,hue,false,1)
     motion(mut s,hue,true)
-    assert s.undo.len() == 1 && s.undo[0].nodes[6].hue == 0
+    assert s.undo.len() == 1 && s.undo[0].patch.nodes[6].hue == 0
     let chosen = render_colour(s.patch.nodes[6])
     assert chosen < 0.0
     let grip = screen(s,n.x+wide(n)-18.0,n.y+tall(n)-20.0)
@@ -168,7 +168,7 @@ test "Colour node and resized Output preview survive a patch round trip" {
     assert s.action == .Resize
     motion(mut s,point(grip.x+80.0*s.scale,grip.y+50.0*s.scale),false)
     motion(mut s,point(grip.x+160.0*s.scale,grip.y+100.0*s.scale),true)
-    assert s.undo.len() == 2 && s.undo[1].nodes[5].preview == 480
+    assert s.undo.len() == 2 && s.undo[1].patch.nodes[5].preview == 480
     let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
     assert p.nodes[5].preview == 640 && p.nodes[6].hue != 0
     assert evaluate(p,0.0).uniforms.tint == chosen
@@ -284,7 +284,7 @@ test "empty cable drops offer only matching inputs and create one undo step" {
     assert options.len() == 2 && options[0] == SCATTER && options[1] == SCATTER+KINDS
     add(mut s,options[1])
     assert !s.palette && s.patch.nodes[11].field == 1 && s.patch.nodes[11].src == NONE
-    assert s.undo.len() == 1 && s.undo[0].nodes.len() == 11
+    assert s.undo.len() == 1 && s.undo[0].patch.nodes.len() == 11
     assert s.pulse_dst == 11 && s.pulse_lane == 1
 }
 
@@ -308,13 +308,13 @@ test "arrange separates columns, keeps all five links and skips deleted slots" {
     s.patch.nodes[6] = Node { rotation: packed(3), selection: packed(12), ..s.patch.nodes[6] }
     let old_x = s.patch.nodes[6].x
     arrange(mut s,960.0,540.0)
-    assert s.undo.len() == 1 && s.undo[0].nodes[6].x == old_x
+    assert s.undo.len() == 1 && s.undo[0].patch.nodes[6].x == old_x
     for i in 0..s.patch.nodes.len() {
         let n = s.patch.nodes[i]
         if n.kind == NONE { continue }
         for j in 0..5 {
             let src = link(n,j)
-            assert src == link(s.undo[0].nodes[i],j)
+            assert src == link(s.undo[0].patch.nodes[i],j)
             if src == NONE { continue }
             let parent = s.patch.nodes[src]
             assert parent.x+wide(parent) < n.x

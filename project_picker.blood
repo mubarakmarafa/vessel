@@ -1,0 +1,212 @@
+namespace vessel
+
+priv const PROJECTS_MENU: u8 = 12
+priv const PROJECTS_FILE: u64 = 8
+priv const PROJECT_ROWS: u64 = 5
+
+@derive(Copy, Eq)
+priv enum ProjectTab { Boards, Versions, Legacy, Archive }
+
+priv enum ProjectAction {
+    Show(ProjectTab), Select(u64), Open, Duplicate, Keep, Rename, Title(str), Apply, Archive, Close
+}
+
+priv struct ProjectRow {
+    doc: LocalProject
+    name: str
+    date: str
+    file: str = ""
+    current: bool = false
+    temporary: bool = false
+}
+
+priv struct ProjectPicker {
+    tab: ProjectTab = .Boards
+    rows: Vec<ProjectRow> = []
+    selected: u64 = 0
+    subject: LocalProject = LocalProject {}
+    pending: Option<ProjectAction> = .None
+    preview: Option<Patch> = .None
+    render: bool = false
+    ready: bool = false
+    editing: bool = false
+    draft: str = ""
+    notice: str = ""
+}
+
+priv fn project_date(ns: i64,precise: bool = false) -> str needs { Metal, Files, DataHost } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let d = Files.at(Files.dateClass(),ns.to_f64()*0.000000001)
+    let calendar = Files.localCalendar(Files.calendarClass())
+    let day = if Files.today(calendar,d) { "Today" } else if Files.yesterday(calendar,d) { "Yesterday" } else { "" }
+    let name = Files.localized(Files.formatClass(),d,if day == "" { 2 } else { 0 },if precise { 2 } else { 1 })
+    let .Some(bytes) = DataHost.utf8(name,4) else { return "" }
+    let date = data_string(bytes,128) ?? return ""
+    if day == "" { move date } else { "$day   ·   $date" }
+}
+
+priv fn project_select(mut s: State,id: u64) needs { std.sys.Fs } {
+    if id >= s.picker_projects.rows.len() { return }
+    s.picker_projects.selected = id
+    s.picker_projects.ready = false
+    s.picker_projects.render = false
+    s.picker_projects.notice = ""
+    let row = s.picker_projects.rows[id]
+    let source: Option<Patch> = if row.temporary { .Some(s.patch.clone()) }
+        else if s.picker_projects.tab == .Legacy && project_folder(s.projects.root) { read_project(row.file) }
+        else if local_folder(s.projects.root,row.doc.key) { read_project(row.file) } else { .None }
+    s.picker_projects.preview = move source
+    if s.picker_projects.preview.is_some() { s.picker_projects.render = true }
+    else { s.picker_projects.notice = "Version unavailable. Try an earlier save." }
+}
+
+priv fn project_list(mut s: State,tab: ProjectTab,subject: LocalProject) needs { std.sys.Fs, Metal, Files, DataHost } {
+    let root = s.projects.root
+    let current = working_project(s.projects)
+    let page = ProjectPicker { tab,subject: subject.clone() }
+    if tab == .Legacy {
+        for slot in recoveries(root) {
+            let name = if slot.closed { "Previous session" } else { "Recovery copy" }
+            page.rows.push(ProjectRow { name: name.clone(),date: project_date(slot.modified),
+                doc: LocalProject { title: "Recovered" },file: slot.path.clone() })
+        }
+    } else if tab == .Versions {
+        let versions = project_editions(root,subject.key)
+        for row in versions {
+            let name = if row.agent { "Before agent edit" }
+                else if row.version == subject.version { "Latest version" } else { "Autosave ${row.version}" }
+            page.rows.push(ProjectRow { name: move name,date: project_date(row.modified,true),doc: subject.clone(),file: row.path.clone(),
+                current: current.key == subject.key && current.version == row.version })
+        }
+    } else {
+        if tab == .Boards && current.key == "" {
+            page.rows.push(ProjectRow { name: current.title.clone(),date: "On canvas",doc: current.clone(),current: true,temporary: true })
+        }
+        for item in local_projects(root) {
+            if archived(root,item.key) != (tab == .Archive) { continue }
+            let rows = project_editions(root,item.key)
+            if rows.is_empty() { continue }
+            let active = item.key == current.key && item.version == current.version
+            if item.key == subject.key || (active && subject.key == "") { page.selected = page.rows.len() }
+            page.rows.push(ProjectRow { name: item.title.clone(),date: project_date(item.modified),
+                doc: item.clone(),file: rows[0].path.clone(),current: active })
+        }
+    }
+    s.picker_projects = move page
+    project_select(mut s,s.picker_projects.selected)
+}
+
+priv fn close_projects(mut s: State) {
+    s.picker_projects = ProjectPicker {}
+    s.menu = 0
+}
+
+priv fn project_command(mut s: State,move command: ProjectAction) {
+    if command is .Close {
+        if s.picker_projects.editing { s.picker_projects.editing = false; s.picker_projects.notice = "" }
+        else { close_projects(mut s) }
+        return
+    }
+    if command is .Title(text) {
+        if s.picker_projects.editing { s.picker_projects.draft = text.clone() }
+        return
+    }
+    if s.picker_projects.pending.is_some() { return }
+    if s.picker_projects.editing && !(command is .Apply) { return }
+    if command is .Rename {
+        let id = s.picker_projects.selected
+        if s.picker_projects.tab != .Boards || id >= s.picker_projects.rows.len() { return }
+        s.picker_projects.editing = true
+        s.picker_projects.notice = ""
+        s.picker_projects.draft = s.picker_projects.rows[id].doc.title.clone()
+        return
+    }
+    s.picker_projects.pending = .Some(move command)
+    s.io = PROJECTS_FILE
+}
+
+// Run disk actions in the main event loop, never in draw or the audio path.
+priv fn project_dialog(mut s: State) needs { std.sys.Fs, Metal, Files, DataHost } {
+    let .Some(action) = s.picker_projects.pending.take() else { return }
+    if s.menu != PROJECTS_MENU { return }
+    let root = s.projects.root.clone()
+    if action is .Show(tab) {
+        if !projects_flush(mut s) { close_projects(mut s); return }
+        let subject = if tab == .Versions && s.picker_projects.selected < s.picker_projects.rows.len() {
+            s.picker_projects.rows[s.picker_projects.selected].doc.clone()
+        } else if s.picker_projects.tab == .Versions { s.picker_projects.subject.clone() }
+        else { LocalProject {} }
+        project_list(mut s,tab,subject)
+        return
+    }
+    if action is .Select(id) { project_select(mut s,id); return }
+    let id = s.picker_projects.selected
+    if id >= s.picker_projects.rows.len() { return }
+    let row = s.picker_projects.rows[id].clone()
+    let doc = row.doc.clone()
+    let tab = s.picker_projects.tab
+    if action is .Archive {
+        if row.current || row.temporary { return }
+        if !archive_project(root,doc.key,tab != .Archive) { s.picker_projects.notice = "Could not move this project."; return }
+        project_list(mut s,.Boards,doc)
+        return
+    }
+    if action is .Keep || action is .Apply {
+        let name = if action is .Apply { project_title(s.picker_projects.draft) } else { doc.title.clone() }
+        if name.is_empty() { s.picker_projects.notice = "Use a short name on one line."; return }
+        if row.temporary {
+            s.projects.sessions[s.projects.current].title = move name
+            s.projects.force = true
+            if !projects_flush(mut s) { s.picker_projects.notice = "Could not save. Use ⌘S on the board."; return }
+            doc = working_project(s.projects)
+        } else {
+            if !rename_project(root,mut doc,name) { s.picker_projects.notice = "Could not rename this project."; return }
+            for i in 0..s.projects.sessions.len() {
+                if s.projects.sessions[i].key == doc.key { s.projects.sessions[i].title = doc.title.clone() }
+            }
+        }
+        project_list(mut s,.Boards,doc)
+        return
+    }
+    if !(action is .Open || action is .Duplicate) { return }
+    if row.current && action is .Open { close_projects(mut s); return }
+    if offer_ready(s) {
+        s.picker_projects.notice = "Accept or discard the agent edit before switching."
+        return
+    }
+    let .Some(graph) = s.picker_projects.preview.take() else { return }
+    // Never mutate an old version. A restored board, duplicate or recovery
+    // starts a new project with its own history before we switch the canvas.
+    let copy = tab != .Boards || action is .Duplicate
+    if copy {
+        let name = if tab == .Legacy { "Recovered" } else { "${short_title(doc.title,43)} copy" }
+        doc = LocalProject { title: move name }
+        if !store_version(root,mut doc,graph,false) {
+            s.picker_projects.preview = .Some(move graph)
+            s.picker_projects.notice = "Could not save a copy."
+            return
+        }
+    }
+    close_projects(mut s)
+    install_project(mut s,move graph,move doc)
+    s.note = if copy { "Opened a separate copy" } else { "" }
+    s.review = Review {}
+    s.draft = AgentDraft {}
+    sync_faces(mut s)
+}
+
+priv fn project_preview(mut page: ProjectPicker,mut cache: GalleryGPU,mut gpu: Renderer,mut sh: ui.Window) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    if !page.render { return false }
+    page.render = false
+    let .Some(patch) = page.preview else { return true }
+    let title = page.rows[page.selected].doc.title
+    let time = gallery_time(title)
+    let live = gallery_sample(title,time)
+    let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(patch,time,live),720) else { return true }
+    if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return true }
+    if cache.preview is .Some(old) { Metal.release(old) }
+    cache.preview = .Some(img)
+    page.ready = true
+    true
+}

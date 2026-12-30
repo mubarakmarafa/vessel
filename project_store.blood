@@ -1,0 +1,209 @@
+namespace vessel
+
+// A project belongs to the library. Never derive a write path from a label,
+// an imported file, the recents list or graph data. Each version is itself
+// an ordinary .vessel file and can be opened without the library.
+priv struct LocalProject {
+    title: str = "Untitled"
+    key: str = ""
+    version: u64 = 0
+    modified: i64 = 0
+}
+
+priv struct Edition {
+    version: u64
+    path: str
+    modified: i64
+    agent: bool = false
+}
+
+priv const KEEP_AUTOSAVES: u64 = 12
+priv const KEEP_BEFORE_AGENT: u64 = 5
+priv const KEEP_EARLIER: u64 = 6
+priv const HISTORY_WINDOW: i64 = 900000000000
+
+priv fn valid_project_key(key: str) -> bool {
+    if key.is_empty() || key.len > 48 { return false }
+    let parts = std.text.split(key,"-")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        let n = std.num.parse_u64(part) ?? return false
+        if "$n" != part { return false }
+    }
+    true
+}
+
+priv fn project_folder(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return false
+    st.kind == .Dir
+}
+
+priv fn project_root(root: str) -> bool needs { std.sys.Fs } {
+    root != "" && project_folder(root) && project_folder("$root/Projects")
+}
+
+priv fn local_folder(root: str,key: str) -> bool needs { std.sys.Fs } {
+    valid_project_key(key) && project_root(root) && project_folder("$root/Projects/$key")
+}
+
+priv fn project_title(raw: str) -> str {
+    let title = raw.trim()
+    if title.is_empty() || title.len > 192 || std.text.str_width(title) > 48 { return "" }
+    for i in 0..title.len {
+        if title.byte(i) < 32 || title.byte(i) == 127 { return "" }
+    }
+    title.clone()
+}
+
+priv fn file_title(path: str) -> str {
+    let file = std.path.file_name(path) ?? path.clone()
+    let name = if file.ends_with(".vessel") { file[0..file.len-7].clone() } else { file.clone() }
+    let title = project_title(short_title(name,48))
+    if title.is_empty() { "Untitled" } else { move title }
+}
+
+priv fn read_title(path: str) -> str needs { std.sys.Fs } {
+    let title = project_title(project_read("$path/Name",192) ?? "")
+    if title.is_empty() { "Untitled" } else { move title }
+}
+
+priv fn project_editions(root: str,key: str) -> Vec<Edition> needs { std.sys.Fs } {
+    let rows: Vec<Edition> = []
+    if !local_folder(root,key) { return move rows }
+    let dir = "$root/Projects/$key"
+    let items = std.sys.Fs.list(dir) ?? return move rows
+    for item in items {
+        let name = item.name
+        if item.kind != .File || !name.ends_with(".vessel") { continue }
+        let agent = name.starts_with("Before-")
+        if !agent && !name.starts_with("Auto-") { continue }
+        let start: u64 = if agent { 7 } else { 5 }
+        if name.len <= start+7 { continue }
+        let n = std.num.parse_u64(name[start..name.len-7]) ?? continue
+        if n == 0 || name[start..name.len-7] != "$n" { continue }
+        let path = std.path.join(dir,name)
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if st.kind == .File { rows.push(Edition { version: n,path: move path,modified: st.modified.ns,agent }) }
+    }
+    rows.sort_by(|a: Edition,b: Edition| -> std.Ordering { b.version.cmp(a.version) })
+    move rows
+}
+
+priv fn local_project(root: str,key: str) -> Option<LocalProject> needs { std.sys.Fs } {
+    let versions = project_editions(root,key)
+    if versions.len() == 0 { return .None }
+    .Some(LocalProject { key: key.clone(),title: read_title("$root/Projects/$key"),
+        version: versions[0].version,modified: versions[0].modified })
+}
+
+priv fn local_projects(root: str) -> Vec<LocalProject> needs { std.sys.Fs } {
+    let out: Vec<LocalProject> = []
+    if !project_root(root) { return move out }
+    let items = std.sys.Fs.list("$root/Projects") ?? return move out
+    for item in items {
+        if item.kind != .Dir { continue }
+        if local_project(root,item.name) is .Some(p) { out.push(move p) }
+    }
+    out.sort_by(|a: LocalProject,b: LocalProject| -> std.Ordering { b.modified.cmp(a.modified) })
+    move out
+}
+
+priv fn reserve_project(root: str,title: str) -> Option<str> needs { std.sys.Fs } {
+    let (pid,seed) = std.sys.Fs.temp_seed("VesselProject")
+    let key = "$pid-$seed"
+    let folder = "$root/Projects/$key"
+    std.sys.Fs.create_dir_mode(folder,0o700) ?? return .None
+    if !project_write("$folder/Name",title) { return .None }
+    .Some(move key)
+}
+
+// Keep fine-grained Undo near the present and some longer-term history.
+// For older edits retain the last save in each of six earlier 15-minute
+// periods of activity. Agent checkpoints have a separate budget.
+priv fn trim_editions(older: Vec<Edition>, agent: bool,modified: i64) needs { std.sys.Fs } {
+    let auto_count: u64 = if agent { 0 } else { 1 }
+    let guard_count: u64 = if agent { 1 } else { 0 }
+    let earlier: u64 = 0
+    let window = modified/HISTORY_WINDOW
+    for e in older {
+        if e.agent {
+            guard_count += 1
+            if guard_count <= KEEP_BEFORE_AGENT { continue }
+        } else {
+            auto_count += 1
+            let bucket = e.modified/HISTORY_WINDOW
+            if auto_count <= KEEP_AUTOSAVES { window = bucket; continue }
+            if bucket < window && earlier < KEEP_EARLIER {
+                earlier += 1
+                window = bucket
+                continue
+            }
+        }
+        std.sys.Fs.remove(e.path) ?? ()
+    }
+}
+
+// Serialize access across open windows. A stale window gets its own copy
+// instead of advancing somebody else's project. No edits target an existing
+// version, including after an external edit, a crash or a failed rename.
+priv fn store_version(root: str, mut doc: LocalProject, graph: Patch, agent: bool) -> bool needs { std.sys.Fs } {
+    let text = std.json.encode(patch_document(graph))
+    if text.is_empty() || text.len > PROJECT_LIMIT || decode_patch(text).is_none() { return false }
+    if !project_directory(root) || !project_directory("$root/Projects") { return false }
+    let lock = std.sys.Fs.open("$root/Projects/Write.lock",.ReadWriteCreateNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking) ?? return false
+    let older = project_editions(root,doc.key)
+    let fork = doc.key != "" && (older.len() == 0 || older[0].version != doc.version ||
+        older[0].modified != doc.modified || doc.version == std.u64.MAX || archived(root,doc.key))
+    if doc.key == "" || fork {
+        let base = if fork { "${short_title(doc.title,43)} copy" } else { doc.title.clone() }
+        let title = base.clone()
+        let items = local_projects(root)
+        let suffix: u64 = 1
+        loop {
+            let used = for item in items { if item.title == title { break true } } else { false }
+            if !used { break }
+            suffix += 1
+            title = "${short_title(base,39)} $suffix"
+        }
+        let .Some(key) = reserve_project(root,title) else { return false }
+        doc = LocalProject { title: move title,key: move key }
+        older = []
+    }
+    let dir = "$root/Projects/${doc.key}"
+    if older.len() > 0 && (older[0].agent || !agent) && project_read(older[0].path,PROJECT_LIMIT) == .Some(text.clone()) {
+        return true
+    }
+    let version = doc.version+1
+    let prefix = if agent { "Before" } else { "Auto" }
+    let file = "$dir/$prefix-$version.vessel"
+    if (try std.sys.Fs.lstat(file)) is .Ok || !project_write(file,text) { return false }
+    let st = std.sys.Fs.lstat(file) ?? return false
+    if st.kind != .File || st.len != text.len { return false }
+    doc.version = version
+    doc.modified = st.modified.ns
+    trim_editions(older,agent,doc.modified)
+    true
+}
+
+priv fn rename_project(root: str,mut doc: LocalProject,raw: str) -> bool needs { std.sys.Fs } {
+    let name = project_title(raw)
+    if name.is_empty() || !local_folder(root,doc.key) { return false }
+    let dir = "$root/Projects/${doc.key}"
+    if !project_write("$dir/Name",name) { return false }
+    doc.title = move name
+    true
+}
+
+priv fn archived(root: str,key: str) -> bool needs { std.sys.Fs } {
+    local_folder(root,key) && project_read("$root/Projects/$key/Archived",16) == .Some("yes")
+}
+
+priv fn archive_project(root: str,key: str,away: bool) -> bool needs { std.sys.Fs } {
+    if !local_folder(root,key) { return false }
+    let marker = "$root/Projects/$key/Archived"
+    if away { return project_write(marker,"yes") }
+    std.sys.Fs.remove(marker) ?? return false
+    true
+}

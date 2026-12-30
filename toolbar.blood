@@ -179,6 +179,12 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
     let hud = ui.key("root").child("hud")
     let edit = hud.child("bottom").child("edit")
     let play = hud.child("top").child("playback")
+    if v.is_hovered(hud.child("top").child("project").child("projects")) {
+        if s.projects.warned || s.projects.root == "" { return PROJECT_WARNING }
+        if dirty_project(s) || s.projects.pending.len() > 0 { return "Saving on this Mac…" }
+        if s.projects.sessions[s.projects.current].version > 0 { return "Autosaved on this Mac   ·   Projects and versions   ⌘J" }
+        return "Projects   ⌘J   ·   Autosaves on your first edit"
+    }
     if v.is_hovered(edit.child("undo")) { return tool_name(.Undo) }
     if v.is_hovered(edit.child("redo")) { return tool_name(.Redo) }
     if v.is_hovered(edit.child("add")) { return tool_name(.Add) }
@@ -221,6 +227,10 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             v.row("project",group) { v =>
                 tool_button(mut v,"menu",.Menu,.Menu(4),false,s.menu == 4)
                 divider(mut v,"cut")
+                if !s.proof {
+                    project_chip(mut v,s,if w < 1140.0 { 85.0 } else { 148.0 })
+                    divider(mut v,"project-cut")
+                }
                 button(mut v,"examples","Examples  ▾",94.0,.Menu(1),s.menu == 1)
             }
             v.row("playback",group) { v =>
@@ -305,7 +315,7 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
 
 priv fn menu_item(mut v: ui.View<Msg>, key: str, name: str, hint: str, move msg: Msg) {
     let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), hover_bg: .Some(rgb(54,54,56)), pressed_bg: .Some(rgb(70,70,72)) })
-    v.row(key,ui.Box { w: .Fixed(228.0),h: .Fixed(clamp((v.height()-218.0)/14.0,22.0,30.0)),align: .Center,justify: .SpaceBetween,style,pad: ui.Insets.xy(9.0,0.0) }) { v =>
+    v.row(key,ui.Box { w: .Fixed(228.0),h: .Fixed(clamp((v.height()-218.0)/15.0,21.0,30.0)),align: .Center,justify: .SpaceBetween,style,pad: ui.Insets.xy(9.0,0.0) }) { v =>
         v.on_click(move msg)
         v.describe_click_label(name)
         label(mut v,"label",name,ink(),13.0)
@@ -318,10 +328,11 @@ priv fn rule(mut v: ui.View<Msg>, key: str) {
 }
 
 priv fn project_menu(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
+    menu_item(mut v,"projects","Projects","⌘J",.Menu(PROJECTS_MENU))
     menu_item(mut v,"new","New","⌘N",.New)
     menu_item(mut v,"open","Open…","⌘O",.File(2,w,h))
     if s.projects.recent.len() > 0 || !s.projects.recovery.is_empty() { menu_item(mut v,"recent","Recent projects","›",.Menu(6)) }
-    menu_item(mut v,"save","Save as…","⌘S",.File(1,w,h))
+    menu_item(mut v,"save","Save a copy…","⌘S",.File(1,w,h))
     if selection_box(s.patch).count != 0 {
         menu_item(mut v,"fragment","Save selection as…","⌥⌘S",.File(6,w,h))
     }

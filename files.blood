@@ -150,6 +150,14 @@ priv fn decode_patch(text: str) -> Option<Patch> {
 }
 
 priv extern service Files {
+    @objc_class("NSDate") fn dateClass() -> Obj
+    @objc_class("NSCalendar") fn calendarClass() -> Obj
+    @objc("autoupdatingCurrentCalendar") fn localCalendar(cls: Obj) -> Obj
+    @objc("isDateInToday:") fn today(calendar: Obj, date: Obj) -> bool
+    @objc("isDateInYesterday:") fn yesterday(calendar: Obj, date: Obj) -> bool
+    @objc_class("NSDateFormatter") fn formatClass() -> Obj
+    @objc("dateWithTimeIntervalSince1970:") fn at(cls: Obj, seconds: f64) -> Obj
+    @objc("localizedStringFromDate:dateStyle:timeStyle:") fn localized(cls: Obj, date: Obj, dateStyle: u64, timeStyle: u64) -> Obj
     @objc_class("NSSavePanel") fn saveClass() -> Obj
     @objc_class("NSOpenPanel") fn openClass() -> Obj
     @objc("savePanel") fn save(cls: Obj) -> Obj
@@ -171,8 +179,12 @@ priv fn project_path(url: Obj) -> Option<str> needs { Files, DataHost } {
 }
 
 priv fn save_to_url(mut s: State, url: Obj, path: str, selection: bool) needs { Files, Metal, std.sys.Fs } {
+    if s.projects.root != "" && path.starts_with("${s.projects.root}/Projects/") {
+        s.note = "Choose a location outside the project library"
+        return
+    }
     let json = if selection { encode_patch(selected_patch(s.patch)) } else { encode_patch(s.patch) }
-    if json.is_empty() || (selection && (json.len > PROJECT_LIMIT || decode_patch(json).is_none())) {
+    if json.is_empty() || json.len > PROJECT_LIMIT || decode_patch(json).is_none() {
         s.note = "Could not encode patch"
         return
     }
@@ -183,6 +195,12 @@ priv fn save_to_url(mut s: State, url: Obj, path: str, selection: bool) needs { 
     // Exporting a part of the board must not switch projects or change Recents.
     if selection { s.note = "Selection saved"; return }
     s.note = "Patch saved"
+    if s.projects.root != "" {
+        let id = s.projects.current
+        if s.projects.sessions[id].key == "" { s.projects.sessions[id].title = file_title(path) }
+        s.projects.force = true
+        s.projects.due = 0
+    }
     if !remember_project(mut s.projects,path) { s.note.push("  ·  Could not update recent files") }
 }
 
@@ -194,6 +212,7 @@ priv fn insert_project(mut s: State, path: str) needs { std.sys.Fs } {
 priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
     let action = s.io
     s.io = 0
+    if action == PROJECTS_FILE { project_dialog(mut s); return }
     if action == 5 || (action >= 10 && action < 15) { reopen_project(mut s,action); return }
     if action != 1 && action != 2 && action != 6 && action != 7 { return }
     if action == 6 && selection_box(s.patch).count == 0 { s.note = "Select nodes first."; return }
@@ -202,8 +221,11 @@ priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
     let save = action == 1 || action == 6
     let panel = if save { Files.save(Files.saveClass()) } else { Files.open(Files.openClass()) }
     if save {
-        let name = if action == 6 { c"Selection.vessel" } else { c"Patch.vessel" }
-        Files.name(panel,Metal.string(Metal.stringClass(),name))
+        let base = working_project(s.projects).title.replace("/","-").replace(":","-")
+        let name = if action == 6 { "Selection.vessel" } else { "$base.vessel" }
+        provide { std.mem.Arena } {
+            Files.name(panel,Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(name) ?? c"Patch.vessel"))
+        }
     }
     if Files.run(panel) != 1 { return }
     let .Some(url) = Files.url(panel) else { return }

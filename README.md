@@ -4,11 +4,13 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 4.51 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 4.57 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
 **Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 92 node types, ten editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
-**Updating?** Press **⌘S** to save each open board to a new `.vessel` file before quitting. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-6.md#keep-your-board).
+**Updating?** Press **⌘S** to save each open board to a new `.vessel` file before quitting. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-7.md#keep-your-board).
+
+**New in [Preview 7](docs/preview-7.md)** · Vessel autosaves each board locally. Click the project name or press **⌘J** to switch projects, duplicate a favorite or open a version from before an agent edit.
 
 ![Nebula in the native Vessel editor. Two layers of gas and stars feed Composite, with the result behind the nodes.](docs/nebula.png)
 
@@ -100,11 +102,16 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Return the picture to the board | Click **Bring back** or close the viewer with ⌘W |
 | Open agent access | ⌘K. Tab between options and press Return to select |
 | Undo or redo | ⌘Z, ⇧⌘Z |
-| Open or save as | ⌘O, ⌘S |
+| Browse projects and versions | ⌘J |
+| Open a file or save a copy | ⌘O, ⌘S |
 
 [Groups](docs/groups.md) can expose just the controls you want. Drag a header and the cables follow with a little slack. When a signal changes, a pulse moves toward Output and leaves a brief trail of red dots. [Watch two connections](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/Vessel-cables.mp4). Toggle **Signal flow** or open **Timing** from ☰.
 
-A `.vessel` file is editable JSON. It keeps the patch, layout, notes, camera, groups and pins. Vessel saves a recovery copy after edits in `~/Library/Application Support/Vessel`. Use **☰ → Recent projects** to recover work. Save a named file with ⌘S to keep or share it.
+## Keep your work
+
+The first edit saves an example or imported board as a local project. Vessel resumes your last saved project when it starts. **⌘J** opens previews, naming, duplication, archive and version history. **Versions → Before agent edit → Open as copy** brings back the earlier graph and keeps the remix. Older builds’ recovery copies are under **Earlier saves**.
+
+Autosave leaves imported files alone. Use **⌘S** to save a portable `.vessel` copy for sharing or backup. The editable JSON includes the graph, layout, notes, camera, groups and pins. [Projects and recovery](docs/preview-7.md)
 
 ## Remix a board with Claude Code or Codex
 
@@ -121,6 +128,8 @@ To start from a picture, choose **Build** and attach the reference when you past
 Copying a Build or Remix prompt tells Vessel to follow the next agent preview. **Back to live** or Esc returns to the original board. New previews keep arriving in the background. Choose **Watch build** or **View edit** to return.
 
 Choose **Accept edit** for the finished draft or **Compare** to switch between the two versions in the same viewer. If the proposal replaces the current board, Vessel says **Replace board**. One ⌘Z restores the whole board. Stay in **Observe** to approve each change. **Patch** also allows direct edits.
+
+To make an existing scene respond to your voice, [give Codex this microphone and controls prompt](docs/preview-7.md#voice-and-controls).
 
 Ask the agent to benchmark complex drafts before you accept. It can compare the [Metal timing and live editor readings](docs/mcp.md#measure-a-draft-before-accepting-it), then check the picture at quiet and peak input.
 
@@ -140,6 +149,6 @@ blood build -o vessel
 make package               # verified arm64 archive and checksum in .build/
 ```
 
-Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-5.md#checks) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
+Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-7.md#checks) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
 
 Vessel’s code is [MIT licensed](LICENSE). Separate terms cover the [trailer soundtrack](tools/launch/README.md#sound) and the [48 embedded Central icons](docs/icons.md). Builds need no key. Check the license or replace that artwork for an independent product.

@@ -338,7 +338,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     }
     if edit.ops.len() == 0 || edit.ops.len() > MCP_OP_LIMIT { return .Err("Use 1 to $MCP_OP_LIMIT operations per patch.") }
     if app.menu == REVIEW_MENU { return .Err("Finish reviewing the pending proposal in Vessel first.") }
-    if app.action != .Idle || app.menu == NOTE_MENU || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
+    if app.action != .Idle || app.menu == PROJECTS_MENU || app.menu == NOTE_MENU || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
         return .Err("Editor busy. Finish the current gesture before patching.")
     }
     let stage = State { patch: app.patch.clone() }
@@ -412,6 +412,7 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
     let watched = reviewed && app.draft.submitted && app.draft.panel.rendered && !assembling(app.draft.build)
     app.review = Review {}
     app.draft = AgentDraft {}
+    before_agent(mut app)
     checkpoint(mut app)
     if app.keys.enabled || mic_selected(app) {
         for op in edit.ops {
@@ -433,7 +434,7 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
         let prior = std.mem.replace(mut app.build,Assembly {})
         let replace = op.op == "clear" || op.op == "preset"
         app.build = if replace { assemble(Patch {},app,Assembly {}) }
-            else { assemble(app.undo[app.undo.len()-1],app,prior) }
+            else { assemble(app.undo[app.undo.len()-1].patch,app,prior) }
     } else if !app.full && edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
         trace(mut app,id,if op.op == "connect" { op.lane.unwrap_or(0) } else { NONE })
     }

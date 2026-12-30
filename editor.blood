@@ -345,6 +345,7 @@ priv fn chip_y(k: u64) -> f32 {
 priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
 priv struct State {
     projects: Projects = Projects {}
+    picker_projects: ProjectPicker = ProjectPicker {}
     faces: Vec<GroupFace> = []
     sheet: PortSheet = PortSheet {}
     clipboard: Option<Patch> = .None
@@ -396,8 +397,8 @@ priv struct State {
     upstream: bool = false
     precision: f32 = 1.0
     patch: Patch = starter()
-    undo: Vec<Patch> = []
-    redo: Vec<Patch> = []
+    undo: Vec<HistoryStep> = []
+    redo: Vec<HistoryStep> = []
     before: Option<Patch> = .None
     action: Action = .Idle
     lasso_on: bool = false
@@ -439,7 +440,7 @@ priv struct State {
 priv enum Msg {
     Lasso,
     CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
+    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -520,8 +521,8 @@ priv fn select_all(mut p: Patch, selected: bool) {
 }
 priv fn save(mut s: State, move prior: Patch) {
     s.revision += 1
-    if s.undo.len() >= 80 { let _ = s.undo.remove(0) ?? Patch {} }
-    s.undo.push(move prior)
+    if s.undo.len() >= 80 { let _ = s.undo.remove(0) ?? HistoryStep { patch: Patch {} } }
+    s.undo.push(HistoryStep { patch: move prior,session: s.projects.current })
     s.redo.clear()
 }
 priv fn checkpoint(mut s: State) {
@@ -1001,7 +1002,7 @@ priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
     let .Some(p) = preset(name) else { return }
     checkpoint(mut s)
     s.patch = move p
-    projects_baseline(mut s)
+    projects_baseline(mut s,LocalProject { title: name.clone() })
     s.controls = false
     stop_flow(mut s)
     fit(mut s,w,h)
@@ -1009,6 +1010,20 @@ priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
 }
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.menu == PROJECTS_MENU {
+        match move msg {
+            .Escape => project_command(mut s,.Close)
+            .Project(action) => {
+                let rename = action is .Rename
+                project_command(mut s,move action)
+                if rename && s.picker_projects.editing {
+                    cmds.focus(ui.key("projects").child("shade").child("window").child("body").child("detail").child("title"))
+                }
+            }
+            _ => ()
+        }
+        return move cmds
+    }
     if s.menu == NOTE_MENU {
         let before = s.revision
         match move msg {
@@ -1057,6 +1072,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         s.pending = NONE
     }
     match move msg {
+        .Project(_) => ()
         .Lasso => s.lasso_on = !s.lasso_on
         .CanvasOutput => toggle_canvas_output(mut s)
         .PopOut => pop_output(mut s)
@@ -1067,6 +1083,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Menu(id) => {
             s.menu = if s.menu == id { 0 } else { id }
             if s.menu != 0 { s.controls = false }
+            if s.menu == PROJECTS_MENU { project_command(mut s,.Show(.Boards)) }
             if s.menu == 1 { s.gallery.playing = NONE; s.gallery.cursor = 0 }
         }
         .CopyPrompt(host) => s.copy_prompt = host
@@ -1215,10 +1232,10 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             else { s.io = action; s.viewport = point(w,h) }
         }
         .Undo => {
-            if s.undo.try_pop() is .Some(p) { s.revision += 1; s.redo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true; refit_history(mut s) }
+            if s.undo.try_pop() is .Some(step) { project_history(mut s,move step,false) }
         }
         .Redo => {
-            if s.redo.try_pop() is .Some(p) { s.revision += 1; s.undo.push(s.patch.clone()); s.patch = p.clone(); s.dirty = true; refit_history(mut s) }
+            if s.redo.try_pop() is .Some(step) { project_history(mut s,move step,true) }
         }
         .Clipboard(cut) => copy_nodes(mut s,cut)
         .Paste => { let at = s.pointer; paste_nodes(mut s,at) }
