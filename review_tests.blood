@@ -170,3 +170,17 @@ test "MCP can inspect a board on a private surface with the same patch and revis
         assert app.revision == 13 && encode_patch(app.patch) == original && app.live.bass == 0.0
     }
 }
+
+test "proposal badges count displaced local nodes, never experiments discarded inside a draft" {
+    let s = State { mcp_mode: 1,can_review: true,patch: Patch {} }
+    let first = r#"{"base_revision":0,"review":true,"ops":[{"op":"add_node","kind":"Cube","id":0},{"op":"remove_node","id":0},{"op":"add_node","kind":"Torus","id":0},{"op":"add_node","kind":"Render","id":1},{"op":"add_node","kind":"Output","id":2},{"op":"connect","source":0,"id":1},{"op":"connect","source":1,"id":2}]}"#
+    assert mcp_preview(mut s,first).frame
+    let .Some(o) = s.review.offer else { assert false; return }
+    assert proposal_summary(s,o) == "0 → 3 nodes    ·    7 edits"
+    s.patch = o.data.patch.clone()
+    s.review = Review {}
+    let change = r#"{"base_revision":0,"review":true,"ops":[{"op":"remove_node","id":0},{"op":"add_node","kind":"Grid","id":0},{"op":"remove_node","id":0},{"op":"add_node","kind":"Cube","id":0},{"op":"connect","id":1,"source":0}]}"#
+    assert mcp_preview(mut s,change).frame
+    let .Some(other) = s.review.offer else { assert false; return }
+    assert proposal_summary(s,other).starts_with("Removes 1 node ")
+}

@@ -112,7 +112,19 @@ priv fn replacing(o: Proposal) -> bool {
 priv fn proposal_summary(s: State,o: Proposal) -> str {
     let current = mcp_node_count(s.patch)
     let removed = if replacing(o) { current } else { 0 }
-    if !replacing(o) { for op in o.edit.ops { if op.op == "remove_node" { removed += 1 } } }
+    if !replacing(o) {
+        // A client may add, try and remove a temporary node, or reuse an ID.
+        // Only the first removal of a node on the starting board is a loss.
+        let counted = std.Set.new<u64>()
+        for op in o.edit.ops {
+            if op.op != "remove_node" { continue }
+            let .Some(id) = op.id else { continue }
+            if id < s.patch.nodes.len() && s.patch.nodes[id].kind != NONE && !counted.contains(id) {
+                let _ = counted.insert(id)
+                removed += 1
+            }
+        }
+    }
     let change = if removed == 0 { "" }
         else if replacing(o) { "Replaces the board    ·    " }
         else if removed == 1 { "Removes 1 node    ·    " }
@@ -150,7 +162,8 @@ priv fn review_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
             fit(mut state,w,h)
             canvas(state,w,h,mut v)
         } else {
-            let span = clamp((h-146.0)*1.6,1.0,w)
+            // Leave room for the taller top strip, including at 960 × 540.
+            let span = clamp((h-182.0)*1.6,1.0,w-36.0)
             v.col("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
                 v.image("proof",ui.Size { w: span,h: span*0.625 },ui.ImageId.external(if old { SLOT } else { STUDY }))
             }
