@@ -190,11 +190,11 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order) -> Vec<Point> {
         }
         if inputs > 1 { gap[c-1] = 66.0 }
     }
+    let origin = std.Vec.filled<f32>(total,0.0)
     let right: f32 = 0.0
     for c in 0..total {
-        let size = width[c]
-        width[c] = right
-        if size > 0.0 { right += size+gap[c] }
+        origin[c] = right
+        if width[c] > 0.0 { right += width[c]+gap[c] }
     }
     let xy = std.Vec.filled<Point>(count,point(0.0,0.0))
     let targets = std.Vec.filled<Aim>(count,Aim {})
@@ -216,7 +216,10 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order) -> Vec<Point> {
         place_rows(mut rows)
         for row in rows {
             if row.id == NONE { continue }
-            xy[row.id] = point(width[c],row.top)
+            // Split extra room between both ends. Keeping all narrow cards
+            // flush left can put their outlet cable under a wider neighbour.
+            let inset = (width[c]-cards[row.id].width)*0.5
+            xy[row.id] = point(origin[c]+inset,row.top)
             if row.top+row.height > bottom { bottom = row.top+row.height }
             let n = cards[row.id]
             for input in n.inputs {

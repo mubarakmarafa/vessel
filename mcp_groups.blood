@@ -58,3 +58,43 @@ priv fn mcp_group(mut stage: State, request: McpGroup, remove: bool) -> str {
     if opening { unpack_frame(mut stage,group) }
     ""
 }
+
+// The layout engine treats a folded group as a single card and translates
+// its members together. Give newly added members a local layout first, or
+// every unpositioned node will still be at the origin when the user opens it.
+priv fn layout_new_groups(mut p: Patch, unplaced: Vec<u64>) {
+    let touched = std.Set.new<u16>()
+    for id in unplaced {
+        if id < p.nodes.len() && p.nodes[id].group != 0 { let _ = touched.insert(p.nodes[id].group) }
+    }
+    for j in 0..p.groups.len() {
+        let group = p.groups[j].id
+        if !p.groups[j].collapsed || !touched.contains(group) { continue }
+        let members: Vec<u64> = []
+        let slots = std.Map.new<u64,u64>()
+        for i in 0..p.nodes.len() {
+            if p.nodes[i].group == group && p.nodes[i].kind != NONE {
+                slots.insert(i,members.len())
+                members.push(i)
+            }
+        }
+        let cards: Vec<LayoutCard> = []
+        for id in members {
+            let n = p.nodes[id]
+            let card = LayoutCard { width: wide(n),height: tall(n),jack: port_y(n,0) }
+            for lane in 0..5 {
+                if slots.get_cloned(link(n,lane)) is .Some(src) {
+                    card.inputs.push(LayoutEdge { id: src,y: port_y(n,lane) })
+                }
+            }
+            cards.push(move card)
+        }
+        let xy = place_cards(cards,card_order(cards))
+        for i in 0..members.len() {
+            let id = members[i]
+            p.nodes[id] = Node { x: xy[i].x,y: xy[i].y,..p.nodes[id] }
+        }
+        p.groups[j].offset_x = 0.0
+        p.groups[j].offset_y = 0.0
+    }
+}

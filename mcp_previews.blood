@@ -37,17 +37,19 @@ priv fn expand_preview(drafts: McpDrafts, text: str) -> Result<McpPreview,str> {
     .Ok(move req)
 }
 
-priv fn remember_preview(mut drafts: McpDrafts,move req: McpPreview) -> str {
+priv fn remember_preview(mut drafts: McpDrafts,move req: McpPreview,layout: Option<BoardReport> = .None) -> str {
     let id = drafts.next
     drafts.next += 1
     let count = req.ops.len()
     let draft = McpDraft { id, revision: req.base_revision, ops: move req.ops, arrange: req.arrange }
     if drafts.entries.len() < MCP_DRAFT_LIMIT { drafts.entries.push(move draft) }
     else { drafts.entries[(id-1)%MCP_DRAFT_LIMIT] = move draft }
-    "{\"preview_id\":$id,\"base_revision\":${req.base_revision},\"operations\":$count}"
+    let extra = if layout is .Some(report) { ",\"layout\":${std.json.encode(report)}" } else { "" }
+    "{\"preview_id\":$id,\"base_revision\":${req.base_revision},\"operations\":$count$extra}"
 }
 
 priv fn mcp_client_call(mut file: McpFile,mut drafts: McpDrafts,move call: McpRequest) -> mcp.Tool.Result needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    let layout: Option<BoardReport> = .None
     if call.name != "vessel_preview_patch" {
         return mcp_result(mcp_route(mut file,call))
     }
@@ -57,7 +59,7 @@ priv fn mcp_client_call(mut file: McpFile,mut drafts: McpDrafts,move call: McpRe
     }
     let args = std.json.encode(req)
     if args.len > 65536 { return mcp.Tool.Result.error("Expanded preview exceeds 64 KiB. Resend a shorter proposal.") }
-    let result = mcp_result(mcp_route(mut file,McpRequest { name: call.name, arguments: move args }))
-    if !result.is_error() { result.content.push(.Text(remember_preview(mut drafts,move req))) }
+    let result = mcp_tool_result(mcp_route(mut file,McpRequest { name: call.name, arguments: move args }),mut layout,true)
+    if !result.is_error() { result.content.push(.Text(remember_preview(mut drafts,move req,layout))) }
     move result
 }

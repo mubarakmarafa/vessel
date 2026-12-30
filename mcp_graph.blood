@@ -49,8 +49,12 @@ priv struct McpControl {
     unit: str
 }
 
+@derive(Copy, std.Json)
+priv struct McpCard { width: f32, height: f32 }
+
 @derive(std.Json)
 priv struct McpDescription {
+    @std.Json(omit_empty: true) card: Option<McpCard> = .None
     kind: str
     output: Option<str>
     value: Option<McpControl>
@@ -67,6 +71,7 @@ priv struct McpControls { revision: u64, controls: Vec<McpPinned> }
 
 @derive(std.Json)
 priv struct McpDiagnostics {
+    layout: BoardReport
     revision: u64
     active: Option<u64>
     missing: Vec<str>
@@ -203,6 +208,7 @@ priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
     }
     let result = McpDescription { kind: title(k), output: mcp_output(k), value: move value }
     if !full { return move result }
+    result.card = .Some(McpCard { width: wide(n),height: tall(n) })
     let help = node_usage(k)
     if !help.is_empty() { result.usage = .Some(move help) }
     let inputs: Vec<McpInlet> = []
@@ -228,12 +234,26 @@ priv fn mcp_catalog_call(call: McpRequest) -> McpAnswer {
         if k == NONE { return mcp_error("Unknown node kind. Use vessel_list_nodes.") }
         return McpAnswer { text: std.json.encode(mcp_describe(k,true)) }
     }
-    if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
     if call.name == "vessel_list_presets" {
+        if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
         return McpAnswer { text: "{\"presets\":${std.json.encode(preset_names())}}" }
     }
     let entries: Vec<McpDescription> = []
-    for k in 0..KINDS { entries.push(mcp_describe(k,false)) }
+    let query = std.json.decode<LibraryQuery>(call.arguments) ?? return mcp_error("Use an optional library section.")
+    if query.section is .Some(name) {
+        for section in library_sections() {
+            if section.name != name { continue }
+            for kind in section.kinds {
+                let k = mcp_kind(kind)
+                let item = mcp_describe(k,false)
+                item.usage = .Some(node_usage(k))
+                entries.push(move item)
+            }
+        }
+        if entries.len() == 0 { return mcp_error("Unknown section. Copy a section name from vessel_get_guide.") }
+    } else {
+        for k in 0..KINDS { entries.push(mcp_describe(k,false)) }
+    }
     McpAnswer { text: "{\"nodes\":${std.json.encode(entries)}}" }
 }
 
@@ -251,7 +271,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
         }
         if n.kind == SCATTER && n.field == NONE { missing.push("$i Instance on Points needs Instance.") }
     }
-    let info = McpDiagnostics { revision: app.revision, active: optional_id(p.active), missing: move missing,
+    let info = McpDiagnostics { layout: board_report(p),revision: app.revision, active: optional_id(p.active), missing: move missing,
         warning: plan.warning.clone(), candidates: plan.count, passes: plan.passes.len() }
     McpAnswer { text: std.json.encode(info) }
 }

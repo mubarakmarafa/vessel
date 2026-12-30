@@ -1,0 +1,79 @@
+namespace vessel
+
+test "the agent guide follows the live shelves and the installed socket descriptions" {
+    let seen = std.Set.new<str>()
+    for section in library_sections() {
+        let query = LibraryQuery { section: .Some(section.name.clone()) }
+        let reply = mcp_catalog_call(McpRequest { name: "vessel_list_nodes",arguments: std.json.encode(query) })
+        assert !reply.failed
+        for name in section.kinds {
+            let k = mcp_kind(name)
+            assert k < KINDS && !seen.contains(name)
+            seen.insert(name.clone())
+            let usage = node_usage(k)
+            assert !usage.is_empty() && reply.text.contains(std.json.encode(usage))
+            let n = node(k,0.0,0.0)
+            let desc = mcp_describe(k,true)
+            let .Some(card) = desc.card else { assert false; return }
+            assert card.width == wide(n) && card.height == tall(n)
+        }
+    }
+    assert seen.len() == KINDS
+    let .Some(guide) = connection_prompt("/Applications/Vessel.app/Contents/MacOS/vessel",false,State {}.build_prompt) else { assert false; return }
+    assert guide.contains("vessel_get_guide") && guide.contains("vessel_describe_node")
+    assert guide.contains("arrange=false") && guide.contains("can_patch") && guide.contains("can_review")
+    assert !guide_answer("{}").failed && guide_answer("{}").text.contains("sections")
+    assert guide_answer(r#"{"topic":"unknown"}"#).failed
+    assert guide_answer(r#"{"filename":"anything"}"#).failed
+    assert mcp_catalog_call(McpRequest { name: "vessel_list_nodes",arguments: r#"{"section":"missing"}"# }).failed
+}
+
+test "worked guide patches assemble on a blank board with editable groups and clear cables" {
+    for topic in ["beads","trails"] {
+        let app = State { patch: Patch {},revision: 73,mcp_mode: 1 }
+        let response = guide_answer("{\"topic\":\"$topic\"}")
+        assert !response.failed
+        let lesson = std.json.decode<PatchLesson>(response.text)?
+        let ops = std.json.decode<Vec<McpOp>>(lesson.ops)?
+        let request = McpBatch { base_revision: 73,arrange: .Some(true),dry_run: .Some(true),ops: move ops }
+        let .Ok(stage) = move mcp_prepare(app,request) else { assert false; return }
+        assert stage.patch.active != NONE && stage.candidates > 0
+        assert app.revision == 73 && app.patch.nodes.len() == 0 && app.undo.len() == 0
+        let report = board_report(stage.patch)
+        assert report.issues.len() == 0 && !report.truncated && report.visible_cards > 3
+        assert report.fit_percent >= 40
+        let s = State { patch: move stage.patch }
+        assert s.patch.groups.len() == 2
+        let ids: Vec<u16> = []
+        for g in s.patch.groups { ids.push(g.id) }
+        for id in ids {
+            reveal_members(mut s,id)
+            let visible = board_report(s.patch)
+            assert visible.visible_cards > report.visible_cards
+            for issue in visible.issues { assert !issue.contains("Overlap") }
+        }
+    }
+}
+
+test "board feedback describes actual visible cards and ignores removed nodes" {
+    let p = Patch { nodes: [
+        node(ICO,0.0,0.0),node(NONE,0.0,0.0),node(CPU,0.0,0.0),
+        Node { src: 0,..node(RENDER,600.0,0.0) }
+    ] }
+    let a = board_report(p)
+    assert a.visible_cards == 3 && a.cards.len() == 3 && a.issues[0].contains("Overlap")
+    p.nodes[2] = node(CPU,305.0,0.0)
+    let b = board_report(p)
+    assert b.issues.len() == 1 && b.issues[0].contains("runs behind node 2")
+    p.nodes[2] = node(CPU,305.0,220.0)
+    assert board_report(p).issues.len() == 0
+    let empty = board_report(Patch {})
+    assert empty.visible_cards == 0 && empty.left == 0.0 && empty.right == 0.0
+    let many = Patch { nodes: std.Vec.filled<Node>(120,node(CUBE,0.0,0.0)) }
+    let summary = board_report(many)
+    assert summary.visible_cards == 120 && summary.truncated && summary.issues.len() == 8
+    for name in preset_names() {
+        let .Some(demo) = preset(name) else { assert false; return }
+        assert board_report(demo).issues.len() == 0
+    }
+}

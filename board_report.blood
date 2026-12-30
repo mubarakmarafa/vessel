@@ -1,0 +1,85 @@
+namespace vessel
+
+// Authoring feedback only. Use the same fitted camera, collapsed faces and
+// resting cables as the board PNG. Never move or reject a hand-built layout.
+@derive(Copy, std.Json)
+priv struct BoardCard {
+    @std.Json(omit_empty: true) node: Option<u64>
+    @std.Json(omit_empty: true) group: Option<u16>
+    x: f32, y: f32, width: f32, height: f32
+}
+
+@derive(std.Json)
+priv struct BoardReport {
+    visible_cards: u64 = 0
+    fit_percent: u64
+    left: f32 = 0.0, top: f32 = 0.0, right: f32 = 0.0, bottom: f32 = 0.0
+    cards: Vec<BoardCard> = []
+    issues: Vec<str> = []
+    truncated: bool = false
+}
+
+priv fn card_name(s: State,id: u64) -> str {
+    if folded(s,id) { return "group ${s.patch.nodes[id].group}" }
+    "node $id"
+}
+
+priv fn board_report(p: Patch) -> BoardReport {
+    let s = State { patch: p.clone(),pointer: point(-500.0,-500.0) }
+    fit(mut s,960.0,600.0)
+    let report = BoardReport { fit_percent: std.f32.round(100.0*s.scale).to_u64() }
+    let ids: Vec<u64> = []
+    for id in 0..p.nodes.len() {
+        let .Some(r) = visible_rect(s,id) else { continue }
+        let first = report.visible_cards == 0
+        if first || r.x < report.left { report.left = r.x }
+        if first || r.y < report.top { report.top = r.y }
+        if first || r.x+r.w > report.right { report.right = r.x+r.w }
+        if first || r.y+r.h > report.bottom { report.bottom = r.y+r.h }
+        report.visible_cards += 1
+        // Bound both the reply and the amount of pairwise work on a large file.
+        if ids.len() >= 96 { report.truncated = true; continue }
+        let group = folded(s,id)
+        ids.push(id)
+        report.cards.push(BoardCard { node: if group { .None } else { .Some(id) },
+            group: if group { .Some(p.nodes[id].group) } else { .None }, x: r.x,y: r.y,width: r.w,height: r.h })
+    }
+    if s.scale < 0.28 { report.issues.push("Very small at fit. Fold a run of operations or bring distant cards closer.") }
+    for i in 0..ids.len() {
+        let a = report.cards[i]
+        for j in 0..i {
+            let b = report.cards[j]
+            if a.x < b.x+b.width && a.x+a.width > b.x && a.y < b.y+b.height && a.y+a.height > b.y {
+                report.issues.push("Overlap between ${card_name(s,ids[j])} and ${card_name(s,ids[i])}.")
+                if report.issues.len() == 8 { report.truncated = true; return move report }
+            }
+        }
+    }
+    let wires: u64 = 0
+    for dst in 0..p.nodes.len() {
+        if p.nodes[dst].kind == NONE { continue }
+        for lane in 0..5 {
+            let src = link(p.nodes[dst],lane)
+            if src == NONE || inside_group(s,src,dst) { continue }
+            wires += 1
+            if wires > 192 { report.truncated = true; return move report }
+            let from = cue_id(s,src)
+            let to = cue_id(s,dst)
+            let path = pieces(route(s,src,dst,lane))
+            let obstacle = for step in 1..32 {
+                let a = world(s,sample_path(path,step.to_f32()/32.0))
+                let hit = for i in 0..ids.len() {
+                    if ids[i] == from || ids[i] == to { continue }
+                    let r = report.cards[i]
+                    if a.x > r.x && a.x < r.x+r.width && a.y > r.y && a.y < r.y+r.height { break ids[i] }
+                } else { NONE }
+                if hit != NONE { break hit }
+            } else { NONE }
+            if obstacle != NONE {
+                report.issues.push("Cable $src → $dst on lane $lane runs behind ${card_name(s,obstacle)}.")
+                if report.issues.len() == 8 { report.truncated = true; return move report }
+            }
+        }
+    }
+    move report
+}

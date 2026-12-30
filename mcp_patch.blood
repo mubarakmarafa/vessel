@@ -323,21 +323,24 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
         return .Err("Editor busy. Finish the current gesture before patching.")
     }
     let stage = State { patch: app.patch.clone() }
-    let reposition = false
+    let unplaced: Vec<u64> = []
     let replaced = false
     let moved = false
     for i in 0..edit.ops.len() {
         let op = edit.ops[i]
         let problem = mcp_edit(mut stage,op,i == 0)
         if problem != "" { return .Err("Operation ${i+1} failed. $problem") }
-        if op.op == "add_node" && op.x is .None { reposition = true }
+        if op.op == "add_node" && op.x is .None { unplaced.push(op.id.unwrap_or(NONE)) }
         if op.op == "clear" || op.op == "preset" { replaced = true }
         if op.op == "add_node" || op.op == "set_group" || op.op == "ungroup" || op.op == "set_layout" || op.parameter == .Some("preview") { moved = true }
     }
-    let arrange_all = edit.arrange.unwrap_or(reposition)
+    let arrange_all = edit.arrange.unwrap_or(unplaced.len() > 0)
     let count = mcp_node_count(stage.patch)
     if count > 512 { return .Err("Agent patches are limited to 512 nodes.") }
-    if arrange_all { arrange(mut stage,app.viewport.x,app.viewport.y) }
+    if arrange_all {
+        if unplaced.len() > 0 { layout_new_groups(mut stage.patch,unplaced) }
+        arrange(mut stage,app.viewport.x,app.viewport.y)
+    }
     let candidate = encode_patch(stage.patch)
     let .Some(checked) = decode_patch(candidate) else { return .Err("Graph failed validation. No changes applied.") }
     let plan = evaluate(checked,0.0)

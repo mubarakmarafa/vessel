@@ -13,6 +13,9 @@ app:
 	rm -rf Vessel.app .build/icons
 	mkdir -p Vessel.app/Contents/MacOS Vessel.app/Contents/Resources .build/icons
 	cp Info.plist Vessel.app/Contents/
+	mkdir -p Vessel.app/Contents/Resources/skills/vessel-graphs/agents
+	cp skills/vessel-graphs/SKILL.md Vessel.app/Contents/Resources/skills/vessel-graphs/
+	cp skills/vessel-graphs/agents/openai.yaml Vessel.app/Contents/Resources/skills/vessel-graphs/agents/
 	cp LICENSE docs/central-licence.md docs/icons.md Vessel.app/Contents/Resources/
 	@if test -n "$(ASSET_COMPILER)" && "$(ASSET_COMPILER)" --compile "$(CURDIR)/.build/icons" \
 	  --platform macosx --minimum-deployment-target "$(MIN_OS)" --app-icon AppIcon \
@@ -52,7 +55,7 @@ package: app
 	ditto -x -k "$$stage/$(ARCHIVE)" "$$stage/Extracted Preview"; \
 	app="$$stage/Extracted Preview/Vessel.app"; bin="$$app/Contents/MacOS/vessel"; \
 	codesign --verify --strict "$$app"; \
-	for resource in AppIcon.icns LICENSE central-licence.md icons.md; do test -s "$$app/Contents/Resources/$$resource" || exit 1; done; \
+	for resource in AppIcon.icns LICENSE central-licence.md icons.md skills/vessel-graphs/SKILL.md skills/vessel-graphs/agents/openai.yaml; do test -s "$$app/Contents/Resources/$$resource" || exit 1; done; \
 	test -x "$$bin" || exit 1; \
 	test "$$(lipo -archs "$$bin")" = arm64 || { echo "Expected an arm64 app" >&2; exit 1; }; \
 	test "$$(otool -l "$$bin" | awk '$$1=="minos" {print $$2}')" = "$(MIN_OS)" || \
