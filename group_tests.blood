@@ -325,3 +325,31 @@ test "a collapsed frame moves and focuses as one while its contents stay individ
     let _ = on(mut s,.Fit(1360.0,790.0),ui.Cmds.new<Msg>())
     assert s.fitted && on_board(s)
 }
+
+test "new cables light the actual port then ease into a stationary bundle" {
+    let s = grouped_pair()
+    toggle_group(mut s,1)
+    let before = route(s,2,4,0)
+    let parked = route(s,3,4,1)
+    let socket = input_at(s,4,0)
+    assert socket.y != before.b.y
+    trace(mut s,4,0)
+    let y = socket.y
+    for i in 0..=42 {
+        s.pulse_age = i.to_f32()/60.0
+        let p = route(s,2,4,0)
+        let fixed = route(s,3,4,1)
+        assert fixed.b.y == parked.b.y && fixed.stem == parked.stem
+        if s.pulse_age <= 0.3 { assert p.b.y == socket.y && p.stem == 0.0 }
+        let step = std.f32.abs(y-p.b.y)
+        assert step <= std.f32.abs(socket.y-before.b.y)*0.08
+        y = p.b.y
+    }
+    assert y == before.b.y && route(s,2,4,0).stem == before.stem
+    let src = jack_at(s,5,false,false)
+    let common = route(s,5,6,0)
+    trace(mut s,6,0)
+    assert route(s,5,6,0).a.y == src.y && src.y != common.a.y
+    s.pulse_age = 0.64
+    assert route(s,5,6,0).a.y == common.a.y
+}
