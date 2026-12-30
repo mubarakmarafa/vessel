@@ -148,28 +148,47 @@ float3 ico(uint vid, int level) {
     }
     return vid%3==0 ? a : vid%3==1 ? b : c;
 }
-// Vertex-domain access without duplicate triangle corners.
+// Follow a directed edge through its two corner children. Both halves
+// keep the same local edge number. Returning a real triangle corner keeps
+// scatter sites coincident with the drawn surface even at high detail.
+float3 edgePoint(uint face,uint edge,uint steps,uint along,uint level) {
+    while(steps>1) {
+        steps>>=1;
+        bool right=along>=steps;
+        face=4*face+(right ? (edge+1)%3 : edge);
+        if(right) along-=steps;
+    }
+    return ico(3*face+edge,int(level));
+}
 float3 spherePoint(uint id, uint level) {
-    if (id<12) return normalize(corners[id]);
+    if(id<12) return normalize(corners[id]);
     id-=12;
-    uint perEdge = level==2 ? 1 : 3;
-    if (id<30*perEdge) {
+    uint steps=1u<<(level-1), perEdge=steps-1;
+    // The original 30 edges, in file-stable order and counted only once.
+    if(id<30*perEdge) {
         uint edge=id/perEdge;
-        for (uint i=0;i<20;i++) {
+        for(uint i=0;i<20;i++) {
             uint3 f=faces[i];
             for(uint j=0;j<3;j++) {
-                uint a=f[j], b=f[(j+1)%3];
-                if(a>=b) continue;
-                if(edge--==0) {
-                    float3 mid=normalize(corners[a]+corners[b]);
-                    if(level==2 || id%3==1) return mid;
-                    return normalize(mid+normalize(corners[id%3==0?a:b]));
-                }
+                if(f[j]>=f[(j+1)%3]) continue;
+                if(edge--==0) return edgePoint(i,j,steps,1+id%perEdge,level);
             }
         }
     }
-    uint interior=id-90;
-    return ico(((interior/3)*16+15)*3+interior%3,3);
+    // Each split adds three private interior edges per parent. Endpoints
+    // were already emitted by the previous generation.
+    id-=30*perEdge;
+    uint parents=20;
+    for(steps>>=1;steps>1;steps>>=1) {
+        perEdge=steps-1;
+        if(id<parents*3*perEdge) {
+            uint edge=id/perEdge;
+            return edgePoint((edge/3)*4+3,edge%3,steps,1+id%perEdge,level);
+        }
+        id-=parents*3*perEdge;
+        parents*=4;
+    }
+    return normalize(corners[0]);
 }
 float3 cubePoint(uint i) {
     return float3(i&1,(i>>1)&1,(i>>2)&1)-.5;

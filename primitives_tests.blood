@@ -58,3 +58,22 @@ test "seeded fields and RAM history share ordinary scalar programs" {
     assert std.buf.get(plan.mesh.data,16) == 30.0 && std.buf.get(plan.mesh.data,17) == 892.0
     assert std.buf.get(plan.mesh.data,18) == RAM_HISTORY.to_f32()
 }
+
+test "smooth sphere subdivisions agree as triangles, scatter sites and saved patches" {
+    assert node(ICO,0.0,0.0).detail == 4
+    let sites = [12u64,42,162,642,2562]
+    let p = spheres()
+    for step in 0..sites.len() {
+        let n = Node { detail: (step+1).to_u16(),..node(ICO,0.0,0.0) }
+        assert draw_vertices(n,0) == (sites[step]-2)*6
+        assert site_count(n,0) == sites[step]
+        p.nodes[0] = n
+        let .Some(loaded) = decode_patch(encode_patch(p)) else { assert false; return }
+        let plan = evaluate(loaded,0.0)
+        assert plan.count == sites[step] && plan.warning == ""
+        assert std.buf.get(plan.mesh.data,6) == n.detail.to_f32()
+    }
+    let text = r#"{"vessel_version":"0.1","blood_version":"0.0.26","active":null,"nodes":[{"id":0,"kind":"Ico Sphere","x":0,"y":0,"value":100,"source":null,"field":null,"signal":null}]}"#
+    let .Some(old) = decode_patch(text) else { assert false; return }
+    assert old.nodes[0].detail == 2
+}
