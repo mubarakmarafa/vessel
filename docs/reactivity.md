@@ -1,42 +1,47 @@
 # Live signals
 
-A signal carries one changing number. Drag a source output onto the small socket beside a numeric control. The row shows the driven value. Scrub the source's **Sensitivity** to change its influence, or unplug it to restore the manual value.
+An input is a source of movement. Drag its output to the socket beside a numeric control. A single signal can feed several controls. Replacing a wire swaps the source. Unplugging it restores the manual value.
 
-For an offline example, open **Spheres** and add **RAM History**. Drag its field to **Value** on Map Range. Each sphere now represents an earlier measurement. Swap in **CPU History** to compare the motion.
+For a first patch, open **Examples → Spectrum**. Choose **Audio → Test bands**. Bass, Midrange and Treble each move a different Displace node. Swap two of the cables. The same silent sequence now produces a different sculpture.
 
-## What each node measures
-
-| Node | Measurement |
-| --- | --- |
-| CPU Load | Fraction of non-idle CPU ticks, sampled four times per second and smoothed. |
-| RAM Load | Active, wired and compressed pages as a fraction of physical memory. |
-| CPU History, RAM History | Independent sequences of 1,024 recent readings at four samples per second. Index zero is newest. |
-| System Audio | Level of the Mac's mono system mix. |
-| Bass, Midrange, Treble | Separate envelopes below 250 Hz, from 250 Hz to 4 kHz, and above 4 kHz. |
-| JSON Data | A numeric or boolean value from a local file you select. |
-| GitHub Activity | A pulse when the latest commit on a public repository's default branch changes. |
-
-For the history fields, use Map Range to turn the signed field into a positive scale. The histories wrap every 1,024 sites. A freshly opened app starts with empty histories. Pausing holds the displayed live readings. To stop a system audio tap, turn audio off.
-
-## Try the bands in silence
-
-Open **Examples → Spectrum**, then **Audio off → Test bands**. The eight-second cycle moves Bass, Midrange and Treble in turn, then all three together. This creates control values without listening to the computer or playing a sound. Rewind and scrub the timeline to revisit any point.
-
-| Source | Starting wire | Try instead |
+| Bass | Midrange | Treble |
 | --- | --- | --- |
-| Bass | Map Range → Scale at +1 | Connect to both Colour Ramp and Glare. |
-| Midrange | Colour Ramp → Midpoint | Drag to the Speed socket of Scene Time. |
-| Treble | Glare → Bloom | Connect to Scale at +1 to give the cubes a sharper rhythm. |
+| ![The torus opens into ripples](reference/spectrum-bass.png) | ![The torus folds into a wave](reference/spectrum-mid.png) | ![The spheres scatter off the surface](reference/spectrum-treble.png) |
 
-All three connections use ordinary sockets. An output can branch to several inputs. Drop a new wire on a connected input to replace it. The Scale at −1 row on Map Range controls the other end of the scale range. It can be higher than the +1 row to reverse the field. In Spectrum, open **Pins** to adjust the three sensitivities while watching the output.
-
-When audio is off, disconnected inputs keep their manual values. With a live signal, most linked values use the manual setting multiplied by `0.3 + 1.7 × level × sensitivity`, with sensitivity expressed as a ratio. The result stays within the target's range. Exposure + Gamma adds up to two stops per unit of adjusted signal. Wiring a signal directly to Instance on Points scales the instances by the adjusted signal, so true zero can hide them.
+These are actual frames from [Spectrum](../examples/Spectrum.vessel) at 0.72 seconds with one band at full strength and the other two at zero.
 
 ## Listen to the Mac
 
-Run the app bundle and choose **Audio off → System audio**. macOS may request permission for system audio recording. One private Core Audio tap serves all four audio nodes. Choose **Off** in the audio menu to stop the tap and clear the meters. Enabling audio is a session choice.
+Use the app bundle and choose **Audio → System audio**. macOS can ask for permission to capture system playback. Play audio in another app and watch the monitor. **Live** means levels are arriving. **Silent** means buffers are arriving without an audible level. **Waiting** or **No input** means Vessel is still waiting for buffers. Try **Restart input** after changing output devices. Choose **Off** to stop the tap and clear the meters. Pausing holds the displayed frame and leaves the input armed.
 
-For a quick comparison, wire Bass to a size control and Treble to Glare. The crossover filters overlap around their cutoffs. A high-pass stage removes energy below about 25 Hz from the band meters. The filters use the aggregate device sample rate, with a 48 kHz fallback. Each meter takes the strongest RMS block between frames, then follows a 25 ms attack and a 180 ms release. No audio buffers are saved.
+A private Core Audio tap serves the patch. The analysis uses the device’s sample rate and keeps the meters in memory. Vessel saves no recording. **Test bands** generates control values on an eight-second cycle, independent of the system tap. It produces no sound and needs no audio permission.
+
+| Node | What arrives |
+| --- | --- |
+| System Audio | The overall level of the Mac’s mono playback mix |
+| Bass, Midrange, Treble | Separate levels below about 250 Hz, from 250 Hz to 4 kHz, and above 4 kHz. The filters overlap near each crossover |
+| Beat | A short onset pulse. The monitor estimates BPM from consistent intervals. Irregular beats can give half- or double-time estimates |
+| Frequency Band | A range you choose between 20 Hz and 20 kHz. Scrub the two limits to isolate part of the mix |
+| Spectrum | A field that samples the 12 bands by position or index. Use it to make different instances respond to different parts of the music |
+
+The 12-band analyzer combines the power of overlapping resonant filters. Frequency Band weights partial overlaps as you move its edges. It works best for broad ranges. It cannot isolate arbitrary individual pitches. The band edges in Hz are 20, 42, 75, 135, 240, 420, 750, 1,350, 2,400, 4,200, 7,500, 13,500 and 20,000.
+
+Adjust **Attack** for how quickly a sound changes the motion and **Release** for how long it lingers. Defaults are 25 and 180 ms. For independent timing, connect Beat to **Envelope** and use that node’s attack and release. **LFO** makes an oscillator that can drive a control or trigger the envelope. A rate of 0.25 Hz takes four seconds per cycle.
+
+## Use the Mac as an instrument
+
+- **CPU Load** is the fraction of non-idle CPU ticks, sampled four times a second and smoothed. **RAM Load** uses active, wired and compressed pages as a fraction of physical memory.
+- **CPU History** and **RAM History** keep independent sequences of 1,024 readings. Index zero is newest. Connect one to **Value** on Map Range in [Spheres](../examples/Spheres.vessel) to see about 19 seconds across 77 sites.
+- **Typing** converts bursts of key presses into a pulse with a short attack and fading tail. In [Keystroke](../examples/Keystroke.vessel), choose **Count typing… → Enable for this board**. You can keep typing in another app. Vessel samples the [session’s aggregate key-down counter](https://developer.apple.com/documentation/coregraphics/cgeventsource/counterforeventtype%28_%3Aeventtype%3A%29), up to 30 times per second. It reads no characters, key codes or app names. The animation can reveal when and how rapidly you type. Click **Typing on ×** to stop. Switching boards or removing the last Typing node turns it off.
+- **Agent Work**, **Tool Calls**, **Output Tokens** and **Attention** respond to opted-in Claude Code and Codex events. See [agent activity](agent-activity.md) for live setup and the offline demo.
+
+## Shape a response
+
+Set the destination value first. Most inputs multiply that base by `0.3 + 1.7 × level` and clamp to the allowed range. Sensitivity, when present, scales the incoming level. A connected source that is turned off behaves differently from a working source measuring zero.
+
+- On Displace, Twist and Rotate the destination sets the maximum travel. A connected inactive source gives no displacement. Stretch moves from 100% to the chosen peak.
+- On Instance on Points an active signal scales instances directly. A true zero can hide them. For a visible resting size, use a field and **Map Range**.
+- On Exposure + Gamma the incoming level adds up to two stops at unit strength. Try a small adjustment after a strong movement.
 
 ## Watch a local JSON file
 

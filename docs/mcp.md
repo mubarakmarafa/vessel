@@ -4,17 +4,18 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 
 ## Start with a reference
 
-1. Open Vessel. **New → Build with an agent** starts from a blank canvas. To keep working on the current patch, use **MCP off → Build from reference** instead.
-2. Choose **Observe** and **Copy for Codex** or **Copy for Claude Code**. Paste the prompt in that host with an image, clip or accessible link. Use **Connect** for a read-only tour of the current patch.
-3. The prompt contains a setup command for the running executable. Review it in your host. You may need to refresh the host session after registering the server. Copying the prompt leaves your host settings alone.
-4. Stay in **Observe** while the agent builds an editable proposal and shows you PNG previews in the host. Ask for changes or compare several times in the loop. Your canvas stays untouched.
-5. Switch to **Patch** when you want to keep the proposed edits. Ask the agent to commit the same batch once. Use **⌘Z** to undo one transaction and **⌘S** to keep the scene. Turn MCP **Off** when done.
+1. Start on a fresh board with **⌘N → Build with an agent**. To work on an existing patch choose **☰ → Connect an agent → Build from reference**.
+2. Choose **Observe** and **Copy for Codex** or **Copy for Claude Code**. Paste the prompt in that host with an image, video or accessible link. Choose **Connect** for a tour of the current graph.
+3. Review the setup command in the host. It uses an absolute path to the running executable. You may need to refresh the host after registering the server. Copying a prompt leaves your host settings alone.
+4. The agent reads the graph and sends previews. It can check the artwork, inspect the layout and try synthetic input levels. When it sends its best candidate, click **Review edit** in Vessel.
+5. Compare **Current** and **Proposed**, or press Tab. **Graph** shows a fitted board. **Output** shows the artwork. You can play the proposal with fixed input levels and try **Arrange** or **Undo layout** before accepting. **Back** leaves the proposal available. **Discard** clears it.
+6. **Apply edit** or **Replace board** installs the exact staged graph as one undo step. You can stay in **Observe** the whole time. A local edit invalidates an outstanding proposal. Turn MCP **Off** when finished.
 
-![The native agent menu with access controls and prompt choices](reference.png)
+![A woven scene proposed by Claude Code in the native review window](review.png)
 
-The host interprets the reference. Its ability to view a URL, image or clip depends on its own tools. The copied prompt asks it to treat page content as untrusted, preserve existing work, discover available nodes, validate changes and compare four frames. These are instructions to the agent. Patch mode can still replace the whole graph.
+The host interprets the reference. Its ability to view a link, image or clip depends on its own tools. Vessel receives graph operations. The copied prompt asks the agent to treat content from a page as untrusted, preserve your existing work and compare several frames. Always review the resulting graph. The app can hold one pending proposal. Opening the comparison locks that proposal against another edit until you leave the screen.
 
-[Watch Codex’s app server build Transit](agent.mp4) from a blank editor. A test client supplied two batches of 35 operations through the host’s MCP tool interface. The clip shows those changes, a camera drag and a dependency trace. See [verification notes](verification.md) for the scope of the test.
+[See the real Codex and Claude Code trials](reference/README.md), including the starting images and editable results. [The earlier Transit clip](agent.mp4) shows a test client sending two fixed batches through Codex’s app server.
 
 ## Manual setup
 
@@ -37,19 +38,19 @@ Try **Examples → Halo** with **Observe** enabled.
 
 > Inspect the active Vessel graph. Show me the existing frame at 2 seconds and preview a midnight blue and copper Colour Ramp at the same time. Compare the two PNGs. Leave the graph unchanged.
 
-To apply the change, choose **MCP read → Patch** and tell the agent to commit the previewed operations. A changed batch appears in the editor as one undo step. Press **⌘Z** to undo it. Save with **⌘S** to keep the result. Choose **MCP edit → Off** to stop accepting connections.
+To accept the change locally, ask the client to send its last preview with `review: true`. To authorize direct changes instead, choose **MCP read → Patch** and tell the agent to commit the approved operations once. Press **⌘Z** to undo and **⌘S** to save a file. **MCP edit → Off** closes access.
 
 ### What access means
 
 | Mode | Access |
 | --- | --- |
 | Off (default) | No graph connection. Clients can still discover the built-in catalogue, authoring guide and prompts. |
-| Observe | Read the open graph, pinned controls and diagnostics, render frames, preview proposed edits as PNGs and validate them with `dry_run`. |
+| Observe | Read the open graph, pinned controls and diagnostics, render frames, offer proposed edits for local review, preview them as PNGs and validate them with `dry_run`. |
 | Patch | Observe plus graph edits, including replacing the entire graph. |
 
 Access applies to processes running as **your macOS user** while enabled. It covers all local clients for the opted-in editor, including when you open another graph. Use a trusted client. The app and server verify the peer's user ID over a mode-0600 Unix domain socket at `~/Library/Caches/vessel-mcp.sock`. Only one running editor can own it at once. The app starts with access off each time.
 
-The server has no tool for running code, exporting files, selecting data feeds, configuring credentials or starting audio capture. Images, graph structure and driven values can reveal information about connected sources. The MCP host controls what it sends to a model.
+The server has no tool for running code, exporting files, selecting data feeds, configuring credentials or starting audio capture. Images, graph structure and driven values can reveal information about connected sources. The MCP host controls what it sends to a model. Live typing and agent activity are excluded from MCP images and driven values. A board image draws only the proposed or committed graph on a separate surface. It never captures a window or display. [Agent activity](agent-activity.md) uses its own opt-in listener.
 
 ## Use a file without opening a window
 
@@ -72,17 +73,17 @@ The server rereads the file on each graph request and rechecks the contents unde
 
 | Tool | How to use it |
 | --- | --- |
-| `vessel_get_graph` | Read `revision`, `can_patch`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
+| `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
 | `vessel_list_nodes` | Discover exact names, output types and numeric controls. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, and compositing pass count. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
 | `vessel_list_presets` | List the available built-in scenes. |
-| `vessel_preview_patch` | Validate a proposed batch, lay it out on a copy and return an 864 × 540 PNG of its active Output. Accepts `base_revision`, `ops`, optional `arrange` and optional `time` in seconds. |
+| `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
-| `vessel_render_frame` | Return an 864 × 540 PNG of the active Output as MCP image content. Optionally pass `{"time":2.5}` in seconds. |
+| `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view` and `simulate` options as a preview. |
 
-Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. Prompts include `build_from_reference`, `make_abstract_loop` and `remix_this_graph`. The six built-in presets are Transit, Spectrum, Halo, Spheres, Pulse and Starter.
+Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. Prompts include `build_from_reference`, `make_abstract_loop` and `remix_this_graph`. Use `vessel_list_presets` to get the 28 gallery names.
 
 ## Make a change
 
@@ -112,21 +113,59 @@ Start with `vessel_get_graph`. Replace `12` with the returned revision. Send the
 }
 ```
 
-Inspect the PNG, adjust the proposed settings and preview again. Try `time` values of 0, 2, 4 and 6. **Send the complete batch each time.** Every preview starts from the current graph and leaves the revision, playhead, undo history and file unchanged. `vessel_render_frame` always shows the committed graph.
+Inspect the image. A successful preview returns a PNG and a text record such as `{"preview_id":1,"base_revision":12,"operations":14}`. Use the IDs in the actual response. Previewing leaves the revision, playhead, undo history and file untouched. `vessel_render_frame` always shows the committed graph.
 
-To commit an authorised preview, send the identical `base_revision`, `ops` and `arrange` to **`vessel_apply_patch`** once. Remove `time`. For validation alone, pass `dry_run: true` to `vessel_apply_patch`. This returns a summary and works even when the graph has no renderable Output.
+### Iterate on a preview
+
+The stdio process keeps the last eight successful proposals for this one connection. Each entry holds the operations and layout choice only. Supply the same `base_revision` and a `from_preview` ID. Omit `ops` to rerender at another time, or append a short list of changes. To start over send a full batch without `from_preview`.
+
+```json
+{
+  "base_revision": 12,
+  "from_preview": 1,
+  "ops": [
+    { "op": "set_param", "id": 1, "parameter": "colour", "hex": "BA2034" },
+    { "op": "set_group", "group": {
+      "id": 1, "name": "Enamel", "members": [0, 1], "collapsed": true,
+      "ports": [
+        { "node": 1, "lane": 2, "label": "Finish" },
+        { "node": 1, "lane": 5, "label": "Ring" }
+      ]
+    } }
+  ],
+  "view": "board",
+  "arrange": true
+}
+```
+
+For example, if this returns preview 2, send `{"base_revision":12,"from_preview":2,"time":2,"review":true}` to `vessel_preview_patch` in a live session with `can_review: true`. Each call validates the full proposal against the current revision. Reconnecting clears the history. Invalid or expired IDs fail without changing the board. File sessions cannot offer a review.
+
+### Inspect an image
+
+Both image tools accept `view: "output"` (864 × 540, default) and `view: "board"` (1920 × 1200). Preview again with `arrange: true` if the diagram is crowded. On an existing board, placing added nodes explicitly preserves a hand-arranged layout.
+
+The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted channels in a simulation are zero. Simulated inputs, `time`, `view` and `review` never carry over to another request.
+
+- Numbers from 0 to 1 are valid for `cpu`, `ram`, `audio`, `bass`, `mid`, `treble`, `beat`, `typing`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
+- `spectrum` takes exactly 12 levels in order from low to high. Without it, each broad band supplies four bins. Synthetic agent levels apply to any host selection.
+
+### Direct editing
+
+To commit an authorised preview, send the original `base_revision`, the **complete flattened `ops`** and final `arrange` to **`vessel_apply_patch`** once. Omit `from_preview`, `time`, `view`, `review` and `simulate`. Never apply an edit again after the user has accepted it locally. For validation alone, pass `dry_run: true` to `vessel_apply_patch`. This returns a summary and works even when the graph has no renderable Output.
 
 Check the MCP result’s `isError` field and read its text before continuing. A failed operation rejects the whole batch. After a revision conflict, timeout or disconnection, read the graph again, reconcile the changes and preview the revised batch. A timed-out commit may already have landed.
 
 | Operation | Arguments |
 | --- | --- |
-| `add_node` | Unused integer `id`, catalogue `kind`, optional canvas `x` and `y` together. A new Output becomes active. |
+| `add_node` | Unused integer `id`, catalogue `kind`, optional canvas `x` and `y` together. Optionally supply one initial parameter using the `set_param` fields. A new Output becomes active. |
 | `remove_node` | Node `id`. Also removes wires connected to that node. |
 | `connect` | `source` node, destination `id`, input `lane` (default 0). Replaces a previous link on that lane. |
 | `disconnect` | Destination `id` and input `lane` (default 0). |
 | `set_param` | `id`, `parameter` (default `value`), and one of `value`, `hex` or `enabled` according to the setting's `input`. |
 | `set_layout` | `id`, `x` and `y` in canvas coordinates. |
 | `set_output` | The `id` of the Output to activate. |
+| `set_group` | `group` with integer `id` (1–65535), `members` (at least two IDs on creation), optional `name`, `collapsed` and ordered `ports`. Omitted ports are inferred on creation. Lane 2 exposes a numeric control, lane 5 an output. |
+| `ungroup` | `group` containing only its `id`. Keeps the member nodes and their wires. |
 | `clear` or `preset` | First operation only. Both replace the graph. For `preset`, pass a `kind` from `vessel_list_presets`. |
 
 Use raw whole numbers for `value`, `detail` and `preview`. A Spiral Points value of 100 means 50,000 points. A Noise Texture value of 30 means 3.0. Rotation uses degrees, spin uses turns in eight seconds, and Output's `z` is log₂ zoom. `set_layout` moves a node on the board. `set_param` with `x`, `y` or `z` changes geometry or the camera. Including a node without coordinates automatically arranges the graph unless the batch specifies `"arrange": false`.
@@ -139,7 +178,7 @@ For **Instance on Points**, lane 0 takes points, 1 takes a prototype, 2 takes sc
 
 ## Current limits
 
-- One stdio message fits in 64 KiB. Each patch accepts 1–128 operations, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
+- One stdio message fits in 64 KiB. Each patch accepts 1–512 operations after expansion, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
 - Incomplete graphs are valid while editing. Use diagnostics to find missing inputs. A frame requires a renderable active Output and Metal on the Mac.
-- A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals.
+- A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals unless you provide `simulate`.
 - Live readings can change between preview and commit. In **Observe**, a preview can use only readings already connected to the original active Output. Newly connected feeds use default values. In **Patch**, previews can sample the proposal’s connected sources. Previewing a wire never starts a feed.

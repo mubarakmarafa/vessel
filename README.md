@@ -1,91 +1,96 @@
 # Vessel
 
-A native Mac design tool for motion graphics. Build a shape, repeat it across a field of points and let sound or live data move it. The preview lives on the canvas. Open it fullscreen to perform the patch.
+**The everything visualizer.** Wire bass to the height of a bouncing sphere, turn your CPU history into a landscape, or make a red light come on when a coding agent needs you.
 
-**48 node types · Apple Silicon · Blood 0.0.26 · Metal**
+Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-![Transit in Vessel. A field of polished rings surrounds an ember-coloured sphere. The geometry, materials and three post effects sit beside their live Output.](docs/transit.png)
+[Watch the 24-second film](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Visit the site](https://mubarakmarafa.github.io/vessel/) · [Mac preview](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.1) · [Browse the patches](examples/)
 
-[Watch an MCP client build this scene](docs/agent.mp4) · [Watch three audio bands drive a patch](docs/trace.mp4) · [Open the Transit graph](examples/Transit.vessel)
+![Vessel’s native editor. Red cables light up on their way to a gold iris in the Output node.](docs/editor.png)
 
-## Run
+## Build and run
 
-Use macOS 15 or later on Apple Silicon with Xcode Command Line Tools and a graphical session. From the repository root, install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) if needed, then run the app.
+The **0.1 preview** targets Apple Silicon, macOS 15 or later, and a Mac desktop session. Install Xcode Command Line Tools with `xcode-select --install` if needed. Vessel pins **Blood 0.0.26** in [package.blood](package.blood). Skip the installer if you already have [that version](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
 
 ```sh
+git clone https://github.com/mubarakmarafa/vessel.git
+cd vessel
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 make run
 ```
 
-`make run` builds and opens a locally signed Vessel.app. Quit an older copy before rebuilding. You can also run `blood build -o vessel && ./vessel` for everything except system audio.
+`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. The prebuilt zip is ad hoc signed and has no Apple notarization. Gatekeeper may block the download on another Mac. Keep the bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
 
-## Try a scene
+## Pick something to watch
 
-- **[Transit](examples/Transit.vessel)** · Choose **Examples → Transit**. Drag inside Output to orbit the sculpture. Open **Light** on Render and turn the key light. Scrub the metallic finish or change the orange sphere’s colour.
-- **[Spectrum](examples/Spectrum.vessel)** · Choose **Examples → Spectrum**, then **Audio off → Test bands**. Watch Bass, Midrange and Treble take turns, then move together. Drag Treble to **Scale at +1** on Map Range to make the cubes respond to highs. Try connecting Bass to both colour and bloom. One signal can drive several inputs.
-- **[Halo](examples/Halo.vessel)** · Change either stop of the Colour Ramp. The same 3D noise field sets the size and colour of 576 spheres on a torus.
-- **[Spheres](examples/Spheres.vessel)** · Replace Sine with CPU History at the Value socket of Map Range. Each of 77 spheres now shows a different sample from the last 19 seconds.
-- **[Pulse](examples/Pulse.vessel)** · CPU load bends a spiral and memory use changes dot size. Try moving Feedback before or after the other effects. [Current](examples/Current.vessel) and [Orbit](examples/Orbit.vessel) offer two more starting points via **Open**.
+Open **Examples** and hover over a tile to see it move. All 28 examples are editable. Double-click the picture inside **Output** to go fullscreen. Press **Esc** to come back.
 
-![Spectrum with three independent signal sources connected to a field of cubes](docs/spectrum.png)
+![The 28 live examples in Vessel, from kinetic sculptures and glass to particle trails and woven curves.](docs/examples.png)
 
-**Test bands** is silent and needs no permissions. **System audio** is experimental, opt-in and uses the Mac’s playback mix. **JSON Data** reads a value from a file you select. **GitHub Activity** pulses on changes to a public repository’s latest commit. Permissions, feed locations and readings stay out of patch files. See [live signals and mapping examples](docs/reactivity.md).
-
-## Build with an agent
-
-Open **New → Build with an agent**, or use the **MCP** menu to keep the current board. Choose **Observe**. Copy the prompt for Codex or Claude Code and paste it into your agent with an image, clip or link. For example, try this with a reference you like.
-
-> Pick out the shapes, the palette and the rhythm. Build an eight-second interpretation with real geometry. Keep my existing work, pin the three controls I’ll want to play with, and show me frames at 0, 2, 4 and 6 seconds.
-
-The agent interprets the reference. Vessel exposes the graph, node catalogue, diagnostics, dry runs and PNG rendering over MCP. Switch to **Patch** when ready to let it edit. One transaction is one undo step. Access covers local clients running under your macOS account until you turn it off or quit. New sessions start with MCP off. See [setup, permissions and file mode](docs/mcp.md).
-
-## Patch by hand
-
-Choose **New**, press **Tab**, search for Cube and press Return. Drag its output into empty space and choose Render. Drag the Texture socket into empty space and choose Output. Press ⌘0 to frame the graph.
-
-Every node has inputs on the left and an output on the right. Diamonds mark fields. Drag a white cable near a compatible socket to snap it into place. A red pulse traces the connection. **Trace** replays the active graph’s dependencies independently of GPU timing. Pull an input into empty space to unplug it. Dropping a new connection on an occupied input replaces the old one.
-
-| Action | Control |
+| Start with | Try this |
 | --- | --- |
-| Add or search | Tab or double-click empty space. Arrow keys navigate, Return adds |
-| Pan or zoom the board | Drag empty space or scroll with two fingers. Pinch, use the wheel or click − / + to zoom |
-| Fit or arrange | ⌘0 or ⌘L |
-| Move or edit | Drag a header to move a node. Scrub a numeric row horizontally. Hold Option for fine or Command for coarse adjustment |
-| Change colour | Click a sample or ramp stop. Drag the hue strip and shade plane, or enter six hex digits and press Return |
-| Compose the camera | Drag inside Output to orbit, Shift-drag to pan, pinch to zoom. **Reset** restores the starting view |
-| Resize the preview | Drag the lower-right grip. The frame stays at 16∶10 |
-| Select several | Shift-click, Shift-drag a box or ⌘A |
-| Duplicate or delete | ⌘D keeps internal wires. Backspace or Delete removes the selection |
-| Undo or redo | ⌘Z or ⇧⌘Z |
-| Trace or toggle pins | ⌘T or ⌘I |
-| Pause or resume | ⌘P. Click empty space for the ruler, then drag to seek |
-| Present | Double-click Output, press ⌃⌘F or click Present. Tab toggles pins and Esc returns to the board |
-| New, open or save | ⌘N, ⌘O or ⌘S |
+| [Iris](examples/Iris.vessel) | Choose **Audio → Test bands**. Watch the aperture, filaments and sparks move separately. Switch to **System audio** to use music playing on your Mac. |
+| [Hop](examples/Hop.vessel) | Send bass and beat onsets into a ring of bouncing red spheres. Try rerouting the lift to Treble. |
+| [Spectrum](examples/Spectrum.vessel) | Disconnect each band in turn to see how a torus made of spheres expands, folds and scatters. |
+| [Keystroke](examples/Keystroke.vessel) | On Typing, choose **Count typing…** and enable it. Type in another window. Vessel reads a count of key presses, never the characters. |
+| [Beacon](examples/Beacon.vessel) | Choose **☰ → Agent activity → Try demo**. Work, tools and tokens animate the instrument. Its center turns red when an agent is waiting. |
+| [Loom](examples/Loom.vessel) | Let Claude Code and Codex activity bend separate strands. [Connect a real session](docs/agent-activity.md) when you’re ready. |
+| [Pulse](examples/Pulse.vessel) | CPU and RAM move 50,000 points. Put Feedback before or after Glare and compare the trails. |
+| [Prism](examples/Prism.vessel) | Connect a number in [your own JSON file](docs/reactivity.md#watch-a-local-json-file) to the glass. [Topograph](examples/Topograph.vessel) can react to commits on a public GitHub repository. |
 
-Select a node and click **Pin** to keep its primary control close while performing. Drag the grip to move the controls. Canvas and fullscreen positions are independent. Pins save with the patch. The timeline loops over 4, 8, 16 or 32 seconds. Seeking resets feedback. Live measurements have no rewind history beyond the dedicated history nodes.
+Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. System audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
 
-## Current scope
+## Make a patch
 
-Vessel is an early, working editor. It saves readable JSON `.vessel` files with node IDs, connections, controls, layout and camera settings. Save before quitting. There is no autosave. Undo keeps up to 80 edits. Older Output colours and gain migrate to a Colour node when opened.
+Start a new board with **⌘N**. Press **Tab**, type **Cube** and press Return. Drag from its output into empty space and choose **Render**. Repeat with the Texture socket and choose **Output**. You now have a small scene you can orbit, light and edit.
 
-- **Geometry** follows a [subset of Blender’s model](docs/geometry-nodes-research.md). Instance on Points takes a point source and one primitive prototype. Transform Geometry and Set Material work on branches. Join Geometry combines draws. There is no nested instancing, general mesh editing or realisation.
-- **Fields** run in Metal’s vertex stage. Rotation is local Z in radians. Selection takes a Less Than field. Map Range maps −1 and +1 to two editable scale endpoints. Scene Time at 100% advances one turn every eight seconds.
-- **Rendering** uses one active Output and 1728 × 1080 working textures. Set Material controls per-branch colour and finish. Colour supplies a fallback tint and multiplies final gain. Drag the marker in Colour Ramp to adjust its midpoint. Glare, Blur, Exposure + Gamma, Vignette, Chromatic Aberration, Lens Distortion, Grain and Feedback run as GPU passes. Blur uses two axes. Feedback samples the previous final image.
-- **Limits** include 4,096 node slots, 32 nodes per field chain, 64 draws, a 12-million-vertex scene budget and 32 active post effects. The site counter counts candidates before Selection. [Agent edits](docs/mcp.md) have smaller transaction and workload limits.
+For a field of spheres, wire **Grid → Instance on Points → Render → Output**. Feed **Ico Sphere** into **Instance**, then connect **Bass** to **Scale**. Start **Test bands**, move the wire to **Midrange**, and try a different primitive. [Spheres](examples/Spheres.vessel) adds a wave that changes the size at each point.
 
-## Development
+| Action | Shortcut or gesture |
+| --- | --- |
+| Add or find a node | Tab or double-click empty space |
+| Pan and zoom | Drag the canvas or scroll with two fingers. Pinch to zoom |
+| Frame everything or just the selection | ⌘0 or ⌘2 |
+| Move, select and duplicate | Drag a header, Shift-click or Shift-drag a box, then ⌘D |
+| Change a value | Scrub horizontally. Option is fine, Command is coarse. Click a color to pick or enter hex |
+| Patch or disconnect | Drag from a socket. Drop on a compatible input to replace its wire. Pull an input into space to disconnect |
+| Group, edit exposed ports, fold | ⌘G, ⌘E, ⌘Return. Ungroup with ⇧⌘G |
+| Copy, cut or paste in Vessel | ⌘C, ⌘X, ⌘V |
+| Save or insert a reusable selection | ⌥⌘S, ⌥⌘O |
+| Arrange, trace, show pins | ⌘L, ⌘T, ⌘I |
+| Move the camera | Drag inside Output to orbit. Shift-drag to pan. Pinch to zoom |
+| Pause or present | ⌘P or ⌃⌘F. Tab toggles pinned controls while presenting |
+| Undo or redo | ⌘Z, ⇧⌘Z |
+| Open or save as | ⌘O, ⌘S |
 
-All application code is Blood. Blood’s native UI package hosts the window. The [renderer](metal.blood) calls Metal through Blood’s Objective-C interop, with [shader source embedded in Blood](shader.blood). There is no separate native shim.
+[Groups](docs/groups.md) can expose just the controls you want to perform with. Red pulses show the path to the active Output. Toggle **Signal flow** or open **Timing** from ☰. The clock runs continuously by default.
+
+A `.vessel` file is editable JSON. It keeps the patch, layout, camera, groups and pins. Vessel saves a recovery copy after edits in `~/Library/Application Support/Vessel`. Use **☰ → Recent projects** to recover work. Save a named file with ⌘S to keep or share it.
+
+## Build from a reference with Claude Code or Codex
+
+Choose **☰ → Connect an agent**, select **Observe**, and copy the reference prompt for your host. Paste it with an image and a direction like this one.
+
+> Build a little brass percussion instrument from this picture. Make the red beads jump on the beat. Leave me controls for bounce height and tempo. Show me the graph and offer your best version for review.
+
+The agent can render the artwork and inspect the board without changing either. Click **Review edit** to compare, arrange, apply or discard its proposal. Applying it takes one undo step. You can keep **Observe** on throughout. **Patch** separately allows direct edits by local clients.
+
+[Set up MCP](docs/mcp.md) · [See the reference experiments](docs/reference/README.md) · [Connect agent activity as an input](docs/agent-activity.md)
+
+## Under the hood
+
+- **80 node types** span geometry, fields, materials, signals and compositing. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
+- Working textures are 1728 × 1080. A scene supports 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 
 ```sh
-blood check
-blood lint
-blood test
+make check                 # blood check, blood lint, blood test
 blood build -o vessel
+make package               # verified arm64 archive and checksum in .build/
 ```
 
-Blood is pre-alpha. We pin **0.0.26** in [package.blood](package.blood) and commit [package.lock](package.lock). Review migrations and rerun the benchmarks before changing it. See the [current verification notes](docs/verification.md), [M0 measurements](docs/m0-findings.md), [visualiser direction](docs/visualiser.md) and [original spec](docs/spec.md).
+Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [verification suite](docs/verification.md) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
 
-Vessel’s code is [MIT licensed](LICENSE). The embedded **Central** icon artwork has [separate terms](docs/icons.md). Builds need no icon key. Check your own licence or replace the artwork before reusing the icons in an independent product.
+Vessel’s code is [MIT licensed](LICENSE). The 48 embedded Central icons have [separate terms](docs/icons.md). Builds need no key. Check the license or replace that artwork for an independent product.

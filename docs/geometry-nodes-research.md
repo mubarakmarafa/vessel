@@ -1,6 +1,6 @@
 # Geometry Nodes research for Vessel
 
-Reference build [Blender 5.0.1](https://github.com/blender/blender/tree/a3db93c5b2595a79f65f304114c23aeef8c2139f), evaluated locally with the matching arm64 bpy module. These measurements describe Blender. See the [current Vessel implementation](../README.md#development) for supported features and limits.
+Reference build [Blender 5.0.1](https://github.com/blender/blender/tree/a3db93c5b2595a79f65f304114c23aeef8c2139f), evaluated locally with the matching arm64 bpy module. These measurements describe Blender. See the [current Vessel implementation](../README.md#under-the-hood) for supported features and limits.
 
 ## First patch to reproduce
 
@@ -13,7 +13,7 @@ Make a field of spheres whose radii change independently. The following graph ra
 
 After saving and reopening the Blender file, the dependency graph contained 77 instances. Temporarily realizing them for measurement produced 3,234 vertices and 6,160 triangles. At 24 fps the first sphere's radius went from 0.27138 on frame 1 to 0.45990 on frame 49. All 77 radii matched the starting frame within 0.00002 on frame 193. Play frames 1–192 for an eight-second loop.
 
-For real data, replace the generated level with one value per point. One CPU average broadcast to all points gives a synchronized pulse. A rolling buffer of 77 CPU samples gives a history, with each point reading one sample by Index. A spectrum could give each point a frequency band. Vessel's current audio input measures an overall level only. Neither history nor spectrum was used for the Blender test.
+For real data, replace the generated level with one value per point. One CPU average broadcast to all points gives a synchronized pulse. A rolling buffer of 77 CPU samples gives a history, with each point reading one sample by Index. A spectrum could give each point a frequency band. Neither history nor spectrum was used for the Blender test. Vessel now includes [CPU History and Spectrum](reactivity.md).
 
 ## What to preserve from Blender
 
