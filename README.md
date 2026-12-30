@@ -4,7 +4,7 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-[Download for Apple Silicon](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/Vessel-macOS-arm64.zip) · [Watch the 24-second film](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Visit the site](https://mubarakmarafa.github.io/vessel/) · [Browse the patches](examples/)
+[Download for Apple Silicon](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/Vessel-macOS-arm64.zip) · [Watch the 24-second film](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Visit the site](https://mubarakmarafa.github.io/vessel/) · [Browse the patches](examples/)
 
 ![Vellum in the native editor. Red cables connect a wave and a ribbon to a stack of cream and coral folds.](docs/editor.png)
 
@@ -23,7 +23,7 @@ blood pkg fetch
 make run
 ```
 
-`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. The [preview zip and checksum](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.3) are available separately. The app is ad hoc signed and has no Apple notarization. Gatekeeper may block a downloaded build. Keep the bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
+`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. The [preview zip and checksum](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.3.1) are available separately. The app is ad hoc signed and has no Apple notarization. Gatekeeper may block a downloaded build. Keep the bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
 
 ## Pick something to watch
 
@@ -83,7 +83,7 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Undo or redo | ⌘Z, ⇧⌘Z |
 | Open or save as | ⌘O, ⌘S |
 
-[Groups](docs/groups.md) can expose just the controls you want. Drag a header and the cables follow with a little slack. When a signal changes, a pulse moves toward Output and leaves a brief trail of red dots. [Watch two connections](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/Vessel-cables.mp4). Toggle **Signal flow** or open **Timing** from ☰.
+[Groups](docs/groups.md) can expose just the controls you want. Drag a header and the cables follow with a little slack. When a signal changes, a pulse moves toward Output and leaves a brief trail of red dots. [Watch two connections](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/Vessel-cables.mp4). Toggle **Signal flow** or open **Timing** from ☰.
 
 A `.vessel` file is editable JSON. It keeps the patch, layout, notes, camera, groups and pins. Vessel saves a recovery copy after edits in `~/Library/Application Support/Vessel`. Use **☰ → Recent projects** to recover work. Save a named file with ⌘S to keep or share it.
 

@@ -1,5 +1,24 @@
 namespace vessel
 
+@timeout(ms: 20000)
+test "Topograph bevels resolve to the same pixels when revisiting a time" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(p) = preset("Topograph") else { assert false; return }
+        let .Some(still) = mcp_image(p,0.72,Signals {}) else { assert false; return }
+        let .Some(moved) = mcp_image(p,2.22,Signals {}) else { assert false; return }
+        assert moved != still
+        // Compare separate snapshots, including depth of field and post.
+        // Fixed material parameters must survive even a subpixel triangle.
+        for _ in 0..8 {
+            let .Some(again) = mcp_image(p,0.72,Signals {}) else { assert false; return }
+            assert again == still
+        }
+    }
+}
+
 test "display filtering accounts for pixel density, zoom, and letterboxing" {
     let s = State { patch: Patch { active: 0,nodes: [Node { preview: 530,..node(OUTPUT,0.0,0.0) }] },
         scale: 0.75,viewport: point(1280.0,540.0) }

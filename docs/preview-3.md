@@ -1,6 +1,6 @@
 # Vessel 0.1 preview 3
 
-[Download for Apple Silicon](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/Vessel-macOS-arm64.zip) · [Release assets and checksum](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.3) · [Watch the cables](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/Vessel-cables.mp4)
+[Download for Apple Silicon](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/Vessel-macOS-arm64.zip) · [Release assets and checksum](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.3.1) · [Watch the cables](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/Vessel-cables.mp4)
 
 ## Try it in a minute
 
@@ -21,6 +21,12 @@ These are unscaled crops of 1728 × 1080 renders at 2.5 s. The key light now use
 We followed the green-channel crossing at 123/255 on the lower ribbon in columns 690–1150, rows 880–1059. After subtracting the smooth curve with a local quadratic fit over 33 pixels, residual variation fell from 0.298 px to 0.070 px. Median transition width between levels 96 and 151 also fell, from 6.54 px to 5.38 px. The shadow-off images were identical. This is one edge, one frame. A [Metal regression test](../shadow_tests.blood) checks the visible step at preview size.
 
 ## Native app measurements
+
+### Preview 3.1 · stable bevels
+
+Preview 3 could show a few different edge pixels on a repeat render. The Metal shader now keeps roughness, reflectivity, light settings and shading mode constant across each triangle. I got identical PNGs across 300 independent MCP snapshots of Topograph at 0.72 s on an M4 Mac mini. The same check matched 300 times with the post stack bypassed. This checks repeatability on one device. GPU arithmetic can differ across hardware.
+
+The frame timings below were recorded on preview 3 before this correction. Both versions use the same sample count, camera resolution and shadow filter.
 
 Apple M4 Mac mini, macOS 27.2.1 (26B131), 60 Hz display, Blood 0.0.26 (#26b18274), Xcode 27.3. The extracted arm64 app showed the 1360 × 790 editor and live Output. Each run discarded 300 frames, then timed three consecutive batches of 300 submissions. Counts describe candidate sites, so they do not measure the number of vertices or pixels shaded. These are submission averages and include editor work and display pacing. Individual frames can miss the display deadline. This test did not measure a MacBook or a 120 Hz display.
 
@@ -67,6 +73,6 @@ For the installed app use `/Applications/Vessel.app/Contents/MacOS/vessel` in pl
 
 ## Verification
 
-- The pinned toolchain passed check, lint, build and 257 tests in both normal and release AddressSanitizer runs. The archive passed its SHA-256 and strict code signature checks. This is a locally signed preview without Apple notarization.
+- The pinned toolchain passed check, lint, build and 258 tests in both normal and release AddressSanitizer runs. The archive passed its SHA-256 and strict code signature checks. This is a locally signed preview without Apple notarization.
 - An MCP SDK client opened all 31 project files in isolated copies, checked diagnostics, rendered Output and board, compared 44 source changes, moved and restored each Output and verified that original files were unchanged. Synthetic levels tested signal response. We also checked all 32 example Controls at 15% and 95%, and all seven framing presets.
 - Native checks covered lasso selection, presentation within the same window, detached controls, hover while paused, proposal review and undo. [The color review](colour.md) covers the gallery. End-to-end system audio was previously confirmed by the user on a MacBook. This round used deterministic test input on the mini.

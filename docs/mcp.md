@@ -21,7 +21,7 @@ The host interprets the reference. Its ability to view a link, image or clip dep
 
 The copied prompt points the agent at the installed version of Vessel. It can ask for the library one section at a time, check the real socket names and limits, render a board, then use the layout report to correct overlaps and unreadable labels. See [the Alpenglow walkthrough](remix.md) for a complete example.
 
-For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel-graphs/SKILL.md). The same folder ships in `Vessel.app/Contents/Resources/skills/vessel-graphs` and as [a zip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/vessel-graphs.zip). Put the entire `vessel-graphs` folder inside [Codex’s `~/.agents/skills/`](https://developers.openai.com/codex/skills/) or [Claude Code’s `~/.claude/skills/`](https://code.claude.com/docs/en/skills). This adds graph authoring instructions. MCP registration and app access stay separate.
+For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel-graphs/SKILL.md). The same folder ships in `Vessel.app/Contents/Resources/skills/vessel-graphs` and as [a zip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3.1/vessel-graphs.zip). Put the entire `vessel-graphs` folder inside [Codex’s `~/.agents/skills/`](https://developers.openai.com/codex/skills/) or [Claude Code’s `~/.claude/skills/`](https://code.claude.com/docs/en/skills). This adds graph authoring instructions. MCP registration and app access stay separate.
 
 ## Watch the graph take shape
 
