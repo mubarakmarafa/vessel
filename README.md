@@ -4,7 +4,7 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-[Download for Apple Silicon](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.2/Vessel-macOS-arm64.zip) · [Watch the 24-second film](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Visit the site](https://mubarakmarafa.github.io/vessel/) · [Browse the patches](examples/)
+[Download for Apple Silicon](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/Vessel-macOS-arm64.zip) · [Watch the 24-second film](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Visit the site](https://mubarakmarafa.github.io/vessel/) · [Browse the patches](examples/)
 
 ![Vellum in the native editor. Red cables connect a wave and a ribbon to a stack of cream and coral folds.](docs/editor.png)
 
@@ -23,19 +23,20 @@ blood pkg fetch
 make run
 ```
 
-`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. The [preview zip and checksum](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.2) are available separately. The app is ad hoc signed and has no Apple notarization. Gatekeeper may block a downloaded build. Keep the bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
+`make run` builds, signs locally and opens `Vessel.app`. Quit an older copy before rebuilding it. The [preview zip and checksum](https://github.com/mubarakmarafa/vessel/releases/tag/v0.1.0-preview.3) are available separately. The app is ad hoc signed and has no Apple notarization. Gatekeeper may block a downloaded build. Keep the bundle for system audio. For a quick development run, use `blood build -o vessel && ./vessel examples/Torque.vessel`.
 
 ## Pick something to watch
 
-Hover over one of the nine examples for a silent preview. Each opens as an editable board with two short notes. Double-click a group header to see what's inside.
+Hover over any of the ten examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
 
-![Nine examples in the gallery, from folded ribbons and porcelain to a tiled landscape.](docs/examples.png)
+![The ten examples in the native gallery, including Alpenglow, Loom and Spectrum.](docs/examples.png)
 
 | Start with | Try this |
 | --- | --- |
-| [Vellum](examples/Vellum.vessel) | Lower Width on Ribbon to let light through the folds. |
+| [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
-| [Porcelain](examples/Porcelain.vessel) | Change Speed on Glaze to let the colors drift out of step with the sculpture. |
+| [Alpenglow](examples/Alpenglow.vessel) | Move the horizon, grow the sun, then watch CPU activity lift the mountain ridges. [Remix it into a night scene](docs/remix.md). |
+| [Porcelain](examples/Porcelain.vessel) | Change Glaze speed to let the colors drift out of step with the sculpture. |
 | [Torque](examples/Torque.vessel) | Raise Bass lift on Fin array to push the fins apart. |
 | [Loom](examples/Loom.vessel) | Choose **☰ → Agent activity → Try demo**. Work twists the coral threads. Generated tokens lift the gold. |
 | [Spectrum](examples/Spectrum.vessel) | Swap the three audio cables. The ring of 896 spheres expands, folds and scatters. |
@@ -53,7 +54,11 @@ Start a new board with **⌘N**. Press **Tab**, type **Cube** and press Return. 
 
 For a field of spheres, wire **Grid → Instance on Points → Render → Output**. Feed **Ico Sphere** into **Instance**, then connect **Bass** to **Scale**. Start **Test bands**, move the wire to **Midrange**, and try a different primitive. [Spheres](examples/archive/Spheres.vessel) adds a wave that changes the size at each point.
 
-To keep the spheres visible between beats, put **Map Range** between **Bass** and **Scale**, as in the [cable demo](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.2/Vessel-cables.mp4). It maps −1…1 to your chosen size range, so silence lands at the midpoint.
+For a single performance slider, insert **Control** between Bass and Scale. Double-click its header to name it. You can wire the same slider to several numeric inputs. Each destination keeps its own maximum. With a signal connected, **Rest level** sets the fraction left in silence, initially 60%. The slider also works on its own.
+
+For a landscape, connect **Grid → Subdivide Grid → Displace → Render → Output**. Feed **Voronoi** into Displace and try **Bass** on the amount. **Mix Fields** blends two patterns. **Bump** changes the lighting on the surface. For color across a face, route a field through **Colour Ramp → Surface Texture → Set Material**.
+
+Choose **Pop out** on Output to keep the scene in a separate window. Hover near its top right to reveal the same controls. Drag a slider there and watch its value change on the board. Fill covers the window by cropping at the edges. Switch to Fit to see the entire picture. For a fixed composition, put **Aspect Ratio** just before Output. The closest one to Output sets the centered crop for previews and MCP images.
 
 | Action | Shortcut or gesture |
 | --- | --- |
@@ -62,6 +67,7 @@ To keep the spheres visible between beats, put **Map Range** between **Bass** an
 | Pan and zoom | Drag the canvas or scroll with two fingers. Pinch to zoom |
 | Frame everything or just the selection | ⌘0 or ⌘2 |
 | Move, select and duplicate | Drag a header, Shift-click or Shift-drag a box, then ⌘D |
+| Select a freehand area | L, then drag from empty space. Hold Shift to add. Option-drag for one lasso. Esc exits |
 | Change a value | Scrub horizontally. Option is fine, Command is coarse. Click a color to pick or enter hex |
 | Patch or disconnect | Drag from a socket. Drop on a compatible input to replace its wire. Pull an input into space to disconnect |
 | Group, edit exposed ports, fold | ⌘G, ⌘E, ⌘Return. Ungroup with ⇧⌘G |
@@ -69,22 +75,27 @@ To keep the spheres visible between beats, put **Map Range** between **Bass** an
 | Save or insert a reusable selection | ⌥⌘S, ⌥⌘O |
 | Arrange, trace, show pins | ⌘L, ⌘T, ⌘I |
 | Move the camera | Drag inside Output to orbit. Shift-drag to pan. Pinch to zoom |
-| Pause or present | ⌘P or ⌃⌘F. Tab toggles pinned controls while presenting |
-| Move Output into its own window | **Pop out** or ⇧⌘P. Resize it or use ⌥⌘P to keep it on top |
+| Pause or present | ⌘P pauses. F presents in the editor window. F, Esc or a double-click returns to the board. Tab toggles controls while presenting |
+| Frame the picture | ⇧F switches Fill and Fit while presenting. In a detached window use F or double-click |
+| Move Output into its own window | **Pop out** or ⇧⌘P. ⌘I keeps controls open. ⌥⌘P floats the window on top |
 | Return the picture to the board | Click **Bring back** or close the viewer with ⌘W |
 | Open agent access | ⌘K. Tab between options and press Return to select |
 | Undo or redo | ⌘Z, ⇧⌘Z |
 | Open or save as | ⌘O, ⌘S |
 
-[Groups](docs/groups.md) can expose just the controls you want to perform with. Drag a header and the cables follow with a little slack. At rest they hold their shape. A change in a live input sends light along its route to Output. Toggle **Signal flow** or open **Timing** from ☰.
+[Groups](docs/groups.md) can expose just the controls you want. Drag a header and the cables follow with a little slack. When a signal changes, a pulse moves toward Output and leaves a brief trail of red dots. [Watch two connections](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/Vessel-cables.mp4). Toggle **Signal flow** or open **Timing** from ☰.
 
 A `.vessel` file is editable JSON. It keeps the patch, layout, notes, camera, groups and pins. Vessel saves a recovery copy after edits in `~/Library/Application Support/Vessel`. Use **☰ → Recent projects** to recover work. Save a named file with ⌘S to keep or share it.
 
-## Build from a reference with Claude Code or Codex
+## Remix a board with Claude Code or Codex
 
-Press **⌘K**, choose **Observe → Build from reference**, and copy the prompt for your host. Paste it with an image and a direction like this one.
+In **Examples**, hover over **Alpenglow** and click **Remix ↗**. Or open any project, press **⌘K** and choose **Remix**. Choose **Observe**, then copy the prompt for your host. Paste it with a direction like this one.
 
-> Build a little brass percussion instrument from this picture. Make the red beads jump on the beat. Leave me controls for bounce height and tempo. Show me the graph and offer your best version for review.
+> Keep the mountains and their CPU motion. Turn the sunset into an indigo night. Let the bass swell the moon and give me a Moon size slider. Show me the result for review.
+
+[Open the resulting graph](docs/reference/Indigo-Pass.vessel) · [Follow the remix](docs/remix.md) · [Optional graph skill](skills/vessel-graphs/SKILL.md)
+
+To start from a picture, choose **Build** and attach the reference when you paste the prompt. Choose **Inspect** for a tour of an existing board.
 
 On a blank board, watch the nodes appear and wire themselves together as the agent sends previews. On an existing board choose **Watch build**. The draft stays separate until you choose **Review edit** and apply it. Applying a draft takes one undo step. You can keep **Observe** on throughout. **Patch** separately allows direct edits by local clients.
 
@@ -92,17 +103,18 @@ On a blank board, watch the nodes appear and wire themselves together as the age
 
 ## Under the hood
 
-- **81 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **87 node types** cover geometry, fields, materials, signals, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
-- Metal uses [4× multisampling](coverage.blood) for 3D surfaces when available, then composites at 1728 × 1080. The preview filters to the display size. Larger windows scale the picture up. The detached window shares the same render and feedback history.
+- Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. [See the timing and shadow tests](docs/preview-3.md) and [how the examples were graded](docs/colour.md).
 - A scene supports 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 
 ```sh
 make check                 # blood check, blood lint, blood test
 blood build -o vessel
+./vessel benchmark Vellum  # Metal scene timing, no editor or capture
 make package               # verified arm64 archive and checksum in .build/
 ```
 
-Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-2.md) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
+Blood is pre-alpha. Check the [locked dependencies](package.lock) and rerun the [preview checks](docs/preview-3.md) before changing the pin. The [original spec](docs/spec.md) and [initial spike](docs/m0-findings.md) document the project’s starting point.
 
 Vessel’s code is [MIT licensed](LICENSE). The 48 embedded Central icons have [separate terms](docs/icons.md). Builds need no key. Check the license or replace that artwork for an independent product.

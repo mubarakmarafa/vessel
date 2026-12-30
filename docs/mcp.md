@@ -4,8 +4,8 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 
 ## Start with a reference
 
-1. Start on a fresh board with **⌘N → Build with an agent**. On an existing board press **⌘K** or use **☰ → Connect an agent** and choose **Build from reference**. The panel opens on the current access level. Use Tab and Shift-Tab to move and Return to choose.
-2. Choose **Observe** and **Copy for Codex** or **Copy for Claude Code**. Paste the prompt in that host with an image, video or accessible link. Choose **Connect** for a tour of the current graph.
+1. On a fresh board use **⌘N → Build with an agent**. For a starting point, hover over a tile in **Examples** and choose **Remix ↗** or highlight the tile and press **⌥Return**. For an open file press **⌘K**. Tab and Shift-Tab move between options. Return selects one.
+2. Choose **Observe**. Under **Copy a prompt**, choose **Build** for a new idea, **Remix** to edit the current board or **Inspect** for a walkthrough. Copy for Codex or Claude Code and paste in your host with a reference or a description. Opening the gallery or copying text never changes access.
 3. Review the setup command in the host. It uses an absolute path to the running executable. You may need to refresh the host after registering the server. Copying a prompt leaves your host settings alone.
 4. A blank board shows the draft as it grows. On an existing board, choose **Watch build**. **Replay** redraws the latest draft. **Back** or Esc returns to your work. When the agent submits a proposal, choose **Review edit**.
 5. Compare **Current** and **Proposed**, or press Tab. **Graph** shows a fitted board. **Output** shows the artwork. You can play the proposal with fixed input levels and try **Arrange** or **Undo layout** before accepting. **Back** leaves the proposal available. **Discard** clears it.
@@ -16,6 +16,12 @@ Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard
 The host interprets the reference. Its ability to view a link, image or clip depends on its own tools. Vessel receives graph operations. The copied prompt asks the agent to treat content from a page as untrusted, preserve your existing work and compare several frames. Always review the resulting graph. The app can hold one pending proposal. Opening the comparison locks that proposal against another edit until you leave the screen.
 
 [See the real Codex and Claude Code trials](reference/README.md), including the starting images and editable results. [The earlier Transit clip](agent.mp4) shows a test client sending two fixed batches through Codex’s app server.
+
+## Teach the host
+
+The copied prompt points the agent at the installed version of Vessel. It can ask for the library one section at a time, check the real socket names and limits, render a board, then use the layout report to correct overlaps and unreadable labels. See [the Alpenglow walkthrough](remix.md) for a complete example.
+
+For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel-graphs/SKILL.md). The same folder ships in `Vessel.app/Contents/Resources/skills/vessel-graphs` and as [a zip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.3/vessel-graphs.zip). Put the entire `vessel-graphs` folder inside [Codex’s `~/.agents/skills/`](https://developers.openai.com/codex/skills/) or [Claude Code’s `~/.claude/skills/`](https://code.claude.com/docs/en/skills). This adds graph authoring instructions. MCP registration and app access stay separate.
 
 ## Watch the graph take shape
 
@@ -40,7 +46,7 @@ Build with `make app` or `blood build -o vessel`. For an MCP host with JSON sett
 
 For a host with separate configuration fields, set the command to the executable and pass `mcp` as the first argument. The server waits for an MCP handshake. There is no interactive terminal prompt.
 
-Try **Examples → Halo** with **Observe** enabled.
+Try **Examples → Spectrum** with **Observe** enabled.
 
 > Inspect the active Vessel graph. Show me the existing frame at 2 seconds and preview a midnight blue and copper Colour Ramp at the same time. Compare the two PNGs. Leave the graph unchanged.
 
@@ -80,16 +86,17 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_list_nodes` | Discover exact names, output types and numeric controls. |
+| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `beads` or `trails`. The last two include worked patches. |
+| `vessel_list_nodes` | Discover the 87 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, and compositing pass count. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
-| `vessel_list_presets` | List the available built-in scenes. |
+| `vessel_list_presets` | Read the ten gallery names under `presets`. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view` and `simulate` options as a preview. |
 
-Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. Prompts include `build_from_reference`, `make_abstract_loop` and `remix_this_graph`. Use `vessel_list_presets` to get the 28 gallery names.
+Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. Prompts include `build_from_reference`, `make_abstract_loop` and `remix_this_graph`.
 
 ## Make a change
 
@@ -148,7 +155,9 @@ For example, if this returns preview 2, send `{"base_revision":12,"from_preview"
 
 ### Inspect an image
 
-Both image tools accept `view: "output"` (864 × 540, default) and `view: "board"` (1920 × 1200). Preview again with `arrange: true` if the diagram is crowded. On an existing board, placing added nodes explicitly preserves a hand-arranged layout.
+Both image tools accept `view: "output"` (default) and `view: "board"` (1920 × 1200). Output normally returns 864 × 540. An Aspect Ratio node produces a centered crop of that image. For example, 1:1 gives 540 × 540 and 9:16 gives 304 × 540. The editor’s Fit and Fill modes only affect the view.
+
+A board preview includes a `layout` report. Use the card bounds, fit percentage and issues to check overlaps, obstructed cables and long labels. Text hints estimate available space. Inspect the actual board PNG too. At most 96 cards, 192 cables and eight issues are inspected or reported before `truncated` signals a partial result. Try `arrange: true` on new boards. On an existing board, use `arrange: false` and place additions explicitly to preserve the artist’s layout.
 
 The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted channels in a simulation are zero. Simulated inputs, `time`, `view` and `review` never carry over to another request.
 
@@ -163,7 +172,8 @@ Check the MCP result’s `isError` field and read its text before continuing. A 
 
 | Operation | Arguments |
 | --- | --- |
-| `add_node` | Unused integer `id`, catalogue `kind`, optional canvas `x` and `y` together. Optionally supply one initial parameter using the `set_param` fields. A new Output becomes active. |
+| `add_node` | Unused integer `id`, catalogue `kind`, optional canvas `x` and `y` together. Optionally supply one initial parameter using the `set_param` fields. A Control accepts `label` and starts pinned. A new Output becomes active. |
+| `set_label` | Rename a Control with its `id` and a `label` of 1–24 characters. Use `set_param` on `detail` for its Rest level, in percent. |
 | `remove_node` | Node `id`. Also removes wires connected to that node. |
 | `connect` | `source` node, destination `id`, input `lane` (default 0). Replaces a previous link on that lane. |
 | `disconnect` | Destination `id` and input `lane` (default 0). |
