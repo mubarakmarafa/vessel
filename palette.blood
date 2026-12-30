@@ -90,6 +90,7 @@ priv fn matches(s: State) -> Vec<u64> {
 }
 
 priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
+    if option == NOTE { note_begin(mut s,NONE); return }
     add(mut s,option)
     if s.palette { return }
     for n in s.patch.nodes {
@@ -106,7 +107,9 @@ priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
 // Column-major navigation follows the visible groups. Search and a cable
 // dropped onto the board continue to use the ranked, type-filtered list.
 priv fn library(s: State) -> bool { s.pending == NONE && s.query.is_empty() }
-priv const SHELF_SIZE: u64 = KINDS/4
+// Note is a separate action in the header. The four shelves contain signal and rendering nodes.
+priv const SHELVED: u64 = KINDS-1
+priv const SHELF_SIZE: u64 = SHELVED/4
 priv fn shelf(column: u64) -> str {
     match column { 0 => "Geometry", 1 => "Fields & operations", 2 => "Inputs", _ => "Motion & render" }
 }
@@ -123,8 +126,9 @@ priv fn catalogue() -> Vec<u64> {
     ]
 }
 
-test "the four shelves include every node exactly once" {
+test "the four shelves and Note button include every node exactly once" {
     let ids = catalogue()
+    ids.push(NOTE)
     assert ids.len() == KINDS
     let visited = std.Vec.filled<bool>(KINDS,false)
     for k in ids {

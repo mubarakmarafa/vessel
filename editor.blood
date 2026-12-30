@@ -92,6 +92,7 @@ priv fn title(id: u64) -> str {
         77 => "Tool Calls"
         78 => "Output Tokens"
         79 => "Attention"
+        80 => "Note"
         _ => "Unknown"
     }
 }
@@ -200,6 +201,7 @@ priv fn bounds(id: u64) -> (f32, f32) {
         72 | 73 => (0.0,100.0)
         74 => (0.0,360.0)
         75 => (1.0,240.0)
+        80 => (0.0,0.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -225,7 +227,7 @@ priv fn display(id: u64, value: u64) -> str {
     "${value}%"
 }
 
-priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 24.0 } else { CARD } }
+priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT { n.preview.to_f32() + 24.0 } else if n.kind == NOTE { NOTE_W } else { CARD } }
 // Shared node anatomy. Layout, sockets, hit testing and drag placement use the same rows.
 @derive(Copy, Eq)
 priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Detail, Secondary, Instances, Colour, Viewer }
@@ -249,6 +251,7 @@ priv fn body(k: u64) -> Body {
     }
 }
 priv fn tall(n: Node) -> f32 {
+    if n.kind == NOTE { return NOTE_H }
     match body(n.kind) {
         .Viewer => n.preview.to_f32()*0.625 + 107.0
         .Instances => TALL+56.0
@@ -290,6 +293,7 @@ priv struct State {
     can_review: bool = false
     review: Review = Review {}
     draft: AgentDraft = AgentDraft {}
+    pad: NotePad = NotePad {}
     proof: bool = false
     revision: u64 = 0
     picker: u64 = NONE
@@ -350,7 +354,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -495,7 +499,7 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
     if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
     for i in 0..old.len() {
         let n = old[i]
-        if n.selected { s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
+        if n.selected { if n.kind == NOTE { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
         if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
         s.patch.nodes[i] = Node {
             rotation: surviving(n.rotation,old)
@@ -599,6 +603,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         s.action = if shift { .Box } else { .Pan }
     } else {
         let n = s.patch.nodes[id]
+        if n.kind == NOTE && clicks >= 2 && !shift { note_begin(mut s,id); return false }
         let in_view = preview_at(s,p) == id
         if in_view && shift && s.patch.active == id {
             s.action = .Track
@@ -842,6 +847,16 @@ priv fn cancel(mut s: State) {
     s.action = .Idle
 }
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.menu == NOTE_MENU {
+        let before = s.revision
+        match move msg {
+            .Escape => write_note(mut s,.Cancel)
+            .Write(edit) => write_note(mut s,move edit)
+            _ => ()
+        }
+        if s.revision != before { sync_faces(mut s); s.review = Review {}; s.draft = AgentDraft {} }
+        return move cmds
+    }
     if s.menu == REVIEW_MENU {
         match move msg {
             .Escape => s.menu = 0
@@ -877,6 +892,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         s.pending = NONE
     }
     match move msg {
+        .Write(edit) => write_note(mut s,move edit)
         .Flow => s.flow_on = !s.flow_on
         .Browse(id) => { if s.menu == 1 && id < preset_names().len() { s.gallery.cursor = id } }
         .Menu(id) => {
@@ -1055,6 +1071,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Insert(k,w,h) => insert_visible(mut s,k,w,h)
         .Choose(w,h) => { if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) } }
     }
+    if s.menu == NOTE_MENU { cmds.focus(ui.key("write").child("shade").child("note").child("title")) }
     if revision != s.revision { s.review = Review {}; s.draft = AgentDraft {}; s.build = Assembly {} }
     if moving || revision != s.revision { sync_faces(mut s) }
     move cmds

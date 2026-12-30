@@ -1,0 +1,191 @@
+namespace vessel
+
+// Text lives alongside the numeric settings, outside the hot, copyable Node.
+// A note uses an ordinary node ID for selection, layout, clipboard and history.
+priv const NOTE_MENU: u8 = 11
+priv const NOTE_W: f32 = 322.0
+priv const NOTE_H: f32 = 134.0
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Note {
+    title: str = ""
+    text: str = ""
+}
+priv struct NotePad {
+    id: u64 = NONE
+    draft: Note = Note {}
+}
+priv enum WriteNote { New,Edit(u64),Title(str),Text(str),Save,Cancel }
+
+priv fn note_at(p: Patch,id: u64) -> Note {
+    if id < p.notes.len() { p.notes[id].clone() } else { Note {} }
+}
+priv fn store_note(mut p: Patch,id: u64,move note: Note) {
+    if id >= p.notes.len() && note.title.is_empty() && note.text.is_empty() { return }
+    if id >= p.notes.len() {
+        p.notes.reserve(id+1-p.notes.len())
+        while p.notes.len() <= id { p.notes.push(Note {}) }
+    }
+    p.notes[id] = move note
+}
+priv fn valid_note(data: Note) -> bool {
+    if !valid_label(data.title) || data.text.len > 480 { return false }
+    for i in 0..data.text.len { if data.text.byte(i) < 32 || data.text.byte(i) == 127 { return false } }
+    true
+}
+priv fn note_begin(mut s: State,id: u64) {
+    if s.pending != NONE || s.action != .Idle || s.full { return }
+    if id != NONE && (id >= s.patch.nodes.len() || s.patch.nodes[id].kind != NOTE || folded(s,id)) { return }
+    if !s.palette { s.insert_at = s.pointer }
+    if id == NONE {
+        let x = 18.0+80.0*s.scale
+        let y = 94.0+30.0*s.scale
+        s.insert_at.x = clamp(s.insert_at.x,x,clamp(s.viewport.x-18.0-(NOTE_W-80.0)*s.scale,x,s.viewport.x))
+        s.insert_at.y = clamp(s.insert_at.y,y,clamp(s.viewport.y-80.0-(NOTE_H-30.0)*s.scale,y,s.viewport.y))
+    }
+    s.palette = false
+    s.menu = NOTE_MENU
+    s.pad = NotePad { id,draft: note_at(s.patch,id) }
+}
+priv fn write_note(mut s: State,move action: WriteNote) {
+    if s.menu != NOTE_MENU {
+        match action { .New => note_begin(mut s,NONE), .Edit(id) => note_begin(mut s,id), _ => () }
+        return
+    }
+    match move action {
+        .New | .Edit(_) => return
+        .Title(value) => { s.pad.draft.title = move value; return }
+        .Text(value) => { s.pad.draft.text = move value; return }
+        .Save => {
+            let text = Note { title: s.pad.draft.title.trim().clone(),text: s.pad.draft.text.trim().clone() }
+            if !valid_note(text) || (text.title.is_empty() && text.text.is_empty()) { return }
+            let id = s.pad.id
+            if id == NONE {
+                if !room(mut s,1) { return }
+                add(mut s,NOTE)
+                for i in 0..s.patch.nodes.len() {
+                    if s.patch.nodes[i].kind == NOTE && s.patch.nodes[i].selected { id = i; break }
+                }
+            } else {
+                if id >= s.patch.nodes.len() || s.patch.nodes[id].kind != NOTE { return }
+                if note_at(s.patch,id) != text { checkpoint(mut s) }
+            }
+            if id != NONE { store_note(mut s.patch,id,move text) }
+        }
+        .Cancel => ()
+    }
+    s.menu = 0
+    s.pad = NotePad {}
+}
+priv fn selected_note(s: State) -> u64 {
+    let id = NONE
+    for i in 0..s.patch.nodes.len() {
+        if !s.patch.nodes[i].selected { continue }
+        if id != NONE || s.patch.nodes[i].kind != NOTE || folded(s,i) { return NONE }
+        id = i
+    }
+    id
+}
+
+// Break at a word when possible, and at a Unicode boundary for long tokens.
+// A long note still keeps its complete text in the editor and on disk.
+priv fn note_lines(mut v: ui.View<Msg>,text: str,font: ui.Font,width: f32,limit: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    let start: u64 = 0
+    while start < text.len && rows.len() < limit {
+        if text.byte(start) == 32 { start += 1; continue }
+        let end = start
+        let last = rows.len()+1 == limit
+        // Measure words, falling back to UTF-8 scalars only for an unbroken token.
+        while end < text.len {
+            let next = end
+            while next < text.len && text.byte(next) == 32 { next += 1 }
+            while next < text.len && text.byte(next) != 32 { next += 1 }
+            if v.measure_text(text[start..next],font) > width { break }
+            end = next
+        }
+        if end == start || (last && end < text.len) {
+            while end < text.len {
+                let next = end+text.decode_char(end).len
+                if end > start && v.measure_text(text[start..next],font) > width { break }
+                end = next
+            }
+        }
+        if end < text.len && last {
+            let dots = v.measure_text("…",font)
+            while end > start && v.measure_text(text[start..end],font)+dots > width {
+                end -= 1
+                while end > start && !text.is_char_boundary(end) { end -= 1 }
+            }
+            rows.push("${text[start..end].trim()}…")
+            break
+        }
+        rows.push(text[start..end].trim().clone())
+        start = end
+    }
+    move rows
+}
+priv fn note_body(mut v: ui.View<Msg>,note: Note,z: f32) {
+    let size = clamp(type_scale(z),z,1.18*z)
+    let title_style = ui.Font { size_pt: font_stop(16.0*size),face: ui.FACE_SEMIBOLD }
+    let font = ui.Font { size_pt: font_stop(14.0*size) }
+    let width = (NOTE_W-34.0)*z
+    let head = note_lines(mut v,note.title,title_style,width,1)
+    let text = note_lines(mut v,note.text,font,width,if head.len() == 0 { 5 } else { 4 })
+    if head.len() > 0 {
+        v.row("cap",ui.Box { h: .Fixed(25.0*z),align: .Center }) { v =>
+            v.text("title",head[0],v.style(ui.Style { font: title_style,color: .Some(rgb(233,233,234)) }))
+        }
+        v.rect("lead",ui.Box.fixed(1.0,4.0*z))
+    }
+    if text.len() == 0 && head.len() == 0 { label(mut v,"help","Double-click to write",muted(),14.0*size) }
+    for j in 0..text.len() {
+        v.row("line$j",ui.Box { h: .Fixed(20.0*z),align: .Center }) { v =>
+            v.text("text",text[j],v.style(ui.Style { font,color: .Some(rgb(177,178,182)) }))
+        }
+    }
+}
+priv fn note_panel(mut v: ui.View<Msg>,note: Note,z: f32,selected: bool,hover: bool,alpha: f32) {
+    let edge = if selected { ink() } else if hover { rgb(124,125,130) } else { rgb(72,73,78) }
+    let style = v.style(ui.Style { opacity: alpha,bg: .Some(rgb(24,24,26)),border: .Some(edge),
+        border_w: if selected || hover { 1.0 } else { 0.0 },clip_children: true })
+    v.row("paper",ui.Box { w: .Fixed(NOTE_W*z),h: .Fixed(NOTE_H*z),style }) { v =>
+        v.rect("rule",ui.Box { w: .Fixed(2.5*z),h: .Fill,style: v.style(ui.Style { bg: .Some(edge) }) })
+        v.col("copy",ui.Box { h: .Fill,pad: ui.Insets.xy(14.0*z,10.0*z) }) { v =>
+            note_body(mut v,note,z)
+        }
+    }
+}
+priv fn note_sheet(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
+    let note = s.pad.draft
+    let good = valid_note(note) && (note.title.trim().len > 0 || note.text.trim().len > 0)
+    v.stack("write",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Enter,ui.Mods {},.Write(.Save))
+        canvas(s,w,h,mut v)
+        let mask = v.style(ui.Style { bg: .Some(rgb(5,5,6).with_alpha(0.78)) })
+        v.col("shade",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: mask }) { v =>
+            let frame = v.style(ui.Style { bg: .Some(rgb(33,33,35)),border_w: 1.0,border: .Some(rgb(74,74,79)) })
+            v.col("note",ui.Box { w: .Fixed(480.0),h: .Hug,pad: ui.Insets.all(18.0),style: frame,gap: 14.0 }) { v =>
+                heading(mut v,"name",if s.pad.id == NONE { "Add a note" } else { "Edit note" },16.0)
+                v.field("title","Heading",note.title,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Write(.Title(move q)))
+                v.field("body","Write a short explanation",note.text,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Write(.Text(move q)))
+                v.row("sample",ui.Box { h: .Hug,justify: .Center }) { v =>
+                    note_panel(mut v,if note.title.is_empty() && note.text.is_empty() { Note { title: "Preview" } }
+                        else if valid_note(note) { note.clone() } else { Note { title: "Shorten the note",text: "Use a short heading and a single paragraph." } },1.0,false,false,1.0)
+                }
+                v.row("actions",ui.Box { h: .Hug,align: .Center,justify: .End,gap: 8.0 }) { v =>
+                    button(mut v,"cancel","Cancel",78.0,.Write(.Cancel),false)
+                    if good {
+                        button(mut v,"save",if s.pad.id == NONE { "Add note" } else { "Done" },94.0,.Write(.Save),true)
+                    } else {
+                        v.row("disabled",ui.Box { w: .Fixed(94.0),h: .Fixed(30.0),justify: .Center,align: .Center }) { v =>
+                            label(mut v,"save",if s.pad.id == NONE { "Add note" } else { "Done" },muted(),13.0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

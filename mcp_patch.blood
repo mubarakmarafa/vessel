@@ -5,6 +5,7 @@ namespace vessel
 priv struct McpOp {
     op: str
     @std.Json(omit_empty: true) group: Option<McpGroup>
+    @std.Json(omit_empty: true) note: Option<Note>
     @std.Json(omit_empty: true) id: Option<u64>
     @std.Json(omit_empty: true) kind: Option<str>
     @std.Json(omit_empty: true) source: Option<u64>
@@ -211,6 +212,10 @@ priv fn mcp_node_count(p: Patch) -> u64 {
 // layout on a cyclic graph, even temporarily between two operations.
 priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     let key = op.op
+    if op.note is .Some(note) {
+        if key != "add_node" && key != "set_note" { return "Use set_note to edit a Note." }
+        if !valid_note(note) { return "Use a single-line heading up to 96 bytes and a paragraph up to 480 bytes." }
+    }
     let reset = key == "clear" || key == "preset"
     if reset && (!first || op.id is .Some) { return "clear or preset must come first with no node ID." }
     if key != "add_node" && key != "preset" && op.kind is .Some { return "Unexpected kind." }
@@ -247,6 +252,10 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
         if stage.patch.nodes[id].kind != NONE { return "ID $id is in use." }
         stage.patch.nodes[id] = node(k,x,y)
         set_extra(mut stage.patch,id,Settings {})
+        if op.note is .Some(note) {
+            if k != NOTE { return "Only Note nodes accept note text." }
+            store_note(mut stage.patch,id,note.clone())
+        }
         if k == OUTPUT { stage.patch.active = id }
         if op.parameter.is_some() || op.value.is_some() || op.hex.is_some() || op.enabled.is_some() {
             return mcp_param(mut stage.patch,id,op)
@@ -255,6 +264,12 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     }
     if id >= stage.patch.nodes.len() || stage.patch.nodes[id].kind == NONE { return "Unknown node ID $id." }
     let n = stage.patch.nodes[id]
+    if key == "set_note" {
+        if n.kind != NOTE { return "Select a Note node." }
+        let .Some(note) = op.note else { return "Supply note with title and text." }
+        store_note(mut stage.patch,id,note.clone())
+        return ""
+    }
     if key == "remove_node" {
         select_all(mut stage.patch,false)
         stage.patch.nodes[id] = Node { selected: true, ..n }
@@ -304,7 +319,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     }
     if edit.ops.len() == 0 || edit.ops.len() > MCP_OP_LIMIT { return .Err("Use 1 to $MCP_OP_LIMIT operations per patch.") }
     if app.menu == REVIEW_MENU { return .Err("Finish reviewing the pending proposal in Vessel first.") }
-    if app.action != .Idle || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
+    if app.action != .Idle || app.menu == NOTE_MENU || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
         return .Err("Editor busy. Finish the current gesture before patching.")
     }
     let stage = State { patch: app.patch.clone() }

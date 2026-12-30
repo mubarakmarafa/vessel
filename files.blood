@@ -2,6 +2,7 @@ namespace vessel
 
 @derive(std.Json)
 priv struct Record {
+    @std.Json(omit_empty: true) note: Option<Note> = .None
     id: u64
     kind: str
     x: f32
@@ -39,7 +40,7 @@ priv fn patch_document(p: Patch) -> Document {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        nodes.push(Record { id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value.to_u64(),
+        nodes.push(Record { note: if n.kind == NOTE { .Some(note_at(p,i)) } else { .None }, id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value.to_u64(),
             group: if n.group != 0 { .Some(n.group) } else { .None }
             pinned: if n.pinned { .Some(true) } else { .None }
             preview: if n.preview == 480 { .None } else { .Some(n.preview) }
@@ -78,6 +79,10 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let kind = NONE
         for k in 0..KINDS { if r.kind == title(k) { kind = k; break } }
         if kind == NONE { return .None }
+        if r.note is .Some(note) {
+            if kind != NOTE || !valid_note(note) { return .None }
+            store_note(mut p,r.id,note.clone())
+        }
         if kind == SCATTER && !(r.mesh_inputs is .Some(true)) { kind = INSTANCE }
         let detail = if r.detail is .Some(d) { d } else { node(kind,0.0,0.0).detail }
         let (min_detail,max_detail) = detail_bounds(kind)

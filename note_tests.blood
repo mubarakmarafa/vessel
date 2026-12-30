@@ -1,0 +1,64 @@
+namespace vessel
+
+test "a note is one editable card across cancel, save, reopen, paste and undo" {
+    let s = State { patch: Patch {},pointer: point(400.0,180.0) }
+    let _ = on(mut s,.Write(.New),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Write(.Title("Discard this")),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.menu == 0 && s.revision == 0 && s.undo.len() == 0
+    palette(mut s,NONE,false)
+    s.query = "note"
+    assert matches(s)[0] == NOTE
+    let _ = on(mut s,.Choose(1360.0,790.0),ui.Cmds.new<Msg>())
+    assert s.menu == NOTE_MENU && !s.palette
+    let sample = Note { title: "Follow the bass",text: "Bass → Scale.  Réglez le volume. 🎛️" }
+    write_note(mut s,.Title(sample.title.clone()))
+    write_note(mut s,.Text(sample.text.clone()))
+    let _ = on(mut s,.Write(.Save),ui.Cmds.new<Msg>())
+    assert s.revision == 1 && s.undo.len() == 1 && s.menu == 0
+    assert s.patch.nodes[0].kind == NOTE && note_at(s.patch,0) == sample && s.patch.active == NONE
+    let json = encode_patch(s.patch)
+    let .Some(back) = decode_patch(json) else { assert false; return }
+    assert encode_patch(back) == json && note_at(back,0) == sample
+    let _ = start(mut s,s.pointer,false,2)
+    assert s.menu == NOTE_MENU
+    let _ = on(mut s,.Write(.Text("Change the radius.")),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Write(.Save),ui.Cmds.new<Msg>())
+    assert s.undo.len() == 2 && note_at(s.patch,0).text == "Change the radius."
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert note_at(s.patch,0) == sample
+    copy_nodes(mut s,false)
+    paste_nodes(mut s,point(500.0,350.0))
+    assert note_at(s.patch,1) == sample
+    duplicate_nodes(mut s)
+    assert note_at(s.patch,2) == sample
+    edit_selection(mut s,false)
+    let slot = put(mut s.patch,node(NOTE,0.0,0.0))
+    assert slot == 2 && note_at(s.patch,slot).text == ""
+}
+
+test "notes have no sockets or control and an MCP annotation cannot alter the render" {
+    let s = State { patch: starter(),mcp_mode: 2 }
+    let start = evaluate(s.patch,1.5)
+    let text = r#"{"base_revision":0,"ops":[{"op":"add_node","kind":"Note","id":16,"x":20,"y":-240,"note":{"title":"Time","text":"Trace the signal."}}]}"#
+    assert !mcp_apply(mut s,text).failed && note_at(s.patch,16).title == "Time"
+    let next = evaluate(s.patch,1.5)
+    assert next.count == start.count && next.passes.len() == start.passes.len()
+    assert !has_value(NOTE) && !portal_valid(s.patch,0,16,OUTLET)
+    for i in 0..s.patch.nodes.len() {
+        for k in 0..5 {
+            assert !compatible(s.patch,16,i,k) && !compatible(s.patch,i,16,k)
+        }
+    }
+    let update = r#"{"base_revision":1,"ops":[{"op":"set_note","id":16,"note":{"title":"Spiral","text":"Change the number of points."}}]}"#
+    assert mcp_apply(mut s,update.replace("16","2")).failed
+    assert mcp_apply(mut s,update.replace("Spiral","Line\\nBreak")).failed
+    assert !mcp_apply(mut s,update).failed && note_at(s.patch,16).title == "Spiral"
+    assert mcp_apply(mut s,text.replace("Note","Cube").replace("16","17").replace("revision\":0","revision\":2")).failed
+    assert decode_patch(encode_patch(s.patch).replace("\"Note\"","\"Cube\"")) is .None
+    let pair = node(NOTE,0.0,0.0)
+    let isolated = State { patch: Patch { nodes: [pair] } }
+    assert socket(isolated,point(wide(pair),58.0),false).0 == NONE
+    let _ = on(mut s,.Write(.Edit(16)),ui.Cmds.new<Msg>())
+    assert mcp_apply(mut s,update.replace("revision\":1","revision\":2")).failed
+}

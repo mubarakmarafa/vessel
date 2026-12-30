@@ -192,6 +192,10 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     let pad = ui.Insets { top: p.y+1800.0, left: p.x+2400.0, right: 0.0, bottom: 0.0 }
     v.col("place$i", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, snap: true }) { v =>
         v.col("plane", ui.Box { w: .Fixed(w+4800.0), h: .Fixed(h+3600.0), pad, snap: true }) { v =>
+            if k == NOTE {
+                note_panel(mut v,note_at(s.patch,i),z,n.selected,hovered == i,card_alpha(s,i))
+                return
+            }
             let surface = v.style(ui.Style { opacity: card_alpha(s,i),bg: .Some(rgb(33,33,34)), border_w: if n.selected { 1.8 } else { 1.0 }, border: .Some(border), radius: 0.0, clip_children: true })
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(12.0*z, 8.0*z) }) { v =>
                 v.row("header", ui.Box { h: .Fixed(30.0*z), align: .Center, gap: 6.0*z }) { v =>
@@ -359,6 +363,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let height = v.height()
     let h = height
+    if s.menu == NOTE_MENU { note_sheet(s,w,h,mut v); return }
     if s.menu == REVIEW_MENU { review_screen(s,w,h,mut v); return }
     if watching(s) { draft_screen(s,w,h,mut v); return }
     let root = v.style(ui.Style { bg: .Some(rgb(14,15,18)) })
@@ -389,6 +394,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Char { ch: 108 },ui.Mods { cmd: true },.Arrange(w,h))
                 v.key(.Char { ch: 116 },ui.Mods { cmd: true },.Trace)
                 v.key(.Tab, ui.Mods {}, .Add)
+                v.key(.Char { ch: 110 },ui.Mods {},.Write(.New))
+                let memo = selected_note(s)
+                if memo != NONE { v.key(.Enter,ui.Mods {},.Write(.Edit(memo))) }
                 v.key(.Backspace, ui.Mods {}, .Delete)
                 v.key(.Delete, ui.Mods {}, .Delete)
                 v.key(.Char { ch: 97 }, ui.Mods { cmd: true }, .All)
@@ -423,8 +431,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Up,ui.Mods {},.Prev)
                 let browsing = library(s)
                 if browsing {
-                    v.key(.Left,ui.Mods {},.Cursor((s.cursor+KINDS-SHELF_SIZE)%KINDS))
-                    v.key(.Right,ui.Mods {},.Cursor((s.cursor+SHELF_SIZE)%KINDS))
+                    v.key(.Left,ui.Mods {},.Cursor((s.cursor+SHELVED-SHELF_SIZE)%SHELVED))
+                    v.key(.Right,ui.Mods {},.Cursor((s.cursor+SHELF_SIZE)%SHELVED))
                 }
                 let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(81,85,95)), border_w: 1.0, radius: 0.0 })
                 v.col("dialog",ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(6,6,7).with_alpha(0.62)) }) }) { v =>
@@ -438,7 +446,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             let k = s.patch.nodes[s.pending].kind
                             if s.upstream { "Connect to ${title(k)}  ·  ${port_name(k,s.lane)}" } else { "Connect from ${title(k)}" }
                         }
-                        heading(mut v,"title",prompt,15.0)
+                        v.row("head",ui.Box { h: .Hug,align: .Center,justify: .SpaceBetween }) { v =>
+                            heading(mut v,"title",prompt,15.0)
+                            if browsing { button(mut v,"note","Note   N",84.0,.Insert(NOTE,w,h),false) }
+                        }
                         v.field("query","Search nodes",s.query,ui.FieldSpec { w: .Fill,h: .Fixed(34.0) },|move q| .Search(move q))
                         v.on_input_masked(ui.InputMask.of(.Key), |move ev| {
                             if ev.kind is .Key { key, .. } {
