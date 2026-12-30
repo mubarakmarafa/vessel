@@ -68,6 +68,8 @@ priv extern service Metal {
     @objc("setVertexBytes:length:atIndex:") fn vertexParams(enc: Obj, uniforms: Uniforms, length: u64, index: u64)
     @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:") fn draw(enc: Obj, primitive: u64, start: u64, vertices: u64, instances: u64)
     @objc("newBufferWithBytes:length:options:") fn indexBuffer(device: Obj, @ptr data: [u16], length: u64, options: u64) -> Option<Obj>
+    @objc("newBufferWithBytes:length:options:") fn drawBuffer(device: Obj, @ptr data: [f32], length: u64, options: u64) -> Option<Obj>
+    @objc("setVertexBuffer:offset:atIndex:") fn vertexBuffer(enc: Obj, data: Obj, offset: u64, index: u64)
     @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:")
     fn indexed(enc: Obj, primitive: u64, count: u64, indexType: u64, indices: Obj, offset: u64, instances: u64)
     @objc("endEncoding") fn end(enc: Obj)
@@ -286,18 +288,28 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(device)
 }
 
-priv fn submit(r: Obj, bevel: Option<Obj>, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) needs { Metal } {
-    if count == 0 || (shadow && mesh.vertices == 0) { return }
+priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) -> bool needs { Metal } {
+    if count == 0 || (shadow && mesh.vertices == 0) { return true }
     Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else { u },48,0)
-    Metal.values(r,std.buf.slice<f32>(mesh.data,0,DRAW_FLOATS),DRAW_FLOATS*4,1)
+    let floats = draw_size(std.buf.get(mesh.data,374).to_u64())
+    let data = std.buf.slice<f32>(mesh.data,0,floats)
+    if floats*4 <= 4096 {
+        Metal.values(r,data,floats*4,1)
+    } else {
+        // A regular command buffer holds a reference through completion.
+        let .Some(storage) = Metal.drawBuffer(gpu.device,data,floats*4,0) else { return false }
+        Metal.vertexBuffer(r,storage,0,1)
+        Metal.release(storage)
+    }
     // Point sprites need one vertex per sample. Keep trail layers in their original order.
     if mesh.vertices == 0 { Metal.draw(r,0,0,count,1) }
-    else if mesh.vertices == 132 && std.buf.get(mesh.data,0) == CUBE.to_f32() && bevel is .Some(indices) {
+    else if mesh.vertices == 132 && std.buf.get(mesh.data,0) == CUBE.to_f32() && gpu.bevel is .Some(indices) {
         Metal.indexed(r,3,mesh.vertices,0,indices,0,count)
     } else { Metal.draw(r,3,0,mesh.vertices,count) }
+    true
 }
 
-priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool) needs { Metal } {
+priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool) -> bool needs { Metal } {
     let pass = Metal.pass(Metal.passClass())
     if !shadow {
         let color = Metal.item(Metal.colors(pass),0)
@@ -311,6 +323,7 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
     Metal.load(z,2)
     Metal.store(z,if shadow || keep_depth { 1 } else { 0 })
     let r = Metal.render(cb,pass)
+    defer Metal.end(r)
     Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
     Metal.values(r,std.buf.slice<f32>(ram,0,1024),4096,3)
     if !shadow { Metal.fragmentTexture(r,gpu.shadow_map,0) }
@@ -326,14 +339,14 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
             Metal.setRender(r,gpu.points)
         }
         if plan.layers.len() == 0 {
-            if (plan.mesh.vertices != 0) == solid { submit(r,gpu.bevel,plan.mesh,plan.count,plan.uniforms,shadow) }
+            if (plan.mesh.vertices != 0) == solid && !submit(r,gpu,plan.mesh,plan.count,plan.uniforms,shadow) { return false }
         } else {
             for layer in plan.layers {
-                if (layer.mesh.vertices != 0) == solid { submit(r,gpu.bevel,layer.mesh,layer.count,layer.uniforms,shadow) }
+                if (layer.mesh.vertices != 0) == solid && !submit(r,gpu,layer.mesh,layer.count,layer.uniforms,shadow) { return false }
             }
         }
     }
-    Metal.end(r)
+    true
 }
 
 priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool) -> u64 needs { Metal } {
@@ -345,8 +358,11 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
 
     let cb = Metal.buffer(gpu.queue)
     let do_focus = focus_active(plan)
-    if plan.shadows { render_scene(gpu,cb,plan,history,ram,true,false) }
-    render_scene(gpu,cb,plan,history,ram,false,do_focus)
+    if (plan.shadows && !render_scene(gpu,cb,plan,history,ram,true,false)) ||
+        !render_scene(gpu,cb,plan,history,ram,false,do_focus) {
+        Metal.release(image)
+        return 0
+    }
 
     // The evaluator walks backwards from Output. Encode forwards from Render,
     // alternating private half-float targets, then tone-map into the UI texture.

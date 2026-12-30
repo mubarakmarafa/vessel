@@ -21,7 +21,7 @@ test "a moving falloff drives an axis, colour and emission on a shared mesh" {
     assert !compatible(p,2,10,1) && !compatible(p,4,1,0)
     let plan = evaluate(p,1.0)
     assert plan.count == 77 && plan.warning == "" && plan.mesh.vertices == 36
-    assert DRAW_FLOATS*4 <= 4096
+    assert draw_size(4)*4 <= 4096 && draw_size(5)*4 > 4096 && draw_size(MAX_WARPS) == DRAW_FLOATS
     for first in [MODIFIERS+4,RAMP_PROGRAM,LIGHT_PROGRAM] {
         assert std.buf.get(plan.mesh.data,first) == 0.25
         assert std.buf.get(plan.mesh.data,first+1) == -0.2
@@ -37,18 +37,18 @@ test "a moving falloff drives an axis, colour and emission on a shared mesh" {
     assert !valid_extra(PROXIMITY,Settings { x: 20.0 })
 }
 
-test "a displaced target literal never escapes the last Metal field block" {
+test "a displaced target literal never escapes the emission field block" {
     let p = Patch { nodes: [node(CLOCK,0.0,0.0)] }
     for i in 0..31 { p.nodes.push(Node { src: i,..node(PROXIMITY,0.0,0.0) }) }
     let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
-    assert field_program(p,31,Signals {},0.0,mut data,8)
+    assert field_program(p,31,Signals {},0.0,mut data,LIGHT_SLOT)
     set_extra(mut p,1,Settings { y: 1.0 })
-    assert !field_program(p,31,Signals {},0.0,mut data,8)
-    assert field_program(p,30,Signals {},0.0,mut data,8)
+    assert !field_program(p,31,Signals {},0.0,mut data,LIGHT_SLOT)
+    assert field_program(p,30,Signals {},0.0,mut data,LIGHT_SLOT)
     assert std.buf.get(data,306) == 32.0
-    assert std.buf.get(data,DRAW_FLOATS-3) == CLOCK.to_f32()
+    assert std.buf.get(data,LIGHT_PROGRAM+93) == CLOCK.to_f32()
     set_extra(mut p,30,Settings { z: 1.0 })
-    assert !field_program(p,30,Signals {},0.0,mut data,8)
+    assert !field_program(p,30,Signals {},0.0,mut data,LIGHT_SLOT)
 }
 
 @timeout(ms: 15000)
@@ -149,4 +149,61 @@ test "a flow can carry instances or historical point samples on each path" {
     p.nodes[1] = Node { src: NONE,..p.nodes[1] }
     let bad = evaluate(p,0.0)
     assert bad.count == 0 && bad.warning != ""
+}
+
+test "each deformation fits its own field and pose with an explicit end across draw domains" {
+    let p = Patch { active: 2,nodes: [
+        node(CUBE,0.0,0.0),
+        Node { src: 0,..node(RENDER,0.0,0.0) },
+        Node { src: 1,..node(OUTPUT,0.0,0.0) },
+        node(CLOCK,0.0,0.0)
+    ] }
+    for i in 0..32 { p.nodes.push(Node { src: i+3,..node(SINE,0.0,0.0) }) }
+    for i in 0..MAX_WARPS {
+        let n = p.nodes[1]
+        p.nodes[1] = Node { src: p.nodes.len(),..n }
+        p.nodes.push(Node { src: n.src,value: 1,field: 34,..node(ROTATE,0.0,0.0) })
+    }
+    let plan = evaluate(p,0.0)
+    assert plan.warning.is_empty() && plan.count == 1
+    assert std.buf.get(plan.mesh.data,374) == MAX_WARPS.to_f32()
+    for i in 0..MAX_WARPS {
+        let slot = draw_size(i)
+        assert std.buf.get(plan.mesh.data,slot+3) == 32.0
+        assert std.buf.get(plan.mesh.data,slot+97) == CLOCK.to_f32()
+        assert std.buf.get(plan.mesh.data,slot+100) == 1.0
+    }
+    let n = p.nodes[1]
+    p.nodes[1] = Node { src: p.nodes.len(),..n }
+    p.nodes.push(Node { src: n.src,..node(TWIST,0.0,0.0) })
+    assert evaluate(p,0.0).warning.contains("16 stages")
+}
+
+@timeout(ms: 15000)
+test "Metal buffers past four stages match the inline path and apply late transforms" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = Patch { active: 2,nodes: [
+            node(CUBE,0.0,0.0),
+            Node { src: 0,..node(RENDER,0.0,0.0) },
+            Node { src: 1,..node(OUTPUT,0.0,0.0) }
+        ] }
+        let .Some(baseline) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        for i in 0..MAX_WARPS {
+            let n = p.nodes[1]
+            p.nodes[1] = Node { src: p.nodes.len(),..n }
+            p.nodes.push(Node { src: n.src,value: 0,detail: 1,..node(DISPLACE,0.0,0.0) })
+            if i == 3 || i == 4 || i+1 == MAX_WARPS {
+                assert mcp_image(p,0.0,Signals {}) == .Some(baseline.clone())
+            }
+        }
+        let id = p.nodes[1].src
+        p.nodes[id] = Node { value: 30,..p.nodes[id] }
+        let .Some(moved) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        assert moved != baseline
+    }
 }

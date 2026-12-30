@@ -18,8 +18,8 @@ priv struct Branch {
     pose: Pose = Pose {}
     material: u64 = NONE
     emission: u64 = NONE
-    warps: [u16; 4] = [0; 4]
-    after: [Pose; 4] = [Pose {}; 4]
+    warps: [u16; 16] = [0; 16]
+    after: [Pose; 16] = [Pose {}; 16]
     steps: u64 = 0
 }
 priv struct Draw { mesh: Mesh, count: u64, uniforms: Uniforms }
@@ -72,7 +72,7 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
         if n.kind == TRANSFORM {
             b.pose = compose(b.pose,extra(p,b.id),driven(p,n,live)*0.01,time)
         } else if deformation(n.kind) {
-            if b.steps >= 4 { b.steps = 5; break }
+            if b.steps >= MAX_WARPS { b.steps += 1; break }
             b.warps[b.steps] = packed(b.id)
             b.after[b.steps] = b.pose
             b.steps += 1
@@ -95,27 +95,33 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
 // Flow on Curve reuses the source slots for path type (5), speed (6),
 // spread (301) and path shape (307). 306: emission field length.
 // 378–379: emission strength and mode.
-// 380–475: colour field. 476–875: four (header, field) blocks. 876–923:
-// transform after each modifier. 924–1019: emission weight field.
-// 4,080 bytes, below the 4 KiB Metal setVertexBytes limit.
+// 380–475: colour field. 476–571: emission weight. Each following stage
+// stores its header (4), field (96) and post-transform (12) consecutively.
+// Metal receives only the populated prefix. Up to four stages fit in 4 KiB.
 priv const RAMP_PROGRAM: u64 = 380
-priv const MODIFIERS: u64 = RAMP_PROGRAM+96
-priv const AFTER_POSES: u64 = MODIFIERS+4*100
-priv const LIGHT_PROGRAM: u64 = AFTER_POSES+4*12
-priv const DRAW_FLOATS: u64 = LIGHT_PROGRAM+96
+priv const LIGHT_PROGRAM: u64 = RAMP_PROGRAM+96
+priv const LIGHT_SLOT: u64 = 4
+priv const FIRST_WARP: u64 = 5
+priv const MODIFIERS: u64 = LIGHT_PROGRAM+96
+priv const WARP_FLOATS: u64 = 112
+priv const MAX_WARPS: u64 = 16
+priv const DRAW_FLOATS: u64 = MODIFIERS+MAX_WARPS*WARP_FLOATS
+
+priv fn draw_size(stages: u64) -> u64 { MODIFIERS+stages*WARP_FLOATS }
+
 priv fn encode_modifiers(p: Patch, branch: Branch, live: Signals, first: u64, end: u64, mut data: buf<f32>) -> bool {
-    if first+branch.steps > 4 { return false }
+    if first+branch.steps > MAX_WARPS { return false }
     for i in 0..branch.steps {
         let j = branch.steps-i-1
         let n = p.nodes[unpack(branch.warps[j])]
         let slot = first+i
-        let header = MODIFIERS+100*slot
+        let header = draw_size(slot)
         std.buf.set(mut data,header,n.kind.to_f32())
         std.buf.set(mut data,header+1,n.detail.to_f32())
         let amount = driven(p,n,live)
         std.buf.set(mut data,header+2,if n.kind == TWIST || n.kind == ROTATE { amount*RAD } else { amount*0.01 })
-        if !field_program(p,n.field,live,live.seconds,mut data,4+slot) { return false }
-        store_pose(mut data,AFTER_POSES+12*slot,branch.after[j])
+        if !field_program(p,n.field,live,live.seconds,mut data,FIRST_WARP+slot) { return false }
+        store_pose(mut data,header+100,branch.after[j])
     }
     std.buf.set(mut data,end,(first+branch.steps).to_f32())
     true
@@ -200,7 +206,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         visits += 1
         if visits > 256 || layers.len() >= 64 { warning = "Limit the scene to 64 draws and 256 branches."; break }
         let b = unwrap_geometry(p,branch,base.time,live)
-        if b.steps > 4 { warning = "Limit deformation to four stages per draw."; continue }
+        if b.steps > MAX_WARPS { warning = "Limit deformation to $MAX_WARPS stages per draw."; continue }
         if b.id == NONE {
             if branch.id != NONE { warning = "Connect geometry and keep modifier chains under 33 nodes." }
             continue
@@ -219,7 +225,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
         }
         let step: u64 = 0
-        let modifier_limit = "Use up to four deformations per draw and 32 nodes per weight."
+        let modifier_limit = "Use up to $MAX_WARPS deformations per draw and 32 nodes per weight."
         // Keep the legacy front-facing view for standalone grid studies.
         // Once joined, all solids share the same view and shadow projection.
         if joined { std.buf.set(mut data,353,1.0) }
@@ -230,6 +236,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = n.kind != SCATTER
             let model = unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live)
+            if model.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
             let proto_id = model.id
             let thickness: f32 = 0.0
             if proto_id != NONE && p.nodes[proto_id].kind == SOLIDIFY {
@@ -262,6 +269,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             store_pose(mut data,332,Pose {})
             if !direct {
                 let source = unwrap_geometry(p,Branch { id: n.src },u.time,live)
+                if source.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
                 let id = point_modifiers(p,source.id,live,mut u)
                 if id == NONE || !(primitive(p.nodes[id].kind) || point_kind(p.nodes[id].kind)) {
                     warning = "Points needs one mesh or point source."
@@ -313,7 +321,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             let light = p.nodes[emission]
             std.buf.set(mut data,378,driven(p,light,live)*0.01)
             std.buf.set(mut data,379,light.detail.to_f32())
-            if !field_program(p,light.field,live,u.time,mut data,8) { warning = "Limit the emission field to 32 nodes."; continue }
+            if !field_program(p,light.field,live,u.time,mut data,LIGHT_SLOT) { warning = "Limit the emission field to 32 nodes."; continue }
         }
         if !set_surface(p,material,live,mut u,mut data) { warning = "Limit the colour field to 32 nodes."; continue }
         submitted += sites*(if vertices == 0 { 1 } else { vertices })

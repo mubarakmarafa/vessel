@@ -58,8 +58,9 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
     // Direct, inactive sources leave the scale multiplier at 1 and the
     // rotation at 0. An actual zero sample still means zero.
     if id != NONE && source_kind(p.nodes[id].kind) && !source_active(p,p.nodes[id],live) { id = NONE }
-    let start = if slot == 8 { LIGHT_PROGRAM } else if slot >= 4 { MODIFIERS+4+(slot-4)*100 } else if slot == 3 { RAMP_PROGRAM } else { 12+slot*96 }
-    let length = if slot == 8 { 306 } else if slot >= 4 { start-1 } else if slot == 3 { 356 } else { 8+slot }
+    if slot >= FIRST_WARP+MAX_WARPS { return false }
+    let start = if slot == LIGHT_SLOT { LIGHT_PROGRAM } else if slot >= FIRST_WARP { draw_size(slot-FIRST_WARP)+4 } else if slot == 3 { RAMP_PROGRAM } else { 12+slot*96 }
+    let length = if slot == LIGHT_SLOT { 306 } else if slot >= FIRST_WARP { start-1 } else if slot == 3 { 356 } else { 8+slot }
     let count: u64 = 0
     while id != NONE {
         if count >= 32 { return false }
@@ -73,7 +74,7 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
             let anchor = if n.field == NONE { V3 {} } else {
                 // Follow the same stack of transforms as the visible target.
                 let target = unwrap_geometry(p,Branch { id: n.field },time,live)
-                if target.steps > 4 { return false }
+                if target.steps > MAX_WARPS { return false }
                 // A modifier moves vertices, not the pivot. Compose all
                 // intervening transforms even across a deformation stage.
                 let at = target.pose.origin
