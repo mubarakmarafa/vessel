@@ -44,6 +44,21 @@ test "Observe reveals a partial board, extends the current take and never edits 
     assert s.revision == 2 && empty_patch(s.patch) && !assembling(s.build)
 }
 
+test "applying a completed draft keeps every reviewed card in place" {
+    let s = State { patch: Patch {},mcp_mode: 1,can_review: true }
+    assert mcp_preview(mut s,WHOLE_DRAFT.replace("\"arrange\"","\"review\":true,\"arrange\"")).frame
+    assert watching(s) && s.draft.submitted && assembling(s.draft.build)
+    for _ in 0..60 { let _ = step_assembly(mut s.draft.build,0.05) }
+    s.draft.panel.rendered = true
+    let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
+    s.review.rendered = true
+    let _ = on(mut s,.Proposal(.Apply),ui.Cmds.new<Msg>())
+    assert !assembling(s.build) && card_alpha(s,2) == 1.0 && wire_progress(s,2,0) == 1.0
+    assert s.patch.active == 2 && s.revision == 1 && s.undo.len() == 1
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert empty_patch(s.patch) && !has_draft(s)
+}
+
 test "a working canvas stays in place and an unrelated draft cannot accept another offer" {
     let s = State { patch: iris(),can_review: true,mcp_mode: 1 }
     let original = encode_patch(s.patch)

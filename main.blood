@@ -114,7 +114,10 @@ pub fn main() -> u8 {
             flow_tick(mut app,dt)
             last = now
             let display_width = window_pixels(app,sh,viewer)
-            if app.dirty || !app.paused {
+            // Keep one clear texture on a blank board. Rendering the blank
+            // pass every tick would compete with an agent's live preview.
+            let blank = app.patch.active == NONE && empty_patch(app.patch)
+            if app.dirty || (!app.paused && !blank) {
                 if app.dirty {
                     frames = 0
                     start = now
@@ -133,6 +136,7 @@ pub fn main() -> u8 {
                 if tex == 0 || !sh.bind_external(SLOT,.MetalTexture,tex,true) { return 3 }
                 scene.invalidate()
             }
+            if blank && app.menu == 5 && !app.paused { scene.invalidate() }
             if app.menu == REVIEW_MENU && review_tick(mut app.review,mut gallery_cache,mut gpu,mut sh,now,app.viewport) {
                 scene.invalidate()
             }
@@ -159,7 +163,7 @@ pub fn main() -> u8 {
                 let submitted = sh.present(mut scene, kind, !app.paused)
                 if submitted > 0 { frames += 1 }
             }
-            if app.paused {
+            if app.paused || blank {
                 frames = 0
                 start = now
             } else if frames == 300 {

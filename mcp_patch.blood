@@ -384,6 +384,9 @@ priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
 // The editor can accept the frozen candidate with one explicit click. This
 // private step changes neither the access level nor any capture permissions.
 priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, reviewed: bool) {
+    // Keep an already assembled, reviewed board in place when accepting it.
+    // Direct patches and offers the user hasn't watched still get a reveal.
+    let watched = reviewed && app.draft.submitted && app.draft.panel.rendered && !assembling(app.draft.build)
     app.review = Review {}
     app.draft = AgentDraft {}
     checkpoint(mut app)
@@ -398,7 +401,8 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
     if staged.fit || (staged.moved && !on_board(app)) { fit(mut app,app.viewport.x,app.viewport.y) }
     stop_flow(mut app)
     let op = edit.ops[0]
-    if app.can_review && !app.full {
+    if watched { app.build = Assembly {} }
+    else if app.can_review && !app.full {
         let prior = std.mem.replace(mut app.build,Assembly {})
         let replace = op.op == "clear" || op.op == "preset"
         app.build = if replace { assemble(Patch {},app,Assembly {}) }

@@ -188,6 +188,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     let p = screen(s,n.x,n.y)
     if p.x > w || p.y > h || p.x + wide(n)*z < 0.0 || p.y + tall(n)*z < 0.0 { return }
     let color = tone(k)
+    let editable = !s.proof && s.menu != REVIEW_MENU
     let text = type_scale(z)
     let line = if z < 0.52 { clamp(text,z,1.45*z) } else { text }
     let border = if n.selected { accent(.Texture) } else if hovered == i { rgb(121,126,139) } else { rgb(64,65,73) }
@@ -204,11 +205,11 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 v.row("header", ui.Box { h: .Fixed(30.0*z), align: .Center, gap: 6.0*z }) { v =>
                     node_icon(s,k,clamp(text,z,1.40*z),mut v)
                     heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE) && z >= 0.84 { 11.5*z } else { 13.0*text })
-                    if k == RENDER {
+                    if k == RENDER && editable {
                         v.rect("space",ui.Box { h: .Fixed(1.0) })
                         label(mut v,"studio",if z < 0.73 { "↗" } else { "Light  ↗" },if hovered == i || s.studio == i { ink() } else { muted() },11.5*text)
                     }
-                    if k == OUTPUT {
+                    if k == OUTPUT && editable {
                         v.rect("space", ui.Box { h: .Fixed(1.0) })
                         if s.popped && s.patch.active == i {
                             label(mut v,"pin",if s.above { "✓  Keep on top" } else { "Keep on top" },if s.above { ink() } else { muted() },12.0*text)
@@ -256,7 +257,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             37 => "Colour"
                             id if source_kind(id) => "Signal"
                             id if effect(id) => "Texture"
-                            _ => if s.proof { if s.patch.active == i { "Preview" } else { "" } }
+                            _ => if !editable { if s.patch.active != i { "" } else if s.proof { "Preview" } else { "Current" } }
                                  else if s.patch.active == i { "Live" } else { "Click to activate" }
                         }
                         let clear = left == right || (z < 0.7 && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
@@ -268,12 +269,15 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     if i == s.patch.active {
                         output_surface(s,n.preview.to_f32()*z,mut v)
                     } else { v.rect("inactive", ui.Box { h: .Fixed(n.preview.to_f32()*0.625*z) }) }
-                    v.row("resize",ui.Box { h: .Fixed(22.0*z),align: .Center,justify: .SpaceBetween }) { v =>
-                        label(mut v,"tip",if !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
-                        v.canvas("grip",ui.Size { w: 16.0*z,h: 16.0*z }) { mut c,_ =>
-                            for j in 0..3 {
-                                let offset = (2.0+5.0*j.to_f32())*z
-                                c.line(ui.canvas.Pt.new(offset,15.0*z),ui.canvas.Pt.new(15.0*z,offset),ui.canvas.StrokeStyle { width: 1.6*z,ink: if (s.action == .Resize && s.pin == i) || near(s.pointer,screen(s,n.x+wide(n)-20.0,n.y+tall(n)-20.0)) { color } else { muted() } })
+                    if !editable { v.rect("foot",ui.Box { h: .Fixed(22.0*z) }) }
+                    else {
+                        v.row("resize",ui.Box { h: .Fixed(22.0*z),align: .Center,justify: .SpaceBetween }) { v =>
+                            label(mut v,"tip",if !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
+                            v.canvas("grip",ui.Size { w: 16.0*z,h: 16.0*z }) { mut c,_ =>
+                                for j in 0..3 {
+                                    let offset = (2.0+5.0*j.to_f32())*z
+                                    c.line(ui.canvas.Pt.new(offset,15.0*z),ui.canvas.Pt.new(15.0*z,offset),ui.canvas.StrokeStyle { width: 1.6*z,ink: if (s.action == .Resize && s.pin == i) || near(s.pointer,screen(s,n.x+wide(n)-20.0,n.y+tall(n)-20.0)) { color } else { muted() } })
+                                }
                             }
                         }
                     }

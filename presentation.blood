@@ -16,6 +16,14 @@ priv fn preview_pixels(s: State,backing: f32) -> u64 {
     let width = if folded(s,id) { GROUP_W-24.0 } else { s.patch.nodes[id].preview.to_f32() }
     filtered_width(width*s.scale*backing)
 }
+// Agent proofs are independently fitted. Their Output can be a fraction
+// of the size of the picture in the full comparison view.
+priv fn review_pixels(p: Patch,board: bool,viewport: Point,backing: f32) -> u64 {
+    if !board { return filtered_width(review_span(viewport.x,viewport.y)*backing) }
+    let fitted = State { patch: p.clone() }
+    fit(mut fitted,viewport.x,viewport.y)
+    preview_pixels(fitted,backing)
+}
 priv fn window_pixels(s: State,sh: ui.Window,viewer: Option<Viewer>) -> u64 needs { ui.WindowHost } {
     if s.popped && !s.full {
         if viewer is .Some(out) {
@@ -27,8 +35,8 @@ priv fn window_pixels(s: State,sh: ui.Window,viewer: Option<Viewer>) -> u64 need
     let pixels = sh.pixel_size()
     if pixels.w == 0 || s.viewport.x <= 0.0 { return GRID.width }
     let scale = pixels.w.to_f32()/s.viewport.x
-    if s.menu == REVIEW_MENU && s.review.original && !s.review.board {
-        return filtered_width(review_span(s.viewport.x,s.viewport.y)*scale)
+    if s.menu == REVIEW_MENU && s.review.original {
+        return review_pixels(s.patch,s.review.board,s.viewport,scale)
     }
     preview_pixels(s,scale)
 }

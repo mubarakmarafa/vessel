@@ -22,6 +22,7 @@ priv struct Review {
     failed: bool = false
     age: f32 = 0.0
     last: u64 = 0
+    display_width: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -84,18 +85,21 @@ priv fn review_action(mut s: State, action: ReviewAction) {
 // texture but never the live feedback buffer. Input values are a snapshot
 // from the requested frame, even while Scene Time advances.
 priv fn review_tick(mut r: Review,mut cache: GalleryGPU,mut gpu: Renderer,mut sh: ui.Window,now: u64,viewport: Point) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
-    if r.failed || r.original || (r.rendered && !r.playing) { return false }
+    if r.failed || r.original { return false }
     let .Some(o) = r.offer else { return false }
-    if r.last != 0 {
-        if now-r.last < 32000000 { return false }
+    if r.last != 0 && r.playing && now-r.last < 32000000 { return false }
+    let pixels = sh.pixel_size()
+    let scale = if viewport.x > 0.0 { pixels.w.to_f32()/viewport.x } else { 0.0 }
+    let width = if r.layout is .Some(tidy) { review_pixels(tidy,r.board,viewport,scale) }
+        else { review_pixels(o.data.patch,r.board,viewport,scale) }
+    if r.rendered && !r.playing && width == r.display_width { return false }
+    if r.last != 0 && r.playing {
         r.age += (now-r.last).to_f32()*0.000000001
     }
     r.last = now
     let time = o.time+r.age
     let live = o.inputs.clone()
     live.seconds = time
-    let pixels = sh.pixel_size()
-    let width = if viewport.x > 0.0 { filtered_width(review_span(viewport.x,viewport.y)*pixels.w.to_f32()/viewport.x) } else { GRID.width }
     let .Some(tex) = isolated_frame(mut gpu,cache.zero,live_plan(o.data.patch,time,live),width) else { r.failed = true; return true }
     if !sh.bind_external(STUDY,.MetalTexture,tex.raw,true) {
         Metal.release(tex)
@@ -104,6 +108,7 @@ priv fn review_tick(mut r: Review,mut cache: GalleryGPU,mut gpu: Renderer,mut sh
     }
     if cache.preview is .Some(old) { Metal.release(old) }
     cache.preview = .Some(tex)
+    r.display_width = width
     r.rendered = true
     true
 }
@@ -155,7 +160,7 @@ priv fn review_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
             let board_patch = if old { s.patch.clone() }
                 else if s.review.layout is .Some(layout) { layout.clone() }
                 else { o.data.patch.clone() }
-            let state = State { patch: move board_patch, proof: !old,
+            let state = State { patch: move board_patch, proof: !old,menu: REVIEW_MENU,
                 icons: s.icons.clone(), pointer: point(-500.0,-500.0), live: if old { s.live.clone() } else { o.inputs.clone() },
                 viewport: point(w,h),paused: true,flow_on: false }
             if old {
