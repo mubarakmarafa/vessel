@@ -1,5 +1,13 @@
-# App icon
+# Vessel icon
 
-[AppIcon.png](AppIcon.png) was created with the built-in image generator. The build uses the macOS tools `sips` and `iconutil` to package it at Finder and Retina sizes. We used this prompt.
+Open [AppIcon.icon](AppIcon.icon) in [Icon Composer](https://developer.apple.com/icon-composer/) to edit the layered artwork. The matte ground belongs to the document. Four original SVG layers provide the light falloff, two vessels, square node and circular sockets. Material highlights, glass and drop shadows on those layers are off so the silhouette stays flat.
 
-> Create one original premium macOS app icon for a professional creative tool, a transparent square PNG, 1:1. The icon itself is an upright, perfectly front-facing macOS rounded square (continuous-corner squircle) of very dark graphite metal, occupying about 84% of the image width and height, with equal transparent margins and a restrained soft contact shadow. No perspective. In the exact centre a vivid vermilion red filled square node, about 27% of the width of the black squircle, with sharp corners and a fine glint along the top edge. This red square is bold and solid with a subtle enamel finish, a simple unmarked geometric shape. From the middle of its left and right edges extend two thick vividly illuminated crimson vessel cables. Each flows outward in flowing S curves and branches like a beautifully designed circulatory system into three or four finer red paths that sweep right to the left and right edges of the black surface, with branches reaching the upper and lower quadrants. Cables are gently raised glossy filaments with a thin red rim highlight and delicate red light spill onto graphite. A harmonious, gently asymmetric line composition cut off cleanly at the dark tile edges. At small icon size the central bright red square and curving red lines must be completely legible. Minimalist industrial design, immaculate materials and controlled softbox light, polished like a luxury audio instrument. Dramatic blacks, deep scarlet and luminous vermilion. Absolutely no text, lettering, logo, inset square, dots, faces, human anatomy, gore, mechanical circuit board traces, neon haze, loops, border outside the icon, or surrounding scenery. One centered icon only on true transparent background.
+The application build compiles the document with Xcode’s asset compiler. A Mac with only Command Line Tools can build with the flattened [AppIcon.png](AppIcon.png) instead. That PNG is the default macOS rendition exported from the same document. To refresh it from the repository root on a Mac with Xcode installed, run
+
+```sh
+"$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool" \
+  assets/AppIcon.icon --export-image --output-file assets/AppIcon.png \
+  --platform macOS --rendition Default --width 1024 --height 1024 --scale 1
+```
+
+The icon and its source layers are covered by Vessel’s MIT licence. They use no third-party artwork.
