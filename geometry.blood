@@ -11,7 +11,7 @@ priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack
 priv fn inlet(k: u64, lane: u64) -> bool {
     match lane {
         0 => has_input(k)
-        1 => deformation(k) || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL
+        1 => deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == MATERIAL
         2 => has_value(k) && !source_kind(k)
         _ => k == SCATTER
     }
@@ -66,11 +66,26 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
         let n = p.nodes[id]
         // An optional xyz literal sits immediately before Proximity. The
         // evaluator runs backwards, skipping that literal as a single unit.
-        let literal = n.kind == PROXIMITY && extra(p,id) != (Settings {})
+        let literal = n.kind == PROXIMITY && (n.field != NONE || extra(p,id) != (Settings {}))
         if literal {
             if count+1 >= 32 { return false }
             let t = extra(p,id)
-            store_v3(mut data,start+count*3,V3 { x: t.x,y: t.y,z: t.z })
+            let anchor = if n.field == NONE { V3 {} } else {
+                // Follow the same stack of transforms as the visible target.
+                let target = unwrap_geometry(p,Branch { id: n.field },time,live)
+                if target.steps > 4 { return false }
+                // A modifier moves vertices, not the pivot. Compose all
+                // intervening transforms even across a deformation stage.
+                let at = target.pose.origin
+                let j = target.steps
+                while j > 0 {
+                    j -= 1
+                    let pose = target.after[j]
+                    at = projected(pose,at,pose.origin)
+                }
+                at
+            }
+            store_v3(mut data,start+count*3,V3 { x: t.x+anchor.x,y: t.y+anchor.y,z: t.z+anchor.z })
             count += 1
         }
         let offset = start+count*3

@@ -90,7 +90,9 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
 // 308/320/332: world, prototype and site transforms. 344–353: camera and studio.
 // 354–359: material and ramp. 360–371: spectrum. 372–374: site, prototype
 // and object modifier end offsets. 375/377: trails. 376: optional ramp stop.
-// 306: emission field length. 378–379: emission strength and mode.
+// Flow on Curve reuses the source slots for path type (5), speed (6),
+// spread (301) and path shape (307). 306: emission field length.
+// 378–379: emission strength and mode.
 // 380–475: colour field. 476–875: four (header, field) blocks. 876–923:
 // transform after each modifier. 924–1019: emission weight field.
 // 4,080 bytes, below the 4 KiB Metal setVertexBytes limit.
@@ -109,7 +111,7 @@ priv fn encode_modifiers(p: Patch, branch: Branch, live: Signals, first: u64, en
         std.buf.set(mut data,header,n.kind.to_f32())
         std.buf.set(mut data,header+1,n.detail.to_f32())
         let amount = driven(p,n,live)
-        std.buf.set(mut data,header+2,if n.kind == TWIST { amount*RAD } else { amount*0.01 })
+        std.buf.set(mut data,header+2,if n.kind == TWIST || n.kind == ROTATE { amount*RAD } else { amount*0.01 })
         if !field_program(p,n.field,live,live.seconds,mut data,4+slot) { return false }
         store_pose(mut data,AFTER_POSES+12*slot,branch.after[j])
     }
@@ -171,6 +173,18 @@ priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) ->
     id
 }
 
+priv fn flow_path(p: Patch, id: u64, mut data: buf<f32>) -> bool {
+    let n = p.nodes[id]
+    if n.kind != FLOW { return true }
+    if n.src >= p.nodes.len() || !curve_path(p.nodes[n.src].kind) { return false }
+    let path = p.nodes[n.src]
+    std.buf.set(mut data,5,path.kind.to_f32())
+    std.buf.set(mut data,6,n.detail.to_f32())
+    std.buf.set(mut data,301,extra(p,id).tube)
+    std.buf.set(mut data,307,primitive_detail(path).to_f32())
+    true
+}
+
 priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings) -> Plan {
     let stack: Vec<Branch> = [Branch { id: start }]
     let layers: Vec<Draw> = []
@@ -222,12 +236,10 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if emission == NONE { emission = model.emission }
             let proto = p.nodes[model.id]
             let size = driven(p,proto,live)
-            vertices = draw_vertices(proto,size.to_u64())
             std.buf.set(mut data,0,proto.kind.to_f32())
             std.buf.set(mut data,1,if proto.kind == CUBE || proto.kind == ICO { size/100.0 } else { 1.0 })
             std.buf.set(mut data,2,primitive_detail(proto).to_f32())
             std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
-            std.buf.set(mut data,11,std.f32.floor(size))
             std.buf.set(mut data,300,extra(p,model.id).tube)
             if curve_path(proto.kind) || curve_sweep(proto.kind) {
                 vertices = curve_mesh(p,proto,live,mut data)
@@ -252,6 +264,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 std.buf.set(mut data,6,primitive_detail(src).to_f32())
                 std.buf.set(mut data,7,sites.to_f32())
                 std.buf.set(mut data,301,extra(p,id).tube)
+                if !flow_path(p,id,mut data) { warning = "Connect a path to Flow on Curve."; continue }
                 store_pose(mut data,332,source.pose)
                 if !encode_modifiers(p,source,live,0,372,mut data) { warning = modifier_limit.clone(); continue }
                 step = source.steps
@@ -261,11 +274,17 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 }
                 if !ok { warning = "Limit each field chain to 32 nodes."; continue }
             }
+            if vertices == 0 {
+                let segments = if proto.kind == CUBE && proto.detail > 0 { bevel_steps(sites) } else { size.to_u64() }
+                vertices = draw_vertices(proto,segments)
+                std.buf.set(mut data,11,segments.to_f32())
+            }
             if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
             step += model.steps
         } else {
             let id = point_modifiers(p,if n.kind == TRAIL { n.src } else { b.id },live,mut u)
             if id == NONE || !point_kind(p.nodes[id].kind) { continue }
+            if !flow_path(p,id,mut data) { warning = "Connect a path to Flow on Curve."; continue }
             u.shape = p.nodes[id].kind.to_f32()
             u.strands = std.f32.floor(driven(p,p.nodes[id],live))
             sites = u.strands.to_u64()*500

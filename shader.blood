@@ -115,6 +115,45 @@ float3 spherePoint(uint id, uint level) {
 float3 cubePoint(uint i) {
     return float3(i&1,(i>>1)&1,(i>>2)&1)-.5;
 }
+// Minkowski sum of an inset box and a sphere. Faces, edge strips and
+// octants share the same boundary samples, including their analytic normals.
+float3 bevelVertex(uint v, uint steps, float radius, thread float3& normal) {
+    constexpr uint quad[6]={0,1,3,0,3,2};
+    uint q=quad[v%6], axis=2;
+    float3 side;
+    uint3 sample;
+    if (v<36) {
+        axis=v/12;
+        float z=(v/6)%2 ? 1 : -1;
+        side=float3(q&1 ? z : -z,q&2 ? 1 : -1,z);
+        sample=uint3(0,0,steps);
+    } else if (v<36+72*steps) {
+        uint strip=(v-36)/6, edge=strip/steps;
+        axis=edge/4;
+        float x=edge&1 ? 1 : -1, y=edge&2 ? 1 : -1;
+        side=float3(x,y,(q&2 ? 1 : -1)*x*y);
+        uint i=strip%steps+(q&1);
+        sample=uint3(steps-i,i,0);
+    } else {
+        // A triangular lattice with 1, 3, 5, ... triangles in each row.
+        uint t=(v-36-72*steps)/3, face=t%(steps*steps);
+        side=2*cubePoint(t/(steps*steps));
+        uint row=uint(sqrt(float(face)+.25)), local=face-row*row;
+        uint corner=v%3;
+        if (side.x*side.y*side.z<0 && corner!=0) corner=3-corner;
+        uint col=local/2+uint(corner==2 || (corner==1 && (local&1)));
+        row+=uint(corner==1 || (corner==2 && !(local&1)));
+        sample=uint3(row-col,col,steps-row);
+    }
+    // Each level divides 12. Sample sin(i*pi/24) at equal angle intervals.
+    constexpr float arc[13]={0,.130526192,.258819045,.382683432,.5,.608761429,.707106781,
+                             .793353340,.866025404,.923879533,.965925826,.991444861,1};
+    sample*=12/steps;
+    float3 dir=normalize(float3(arc[sample.x],arc[sample.y],arc[sample.z]))*side;
+    normal=axis==0 ? dir.zxy : axis==1 ? dir.yzx : dir;
+    float3 base=axis==0 ? side.zxy : axis==1 ? side.yzx : side;
+    return (.5-radius)*base+radius*normal;
+}
 // Wrap angular indices before evaluating trig so the final seam lands on
 // exactly the first vertex, even with fast math enabled.
 float2 ringPoint(uint i,uint n) {
@@ -168,6 +207,13 @@ float3 unitSlope(float3 v,float3 dv) {
     return (dv-unit*dot(dv,unit))/length(v);
 }
 PathFrame pathFrame(int kind,float t,float shape) {
+    if(kind==70) {
+        float sweep=shape*.01745329252;
+        float angle=shape==360 && t==1 ? 0 : t*sweep;
+        float3 side=float3(cos(angle),sin(angle),0);
+        float3 slope=sweep*float3(-side.y,side.x,0);
+        return {.76*side,.76*slope,-.76*sweep*sweep*side,side,slope};
+    }
     if(kind==48) {
         float rate=shape*.628318530718;
         float angle=rate*t+3.6;
@@ -214,7 +260,7 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
     PathFrame f=pathFrame(int(d[302]),t,d[2]);
     float3 tangent=normalize(f.velocity);
     float offset=(float(v/6%strips+(q>>1))/float(strips)-.5)*d[303];
-    if(d[0]==48 || d[0]==49) {
+    if(d[0]==48 || d[0]==49 || d[0]==70) {
         // Keep the fine path preview legible edge-on. A real Ribbon follows
         // its own twist and is independent of the viewing direction.
         float yaw=.53+d[348], pitch=-.46+d[347];
@@ -243,8 +289,9 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
     return f.point+offset*across;
 }
 float3 unitMesh(uint v,constant float* d,thread float3& normal) {
-    if(d[0]>=48 && d[0]<=51) return pathVertex(v,d,normal);
+    if((d[0]>=48 && d[0]<=51) || d[0]==70) return pathVertex(v,d,normal);
     normal=float3(0,0,1);
+    if(d[0]==17 && d[2]>0) return bevelVertex(v,uint(d[11]),d[2]*.01,normal);
     if(d[0]==18) {
         normal=ico(v,int(d[2]));
         return normal;
@@ -274,8 +321,9 @@ float3 unitMesh(uint v,constant float* d,thread float3& normal) {
     return v<12 ? a : v<24 ? a.zxy : a.yzx;
 }
 float meshSmoothness(float kind, float detail) {
+    if(kind==17 && detail>0) return 1.0;
     if(kind==18) return detail>=3 ? 1. : .78;
-    if(kind>=48 && kind<=51) return 1.0;
+    if((kind>=48 && kind<=51) || kind==70) return 1.0;
     return kind>=29 && kind<=31 ? 1.0 : 0.0;
 }
 
@@ -289,6 +337,31 @@ float fieldRandom(uint id,uint seed) {
 float noiseCorner(uint3 cell,uint seed) {
     return fieldRandom(cell.x*73856093u ^ cell.y*19349663u ^ cell.z*83492791u,seed);
 }
+// Evaluate each particle analytically in the moving frame of its path.
+// Samples are stable per ID, including when the trail shader revisits a
+// previous instant. Open paths taper the particles before they wrap.
+float4 curveParticle(uint id,Params u,constant float* d,thread float &life) {
+    float progress=u.time*(d[6]*.00125);
+    float phase=fieldRandom(id,19);
+    float t=fract(phase+progress+.027*sin(18.8495559*phase));
+    PathFrame f=pathFrame(int(d[5]),t,d[307]);
+    float3 tangent=normalize(f.velocity);
+    float turn=6.2831853*(fieldRandom(id,29)+progress);
+    float lane=6.2831853*fieldRandom(id%7,3);
+    float curl=6.2831853*(t*2-progress);
+    float radius=d[301];
+    float scatter=pow(fieldRandom(id,17),1.55);
+    float sway=.34+.22*sin(3*curl+lane);
+    float noise=sample1(u.frequency*(t*2+phase)+sin(progress*6.2831853));
+    float2 crossSection=sway*float2(cos(curl+lane),sin(curl+lane));
+    crossSection+=scatter*float2(cos(turn),sin(turn))*(.82+.38*cos(curl));
+    crossSection+=u.amount*.42*float2(noise,sin(turn+curl));
+    bool closed=d[5]==70 && d[307]==360;
+    life=closed ? 1. : smoothstep(0.,.055,min(t,1.-t));
+    float3 delta=(f.side*crossSection.x+cross(tangent,f.side)*crossSection.y);
+    return float4(f.point+radius*delta,fieldRandom(id,31));
+}
+
 // Evaluate a continuous 3D value field at the instance site. The optional
 // scalar input moves the sample through the volume in a closed orbit.
 float volumeNoise(float3 site,float frequency,float phase,uint seed) {
@@ -368,6 +441,7 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
                 if(mode==2 || mode==3 || mode==6)
                     dist=abs(delta[mode==6 ? 2 : mode-2]-sin(v));
                 if(mode==4) dist=abs(length(delta.xy)-(.58+.42*sin(v)));
+                if(mode==7) dist=length(delta.xy);
                 if(mode==5) dist=length(delta-float3(.92*sin(v),.5*sin(2*v),0));
                 v=1-smoothstep(0.,max(.01,x),dist);
                 break;
@@ -411,9 +485,9 @@ float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,ui
     for(uint i=first;i<end;i++) {
         uint ptr=476+i*100;
         uint mode=uint(d[ptr+1]), count=uint(d[ptr+3]);
-        // Every vertex of a shared prototype must see the same stretch.
+        // Every vertex of a shared prototype sees the same scale and rotation.
         // This lets a spatial field articulate instances without tearing faces.
-        float3 domain=(prototype && d[ptr]==65) ? site : p;
+        float3 domain=(prototype && (d[ptr]==65 || d[ptr]==68)) ? site : p;
         float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram);
         float amount=d[ptr+2]*clamp(w,-10.,10.);
         if (d[ptr]==65) {
@@ -423,13 +497,13 @@ float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,ui
                 p[mode]*=factor;
                 n[mode]/=max(factor,1.e-4);
             }
-        } else if (d[ptr]==54) {
+        } else if (d[ptr]==54 || d[ptr]==68) {
             uint j=(mode+1)%3, k=(mode+2)%3;
-            float a=p[mode]*amount;
+            float a=d[ptr]==68 ? amount : p[mode]*amount;
             float2 q=turn(float2(p[j],p[k]),a);
             float2 f=turn(float2(n[j],n[k]),a);
             // Inverse transpose of the local twist, including the axial shear.
-            n[mode]-=amount*(q.x*f.y-q.y*f.x);
+            if(d[ptr]==54) n[mode]-=amount*(q.x*f.y-q.y*f.x);
             n[j]=f.x; n[k]=f.y;
             p[j]=q.x; p[k]=q.y;
         } else {
@@ -478,7 +552,9 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
         sample.time-=age*d[375];
         fade=pow(1.-.94*age,2.);
     }
-    float4 item = pointPosition(id,sample);
+    float life=1.;
+    float4 item=sample.shape==69 ? curveParticle(id,sample,d,life) : pointPosition(id,sample);
+    fade*=life;
     float3 point = transformPosition(d+308,item.xyz);
     float3 normal=unitOr(point,float3(0,0,1));
     point=deform(point,normal,point,false,0,uint(d[374]),id,sample.time,d,samples,ram);
@@ -486,7 +562,7 @@ vertex Dot spiral(uint id [[instance_id]], constant Params &params [[buffer(0)]]
     point.yz=turn(point.yz,d[347]);
     float2 p = point.xy*d[346]+float2(d[344],d[345]);
     float v = item.w;
-    float k = .5 + .5 * item.z/.22;
+    float k = saturate(.5 + .5 * item.z/.22);
     float3 low = float3(.016,.075,.23), high = float3(.09,.86,.65), edge = float3(1,.67,.33);
     switch (int(params.tint)) {
         case 1: low = float3(.012,.018,.21); high = float3(.06,.35,1); edge = float3(.4,1,1); break;
@@ -556,7 +632,11 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         center=torusPoint(id/uint(d[6]),id%uint(d[6]),uint(d[5]),uint(d[6]),d[301],siteNormal);
         spacing=.90*min(.76*sin(3.14159265/d[5]),d[301]*sin(3.14159265/d[6]));
         fit=.80;
-    } else if(source==48 || source==49) {
+    } else if(source==69) {
+        float life=1;
+        center=curveParticle(id,u,d,life).xyz;
+        spacing=life*.38/sqrt(d[7]);
+    } else if(source==48 || source==49 || source==70) {
         PathFrame f=pathFrame(source,float(id)/d[5],d[6]);
         center=f.point;
         siteNormal=f.side;
@@ -711,6 +791,88 @@ kernel void fog(texture2d<float> fine,texture2d<float> coarse,
         light = mix(fine.read(pixel).rgb,fogTent(coarse,uv),params.strength);
     }
     dst.write(float4(light,1),pixel);
+}
+
+// solid() projects camera distance z to 1.01 - .1/z. The thin lens blur
+// radius is proportional to 1 - focus/z. Negative circles are in front.
+float circleOfConfusion(float depth,constant Params &u) {
+    float invZ = (1.01-depth)*10.;
+    return min(u.strength,24.)*clamp(4.*(1.-u.frequency*invZ),-1.,1.);
+}
+
+kernel void focusGather(texture2d<float,access::read> src,depth2d<float,access::read> depth,
+                        texture2d<float,access::write> front,texture2d<float,access::write> back,
+                        constant Params &u [[buffer(0)]],uint2 pixel [[thread_position_in_grid]]) {
+    float radius = min(u.strength,24.);
+    int count = int(ceil(12.+1.25*radius));
+    float gate = min(1.,radius*.33);
+    float step = radius/float(count);
+    float2 center = (float2(pixel)+.5)*2.;
+    float2 limit = float2(src.get_width()-1,src.get_height()-1);
+    // Adjacent samples start in different quadrants. Keep the lattice
+    // stationary so a still shot never acquires time-varying grain.
+    float angle = 1.5707963*float((pixel.x&1u)+2u*(pixel.y&1u)) +
+                  6.2831853*fract(dot(float2(pixel/2),float2(.7548777,.5698403)));
+    float2 dir = float2(cos(angle),sin(angle));
+    float phase=.5+.28*(fract(dot(float2(pixel),float2(.563,.307)))-.5);
+    float4 nearColor=0, farColor=0;
+    float2 weights=0;
+    bool covered = depth.read(uint2(center))<1.;
+    float4 behind=0;
+    float estimate=0;
+    for(int i=0;i<count;i++) {
+        // One sample per annulus, turned by the golden angle. Weight by
+        // annulus area divided by the sample's own projected aperture area.
+        float r = (float(i)+phase)*step;
+        uint2 q = uint2(clamp(center + dir*(2.*r),float2(0),limit));
+        dir = float2(-.73736888*dir.x-.67549029*dir.y,.67549029*dir.x-.73736888*dir.y);
+        float z = depth.read(q);
+        float coc = circleOfConfusion(z,u), size=abs(coc);
+        if(covered && coc>=-1.15*gate) {
+            // Estimate the background revealed along a soft foreground edge.
+            float w = max(0.,1.-r/radius);
+            behind += src.read(q)*w; estimate+=w;
+        }
+        if(z>=1.) continue;
+        float inverseArea = 1./max(size*size,.25);
+        float aperture = smoothstep(0.,.66,1.-r*r*inverseArea)/.67;
+        float w = aperture*smoothstep(1.15*gate,2.*gate,size)*(2.*r*step)*inverseArea;
+        if(w<=0.) continue;
+        float4 tap = src.read(q);
+        if(coc<0.) { nearColor+=tap*w; weights.x+=w; }
+        else { farColor+=tap*w; weights.y+=w; }
+    }
+    float4 fg = nearColor/max(weights.x,1.);
+    float4 bg = farColor/max(weights.y,1.);
+    if(estimate>0.) bg=mix(bg,behind/estimate,smoothstep(.05,.32,fg.a));
+    front.write(fg,pixel);
+    back.write(bg,pixel);
+}
+
+float4 focusTent(texture2d<float> src,float2 p) {
+    constexpr sampler s(coord::pixel,filter::linear,address::clamp_to_edge);
+    constexpr float2 a=float2(1.,.5), b=float2(.5,-1.);
+    return .2*(src.sample(s,p)+src.sample(s,p+a)+src.sample(s,p-a)+src.sample(s,p+b)+src.sample(s,p-b));
+}
+
+kernel void focusResolve(texture2d<float,access::read> src,depth2d<float,access::read> depth,
+                         texture2d<float> front,texture2d<float> back,texture2d<float,access::write> dst,
+                         constant Params &u [[buffer(0)]],uint2 pixel [[thread_position_in_grid]]) {
+    float4 color = src.read(pixel);
+    float z = depth.read(pixel);
+    float coc = circleOfConfusion(z,u);
+    float2 uv = (float2(pixel)+.5)*.5;
+    float gate = min(1.,u.strength*.33);
+    float4 fg = focusTent(front,uv);
+    float4 bg = focusTent(back,uv);
+    if(z>=1.) color = bg+color*(1.-bg.a);
+    else {
+        float transition = smoothstep(1.95*gate,2.7*gate,abs(coc));
+        if(coc>=-1.15*gate) transition=max(transition,smoothstep(.15,.58,fg.a));
+        color = mix(color,bg,transition);
+    }
+    color = fg+color*(1.-fg.a);
+    dst.write(clamp(color,-65504.,65504.),pixel);
 }
 
 kernel void finish(texture2d<float> src, texture2d<float> history,

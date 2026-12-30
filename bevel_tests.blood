@@ -1,0 +1,51 @@
+namespace vessel
+
+test "Cube keeps the sharp default and exposes a bounded bevel in the editor and MCP" {
+    let p = spheres()
+    p.nodes[1] = node(CUBE,0.0,0.0)
+    assert p.nodes[1].detail == 0 && patch_document(p).nodes[1].detail is .None
+    assert body(CUBE) == .Detail && detail_name(CUBE) == "Bevel"
+    assert detail_value(CUBE,12) == "12%"
+    let found = false
+    for setting in mcp_setting_info(CUBE) {
+        if setting.parameter == "detail" {
+            assert setting.label == "Bevel (%)"
+            assert setting.minimum is .Some(lo) && lo == 0.0
+            assert setting.maximum is .Some(hi) && hi == 25.0
+            assert setting.initial is .Some(initial) && initial == 0.0
+            found = true
+        }
+    }
+    assert found
+    for radius in [0u16,1,12,25] {
+        p.nodes[1] = Node { detail: radius, ..p.nodes[1] }
+        let encoded = encode_patch(p)
+        let .Some(q) = decode_patch(encoded) else { assert false; return }
+        assert q.nodes[1].detail == radius && encode_patch(q) == encoded
+    }
+    p.nodes[1] = Node { detail: 26, ..p.nodes[1] }
+    assert decode_patch(encode_patch(p)) is .None
+}
+
+test "Cube bevel scales tessellation per draw while keeping the same instance sites" {
+    let p = spheres()
+    let sharp = node(CUBE,0.0,0.0)
+    let rounded = Node { detail: 12, ..sharp }
+    p.nodes[1] = sharp
+    assert evaluate(p,0.0).mesh.vertices == 36
+    p.nodes[1] = rounded
+    let grid = evaluate(p,0.0)
+    assert grid.count == 77 && grid.mesh.vertices == 468
+    assert std.buf.get(grid.mesh.data,2) == 12.0 && std.buf.get(grid.mesh.data,11) == 3.0
+    p.nodes[0] = rounded
+    let corners = evaluate(p,0.0)
+    assert corners.count == 8 && corners.mesh.vertices == 1332
+    assert site_count(sharp,100) == site_count(rounded,100)
+    p.nodes[0] = node(SPIRAL,0.0,0.0)
+    let dense = evaluate(p,0.0)
+    assert dense.count == 50000 && dense.mesh.vertices == 132 && dense.warning == ""
+    p.nodes[7] = Node { src: 1, ..p.nodes[7] }
+    let single = evaluate(p,0.0)
+    assert single.count == 1 && single.mesh.vertices == 4356
+    assert std.buf.get(single.mesh.data,1) == 1.0 && std.buf.get(single.mesh.data,11) == 12.0
+}

@@ -80,6 +80,10 @@ priv fn title(id: u64) -> str {
         65 => "Stretch"
         66 => "Emission"
         67 => "Backdrop"
+        68 => "Rotate"
+        69 => "Flow on Curve"
+        70 => "Arc"
+        71 => "Depth of Field"
         _ => "Unknown"
     }
 }
@@ -112,6 +116,10 @@ priv fn parameter(id: u64) -> str {
         65 => "Scale"
         66 => "Strength"
         67 => "Brightness"
+        68 => "Angle"
+        69 => "Points"
+        70 => "Segments"
+        71 => "Blur"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -161,12 +169,12 @@ priv fn bounds(id: u64) -> (f32, f32) {
         45 => (0.0,800.0)
         46 => (0.0,100.0)
         47 => (0.0,64.0)
-        48 | 49 => (32.0,512.0)
+        48 | 49 | 70 => (32.0,512.0)
         50 => (1.0,36.0)
         51 => (1.0,14.0)
         52 => (1.0,32.0)
         53 => (0.0,250.0)
-        54 => (0.0,720.0)
+        54 | 68 => (0.0,720.0)
         55 => (1.0,150.0)
         56 | 57 | 62 => (0.0,500.0)
         58 => (1.0,800.0)
@@ -176,6 +184,7 @@ priv fn bounds(id: u64) -> (f32, f32) {
         65 => (1.0,2400.0)
         66 => (0.0,1600.0)
         67 => (0.0,300.0)
+        71 => (0.0,24.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
@@ -189,12 +198,12 @@ priv fn display(id: u64, value: u64) -> str {
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
     if curve_path(id) || id == WAVE { return "$value" }
     if curve_sweep(id) || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
-    if id == TWIST { return "$value°" }
+    if id == TWIST || id == ROTATE { return "$value°" }
     if id == TRAIL { return "${hundredths(value.to_f32()*0.01)} s" }
     if id == LFO { return "${hundredths(value.to_f32()*0.01)} Hz" }
     if id == ENVELOPE { return "$value ms" }
     if id == BAND { return "$value Hz" }
-    if id == BLUR || id == CHROMATIC { return "$value px" }
+    if id == BLUR || id == FOCUS || id == CHROMATIC { return "$value px" }
     if point_kind(id) { return "${value * 500}" }
     if id == MESH_GRID || id == LESS || (id >= MESH_LINE && id <= TORUS) { return "$value" }
     if id == NOISE || id == NOISE_TEXTURE { return "${value / 10}.${value % 10}" }
@@ -208,10 +217,10 @@ priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Det
 priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
-        16 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
+        16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
-        9 | 64 => .Detail
-        53 | 54 | 65 | 66 => .Deform
+        9 | 69 | 70 | 71 => .Detail
+        53 | 54 | 64 | 65 | 66 | 68 => .Deform
         19 => .Instances
         2 | 22 => .Secondary
         26 | 67 => .Colour
@@ -229,8 +238,8 @@ priv fn tall(n: Node) -> f32 {
         .Viewer => n.preview.to_f32()*0.625 + 107.0
         .Instances => TALL+56.0
         .Plain | .Colour => TALL-24.0
-        .Deform => TALL+36.0
-        .Detail => if n.kind == TORUS || n.kind == PROXIMITY { TALL+48.0 } else { TALL+12.0 }
+        .Deform => if n.kind == PROXIMITY { TALL+72.0 } else { TALL+36.0 }
+        .Detail => if n.kind == TORUS || n.kind == FLOW { TALL+48.0 } else { TALL+12.0 }
         .Join => 112.0
         .Transform => TALL+84.0
         .Feed => TALL+30.0
@@ -565,8 +574,8 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
             begin_dial(mut s,id,dial,clicks)
             return false
         }
-        if n.kind == PROXIMITY && y >= 113.0 && y < 143.0 { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
-        if n.kind == TORUS && y >= 113.0 && y < 143.0 { begin_dial(mut s,id,.Tube,clicks); return false }
+        if n.kind == PROXIMITY && y >= 137.0 && y < 167.0 { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
+        if (n.kind == TORUS || n.kind == FLOW) && y >= 113.0 && y < 143.0 { begin_dial(mut s,id,.Tube,clicks); return false }
         let metal_y = if n.field == NONE { 137.0 } else { 101.0 }
         if n.kind == MATERIAL && y >= metal_y && y < metal_y+30.0 { begin_dial(mut s,id,.Metalness,clicks); return false }
         let chip = if body(n.kind) == .Colour { 58.0 } else if n.kind == MATERIAL { 119.0 } else { 95.0 }

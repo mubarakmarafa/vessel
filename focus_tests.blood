@@ -1,0 +1,61 @@
+namespace vessel
+
+test "depth of field skips additive sprites and uses physical focus distance" {
+    let p = starter()
+    p.nodes.push(Node { src: 6, ..node(FOCUS,0.0,0.0) })
+    p.nodes[5] = Node { src: 7, ..p.nodes[5] }
+    let plan = evaluate(p,0.0)
+    assert plan.passes.len() == 1 && plan.passes[0].kind == FOCUS
+    assert plan.passes[0].gamma == 4.5 && plan.passes[0].value == 6.0
+    assert !focus_active(plan)
+}
+
+@timeout(ms: 15000)
+test "focusing through two rows of instanced spheres swaps sharpness and zero blur is exact" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = Patch { active: 7, nodes: [
+            Node { value: 9,detail: 96,..node(MESH_LINE,0.0,0.0) },
+            Node { value: 88,detail: 2,..node(ICO,0.0,0.0) },
+            Node { src: 0,field: 1,..node(SCATTER,0.0,0.0) },
+            Node { src: 2,..node(TRANSFORM,0.0,0.0) },
+            Node { src: 2,..node(TRANSFORM,0.0,0.0) },
+            Node { src: 3,field: 4,..node(JOIN,0.0,0.0) },
+            Node { src: 5,..node(RENDER,0.0,0.0) },
+            Node { src: 6,..node(OUTPUT,0.0,0.0) },
+            Node { src: 6,value: 0,..node(FOCUS,0.0,0.0) }
+        ] }
+        // Face both rows squarely at the camera. The near row is below centre.
+        set_extra(mut p,3,Settings { y: -0.36,z: 1.0 })
+        set_extra(mut p,4,Settings { y: 0.36,z: -1.0 })
+        set_extra(mut p,7,Settings { ry: -30.367,rx: 26.356 })
+        let .Some(original) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+        p.nodes[7] = Node { src: 8,..p.nodes[7] }
+        assert !focus_active(evaluate(p,0.0))
+        assert mcp_image(p,0.0,Signals {}) == .Some(original)
+        let upper: u64 = 0
+        let lower: u64 = 0
+        for distance in [345u16,545] {
+            p.nodes[8] = Node { value: 12,detail: distance,..p.nodes[8] }
+            assert focus_active(evaluate(p,0.0))
+            let .Some(data) = mcp_image(p,0.0,Signals {}) else { assert false; return }
+            let bytes = std.enc.base64_decode_vec(data,.Standard)?
+            let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+            let top: u64 = 0
+            let bottom: u64 = 0
+            // Compare horizontal detail energy within each row across the rack.
+            for i in 1..(img.pixels.len()/4) {
+                let a = img.pixels[i*4+1].to_u64()
+                let b = img.pixels[i*4-3].to_u64()
+                let delta = if a > b { a-b } else { b-a }
+                if i < img.pixels.len()/8 { top += delta*delta } else { bottom += delta*delta }
+            }
+            if distance == 345 { upper = top; lower = bottom }
+            else { assert top > 2*upper && lower > 2*bottom }
+        }
+    }
+}

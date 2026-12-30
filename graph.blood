@@ -69,7 +69,11 @@ priv const PROXIMITY: u64 = 64
 priv const STRETCH: u64 = 65
 priv const EMISSION: u64 = 66
 priv const BACKDROP: u64 = 67
-priv const KINDS: u64 = 68
+priv const ROTATE: u64 = 68
+priv const FLOW: u64 = 69
+priv const ARC: u64 = 70
+priv const FOCUS: u64 = 71
+priv const KINDS: u64 = 72
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -81,10 +85,10 @@ priv fn output_type(id: u64) -> Port {
     if id == NOISE || scalar(id) { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
 }
 
-priv fn point_kind(k: u64) -> bool { k == SPIRAL || (k >= GRID_POINTS && k <= RANDOM) }
+priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn source_kind(k: u64) -> bool { (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING }
-priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP }
-priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION }
+priv fn effect(k: u64) -> bool { (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS }
+priv fn has_input(k: u64) -> bool { (k >= POSITION && k <= OUTPUT) || effect(k) || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -181,6 +185,10 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         64 => 68
         65 => 200
         66 => 180
+        68 => 45
+        69 => 8
+        70 => 128
+        71 => 6
         _ => 100
     }
     let n = Node { kind, x, y, value }
@@ -227,7 +235,7 @@ priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
     false
 }
 
-priv fn deformation(k: u64) -> bool { k == DISPLACE || k == TWIST || k == STRETCH }
+priv fn deformation(k: u64) -> bool { k == DISPLACE || k == TWIST || k == STRETCH || k == ROTATE }
 priv fn wrapper(k: u64) -> bool { k == MATERIAL || k == TRANSFORM || k == EMISSION }
 priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
@@ -237,12 +245,13 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if field {
         if to == JOIN { return output_type(from) == .Geometry }
         if to == MATERIAL { return from == RAMP }
+        if to == PROXIMITY { return from == TRANSFORM }
         if to == SCATTER { return primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
         if deformation(to) || to == EMISSION { return scalar(from) || source_kind(from) }
         if to == SINE { return from == CLOCK || source_kind(from) }
         return to == POSITION && from == NOISE
     }
-    if curve_sweep(to) { return curve_path(from) }
+    if curve_sweep(to) || to == FLOW { return curve_path(from) }
     if to == ENVELOPE { return from == BEAT || from == LFO || from == TYPING || from == GITHUB }
     if deformation(to) { return output_type(from) == .Geometry }
     if to == TRAIL { return point_kind(from) || from == POSITION || from == INSTANCE }
@@ -329,7 +338,9 @@ priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
             }
             k if effect(k) => {
                 if passes.len() >= 32 { return Plan { count: 0, uniforms: u, warning: "Limit compositing to 32 passes." } }
-                if k == GLARE {
+                if k == FOCUS {
+                    passes.push(Pass { kind: k, value, gamma: n.detail.to_f32()*0.01 })
+                } else if k == GLARE {
                     passes.push(Pass { kind: k, value: value/100.0, gamma: n.detail.to_f32() })
                 } else if k == BACKDROP {
                     passes.push(Pass { kind: k, value: value/100.0, gamma: render_colour(n) })

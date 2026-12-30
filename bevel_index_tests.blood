@@ -1,0 +1,25 @@
+namespace vessel
+
+test "Dense bevel index buffer reuses the face corners as a closed oriented mesh" {
+    let indices = bevel_indices()
+    let dense = Node { detail: 1, ..node(CUBE,0.0,0.0) }
+    assert indices.len() == draw_vertices(dense,bevel_steps(50000))
+    let edges = std.buf.filled<u16>(36*36,0)
+    let used = std.buf.filled<u16>(36,0)
+    for i in 0..indices.len() {
+        let a = indices[i].to_u64()
+        let b = indices[if i%3 == 2 { i-2 } else { i+1 }].to_u64()
+        assert a < 36 && b < 36 && a != b
+        assert std.buf.get(edges,a*36+b) == 0
+        std.buf.set(mut edges,a*36+b,1)
+        std.buf.set(mut used,a,1)
+    }
+    let corners: u64 = 0
+    for a in 0..36 {
+        corners += std.buf.get(used,a).to_u64()
+        for b in 0..36 {
+            assert std.buf.get(edges,a*36+b) == std.buf.get(edges,b*36+a)
+        }
+    }
+    assert corners == 24
+}

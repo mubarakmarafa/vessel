@@ -1,0 +1,68 @@
+namespace vessel
+
+// Keep Metal's real depth attachment only when a live aperture consumes it.
+// Analytic additive sprites do not write depth. Instanced meshes do.
+priv fn focus_active(plan: Plan) -> bool {
+    for op in plan.passes {
+        if op.kind == FOCUS && op.value > 0.0 {
+            if plan.mesh.vertices > 0 { return true }
+            for layer in plan.layers { if layer.mesh.vertices > 0 { return true } }
+            break
+        }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct FocusLayers { front: Obj, back: Obj }
+priv linear struct Focus { gather: Obj, resolve: Obj, layers: Option<FocusLayers> = .None }
+
+priv fn focus_pipeline(device: Obj, lib: Obj, name: std.ffi.CStr) -> Option<Obj> needs { Metal } {
+    let .Some(kernel) = Metal.function(lib,Metal.string(Metal.stringClass(),name)) else { return .None }
+    defer Metal.release(kernel)
+    let error: u64 = 0
+    let .Some(pipe) = Metal.computePipeline(device,kernel,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    .Some(pipe)
+}
+
+priv fn open_focus(device: Obj, lib: Obj) -> Option<Focus> needs { Metal } {
+    let .Some(gather) = focus_pipeline(device,lib,c"focusGather") else { return .None }
+    defer Metal.release(gather)
+    let .Some(resolve) = focus_pipeline(device,lib,c"focusResolve") else { return .None }
+    .Some(Focus { gather: Metal.retain(gather),resolve })
+}
+priv fn close_focus(move focus: Focus) needs { Metal } {
+    let Focus {gather,resolve,layers} = focus
+    if layers is .Some(pair) {
+        Metal.release(pair.front)
+        Metal.release(pair.back)
+    }
+    Metal.release(gather)
+    Metal.release(resolve)
+}
+
+priv fn focus_image(mut focus: Focus, device: Obj, cb: Obj, src: Obj, depth: Obj, dst: Obj, u: Uniforms) -> bool needs { Metal } {
+    let half = Size3 { width: GRID.width/2,height: GRID.height/2 }
+    if focus.layers is .None {
+        let .Some(front) = sized_texture(device,SHADER_READ | SHADER_WRITE,half) else { return false }
+        let .Some(back) = sized_texture(device,SHADER_READ | SHADER_WRITE,half) else { Metal.release(front); return false }
+        focus.layers = .Some(FocusLayers { front,back })
+    }
+    let .Some(layers) = focus.layers else { return false }
+    for pass in 0..2 {
+        let c = Metal.compute(cb)
+        Metal.setCompute(c,if pass == 0 { focus.gather } else { focus.resolve })
+        Metal.bind(c,src,0)
+        Metal.bind(c,depth,1)
+        Metal.bind(c,layers.front,2)
+        Metal.bind(c,layers.back,3)
+        if pass == 1 { Metal.bind(c,dst,4) }
+        Metal.computeParams(c,u,48,0)
+        Metal.dispatch(c,if pass == 0 { half } else { GRID },Size3 { width: 16,height: 16 })
+        Metal.end(c)
+    }
+    true
+}

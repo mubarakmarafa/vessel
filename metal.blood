@@ -67,6 +67,9 @@ priv extern service Metal {
     @objc("setRenderPipelineState:") fn setRender(enc: Obj, pipeline: Obj)
     @objc("setVertexBytes:length:atIndex:") fn vertexParams(enc: Obj, uniforms: Uniforms, length: u64, index: u64)
     @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:") fn draw(enc: Obj, primitive: u64, start: u64, vertices: u64, instances: u64)
+    @objc("newBufferWithBytes:length:options:") fn indexBuffer(device: Obj, @ptr data: [u16], length: u64, options: u64) -> Option<Obj>
+    @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:")
+    fn indexed(enc: Obj, primitive: u64, count: u64, indexType: u64, indices: Obj, offset: u64, instances: u64)
     @objc("endEncoding") fn end(enc: Obj)
     @objc("computeCommandEncoder") fn compute(cb: Obj) -> Obj
     @objc("setComputePipelineState:") fn setCompute(enc: Obj, pipeline: Obj)
@@ -97,9 +100,11 @@ priv linear struct Renderer {
     points: Obj
     post: Obj
     bloom: Bloom
+    focus: Focus
     field: Obj
     ping: Obj
     pong: Obj
+    bevel: Option<Obj>
     previous: Option<Obj> = .None
 }
 
@@ -134,6 +139,20 @@ priv fn cable_light(device: Obj, queue: Obj, lib: Obj) -> Option<Obj> needs { Me
     Metal.wait(cb)
     if Metal.status(cb) != 4 { Metal.release(image); return .None }
     .Some(image)
+}
+
+// With one bevel segment, all 44 triangles reuse the 24 distinct corners
+// of bevelVertex's six face quads. Submit those indices once per renderer.
+priv fn bevel_indices() -> Vec<u16> {
+    [
+        0,1,2,0,2,5,6,7,8,6,8,11,
+        12,13,14,12,14,17,18,19,20,18,20,23,
+        24,25,26,24,26,29,30,31,32,30,32,35,
+        13,25,24,13,24,14,23,29,26,23,26,18,17,31,30,17,30,12,19,35,32,19,32,20,
+        25,1,0,25,0,26,35,5,2,35,2,30,29,7,6,29,6,24,31,11,8,31,8,32,
+        1,13,12,1,12,2,11,17,14,11,14,6,5,19,18,5,18,0,7,23,20,7,20,8,
+        25,13,1,24,6,14,26,0,18,29,23,7,30,2,12,31,17,11,35,19,5,32,8,20
+    ]
 }
 
 priv fn open_gpu() -> Option<Renderer> needs { Metal } {
@@ -202,7 +221,7 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     let .Some(shadow_map) = Metal.texture(device,map_desc) else { return .None }
     defer Metal.release(shadow_map)
     let depth_desc = Metal.descriptor(Metal.textureClass(),252,GRID.width,GRID.height,false)
-    Metal.usage(depth_desc,RENDER_TARGET)
+    Metal.usage(depth_desc,RENDER_TARGET | SHADER_READ)
     Metal.storage(depth_desc,2)
     let .Some(depth) = Metal.texture(device,depth_desc) else { return .None }
     defer Metal.release(depth)
@@ -231,9 +250,12 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
     defer Metal.release(glow)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     defer Metal.release(pong)
-    let .Some(bloom) = open_bloom(device,lib) else { return .None }
+    let .Some(focus) = open_focus(device,lib) else { return .None }
+    let .Some(bloom) = open_bloom(device,lib) else { close_focus(move focus); return .None }
+    let indices = bevel_indices()
     .Some(Renderer {
-        bloom: move bloom,
+        bevel: Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0),
+        bloom: move bloom, focus: move focus,
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
         solids: Metal.retain(solids), depth: Metal.retain(depth), state: Metal.retain(state), additive: Metal.retain(additive),
         ping: Metal.retain(ping), pong: Metal.retain(pong),
@@ -243,8 +265,10 @@ priv fn open_gpu() -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { device, queue, glow, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, field, ping, pong, previous } = gpu
+    let Renderer { device, queue, glow, shadow_pipe, shadow_map, solids, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous } = gpu
+    if bevel is .Some(buffer) { Metal.release(buffer) }
     close_bloom(move bloom)
+    close_focus(move focus)
     Metal.release(shadow_pipe)
     Metal.release(shadow_map)
     Metal.release(glow)
@@ -262,15 +286,17 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(device)
 }
 
-priv fn submit(r: Obj, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) needs { Metal } {
+priv fn submit(r: Obj, bevel: Option<Obj>, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) needs { Metal } {
     if count == 0 || (shadow && mesh.vertices == 0) { return }
     Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else { u },48,0)
     Metal.values(r,std.buf.slice<f32>(mesh.data,0,DRAW_FLOATS),DRAW_FLOATS*4,1)
     if mesh.vertices == 0 { Metal.draw(r,0,0,1,count) }
-    else { Metal.draw(r,3,0,mesh.vertices,count) }
+    else if mesh.vertices == 132 && std.buf.get(mesh.data,0) == CUBE.to_f32() && bevel is .Some(indices) {
+        Metal.indexed(r,3,mesh.vertices,0,indices,0,count)
+    } else { Metal.draw(r,3,0,mesh.vertices,count) }
 }
 
-priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool) needs { Metal } {
+priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool) needs { Metal } {
     let pass = Metal.pass(Metal.passClass())
     if !shadow {
         let color = Metal.item(Metal.colors(pass),0)
@@ -282,7 +308,7 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
     let z = Metal.depthTarget(pass)
     Metal.target(z,if shadow { gpu.shadow_map } else { gpu.depth })
     Metal.load(z,2)
-    Metal.store(z,if shadow { 1 } else { 0 })
+    Metal.store(z,if shadow || keep_depth { 1 } else { 0 })
     let r = Metal.render(cb,pass)
     Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
     Metal.values(r,std.buf.slice<f32>(ram,0,1024),4096,3)
@@ -299,10 +325,10 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
             Metal.setRender(r,gpu.points)
         }
         if plan.layers.len() == 0 {
-            if (plan.mesh.vertices != 0) == solid { submit(r,plan.mesh,plan.count,plan.uniforms,shadow) }
+            if (plan.mesh.vertices != 0) == solid { submit(r,gpu.bevel,plan.mesh,plan.count,plan.uniforms,shadow) }
         } else {
             for layer in plan.layers {
-                if (layer.mesh.vertices != 0) == solid { submit(r,layer.mesh,layer.count,layer.uniforms,shadow) }
+                if (layer.mesh.vertices != 0) == solid { submit(r,gpu.bevel,layer.mesh,layer.count,layer.uniforms,shadow) }
             }
         }
     }
@@ -317,8 +343,9 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
     let uniforms = plan.uniforms
 
     let cb = Metal.buffer(gpu.queue)
-    if plan.shadows { render_scene(gpu,cb,plan,history,ram,true) }
-    render_scene(gpu,cb,plan,history,ram,false)
+    let do_focus = focus_active(plan)
+    if plan.shadows { render_scene(gpu,cb,plan,history,ram,true,false) }
+    render_scene(gpu,cb,plan,history,ram,false,do_focus)
 
     // The evaluator walks backwards from Output. Encode forwards from Render,
     // alternating private half-float targets, then tone-map into the UI texture.
@@ -329,6 +356,17 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
         let op = if i == total { Pass { kind: 0, value: 0.0 } } else { plan.passes[total-i-1] }
         uniforms.strength = if op.kind == FEEDBACK && reset { 0.0 } else { op.value }
         uniforms.frequency = op.gamma
+        if op.kind == FOCUS {
+            if !do_focus || op.value <= 0.0 { continue }
+            let target = if ping { gpu.ping } else { gpu.pong }
+            if !focus_image(mut gpu.focus,gpu.device,cb,input,gpu.depth,target,uniforms) {
+                Metal.release(image)
+                return 0
+            }
+            input = target
+            ping = !ping
+            continue
+        }
         // Both axes of the separable blur belong to one editable graph node.
         let axes: u64 = if op.kind == BLUR { 2 } else { 1 }
         for axis in 0..axes {

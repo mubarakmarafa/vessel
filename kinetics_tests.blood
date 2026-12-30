@@ -82,3 +82,71 @@ test "Metal clears transparent behind solids and point sprites before compositin
         }
     }
 }
+
+test "a transformed target stays on its orbit across geometry modifiers and file reload" {
+    let p = Patch { nodes: [
+        node(ICO,0.0,0.0),
+        Node { src: 0,..node(TRANSFORM,0.0,0.0) },
+        Node { src: 1,..node(DISPLACE,0.0,0.0) },
+        Node { src: 2,..node(TRANSFORM,0.0,0.0) },
+        Node { field: 3,detail: 7,..node(PROXIMITY,0.0,0.0) }
+    ] }
+    set_extra(mut p,1,Settings { x: 0.4 })
+    set_extra(mut p,3,Settings { spin: 1.0 })
+    assert compatible(p,3,4,1) && !compatible(p,0,4,1) && !compatible(p,4,2,1)
+    let .Some(copy) = decode_patch(encode_patch(p)) else { assert false; return }
+    let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+    assert field_program(copy,4,Signals {},0.0,mut data,0)
+    assert std.buf.get(data,12) == 0.4 && std.buf.get(data,14) == 0.0
+    assert field_program(copy,4,Signals {},2.0,mut data,0)
+    assert std.f32.abs(std.buf.get(data,12)) < 0.0001
+    assert std.buf.get(data,14) < -0.3999
+    assert std.buf.get(data,17) == 17.0
+}
+
+test "full arcs share their seam and a closed tube omits overlapping caps" {
+    let path = Node { value: 64,detail: 360,..node(ARC,0.0,0.0) }
+    let p = Patch { active: 3,nodes: [
+        path,
+        Node { src: 0,detail: 6,..node(CURVE_TUBE,0.0,0.0) },
+        Node { src: 1,..node(RENDER,0.0,0.0) },
+        Node { src: 2,..node(OUTPUT,0.0,0.0) }
+    ] }
+    assert site_count(path,64) == 64
+    assert evaluate(p,0.0).mesh.vertices == 64*6*6
+    p.nodes[0] = Node { detail: 359,..path }
+    assert site_count(p.nodes[0],64) == 65
+    assert evaluate(p,0.0).mesh.vertices == 65*6*6
+}
+
+test "a flow can carry instances or historical point samples on each path" {
+    let p = Patch { active: 7,nodes: [
+        node(ARC,0.0,0.0),
+        Node { src: 0,value: 4,detail: 0,..node(FLOW,0.0,0.0) },
+        node(CUBE,0.0,0.0),
+        node(WAVE,0.0,0.0),
+        Node { src: 2,field: 3,value: 90,..node(ROTATE,0.0,0.0) },
+        Node { src: 1,field: 4,..node(SCATTER,0.0,0.0) },
+        Node { src: 5,..node(RENDER,0.0,0.0) },
+        Node { src: 6,..node(OUTPUT,0.0,0.0) },
+        Node { src: 1,..node(INSTANCE,0.0,0.0) },
+        Node { src: 8,detail: 6,..node(TRAIL,0.0,0.0) }
+    ] }
+    assert !compatible(p,2,1,0) && compatible(p,1,5,0) && compatible(p,1,8,0)
+    for kind in [HELIX,SPLINE,ARC] {
+        p.nodes[0] = node(kind,0.0,0.0)
+        assert compatible(p,0,1,0)
+        p.nodes[6] = Node { src: 5,..p.nodes[6] }
+        let plan = evaluate(p,0.0)
+        assert plan.count == 2000 && plan.mesh.vertices == 36 && plan.warning == ""
+        assert std.buf.get(plan.mesh.data,5) == kind.to_f32() && std.buf.get(plan.mesh.data,6) == 0.0
+        assert std.buf.get(plan.mesh.data,MODIFIERS+2) > 1.57 && std.buf.get(plan.mesh.data,MODIFIERS+2) < 1.58
+        p.nodes[6] = Node { src: 9,..p.nodes[6] }
+        let trail = evaluate(p,0.0)
+        assert trail.count == 12000 && trail.mesh.vertices == 0 && trail.warning == ""
+        assert std.buf.get(trail.mesh.data,307) == p.nodes[0].detail.to_f32()
+    }
+    p.nodes[1] = Node { src: NONE,..p.nodes[1] }
+    let bad = evaluate(p,0.0)
+    assert bad.count == 0 && bad.warning != ""
+}
