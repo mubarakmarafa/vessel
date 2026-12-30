@@ -119,20 +119,22 @@ priv fn spill(s: State,w: f32,h: f32,reflection: bool,mut v: ui.View<Msg>) {
             let pulse = stream_at(s,i)
             if pulse.age < 0.34 {
                 let light = ease(pulse.age/0.04)*(1.0-ease((pulse.age-0.06)/0.28))
-                let p = screen(s,n.x+wide(n)*ease(pulse.age/CROSS),n.y+34.0)
+                let p = if folded(s,i) {
+                    screen(s,s.faces[i].x+GROUP_W*ease(pulse.age/CROSS),s.faces[i].y+34.0)
+                } else { screen(s,n.x+wide(n)*ease(pulse.age/CROSS),n.y+34.0) }
                 glow_image(mut v,"node$i",p,124.0*s.scale,76.0*s.scale,pulse.peak*light*0.33,w,h)
             }
         }
         for lane in 0..5 {
             let from = link(n,lane)
-            if from == NONE || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
+            if from == NONE || inside_group(s,from,i) || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
             let pulse = stream_at(s,from)
             let age = pulse.age-CROSS
             if age < 0.0 || age > TRAVEL+TAIL || pulse.peak <= 0.0 { continue }
             let power = std.f32.sqrt(pulse.peak)
             if reflection {
                 let glow = ease((age-TRAVEL+0.1)/0.1)*(1.0-ease((age-TRAVEL)/0.24))
-                glow_image(mut v,"reflect$i.$lane",input_at(s,i,lane),72.0,84.0,power*glow*0.43,w,h)
+                glow_image(mut v,"reflect$i.$lane",route(s,from,i,lane).b,72.0,84.0,power*glow*0.43,w,h)
             } else {
                 let tip = along(route(s,from,i,lane),ease(age/TRAVEL))
                 let light = ease(age/0.07)*(1.0-ease((age-TRAVEL+0.04)/0.16))

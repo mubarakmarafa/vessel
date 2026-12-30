@@ -30,6 +30,7 @@ priv struct Document {
     blood_version: str
     active: Option<u64>
     nodes: Vec<Record>
+    @std.Json(omit_empty: true) groups: Option<Vec<NodeGroup>>
 }
 
 priv fn optional_id(id: u64) -> Option<u64> { if id == NONE { .None } else { .Some(id) } }
@@ -53,7 +54,8 @@ priv fn patch_document(p: Patch) -> Document {
             source: optional_id(n.src), field: if n.kind == SCATTER { .None } else { optional_id(n.field) }
             signal: if n.kind == SCATTER { .None } else { optional_id(n.signal) } })
     }
-    Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes }
+    Document { vessel_version: "0.1", blood_version: "0.0.26", active: optional_id(p.active), nodes: move nodes,
+        groups: if p.groups.len() > 0 { .Some(p.groups.clone()) } else { .None } }
 }
 
 priv fn encode_patch(p: Patch) -> str {
@@ -127,6 +129,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if id >= 4096 { return .None }
         p.nodes[i] = Node { src: id, preview: n.preview, ..node(OUTPUT,n.x+236.0,n.y) }
     }
+    if doc.groups is .Some(groups) { p.groups = groups.clone(); if !valid_groups(p) { return .None } }
     p.active = resolve(doc.active)
     if p.active != NONE && (p.active >= p.nodes.len() || p.nodes[p.active].kind != OUTPUT) { return .None }
     .Some(move p)

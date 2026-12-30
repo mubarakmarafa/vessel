@@ -64,6 +64,9 @@ priv fn group_nodes(mut s: State, ungroup: bool) {
             s.patch.nodes[i] = Node { group, selected: true, ..n }
         }
     }
+    prune_groups(mut s.patch)
+    if !ungroup { let g = new_interface(s.patch,group); set_interface(mut s.patch,move g) }
+    sync_faces(mut s)
 }
 
 @derive(Copy)
@@ -107,9 +110,9 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
     if mode == .Paste || mode == .Insert {
         for n in source.nodes { if n.group != 0 { let _ = used.insert(n.group) } }
     }
-    // Frames aren't nested. A file insert becomes a single movable frame,
-    // distinct from every group already on this board.
-    let frame = if mode == .Insert { fresh_group(used,mut next) } else { 0 }
+    // Wrap plain files in one movable frame. Keep authored interfaces intact
+    // even when a shared patch contains several groups and standalone nodes.
+    let frame = if mode == .Insert && source.groups.len() == 0 { fresh_group(used,mut next) } else { 0 }
     let slot: u64 = 0
     let active = NONE
     for i in 0..source.nodes.len() {
@@ -120,7 +123,7 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
             continue
         }
         let group = n.group
-        if mode == .Insert { group = frame }
+        if frame != 0 { group = frame }
         else if group != 0 && mode != .Copy {
             if groups.get_cloned(group) is .Some(id) { group = id } else {
                 group = fresh_group(used,mut next)
@@ -146,6 +149,7 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
             ..dest.nodes[id]
         }
     }
+    copy_groups(source,mut dest,ids)
     if active != NONE && (mode != .Insert || dest.active == NONE) { dest.active = active }
 }
 
@@ -186,16 +190,36 @@ priv fn stacked_cards(p: Patch) -> bool {
     false
 }
 
+// Hidden members can intentionally overlap other cards. Only visible faces
+// contribute to the footprint of an imported board.
+priv fn insertion_bounds(p: Patch) -> SelectionBox {
+    let box = SelectionBox {}
+    if p.groups.len() == 0 {
+        for n in p.nodes { if n.kind != NONE { include_card(mut box,n) } }
+        return box
+    }
+    let s = State { patch: p.clone() }
+    sync_faces(mut s)
+    for id in 0..p.nodes.len() {
+        let .Some(r) = visible_rect(s,id) else { continue }
+        if r.x < box.left { box.left = r.x }
+        if r.y < box.top { box.top = r.y }
+        if r.x+r.w > box.right { box.right = r.x+r.w }
+        if r.y+r.h > box.bottom { box.bottom = r.y+r.h }
+        box.count += 1
+    }
+    box
+}
+
 // Keep the original board still. Try its right edge first, with alternatives
 // near the file format's coordinate bounds. Leave room for frame labels.
 priv fn insertion_offset(board: Patch, source: Patch) -> Option<Point> {
-    let a = SelectionBox {}
-    for n in board.nodes { if n.kind != NONE { include_card(mut a,n) } }
+    let a = insertion_bounds(board)
     if a.count == 0 {
         let origin = point(0.0,0.0)
         return if can_place(source,origin) { .Some(origin) } else { .None }
     }
-    let b = selection_box(source)
+    let b = insertion_bounds(source)
     let x = 0.5*(a.left+a.right-b.left-b.right)
     let y = 0.5*(a.top+a.bottom-b.top-b.bottom)
     for offset in [point(a.right+96.0-b.left,y),point(a.left-96.0-b.right,y),
@@ -212,7 +236,7 @@ priv fn insert_patch(mut s: State, move source: Patch) {
     let count = selection_box(source).count
     if count == 0 { s.note = "This patch is empty."; return }
     if !room(mut s,count) { return }
-    if stacked_cards(source) {
+    if source.groups.len() == 0 && stacked_cards(source) {
         let order = ordered(source)
         let xy = arrangement(source,order)
         for id in order.ids {
@@ -229,7 +253,7 @@ priv fn insert_patch(mut s: State, move source: Patch) {
 
 priv fn paste_nodes(mut s: State, at: Point) {
     let .Some(clip) = s.clipboard else { s.note = "Copy nodes in Vessel first."; return }
-    let box = selection_box(clip)
+    let box = insertion_bounds(clip)
     let anchor = world(s,at)
     let offset = point(anchor.x-0.5*(box.right+box.left),anchor.y-0.5*(box.bottom+box.top))
     if !can_place(clip,offset) { s.note = "Paste nearer the centre of the board."; return }
@@ -286,6 +310,8 @@ priv fn group_backdrops(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let frames: Vec<SelectionBox> = []
     let z = s.scale
     for box in group_boxes(s.patch) {
+        let idx = group_index(s.patch,box.group)
+        if idx != NONE && s.patch.groups[idx].collapsed { continue }
         let a = screen(s,box.left-16.0,box.top-36.0)
         let b = screen(s,box.right+16.0,box.bottom+16.0)
         if b.x < 0.0 || b.y < 0.0 || a.x > w || a.y > h { continue }
@@ -302,13 +328,19 @@ priv fn group_backdrops(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             }
         }
     }
-    if z < 0.48 { return }
+    if z < 0.24 { return }
     for frame in frames {
         if frame.left < 0.0 || frame.top < 0.0 || frame.left+80.0*z >= w || frame.top+32.0*z >= h { continue }
         let pad = ui.Insets { left: frame.left+16.0*z, top: frame.top+9.0*z, right: 0.0, bottom: 0.0 }
         let group = frame.group
         v.col("group-label$group",ui.Box { w: .Fixed(w),h: .Fixed(h),pad,snap: true }) { v =>
-            label(mut v,"name","Group $group",if frame.selected { ink() } else { muted() },clamp(12.0*z,9.0,16.0))
+            let index = group_index(s.patch,group)
+            let name = if index == NONE { "Group $group" } else { group_name(s.patch.groups[index]) }
+            let size = clamp(12.0*z,6.0,16.0)
+            v.row("bar",ui.Box { w: .Fixed(frame.right-frame.left-30.0*z),align: .Center,justify: .SpaceBetween }) { v =>
+                heading(mut v,"name","⌄   $name",size)
+                label(mut v,"edit","Ports  …",muted(),size)
+            }
         }
     }
 }

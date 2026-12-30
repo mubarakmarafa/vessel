@@ -1,0 +1,57 @@
+namespace vessel
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct McpGroup {
+    id: u16
+    members: Option<Vec<u64>>
+    name: Option<str>
+    collapsed: Option<bool>
+    ports: Option<Vec<Portal>>
+}
+
+// The agent edits the same group interface as the sheet. Members of another
+// group cannot be taken silently. Ungroup first in the same transaction.
+priv fn mcp_group(mut stage: State, request: McpGroup, remove: bool) -> str {
+    let group = request.id
+    if group == 0 { return "Group IDs start at 1." }
+    let exists = used_groups(stage.patch).contains(group)
+    if remove {
+        if !exists { return "Unknown group." }
+        if request.members.is_some() || request.ports.is_some() || request.name.is_some() || request.collapsed.is_some() {
+            return "Supply only the group ID to ungroup."
+        }
+        for i in 0..stage.patch.nodes.len() {
+            let n = stage.patch.nodes[i]
+            if n.group == group { stage.patch.nodes[i] = Node { group: 0,..n } }
+        }
+        prune_groups(mut stage.patch)
+        return ""
+    }
+    if request.members is .Some(ids) {
+        if ids.len() < 2 || ids.len() > 512 { return "Supply 2–512 distinct nodes." }
+        let members = std.Set.new<u64>()
+        for id in ids {
+            if id >= stage.patch.nodes.len() || stage.patch.nodes[id].kind == NONE { return "Unknown node ID $id in group." }
+            let owner = stage.patch.nodes[id].group
+            if owner != 0 && owner != group { return "Node $id belongs to group $owner. Ungroup it first." }
+            if members.contains(id) { return "Duplicate group member." }
+            let _ = members.insert(id)
+        }
+        for i in 0..stage.patch.nodes.len() {
+            let n = stage.patch.nodes[i]
+            if members.contains(i) { stage.patch.nodes[i] = Node { group,..n } }
+            else if n.group == group { stage.patch.nodes[i] = Node { group: 0,..n } }
+        }
+        prune_groups(mut stage.patch)
+    } else if !exists { return "New groups require member IDs." }
+    let g = current_interface(stage.patch,group)
+    if request.name is .Some(text) { g.name = text.clone() }
+    if request.collapsed is .Some(value) { g.collapsed = value }
+    if request.ports is .Some(ports) { g.ports = ports.clone() }
+    let changed = !exists || std.json.encode(g) != std.json.encode(current_interface(stage.patch,group))
+    set_interface(mut stage.patch,move g)
+    if !valid_groups(stage.patch) { return "Use short names and up to 64 unique member ports. Check node and lane." }
+    if changed || request.members.is_some() { place_group(mut stage,group) }
+    ""
+}

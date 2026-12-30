@@ -256,6 +256,9 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box }
 priv struct State {
     projects: Projects = Projects {}
+    faces: Vec<GroupFace> = []
+    fold_motion: Vec<f32> = []
+    sheet: PortSheet = PortSheet {}
     clipboard: Option<Patch> = .None
     icons: Vec<ui.ImageId> = []
     gallery: Gallery = Gallery {}
@@ -324,7 +327,7 @@ priv struct State {
 }
 
 priv enum Msg {
-    Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
+    Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(bool), CopyPrompt(u8), Example(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, Escape, Fit(f32, f32), Scale(f32),
     Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), Response(bool,ui.DragEvent), StartTyping, StopTyping, Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -357,12 +360,13 @@ priv fn fit(mut s: State, w: f32, h: f32) {
     let t: f32 = 1.0e20
     let r: f32 = -1.0e20
     let b: f32 = -1.0e20
-    for n in s.patch.nodes {
-        if n.kind == NONE { continue }
-        if n.x < l { l = n.x }
-        if n.y < t { t = n.y }
-        if n.x + wide(n) > r { r = n.x + wide(n) }
-        if n.y + tall(n) > b { b = n.y + tall(n) }
+    sync_faces(mut s)
+    for i in 0..s.patch.nodes.len() {
+        let .Some(rect) = visible_rect(s,i) else { continue }
+        if rect.x < l { l = rect.x }
+        if rect.y < t { t = rect.y }
+        if rect.x + rect.w > r { r = rect.x + rect.w }
+        if rect.y + rect.h > b { b = rect.y + rect.h }
     }
     if r < l { s.scale = 1.0; s.pan = point(0.0, 0.0); return }
     let sx = (w - 100.0)/(r-l)
@@ -372,6 +376,7 @@ priv fn fit(mut s: State, w: f32, h: f32) {
 }
 
 priv fn refit_history(mut s: State) {
+    sync_faces(mut s)
     if s.fitted && !on_board(s) { fit(mut s,s.viewport.x,s.viewport.y) }
 }
 
@@ -455,10 +460,13 @@ priv fn edit_selection(mut s: State, duplicate: bool) {
             ..n
         }
     }
+    prune_groups(mut s.patch)
+    sync_faces(mut s)
 }
 
 priv fn jack_at(s: State, id: u64, input: bool, field: bool) -> Point {
     let n = s.patch.nodes[id]
+    if folded(s,id) { return port_position(s,id,if !input { OUTLET } else if field { 1 } else { 0 }) }
     screen(s, n.x + if input { 0.0 } else { CARD }, n.y + port_y(n,if field { 1 } else { 0 }))
 }
 priv fn near(a: Point, b: Point) -> bool {
@@ -468,9 +476,11 @@ priv fn near(a: Point, b: Point) -> bool {
 }
 priv fn signal_at(s: State, id: u64) -> Point {
     let n = s.patch.nodes[id]
+    if folded(s,id) { return port_position(s,id,2) }
     screen(s,n.x,n.y+port_y(n,2))
 }
 priv fn input_at(s: State, id: u64, lane: u64) -> Point {
+    if folded(s,id) { return port_position(s,id,lane) }
     if lane == 2 { return signal_at(s,id) }
     let n = s.patch.nodes[id]
     screen(s,n.x,n.y + port_y(n,lane))
@@ -490,6 +500,7 @@ priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
         for slot in 0..5 {
             if !input && slot != 0 { break }
             if input && !inlet(k,slot) { continue }
+            if !socket_shown(s,i,if input { slot } else { OUTLET }) { continue }
             let a = if input { input_at(s,i,slot) } else { jack_at(s,i,false,false) }
             let dx = a.x-p.x
             let dy = a.y-p.y
@@ -506,8 +517,8 @@ priv fn hit(s: State, p: Point) -> u64 {
     let a = world(s, p)
     for j in 0..s.patch.nodes.len() {
         let i = s.patch.nodes.len() - 1 - j
-        let n = s.patch.nodes[i]
-        if n.kind != NONE && a.x >= n.x && a.x <= n.x+wide(n) && a.y >= n.y && a.y <= n.y+tall(n) { return i }
+        let .Some(rect) = visible_rect(s,i) else { continue }
+        if a.x >= rect.x && a.x <= rect.x+rect.w && a.y >= rect.y && a.y <= rect.y+rect.h { return i }
     }
     NONE
 }
@@ -533,7 +544,9 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
             return false
         }
     }
+    if group_start(mut s,p,shift,clicks) { return false }
     let id = hit(s, p)
+    if folded(s,id) { return face_down(mut s,id,p,shift,clicks) }
     if id == NONE {
         if clicks >= 2 && !shift { palette(mut s,NONE,false); return false }
         if !shift { select_all(mut s.patch, false) }
@@ -624,7 +637,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
 priv fn magnet(s: State) -> (u64,u64) {
     let reverse = s.action == .FromInput
     let (direct,port) = socket(s,s.pointer,!reverse)
-    if direct != NONE { return (direct,port) }
+    if direct != NONE && !inside_group(s,s.pin,direct) { return (direct,port) }
     let best = NONE
     let lane: u64 = 0
     let distance: f32 = 26.0*26.0
@@ -634,6 +647,7 @@ priv fn magnet(s: State) -> (u64,u64) {
         for j in 0..5 {
             if reverse && j != 0 { break }
             if !reverse && !inlet(n.kind,j) { continue }
+            if !socket_shown(s,i,if reverse { OUTLET } else { j }) || inside_group(s,s.pin,i) { continue }
             let a = if reverse { jack_at(s,i,false,false) } else { input_at(s,i,j) }
             let dx = a.x-s.pointer.x
             let dy = a.y-s.pointer.y
@@ -708,9 +722,9 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         let b = world(s, pos)
         for i in 0..s.patch.nodes.len() {
             let n = s.patch.nodes[i]
-            if n.kind == NONE { continue }
-            if (a.x < n.x && b.x < n.x) || (a.x > n.x+wide(n) && b.x > n.x+wide(n)) { continue }
-            if (a.y < n.y && b.y < n.y) || (a.y > n.y+tall(n) && b.y > n.y+tall(n)) { continue }
+            let .Some(r) = visible_rect(s,i) else { continue }
+            if (a.x < r.x && b.x < r.x) || (a.x > r.x+r.w && b.x > r.x+r.w) { continue }
+            if (a.y < r.y && b.y < r.y) || (a.y > r.y+r.h && b.y > r.y+r.h) { continue }
             s.patch.nodes[i] = Node { selected: true, ..n }
         }
         expand_box_selection(mut s.patch)
@@ -748,7 +762,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
             let (lo, hi) = bounds(n.kind)
-            let ramp_bar = n.kind == RAMP && world(s,s.origin).y-n.y < 111.0
+            let ramp_bar = !folded(s,s.pin) && n.kind == RAMP && world(s,s.origin).y-n.y < 111.0
             let step = if ramp_bar { 1.0 } else { (hi-lo)/200.0 }
             let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),dx) } else { clamp(n.value.to_f32() + dx*step, lo, hi) }
             s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u32(), ..n }
@@ -773,10 +787,12 @@ priv fn cancel(mut s: State) {
     s.action = .Idle
 }
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let revision = s.revision
+    let moving = s.action == .Move
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s) }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -935,6 +951,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Clipboard(cut) => copy_nodes(mut s,cut)
         .Paste => { let at = s.pointer; paste_nodes(mut s,at) }
         .Group(ungroup) => group_nodes(mut s,ungroup)
+        .Fold(id) => toggle_group(mut s,id)
+        .EditPorts(id) => edit_group(mut s,id)
+        .Ports(edit) => port_edit(mut s,move edit)
         .All => select_all(mut s.patch, true)
         .Duplicate => edit_selection(mut s, true)
         .Delete => edit_selection(mut s, false)
@@ -952,5 +971,6 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Insert(k,w,h) => insert_visible(mut s,k,w,h)
         .Choose(w,h) => { if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) } }
     }
+    if moving || revision != s.revision { sync_faces(mut s) }
     move cmds
 }

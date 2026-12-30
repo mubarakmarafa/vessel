@@ -3,7 +3,7 @@ namespace vessel
 // The symbols use a 20 pt drawing area and a separate 34 pt hit target.
 // Keyboard shortcuts and VoiceOver use the same action names as the hover hints.
 @derive(Copy, Eq)
-priv enum Tool { Menu, Undo, Redo, Add, Fit, Arrange, Pause, Play, Present, Pin, Copy, Trash, Audio, Group, Ungroup }
+priv enum Tool { Menu, Undo, Redo, Add, Fit, Arrange, Pause, Play, Present, Pin, Copy, Trash, Audio, Group, Ungroup, Fold, Unfold, Ports }
 
 priv fn tool_name(tool: Tool) -> str {
     match tool {
@@ -19,6 +19,9 @@ priv fn tool_name(tool: Tool) -> str {
         .Pin => "Pin control"
         .Copy => "Duplicate   ⌘D"
         .Trash => "Delete"
+        .Fold => "Collapse group   ⌘↵"
+        .Unfold => "Expand group   ⌘↵"
+        .Ports => "Group interface   ⌘E"
         .Group => "Group   ⌘G"
         .Ungroup => "Ungroup   ⇧⌘G"
         .Audio => "Audio input"
@@ -97,6 +100,24 @@ priv fn symbol(mut c: ui.canvas.Ctx, tool: Tool, colour: ui.Color) {
             stroke(mut c,line,5.0,17.0,15.0,17.0)
             stroke(mut c,line,10.0,8.0,10.0,14.0)
         }
+        .Fold | .Unfold => {
+            stroke(mut c,line,10.0,2.0,10.0,18.0)
+            for i in 0..2 {
+                let sign: f32 = if i == 0 { -1.0 } else { 1.0 }
+                let x = if tool == .Fold { 10.0+sign*2.0 } else { 10.0+sign*8.0 }
+                let y = if tool == .Fold { 10.0+sign*7.0 } else { 10.0+sign*3.0 }
+                stroke(mut c,line,x,10.0,y,5.0)
+                stroke(mut c,line,x,10.0,y,15.0)
+            }
+        }
+        .Ports => {
+            for i in 0..3 {
+                let y = 4.0+6.0*i.to_f32()
+                let x = if i == 1 { 14.0 } else { 6.0 }
+                stroke(mut c,line,2.0,y,18.0,y)
+                stroke(mut c,bold,x,y-2.0,x,y+2.0)
+            }
+        }
         .Group | .Ungroup => {
             for i in 0..2 {
                 let x = if i == 0 { 2.0 } else { 18.0 }
@@ -156,6 +177,8 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
     if v.is_hovered(edit.child("pin")) && selected == 1 && id < s.patch.nodes.len() { return if s.patch.nodes[id].pinned { "Unpin control" } else { tool_name(.Pin) } }
     if v.is_hovered(edit.child("copy")) { return tool_name(.Copy) }
     if v.is_hovered(edit.child("group")) { return tool_name(.Group) }
+    if v.is_hovered(edit.child("fold")) { return tool_name(if folded(s,id) { .Unfold } else { .Fold }) }
+    if v.is_hovered(edit.child("ports")) { return tool_name(.Ports) }
     if v.is_hovered(edit.child("ungroup")) { return tool_name(.Ungroup) }
     if v.is_hovered(edit.child("delete")) { return tool_name(.Trash) }
     if v.is_hovered(play.child("play")) { return tool_name(if s.paused { .Play } else { .Pause }) }
@@ -230,6 +253,11 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                         tool_button(mut v,"pin",.Pin,.Pin(id),false,s.patch.nodes[id].pinned)
                     }
                     if selected > 1 && (!grouped || !same) { tool_button(mut v,"group",.Group,.Group(false),false,false) }
+                    if same && grouped {
+                        let g = s.patch.nodes[id].group
+                        tool_button(mut v,"fold",if folded(s,id) { .Unfold } else { .Fold },.Fold(g),false,false)
+                        tool_button(mut v,"ports",.Ports,.EditPorts(g),false,false)
+                    }
                     if grouped { tool_button(mut v,"ungroup",.Ungroup,.Group(true),false,false) }
                     tool_button(mut v,"copy",.Copy,.Duplicate,false,false)
                     tool_button(mut v,"delete",.Trash,.Delete,false,false)

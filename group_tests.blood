@@ -1,0 +1,226 @@
+namespace vessel
+
+priv fn grouped_pair() -> State {
+    let s = State { patch: spheres() }
+    for id in [4u64,5] { s.patch.nodes[id] = Node { selected: true,..s.patch.nodes[id] } }
+    group_nodes(mut s,false)
+    move s
+}
+
+test "group boundaries preserve all real links and the collapsed card bundles them" {
+    let s = grouped_pair()
+    let before = evaluate(s.patch,1.2)
+    let g = current_interface(s.patch,1)
+    assert g.ports.len() == 3
+    assert portal_index(g,4,0) != NONE && portal_index(g,4,1) != NONE && portal_index(g,5,OUTLET) != NONE
+    assert portal_index(g,5,0) == NONE
+    toggle_group(mut s,1)
+    assert s.revision == 2 && folded(s,4) && folded(s,5) && !folded(s,6)
+    assert s.faces[4].inputs == 2 && s.faces[4].outputs == 1
+    assert visible_rect(s,5).is_none() && visible_rect(s,4).is_some()
+    let a = route(s,2,4,0)
+    let b = route(s,3,4,1)
+    assert a.b.x == b.b.x && a.b.y == b.b.y
+    let point0 = input_at(s,4,0)
+    s.pointer = point0
+    assert route(s,2,4,0).b.y != route(s,3,4,1).b.y
+    assert socket(s,point0,true) == (4u64,0u64)
+    assert socket(s,jack_at(s,5,false,false),false) == (5u64,0u64)
+    assert !socket_shown(s,5,0)
+    let after = evaluate(s.patch,1.2)
+    assert before.count == after.count && before.warning == after.warning
+    assert s.patch.nodes[5].src == 4 && s.patch.nodes[6].signal == 5
+    let text = encode_patch(s.patch)
+    let .Some(read) = decode_patch(text) else { assert false; return }
+    assert encode_patch(read) == text
+}
+
+test "name, order and published sliders take one undo and inactive drafts do not edit" {
+    let s = grouped_pair()
+    let original = encode_patch(s.patch)
+    edit_group(mut s,1)
+    port_edit(mut s,.Name("Discard"))
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.menu == 0 && s.revision == 1 && encode_patch(s.patch) == original
+    edit_group(mut s,1)
+    port_edit(mut s,.Name("Ripple"))
+    port_edit(mut s,.Add(4,2))
+    port_edit(mut s,.Add(4,2))
+    port_edit(mut s,.Label(3,"Pulse size"))
+    port_edit(mut s,.Shift(3,false))
+    port_edit(mut s,.Shift(2,false))
+    port_edit(mut s,.Shift(1,false))
+    port_edit(mut s,.Add(5,2))
+    port_edit(mut s,.Apply(true))
+    assert s.revision == 2 && s.patch.groups[0].name == "Ripple" && s.patch.groups[0].ports.len() == 5
+    assert s.patch.groups[0].ports[0].label == "Pulse size"
+    let f = s.faces[4]
+    assert room_for_face(s,f,0.0,0.0)
+    let old = s.patch.nodes[4].value
+    let at = point(f.x+95.0,f.y+87.0)
+    let _ = start(mut s,at,false,1)
+    assert s.action == .Scrub && s.pin == 4
+    motion(mut s,point(at.x-22.0,at.y),true)
+    assert s.revision == 3 && s.patch.nodes[4].value < old
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[4].value == old && folded(s,4)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert !folded(s,4) && encode_patch(s.patch) == original
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert folded(s,5)
+    let old_x = s.patch.nodes[4].x
+    let _ = start(mut s,point(f.x+64.0,f.y+22.0),false,1)
+    motion(mut s,point(f.x+104.0,f.y+22.0),true)
+    toggle_group(mut s,1)
+    assert !folded(s,5) && s.patch.nodes[4].x == old_x+40.0
+}
+
+test "shareable group ports remap through holes, duplicate and insert without aliasing" {
+    let s = grouped_pair()
+    edit_group(mut s,1)
+    port_edit(mut s,.Add(4,2))
+    port_edit(mut s,.Name("Beat"))
+    port_edit(mut s,.Apply(true))
+    let file = encode_patch(selected_patch(s.patch))
+    let .Some(first) = decode_patch(file) else { assert false; return }
+    assert first.nodes.len() == 2 && first.groups[0].ports[3].node == 0
+    let stage = State { patch: Patch { nodes: [node(NONE,0.0,0.0),node(TORUS,40.0,50.0)] } }
+    insert_patch(mut stage,move first)
+    assert stage.patch.groups.len() == 1 && stage.patch.groups[0].name == "Beat"
+    assert stage.patch.nodes[2].src == 0 && stage.patch.groups[0].ports[2].node == 2
+    assert folded(stage,0) && folded(stage,2) && !folded(stage,1)
+    let .Some(second) = decode_patch(file) else { assert false; return }
+    insert_patch(mut stage,move second)
+    assert stage.patch.groups[1].ports[3].node == 3 && stage.patch.groups[1].id != stage.patch.groups[0].id
+    let _ = on(mut stage,.Duplicate,ui.Cmds.new<Msg>())
+    assert stage.patch.groups.len() == 3 && stage.patch.groups[2].ports[3].node == 5
+    group_nodes(mut stage,true)
+    assert stage.patch.groups.len() == 2 && !folded(stage,5)
+    assert valid_groups(stage.patch)
+    select_all(mut stage.patch,false)
+    stage.patch.nodes[0] = Node { selected: true,..stage.patch.nodes[0] }
+    edit_selection(mut stage,false)
+    assert valid_groups(stage.patch) && stage.patch.groups[0].ports.len() == 1
+    let p = stage.patch.clone()
+    p.groups[0].ports[0].node = 3
+    assert decode_patch(encode_patch(p)).is_none()
+    p.groups[0].ports[0].node = 2
+    p.groups[0].ports[0].lane = 11
+    assert decode_patch(encode_patch(p)).is_none()
+}
+
+test "group shortcuts render the editor and collapsed members remain independently patchable" {
+    let scene = ui.Scene.open<Msg>(64,1280.0,800.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let s = grouped_pair()
+    let cmd = ui.Mods { cmd: true }
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key: .Char { ch: 101 }, mods: cmd },draw,on)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    assert s.menu == 8
+    scene.input_with(mut s,.Key { key: .Escape, mods: ui.Mods {} },draw,on)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key: .Enter, mods: cmd },draw,on)
+    assert folded(s,4)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let end = input_at(s,4,0)
+    let source = jack_at(s,3,false,false)
+    let _ = start(mut s,source,false,1)
+    motion(mut s,end,true)
+    assert s.patch.nodes[4].src == 3 && s.patch.nodes[4].field == 3 && s.patch.nodes[5].src == 4
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[4].src == 2 && folded(s,4)
+}
+
+test "arrangement treats a folded group as one card without moving the members apart" {
+    let s = grouped_pair()
+    toggle_group(mut s,1)
+    let before = s.patch.nodes[5].x-s.patch.nodes[4].x
+    let delta = s.patch.nodes[5].y-s.patch.nodes[4].y
+    arrange(mut s,1360.0,790.0)
+    assert s.faces[4].leader == 4 && s.faces[5].leader == 4
+    assert s.patch.nodes[5].x-s.patch.nodes[4].x == before && s.patch.nodes[5].y-s.patch.nodes[4].y == delta
+    assert on_board(s) && room_for_face(s,s.faces[4],0.0,0.0)
+    let revision = s.revision
+    arrange(mut s,1360.0,790.0)
+    assert s.revision == revision
+    toggle_group(mut s,1)
+    assert !opened_overlaps(s,1) && s.revision == revision+1 && !folded(s,4)
+}
+
+test "a group can enclose both ends of a pass without creating a cycle in the real graph" {
+    let s = State { patch: starter() }
+    for i in [0u64,3] { s.patch.nodes[i] = Node { selected: true,..s.patch.nodes[i] } }
+    group_nodes(mut s,false)
+    toggle_group(mut s,1)
+    arrange(mut s,1360.0,790.0)
+    assert on_board(s) && evaluate(s.patch,1.0).count == 50000
+}
+
+test "group creation through MCP is atomic, reversible, and rejects dangling socket references" {
+    let s = State { patch: spheres(), mcp_mode: 2 }
+    let initial = encode_patch(s.patch)
+    for invalid in [
+        r#"{"id":0,"members":[4,5]}"#,
+        r#"{"id":3,"members":[4,5],"ports":[{"node":0,"lane":2,"label":"Outside"}]}"#,
+        r#"{"id":3,"members":[4,5],"ports":[{"node":4,"lane":2,"label":"A"},{"node":4,"lane":2,"label":"B"}]}"#,
+        r#"{"id":3,"members":[4,4]}"#,
+        r#"{"id":3,"members":[4,88]}"#
+    ] {
+        let failed = mcp_apply(mut s,"{\"base_revision\":0,\"ops\":[{\"op\":\"set_group\",\"group\":$invalid}]}")
+        assert failed.failed && s.revision == 0 && encode_patch(s.patch) == initial
+    }
+    let result = mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"set_group","group":{"id":3,"members":[4,5],"name":"Breath","collapsed":true,"ports":[{"node":4,"lane":2,"label":"Strength"}]}}]}"#)
+    assert !result.failed && s.revision == 1 && folded(s,4) && s.patch.groups[0].ports[0].label == "Strength"
+    let bad = mcp_apply(mut s,r#"{"base_revision":1,"ops":[{"op":"set_group","group":{"id":1,"members":[4,0]}}]}"#)
+    assert bad.failed && s.revision == 1
+    let removed = mcp_apply(mut s,r#"{"base_revision":1,"ops":[{"op":"ungroup","group":{"id":3}}]}"#)
+    assert !removed.failed && s.revision == 2 && encode_patch(s.patch) == initial
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert folded(s,4) && s.patch.groups[0].name == "Breath"
+    edit_group(mut s,3)
+    let busy = mcp_apply(mut s,r#"{"base_revision":3,"ops":[{"op":"clear"}]}"#)
+    assert busy.failed && !empty_patch(s.patch)
+}
+
+test "hover eases a shared cable stem out to the individual sockets and back" {
+    let s = grouped_pair()
+    toggle_group(mut s,1)
+    s.pointer = point(-500.0,-500.0)
+    let _ = fan_cables(mut s,0.05)
+    let merged = route(s,2,4,0)
+    let other = route(s,3,4,1)
+    assert merged.stem > 0.0 && merged.b.y == other.b.y
+    assert along(merged,0.0).x == merged.a.x && along(merged,1.0).x == merged.b.x
+    s.pointer = input_at(s,4,0)
+    assert fan_cables(mut s,0.09)
+    let moving = route(s,2,4,0)
+    assert moving.b.y > merged.b.y && moving.b.y < s.pointer.y && moving.stem < merged.stem
+    assert fan_cables(mut s,0.1)
+    let open = route(s,2,4,0)
+    assert open.b.y == s.pointer.y && open.stem == 0.0
+    s.pointer = point(-500.0,-500.0)
+    assert fan_cables(mut s,0.23)
+    assert route(s,2,4,0).b.y == merged.b.y
+}
+
+test "inserting a complete board keeps its interfaces, its loose nodes and the original output" {
+    let s = grouped_pair()
+    toggle_group(mut s,1)
+    let source = grouped_pair()
+    toggle_group(mut source,1)
+    select_all(mut source.patch,false)
+    for i in [0u64,1] { source.patch.nodes[i] = Node { selected: true,..source.patch.nodes[i] } }
+    group_nodes(mut source,false)
+    toggle_group(mut source,2)
+    let count = s.patch.nodes.len()
+    let before = s.patch.active
+    let edge = insertion_bounds(s.patch).right
+    insert_patch(mut s,move source.patch)
+    assert s.patch.active == before && s.patch.groups.len() == 3 && valid_groups(s.patch)
+    assert folded(s,count) && folded(s,count+4) && !folded(s,count+2)
+    assert s.faces[count].x > edge && s.faces[count+4].x > edge
+    assert s.patch.nodes[count+2].group == 0 && s.patch.nodes[count].group != s.patch.nodes[count+4].group
+    assert s.patch.nodes[count+4].src == count+2 && s.patch.nodes[count+5].src == count+4
+}

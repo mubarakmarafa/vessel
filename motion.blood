@@ -17,6 +17,7 @@ priv struct Cable {
     a: Point
     b: Point
     bend: f32
+    lead: f32 = 0.0, stem: f32 = 0.0
     gap: Option<f32> = .None
 }
 priv fn direct(a: Point, b: Point, z: f32) -> Cable {
@@ -25,6 +26,22 @@ priv fn direct(a: Point, b: Point, z: f32) -> Cable {
 priv fn route(s: State, src: u64, dst: u64, lane: u64) -> Cable {
     let a = jack_at(s,src,false,false)
     let b = input_at(s,dst,lane)
+    if folded(s,src) || folded(s,dst) {
+        let left = bundle_amount(s,src,OUTLET)
+        let right = bundle_amount(s,dst,lane)
+        if left > 0.0 {
+            let bus = face_bus(s,s.faces[src],false)
+            a.y += (bus.y-a.y)*left
+        }
+        if right > 0.0 {
+            let bus = face_bus(s,s.faces[dst],true)
+            b.y += (bus.y-b.y)*right
+        }
+        // One common segment at each bus. Wire, moving head and reflected
+        // light share the same path even while the fan opens.
+        let length = clamp((b.x-a.x)*0.22,0.0,32.0*s.scale)
+        return Cable { lead: length*left,stem: length*right,..direct(a,b,s.scale) }
+    }
     if a.x <= b.x+24.0*s.scale { return direct(a,b,s.scale) }
     let n = s.patch.nodes[src]
     let m = s.patch.nodes[dst]
@@ -38,6 +55,16 @@ priv fn along(path: Cable, t: f32) -> Point {
     let a = path.a
     let b = path.b
     let h = path.bend
+    if path.lead > 0.0 || path.stem > 0.0 {
+        let factor = clamp(0.8/(b.x-a.x),0.0,0.2)
+        let start = path.lead*factor
+        let end = 1.0-path.stem*factor
+        if t < start { return point(a.x+path.lead*t/start,a.y) }
+        if t > end { return point(b.x-path.stem*(1.0-t)/(1.0-end),b.y) }
+        a.x += path.lead
+        b.x -= path.stem
+        return curve(a,point(a.x+h,a.y),point(b.x-h,b.y),b,(t-start)/(end-start))
+    }
     if path.gap is .Some(y) {
         if t < 0.30 { return curve(a,point(a.x+h,a.y),point(a.x+h,y),point(a.x,y),t/0.30) }
         if t > 0.70 { return curve(point(b.x,y),point(b.x-h,y),point(b.x-h,b.y),b,(t-0.70)/0.30) }
@@ -79,8 +106,9 @@ priv fn illumination(s: State, w: f32, h: f32, reflection: bool, mut v: ui.View<
         for lane in 0..5 {
             let age = wire_age(s,i,lane)
             if age <= 0.0 || age >= 0.51 { continue }
-            let a = jack_at(s,link(s.patch.nodes[i],lane),false,false)
-            let b = input_at(s,i,lane)
+            let path = route(s,link(s.patch.nodes[i],lane),i,lane)
+            let a = path.a
+            let b = path.b
             if reflection {
                 let send = ease(age/0.040)*(1.0-ease((age-0.04)/0.16))
                 let land = ease((age-0.14)/0.10)*(1.0-ease((age-0.24)/0.27))
@@ -165,7 +193,7 @@ priv fn arrival(s: State, i: u64) -> f32 {
     s.arrivals[i]
 }
 priv fn wire_age(s: State, i: u64, lane: u64) -> f32 {
-    if arrival(s,i) < 0.0 { return -1.0 }
+    if arrival(s,i) < 0.0 || inside_group(s,i,link(s.patch.nodes[i],lane)) { return -1.0 }
     if i == s.pulse_dst && lane == s.pulse_lane { return s.pulse_age }
     let t = arrival(s,link(s.patch.nodes[i],lane))
     if t < 0.0 { return -1.0 }

@@ -1,0 +1,211 @@
+namespace vessel
+
+// A draft stays outside the live graph until Done. Cancel and Escape never
+// touch the scene, while renaming and reordering together take one undo.
+priv const PORT_PAGE: u64 = 7
+priv enum PortEdit {
+    Name(str), Query(str), Label(u64,str), Add(u64,u64), Remove(u64), Shift(u64,bool),
+    Page(bool,bool), Apply(bool)
+}
+priv struct PortSheet {
+    draft: NodeGroup = NodeGroup { id: 0, name: "", collapsed: false }
+    query: str = ""
+    sources: u64 = 0
+    shown: u64 = 0
+    note: str = ""
+}
+
+priv fn edit_group(mut s: State, id: u16) {
+    if id == 0 || !used_groups(s.patch).contains(id) { return }
+    let g = current_interface(s.patch,id)
+    s.sheet = PortSheet { draft: move g }
+    select_group(mut s.patch,id,false)
+    s.controls = false
+    s.menu = 8
+}
+
+priv fn port_edit(mut s: State, move edit: PortEdit) {
+    if s.menu != 8 { return }
+    let count = s.sheet.draft.ports.len()
+    s.sheet.note = ""
+    match move edit {
+        .Name(text) => {
+            if valid_label(text) { s.sheet.draft.name = move text }
+            else { s.sheet.note = "Use a short, single-line name." }
+        }
+        .Label(i,text) => {
+            if i < count {
+                if valid_label(text) { s.sheet.draft.ports[i].label = move text }
+                else { s.sheet.note = "Use a short, single-line label." }
+            }
+        }
+        .Query(q) => { s.sheet.query = move q; s.sheet.sources = 0 }
+        .Add(id,lane) => {
+            if count >= GROUP_PORT_LIMIT { s.sheet.note = "A group can show 64 ports."; return }
+            if !portal_valid(s.patch,s.sheet.draft.id,id,lane) { return }
+            publish(mut s.sheet.draft,id,lane)
+            let index = portal_index(s.sheet.draft,id,lane)
+            s.sheet.shown = index/PORT_PAGE
+        }
+        .Remove(i) => {
+            if i >= count { return }
+            let _ = s.sheet.draft.ports.remove(i) ?? return
+            if count > 1 && s.sheet.shown*PORT_PAGE >= count-1 { s.sheet.shown -= 1 }
+        }
+        .Shift(i,down) => {
+            if i >= count || (down && i+1 >= count) || (!down && i == 0) { return }
+            let j = if down { i+1 } else { i-1 }
+            let current = s.sheet.draft.ports[i].clone()
+            let other = s.sheet.draft.ports[j].clone()
+            s.sheet.draft.ports[i] = move other
+            s.sheet.draft.ports[j] = move current
+            s.sheet.shown = j/PORT_PAGE
+        }
+        .Page(left,forward) => {
+            let now = if left { s.sheet.sources } else { s.sheet.shown }
+            let next = if forward { now+1 } else if now > 0 { now-1 } else { 0 }
+            if left { s.sheet.sources = next } else { s.sheet.shown = next }
+        }
+        .Apply(collapse) => {
+            let g = s.sheet.draft.clone()
+            g.collapsed = g.collapsed || collapse
+            let before = current_interface(s.patch,g.id)
+            if std.json.encode(before) != std.json.encode(g) {
+                checkpoint(mut s)
+                set_interface(mut s.patch,move g)
+                let group = s.sheet.draft.id
+                place_group(mut s,group)
+                if s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
+            }
+            s.sheet = PortSheet {}
+            s.menu = 0
+        }
+    }
+}
+
+priv fn port_source(p: Patch, port: Portal) -> str {
+    let k = p.nodes[port.node].kind
+    if port.lane == OUTLET { return "${title(k)}  ↗" }
+    "${title(k)}  ·  ${port_name(k,port.lane)}"
+}
+
+priv fn available_ports(s: State) -> Vec<Portal> {
+    let g = s.sheet.draft
+    let query = std.text.ascii_lower_str(s.sheet.query.trim())
+    let all: Vec<Portal> = []
+    for id in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[id]
+        if n.kind == NONE || n.group != g.id { continue }
+        for lane in [2u64,0,1,3,4,5] {
+            if !portal_valid(s.patch,g.id,id,lane) { continue }
+            if lane != OUTLET {
+                let from = link(n,lane)
+                if from != NONE && s.patch.nodes[from].group == g.id { continue }
+            }
+            let port = Portal { node: id,lane,label: "" }
+            if query.len > 0 && rank(std.text.ascii_lower_str(port_source(s.patch,port)),query) == NONE { continue }
+            all.push(move port)
+        }
+    }
+    move all
+}
+
+priv fn sheet_pager(mut v: ui.View<Msg>, left: bool, page: u64, count: u64) {
+    let pages = (count+PORT_PAGE-1)/PORT_PAGE
+    if pages < 2 { return }
+    v.row("pager",ui.Box { w: .Hug,align: .Center,gap: 6.0 }) { v =>
+        if page > 0 { button(mut v,"prev","‹",28.0,.Ports(.Page(left,false)),false) }
+        label(mut v,"page","${page+1} / $pages",muted(),12.0)
+        if page+1 < pages { button(mut v,"next","›",28.0,.Ports(.Page(left,true)),false) }
+    }
+}
+
+priv fn group_sheet(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let g = s.sheet.draft
+    let options = available_ports(s)
+    let start = s.sheet.sources*PORT_PAGE
+    let start2 = s.sheet.shown*PORT_PAGE
+    v.key(.Enter,ui.Mods { cmd: true },.Ports(.Apply(false)))
+    let bg = v.style(ui.Style { bg: .Some(rgb(6,6,7).with_alpha(0.7)) })
+    let panel = v.style(ui.Style { bg: .Some(rgb(28,28,29)),border: .Some(rgb(72,72,76)),border_w: 1.0 })
+    v.col("interface",ui.Box { w: .Fixed(w),h: .Fixed(h),style: bg,align: .Center,justify: .Center }) { v =>
+        v.col("panel",ui.Box { w: .Fixed(798.0),h: .Hug,style: panel,pad: ui.Insets.all(20.0),gap: 12.0 }) { v =>
+            v.row("head",ui.Box { h: .Fixed(36.0),align: .Center,justify: .SpaceBetween }) { v =>
+                heading(mut v,"title","Group interface",17.0)
+                v.row("name",ui.Box { w: .Hug,align: .Center,gap: 10.0 }) { v =>
+                    label(mut v,"key","Name",muted(),12.0)
+                    v.field("field","Group ${g.id}",g.name,ui.FieldSpec { w: .Fixed(250.0),h: .Fixed(32.0) },|move q| .Ports(.Name(move q)))
+                }
+            }
+            v.row("main",ui.Box { gap: 18.0,h: .Fixed(332.0) }) { v =>
+                v.col("available",ui.Box { w: .Fixed(300.0),gap: 5.0 }) { v =>
+                    v.row("header",ui.Box { h: .Fixed(30.0),align: .Center,justify: .SpaceBetween }) { v =>
+                        heading(mut v,"left","Inside the group",13.0)
+                        sheet_pager(mut v,true,s.sheet.sources,options.len())
+                    }
+                    v.field("search","Find a node or port",s.sheet.query,ui.FieldSpec { w: .Fill,h: .Fixed(32.0) },|move q| .Ports(.Query(move q)))
+                    if options.len() == 0 { label(mut v,"empty","No matching ports",muted(),13.0) }
+                    for j in 0..PORT_PAGE {
+                        let i = j+start
+                        if i >= options.len() { break }
+                        let port = options[i]
+                        let id = port.node
+                        let k = s.patch.nodes[id].kind
+                        let index = portal_index(g,id,port.lane)
+                        let style = v.style(ui.Style { bg: .Some(rgb(37,37,39)),hover_bg: .Some(rgb(53,53,55)) })
+                        v.row("source$id.${port.lane}",ui.Box { h: .Fixed(32.0),style,align: .Center,pad: ui.Insets.xy(8.0,0.0),gap: 6.0 }) { v =>
+                            let name = port_source(s.patch,port)
+                            v.on_click(if index == NONE { .Ports(.Add(id,port.lane)) } else { .Ports(.Remove(index)) })
+                            v.describe_click_label("Toggle $name in group")
+                            node_icon(s,k,1.0,mut v)
+                            v.row("box",ui.Box { w: .Fixed(214.0) }) { v => label(mut v,"name",name,ink(),12.0) }
+                            label(mut v,"id","#$id",muted(),10.5)
+                            label(mut v,"toggle",if index == NONE { "+" } else { "✓" },ink(),13.0)
+                        }
+                    }
+                }
+                v.col("published",ui.Box { w: .Fixed(440.0),gap: 5.0 }) { v =>
+                    v.row("header",ui.Box { h: .Fixed(30.0),align: .Center,justify: .SpaceBetween }) { v =>
+                        heading(mut v,"right","On the collapsed node",13.0)
+                        sheet_pager(mut v,false,s.sheet.shown,g.ports.len())
+                    }
+                    v.row("tip",ui.Box { h: .Fixed(32.0),align: .Center }) { v =>
+                        label(mut v,"hint","Rename or reorder ports. Hiding one keeps its wire.",muted(),12.0)
+                    }
+                    if g.ports.len() == 0 {
+                        v.col("empty",ui.Box { h: .Fixed(190.0),align: .Center,justify: .Center,gap: 8.0 }) { v =>
+                            heading(mut v,"title","No exposed ports",14.0)
+                            label(mut v,"help","Choose + on the left to expose a control or socket.",muted(),12.0)
+                        }
+                    }
+                    for j in 0..PORT_PAGE {
+                        let i = j+start2
+                        if i >= g.ports.len() { break }
+                        let port = g.ports[i]
+                        let member = port.node
+                        let n = s.patch.nodes[member]
+                        let placeholder = if port.lane == OUTLET { title(n.kind) } else { port_name(n.kind,port.lane) }
+                        v.row("port$member.${port.lane}",ui.Box { h: .Fixed(32.0),align: .Center,gap: 5.0 }) { v =>
+                            v.row("box",ui.Box { w: .Fixed(148.0),gap: 5.0,align: .Center }) { v =>
+                                label(mut v,"id","#$member",muted(),11.0)
+                                label(mut v,"name",title(n.kind),ink(),12.0)
+                            }
+                            v.field("label",placeholder,port.label,ui.FieldSpec { w: .Fixed(181.0),h: .Fixed(31.0) },|move q| .Ports(.Label(i,move q)))
+                            button(mut v,"up","↑",29.0,.Ports(.Shift(i,false)),false)
+                            button(mut v,"down","↓",29.0,.Ports(.Shift(i,true)),false)
+                            button(mut v,"remove","×",29.0,.Ports(.Remove(i)),false)
+                        }
+                    }
+                }
+            }
+            v.row("actions",ui.Box { h: .Fixed(32.0),align: .Center,justify: .SpaceBetween }) { v =>
+                label(mut v,"tip",if s.sheet.note.is_empty() { "⌘↵  Save      Esc  Cancel" } else { s.sheet.note.clone() },muted(),12.0)
+                v.row("buttons",ui.Box { w: .Hug,gap: 6.0 }) { v =>
+                    button(mut v,"cancel","Cancel",76.0,.Escape,false)
+                    if !g.collapsed { button(mut v,"close","Save & collapse",134.0,.Ports(.Apply(true)),false) }
+                    button(mut v,"apply","Done",76.0,.Ports(.Apply(false)),true)
+                }
+            }
+        }
+    }
+}

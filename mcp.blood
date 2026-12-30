@@ -19,7 +19,21 @@ priv fn mcp_patch_schema(preview: bool) -> str {
       "items": {
         "type": "object", "required": ["op"], "additionalProperties": false,
         "properties": {
-          "op": {"type": "string", "enum": ["add_node","remove_node","connect","disconnect","set_param","set_layout","set_output","clear","preset"]},
+          "op": {"type": "string", "enum": ["add_node","remove_node","connect","disconnect","set_param","set_layout","set_output","set_group","ungroup","clear","preset"]},
+          "group": {
+            "type": "object", "additionalProperties": false, "required": ["id"],
+            "description": "For set_group choose an unused id and member IDs, or edit an existing group by id. For ungroup use just id.",
+            "properties": {
+              "id": {"type":"integer","minimum":1,"maximum":65535},
+              "members": {"type":"array","minItems":2,"maxItems":512,"items":{"type":"integer","minimum":0,"maximum":4095}},
+              "name": {"type":"string"}, "collapsed": {"type":"boolean"},
+              "ports": {"type":"array","maxItems":64,"description":"Ordered public sockets. Use lane 5 for output, 2 for controls, other input lanes as described. Omit to keep defaults. An empty label uses the member name.",
+                "items":{"type":"object","required":["node","lane","label"],"additionalProperties":false,"properties":{
+                  "node":{"type":"integer","minimum":0,"maximum":4095},"lane":{"type":"integer","minimum":0,"maximum":5},"label":{"type":"string"}
+                }}
+              }
+            }
+          },
           "id": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "Node ID. Choose an unused ID for add_node. For connect and disconnect use the destination ID."},
           "kind": {"type": "string", "description": "Exact node kind for add_node or preset name for preset."},
           "source": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "Source node ID for connect."},
@@ -153,6 +167,9 @@ resend the full proposal for each preview. Use arrange=true for automatic layout
 within 128 operations. Incomplete graphs can be validated with vessel_apply_patch and dry_run=true.
 Use vessel_describe_node to inspect compatible sources and control bounds. For set_param use
 value for numeric controls, hex for colours and enabled for pinned. For set_layout use x and y.
+To group nodes, set_group with group.id, group.members, group.name and group.collapsed.
+Expose ports in group.ports as ordered {node,lane,label} entries. Lane 2 publishes a numeric
+control and lane 5 an output. Omit ports to infer crossing sockets when creating a group.
 For reactive visuals, compare vessel_render_frame or vessel_preview_patch at the same time with
 "simulate":{"cpu":0} and "simulate":{"cpu":1}. Unspecified inputs in a simulation are zero.
 With permission, send the same base_revision, ops and arrange to vessel_apply_patch once. Drop time and simulate.

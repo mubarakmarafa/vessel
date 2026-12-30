@@ -1,0 +1,314 @@
+namespace vessel
+
+// The graph always contains the real nodes, including when a group is closed.
+// Each interface socket points directly to a member and a lane. Lane 5 is the
+// output. Lane 2 can also expose a plain value that has no signal jack.
+priv const OUTLET: u64 = 5
+priv const GROUP_W: f32 = 236.0
+priv const GROUP_BAR: f32 = 42.0
+priv const GROUP_ROW: f32 = 34.0
+priv const GROUP_PORT_LIMIT: u64 = 64
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Portal {
+    node: u64
+    lane: u64
+    label: str
+}
+
+@derive(std.Json)
+priv struct NodeGroup {
+    id: u16
+    name: str
+    collapsed: bool
+    offset_x: f32 = 0.0, offset_y: f32 = 0.0
+    ports: Vec<Portal> = []
+}
+
+priv fn group_index(p: Patch, id: u16) -> u64 {
+    if id == 0 { return NONE }
+    for i in 0..p.groups.len() { if p.groups[i].id == id { return i } }
+    NONE
+}
+
+priv fn valid_label(value: str) -> bool {
+    if value.len > 96 { return false }
+    for i in 0..value.len { if value.byte(i) < 32 || value.byte(i) == 127 { return false } }
+    true
+}
+
+priv fn portal_valid(p: Patch, group: u16, id: u64, lane: u64) -> bool {
+    if id >= p.nodes.len() || lane > OUTLET { return false }
+    let n = p.nodes[id]
+    if n.kind == NONE || n.group != group { return false }
+    if lane == OUTLET { return n.kind != OUTPUT }
+    if lane == 2 && has_value(n.kind) { return true }
+    inlet(n.kind,lane)
+}
+
+priv fn portal_index(g: NodeGroup, id: u64, lane: u64) -> u64 {
+    for i in 0..g.ports.len() {
+        if g.ports[i].node == id && g.ports[i].lane == lane { return i }
+    }
+    NONE
+}
+
+priv fn valid_groups(p: Patch) -> bool {
+    if p.groups.len() > p.nodes.len() { return false }
+    let seen = std.Set.new<u16>()
+    let used = used_groups(p)
+    for g in p.groups {
+        if g.id == 0 || !used.contains(g.id) || seen.contains(g.id) || !valid_label(g.name) || g.ports.len() > GROUP_PORT_LIMIT { return false }
+        if !(g.offset_x >= -10000000.0 && g.offset_x <= 10000000.0 && g.offset_y >= -10000000.0 && g.offset_y <= 10000000.0) { return false }
+        let _ = seen.insert(g.id)
+        for i in 0..g.ports.len() {
+            let port = g.ports[i]
+            if !valid_label(port.label) || !portal_valid(p,g.id,port.node,port.lane) || portal_index(g,port.node,port.lane) != i { return false }
+        }
+    }
+    true
+}
+
+// A deleted port must never reconnect to an unrelated node reusing its ID.
+priv fn prune_groups(mut p: Patch) {
+    if p.groups.len() == 0 { return }
+    let used = used_groups(p)
+    let keep: Vec<NodeGroup> = []
+    for g in p.groups {
+        if !used.contains(g.id) { continue }
+        let ports: Vec<Portal> = []
+        for x in g.ports { if portal_valid(p,g.id,x.node,x.lane) { ports.push(x.clone()) } }
+        keep.push(NodeGroup { id: g.id, name: g.name.clone(), collapsed: g.collapsed, offset_x: g.offset_x, offset_y: g.offset_y, ports: move ports })
+    }
+    p.groups = move keep
+}
+
+priv fn copy_groups(source: Patch, mut dest: Patch, ids: Vec<u64>) {
+    for g in source.groups {
+        let id: u16 = 0
+        let complete = for i in 0..source.nodes.len() {
+            let n = source.nodes[i]
+            if n.kind == NONE { continue }
+            if n.group != g.id { continue }
+            if !n.selected || ids[i] == NONE { break false }
+            id = dest.nodes[ids[i]].group
+        } else { true }
+        if !complete || id == 0 { continue }
+        let ports: Vec<Portal> = []
+        for x in g.ports {
+            let mapped = mapped_socket(ids,x.node)
+            if mapped != NONE { ports.push(Portal { node: mapped, lane: x.lane, label: x.label.clone() }) }
+        }
+        dest.groups.push(NodeGroup { id, name: g.name.clone(), collapsed: g.collapsed, offset_x: g.offset_x, offset_y: g.offset_y, ports: move ports })
+    }
+}
+
+priv fn group_name(g: NodeGroup) -> str {
+    if g.name.is_empty() { "Group ${g.id}" } else { g.name.clone() }
+}
+
+priv fn portal_label(n: Node, port: Portal) -> str {
+    if !port.label.is_empty() { return port.label.clone() }
+    if port.lane == OUTLET { return title(n.kind) }
+    port_name(n.kind,port.lane)
+}
+
+priv fn publish(mut g: NodeGroup, id: u64, lane: u64) {
+    if g.ports.len() >= GROUP_PORT_LIMIT || portal_index(g,id,lane) != NONE { return }
+    g.ports.push(Portal { node: id, lane, label: "" })
+}
+
+priv fn new_interface(p: Patch, group: u16) -> NodeGroup {
+    let g = NodeGroup { id: group, name: "", collapsed: false }
+    // Honour a performer's pins. Initially expose each boundary input and
+    // output exactly once, even if an output drives several downstream nodes.
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.group == group && n.pinned && has_value(n.kind) { publish(mut g,i,2) }
+    }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind == NONE { continue }
+        for lane in 0..5 {
+            let src = link(n,lane)
+            if src == NONE || n.group == p.nodes[src].group { continue }
+            if n.group == group { publish(mut g,i,lane) }
+            if p.nodes[src].group == group { publish(mut g,src,OUTLET) }
+        }
+    }
+    move g
+}
+
+priv fn current_interface(p: Patch, id: u16) -> NodeGroup {
+    let index = group_index(p,id)
+    if index != NONE { p.groups[index].clone() } else { new_interface(p,id) }
+}
+
+priv fn set_interface(mut p: Patch, move g: NodeGroup) {
+    let index = group_index(p,g.id)
+    if index == NONE { p.groups.push(move g) } else { p.groups[index] = move g }
+}
+
+priv fn one_selected_group(p: Patch) -> u16 {
+    let group: u16 = 0
+    for n in p.nodes {
+        if n.kind == NONE || !n.selected { continue }
+        if n.group == 0 || (group != 0 && group != n.group) { return 0 }
+        group = n.group
+    }
+    group
+}
+
+priv fn select_group(mut p: Patch, id: u16, extend: bool) {
+    let active = true
+    if extend {
+        for n in p.nodes { if n.kind != NONE && n.group == id && n.selected { active = false; break } }
+    }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind == NONE { continue }
+        if n.group == id { p.nodes[i] = Node { selected: active, ..n } }
+        else if !extend { p.nodes[i] = Node { selected: false, ..n } }
+    }
+}
+
+// The face is derived from the members, never written to disk. While dragging
+// we can move every real member by the same amount without another transform.
+@derive(Copy)
+priv struct GroupFace {
+    index: u64 = NONE, leader: u64 = NONE, count: u64 = 0
+    x: f32 = 0.0, y: f32 = 0.0, height: f32 = 0.0
+    inputs: u64 = 0, outputs: u64 = 0, preview: bool = false
+}
+
+priv fn folded(s: State, id: u64) -> bool { id < s.faces.len() && s.faces[id].index != NONE }
+
+priv fn inside_group(s: State, a: u64, b: u64) -> bool {
+    folded(s,a) && folded(s,b) && s.faces[a].index == s.faces[b].index
+}
+
+priv fn sync_faces(mut s: State) {
+    s.faces.clear()
+    if s.patch.groups.len() == 0 { return }
+    let by_group = std.Map.new<u16,u64>()
+    for i in 0..s.patch.groups.len() {
+        let g = s.patch.groups[i]
+        if g.collapsed { by_group.insert(g.id,i) }
+    }
+    if by_group.len() == 0 { return }
+    let faces = std.Vec.filled<GroupFace>(s.patch.groups.len(),GroupFace {})
+    for box in group_boxes(s.patch) {
+        let .Some(j) = by_group.get_cloned(box.group) else { continue }
+        let g = s.patch.groups[j]
+        let preview = s.patch.active < s.patch.nodes.len() && s.patch.nodes[s.patch.active].group == g.id
+        let height = 80.0+GROUP_ROW*g.ports.len().to_f32()+(if preview { 142.5 } else { 0.0 })
+        faces[j] = GroupFace { index: j, count: box.count, preview,height,
+            x: (box.left+box.right-GROUP_W)*0.5+g.offset_x, y: (box.top+box.bottom-height)*0.5+g.offset_y }
+    }
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        let dst = by_group.get_cloned(n.group) ?? NONE
+        if dst != NONE && faces[dst].leader == NONE { faces[dst] = GroupFace { leader: i,..faces[dst] } }
+        for lane in 0..5 {
+            let src = link(n,lane)
+            if src == NONE || s.patch.nodes[src].group == n.group { continue }
+            if dst != NONE { faces[dst] = GroupFace { inputs: faces[dst].inputs+1,..faces[dst] } }
+            if by_group.get_cloned(s.patch.nodes[src].group) is .Some(k) {
+                faces[k] = GroupFace { outputs: faces[k].outputs+1,..faces[k] }
+            }
+        }
+    }
+    for n in s.patch.nodes {
+        if by_group.get_cloned(n.group) is .Some(j) { s.faces.push(faces[j]) } else { s.faces.push(GroupFace {}) }
+    }
+}
+
+priv fn visible_rect(s: State, id: u64) -> Option<ui.Rect> {
+    let n = s.patch.nodes[id]
+    if n.kind == NONE { return .None }
+    if folded(s,id) {
+        let f = s.faces[id]
+        if f.leader != id { return .None }
+        return .Some(ui.Rect { x: f.x,y: f.y,w: GROUP_W,h: f.height })
+    }
+    .Some(ui.Rect { x: n.x,y: n.y,w: wide(n),h: tall(n) })
+}
+
+priv fn toggle_group(mut s: State, group: u16) {
+    if group == 0 || !used_groups(s.patch).contains(group) { return }
+    let g = current_interface(s.patch,group)
+    g.collapsed = !g.collapsed
+    checkpoint(mut s)
+    select_group(mut s.patch,group,false)
+    set_interface(mut s.patch,move g)
+    place_group(mut s,group)
+    if !folded_group(s.patch,group) && opened_overlaps(s,group) {
+        layout_positions(mut s,false)
+        s.note = "Made room for the expanded group"
+    }
+    if s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
+}
+
+// When the published controls make a closed card larger than its contents,
+// find a nearby gap. Only the face moves. Opening the group restores the
+// original member positions and leaves neighbouring work exactly in place.
+priv fn room_for_face(s: State, f: GroupFace, dx: f32, dy: f32) -> bool {
+    let left = f.x+dx-36.0
+    let top = f.y+dy-14.0
+    for i in 0..s.patch.nodes.len() {
+        if i == f.leader { continue }
+        let .Some(r) = visible_rect(s,i) else { continue }
+        if r.x < left+GROUP_W+72.0 && r.x+r.w > left && r.y < top+f.height+28.0 && r.y+r.h > top { return false }
+    }
+    true
+}
+
+priv fn place_group(mut s: State, group: u16) {
+    sync_faces(mut s)
+    let target = for i in 0..s.faces.len() {
+        if s.faces[i].leader == i && s.patch.nodes[i].group == group { break i }
+    } else { NONE }
+    if target == NONE { return }
+    let f = s.faces[target]
+    if room_for_face(s,f,0.0,0.0) { return }
+    let d = for step in 1..=24 {
+        let r = step.to_f32()*18.0
+        let candidate: Option<Point> = for side in 0..=step*2 {
+            let t = if side%2 == 0 { (side/2).to_f32()*18.0 } else { -((side+1)/2).to_f32()*18.0 }
+            if room_for_face(s,f,r,t) { break .Some(point(r,t)) }
+            if room_for_face(s,f,-r,t) { break .Some(point(-r,t)) }
+            if room_for_face(s,f,t,r) { break .Some(point(t,r)) }
+            if room_for_face(s,f,t,-r) { break .Some(point(t,-r)) }
+        } else { .None }
+        if candidate is .Some(offset) { break offset }
+    } else {
+        let bottom = f.y
+        for i in 0..s.patch.nodes.len() {
+            if visible_rect(s,i) is .Some(rect) && rect.y+rect.h > bottom { bottom = rect.y+rect.h }
+        }
+        point(0.0,bottom-f.y+34.0)
+    }
+    let x = s.patch.groups[f.index].offset_x+d.x
+    let y = s.patch.groups[f.index].offset_y+d.y
+    s.patch.groups[f.index].offset_x = clamp(x,-10000000.0,10000000.0)
+    s.patch.groups[f.index].offset_y = clamp(y,-10000000.0,10000000.0)
+    sync_faces(mut s)
+}
+
+priv fn folded_group(p: Patch, group: u16) -> bool {
+    let index = group_index(p,group)
+    index != NONE && p.groups[index].collapsed
+}
+
+priv fn opened_overlaps(s: State, group: u16) -> bool {
+    for n in s.patch.nodes {
+        if n.kind == NONE || n.group != group { continue }
+        for i in 0..s.patch.nodes.len() {
+            if s.patch.nodes[i].group == group { continue }
+            let .Some(r) = visible_rect(s,i) else { continue }
+            if n.x < r.x+r.w && n.x+wide(n) > r.x && n.y < r.y+r.h && n.y+tall(n) > r.y { return true }
+        }
+    }
+    false
+}

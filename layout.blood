@@ -7,19 +7,53 @@ priv struct Order {
     level: Vec<u64> = []
 }
 
-priv fn ordered(p: Patch) -> Order {
-    let count = p.nodes.len()
+// Layout sees a closed group as one card. Its many crossing edges can share
+// the same bus without changing evaluation order or rewriting real sockets.
+@derive(Copy)
+priv struct LayoutEdge { id: u64, y: f32 }
+priv struct LayoutCard {
+    width: f32 = 0.0, height: f32 = 0.0, group: u16 = 0
+    jack: f32 = 58.0, inputs: Vec<LayoutEdge> = []
+}
+priv fn layout_cards(p: Patch, faces: Vec<GroupFace>) -> Vec<LayoutCard> {
+    let cards: Vec<LayoutCard> = []
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind == NONE { cards.push(LayoutCard {}); continue }
+        if i < faces.len() && faces[i].leader != NONE {
+            let f = faces[i]
+            if f.leader == i { cards.push(LayoutCard { width: GROUP_W,height: f.height,jack: 55.0 }) }
+            else { cards.push(LayoutCard {}) }
+        } else { cards.push(LayoutCard { width: wide(n),height: tall(n),group: n.group,jack: port_y(n,0) }) }
+    }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.kind == NONE { continue }
+        let packed = i < faces.len() && faces[i].leader != NONE
+        let dst = if packed { faces[i].leader } else { i }
+        for lane in 0..5 {
+            let id = link(n,lane)
+            if id == NONE { continue }
+            let src = if id < faces.len() && faces[id].leader != NONE { faces[id].leader } else { id }
+            if src != dst { cards[dst].inputs.push(LayoutEdge { id: src,y: if packed { 55.0 } else { port_y(n,lane) } }) }
+        }
+    }
+    move cards
+}
+
+priv fn ordered(p: Patch) -> Order { card_order(layout_cards(p,[])) }
+
+priv fn card_order(cards: Vec<LayoutCard>) -> Order {
+    let count = cards.len()
     let order = Order { level: std.Vec.filled<u64>(count,0) }
     let degree = std.Vec.filled<u64>(count,0)
     let first = std.Vec.filled<u64>(count,NONE)
     let next: Vec<u64> = []
     let targets: Vec<u64> = []
     for i in 0..count {
-        let n = p.nodes[i]
-        if n.kind == NONE { continue }
-        for j in 0..5 {
-            let src = link(n,j)
-            if src == NONE { continue }
+        if cards[i].width == 0.0 { continue }
+        for input in cards[i].inputs {
+            let src = input.id
             next.push(first[src])
             first[src] = targets.len()
             targets.push(i)
@@ -123,7 +157,11 @@ priv fn reserved_rows(mut wires: Vec<Bypass>, col: u64) -> Vec<LayoutRow> {
 }
 
 priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
-    let count = p.nodes.len()
+    place_cards(layout_cards(p,[]),order)
+}
+
+priv fn place_cards(cards: Vec<LayoutCard>, order: Order) -> Vec<Point> {
+    let count = cards.len()
     let total = order.ids.len()
     let col = std.Vec.filled<u64>(count,NONE)
     let first = std.Vec.filled<u64>(total,NONE)
@@ -140,14 +178,13 @@ priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
         if col[id] == NONE && order.level[id] == 0 { loose.push(id); continue }
         if col[id] == NONE { col[id] = order.level[id] }
         let c = col[id]
-        let n = p.nodes[id]
+        let n = cards[id]
         next[id] = first[c]
         first[c] = id
-        if wide(n) > width[c] { width[c] = wide(n) }
+        if n.width > width[c] { width[c] = n.width }
         let inputs: u64 = 0
-        for lane in 0..5 {
-            let src = link(n,lane)
-            if src == NONE { continue }
+        for input in n.inputs {
+            let src = input.id
             if col[src] >= c { col[src] = c-1 }
             inputs += 1
         }
@@ -171,8 +208,8 @@ priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
         let id = first[c]
         while id != NONE {
             let aim = targets[id]
-            let n = p.nodes[id]
-            rows.push(LayoutRow { id, socket: aim.first, top: aim.top, height: tall(n), group: n.group,
+            let n = cards[id]
+            rows.push(LayoutRow { id, socket: aim.first, top: aim.top, height: n.height, group: n.group,
                 weight: if aim.fixed { WIRE_WEIGHT } else { 1.0 } })
             id = next[id]
         }
@@ -181,13 +218,12 @@ priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
             if row.id == NONE { continue }
             xy[row.id] = point(width[c],row.top)
             if row.top+row.height > bottom { bottom = row.top+row.height }
-            let n = p.nodes[row.id]
-            for lane in 0..5 {
-                let src = link(n,lane)
-                if src == NONE { continue }
-                let y = row.top+port_y(n,lane)
+            let n = cards[row.id]
+            for input in n.inputs {
+                let src = input.id
+                let y = row.top+input.y
                 let aim = targets[src]
-                let jack = port_y(p.nodes[src],0)
+                let jack = cards[src].jack
                 if col[src]+1 < c {
                     let anchor = if aim.fixed { aim.top+jack } else { y }
                     targets[src] = Aim { top: anchor-jack, first: anchor, fixed: true }
@@ -215,34 +251,59 @@ priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
     while at > 0 {
         at -= 1
         let id = loose[at]
-        let n = p.nodes[id]
-        if x > 0.0 && x+wide(n) > right { x = 0.0; y = bottom+ROW_GAP }
+        let n = cards[id]
+        if x > 0.0 && x+n.width > right { x = 0.0; y = bottom+ROW_GAP }
         xy[id] = point(x,y)
-        x += wide(n)+COLUMN_GAP
-        if y+tall(n) > bottom { bottom = y+tall(n) }
+        x += n.width+COLUMN_GAP
+        if y+n.height > bottom { bottom = y+n.height }
     }
     move xy
 }
 
-priv fn arrange(mut s: State, w: f32, h: f32) {
-    let order = ordered(s.patch)
-    if order.ids.len() == 0 { return }
-    let xy = arrangement(s.patch,order)
-    let changed = false
-    for i in order.ids {
+priv fn framed_positions(s: State) -> Vec<Point> {
+    let cards = layout_cards(s.patch,s.faces)
+    let order = card_order(cards)
+    let count: u64 = 0
+    for card in cards { if card.width != 0.0 { count += 1 } }
+    // Folding two disjoint ends of a DAG can form a cycle in its projection.
+    // Fall back to the real DAG for positioning in that case.
+    if order.ids.len() != count { return arrangement(s.patch,ordered(s.patch)) }
+    let xy = place_cards(cards,order)
+    if s.faces.len() == 0 { return move xy }
+    let result = xy.clone()
+    for i in 0..s.patch.nodes.len() {
+        if !folded(s,i) { continue }
         let n = s.patch.nodes[i]
-        if n.x == xy[i].x && n.y == xy[i].y { continue }
-        if !changed { checkpoint(mut s); changed = true }
+        let f = s.faces[i]
+        let to = xy[f.leader]
+        result[i] = point(n.x+(to.x-f.x),n.y+(to.y-f.y))
+    }
+    move result
+}
+priv fn layout_positions(mut s: State, undoable: bool) {
+    if s.patch.nodes.len() == 0 { return }
+    let xy = framed_positions(s)
+    let changed = false
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if n.kind == NONE || (std.f32.abs(n.x-xy[i].x) < 0.001 && std.f32.abs(n.y-xy[i].y) < 0.001) { continue }
+        if undoable && !changed { checkpoint(mut s); changed = true }
         s.patch.nodes[i] = Node { x: xy[i].x, y: xy[i].y, ..n }
     }
+    sync_faces(mut s)
+}
+
+priv fn arrange(mut s: State, w: f32, h: f32) {
+    sync_faces(mut s)
+    layout_positions(mut s,true)
     fit(mut s,w,h)
 }
 
 priv fn on_board(s: State) -> bool {
-    for n in s.patch.nodes {
-        if n.kind == NONE { continue }
-        let a = screen(s,n.x,n.y)
-        let b = screen(s,n.x+wide(n),n.y+tall(n))
+    for i in 0..s.patch.nodes.len() {
+        let .Some(rect) = visible_rect(s,i) else { continue }
+        let a = screen(s,rect.x,rect.y)
+        let b = screen(s,rect.x+rect.w,rect.y+rect.h)
         if a.x < 12.0 || a.y < 88.0 || b.x > s.viewport.x-12.0 || b.y > s.viewport.y-78.0 { return false }
     }
     true
