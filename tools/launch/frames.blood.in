@@ -1,0 +1,343 @@
+namespace vessel
+
+// The launch film runs against the same editor and Metal pipelines as the app.
+// No device capture, project history, network listener or agent hooks here.
+// All shot times are measured in seconds and evaluated from the frame index.
+priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
+priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
+
+priv struct Reel {
+    app: State
+    shot: str
+    time: f32 = 0.0
+    duration: f32
+    meter: Vec<f32> = []
+    marks: Vec<ui.ImageId> = []
+}
+
+priv fn tween(a: f32,b: f32,t: f32) -> f32 { a+(b-a)*t }
+priv fn phase(t: f32, a: f32, b: f32) -> f32 { ease((t-a)/(b-a)) }
+priv fn approach(a: Point,b: Point,t: f32) -> Point { point(tween(a.x,b.x,t),tween(a.y,b.y,t)) }
+
+// The camera moves in canvas coordinates. Use geometric interpolation for
+// magnification so the opening detail stays legible until the pullback.
+priv fn follow(mut s: State,t: f32) {
+    let w = s.viewport.x
+    let h = s.viewport.y
+    let rise = phase(t,1.28,2.16)
+    let wide = phase(t,2.67,5.96)
+    let dive = phase(t,6.52,8.16)
+    let close = point(tween(311.0,324.0,rise),tween(874.0,613.0,rise))
+    let half = point(w*0.5,h*0.5)
+    fit(mut s,w,h)
+    let full = world(s,half)
+    let n = s.patch.nodes[s.patch.active]
+    let display = point(n.x+12.0+n.preview.to_f32()*0.5,n.y+77.0+n.preview.to_f32()*0.3125)
+    let near = (w/599.0)*(1.0-0.073*phase(t,0.0,3.1))
+    let far = s.scale
+    let target = w/n.preview.to_f32()
+    let start = near*std.f32.pow(far/near,wide)
+    s.scale = start*std.f32.pow(target/start,dive)
+    let center = approach(approach(close,full,wide),display,dive)
+    s.pan = point(half.x-center.x*s.scale,half.y-center.y*s.scale)
+}
+
+priv fn patch_wire(mut s: State, frame_no: u64, fps: u64, src: u64, dst: u64, from: u64, until: u64) -> bool {
+    let first = from*fps/100
+    let last = until*fps/100
+    let a = jack_at(s,src,false,false)
+    let b = input_at(s,dst,2)
+    if frame_no < first {
+        let next = if src == 5 { point(a.x-90.0,a.y+92.0) } else { input_at(s,39,2) }
+        let u = ease(1.0-(first-frame_no).to_f32()/(fps.to_f32()*0.61))
+        s.pointer = approach(next,a,u)
+        return true
+    }
+    if frame_no == first {
+        s.pointer = a
+        let _ = start(mut s,a,false,1)
+        if s.action != .FromOutput || s.pin != src { return false }
+    }
+    if frame_no <= last {
+        let u = ease((frame_no-first).to_f32()/(last-first).to_f32())
+        let p = curve(a,point(a.x+72.0,a.y+6.0),point(b.x-92.0,b.y-6.0),b,u)
+        motion(mut s,p,frame_no == last)
+    }
+    frame_no < last || link(s.patch.nodes[dst],2) == src
+}
+
+priv fn direct_iris(mut s: State,t: f32,i: u64,fps: u64) -> bool {
+    if i == 0 {
+        if s.patch.nodes[39].signal != 5 || s.patch.nodes[18].signal != 6 { return false }
+        s.patch.nodes[39] = Node { signal: NONE,..s.patch.nodes[39] }
+        s.patch.nodes[18] = Node { signal: NONE,..s.patch.nodes[18] }
+        sync_faces(mut s)
+        choose_audio(mut s,.Test)
+    }
+    follow(mut s,t)
+    if i <= 126*fps/100 {
+        if !patch_wire(mut s,i,fps,5,39,46,126) { return false }
+    } else if i <= 286*fps/100 {
+        if !patch_wire(mut s,i,fps,6,18,199,286) { return false }
+    } else {
+        let p = input_at(s,18,2)
+        let u = phase(t,2.96,3.67)
+        s.pointer = point(p.x-76.0*u,p.y+85.0*u)
+        if t > 3.68 { s.pointer = point(-500.0,-500.0) }
+    }
+    if i == fps*5 { let _ = on(mut s,.Trace,ui.Cmds.new<Msg>()) }
+    if !s.full && t >= 8.16 { let _ = on(mut s,.Screen,ui.Cmds.new<Msg>()) }
+    test_bands(mut s.live,6.0+t-2.0*std.f32.floor(t*0.5))
+    true
+}
+
+// Controlled test signals keep successive cuts and encoding passes comparable.
+priv fn sample_take(mut reel: Reel,i: u64,fps: u64) -> bool {
+    let t = reel.time
+    let live = Signals { seconds: t }
+    let level: f32 = 0.0
+    if reel.shot == "connect" {
+        if !direct_iris(mut reel.app,t,i,fps) { return false }
+        live = reel.app.live.clone()
+        live.seconds = t
+        level = live.audio
+    } else if reel.shot == "typing" {
+        live.typing_ready = true
+        let age: f32 = 100.0
+        for tick in [0.11f32,0.25,0.52,0.65,0.78,1.13,1.21,1.34,1.59,1.87,2.04] {
+            if t >= tick { age = t-tick }
+        }
+        live.key_age = age
+        live.typing = std.f32.exp(-age*6.3)
+        level = live.typing
+    } else if reel.shot == "cpu" {
+        live.cpu = 0.05+0.85*(phase(t,0.12,0.89)-phase(t,1.0,1.9))+0.1*phase(t,1.91,2.1)
+        level = live.cpu
+    } else if reel.shot == "json" {
+        live.data_ready = true
+        live.has_data = true
+        live.data = 0.05+0.84*(phase(t,0.04,0.78)-phase(t,0.97,1.44))+0.6*phase(t,1.52,2.1)
+        level = live.data
+    } else if reel.shot == "agents" {
+        live.seconds = 3.40+t
+        live.agents = demo_agents(live.seconds)
+        let a = live.agents.both
+        level = clamp(a.tokens.level+a.tools.level+a.attention.level,0.0,1.0)
+    } else if reel.shot == "bass" {
+        test_bands(mut live,t+6.0)
+        level = live.audio
+    } else if reel.shot != "art" && reel.shot != "closing" && reel.shot != "editor" && reel.shot != "shelf" { return false }
+    reel.app.live = move live
+    if reel.meter.len() == 0 || i%(fps/12) == 0 { reel.meter.push(level) }
+    if reel.meter.len() > 14 { let _ = reel.meter.remove(0) ?? 0.0 }
+    true
+}
+
+
+// A presentation overlay only. The white lead, magnetic attraction, live
+// signal and red surface reflections underneath all come from the editor.
+priv fn pointer_art(s: State,t: f32,mut v: ui.View<Msg>) {
+    let alpha = phase(t,0.05,0.22)*(1.0-phase(t,3.16,3.62))
+    if alpha <= 0.0 { return }
+    let k = (1.0-0.16*phase(t,0.38,0.45)+0.16*phase(t,1.26,1.36)-0.16*phase(t,1.91,1.99)+0.16*phase(t,2.86,2.96))*1.27
+    let p = s.pointer
+    v.canvas("hand",ui.Size { w: v.width(),h: v.height() }) { mut c,_ =>
+        let a = ui.canvas.Pt.new(p.x,p.y)
+        let b = ui.canvas.Pt.new(p.x+k*0.5,p.y+k*17.2)
+        let d = ui.canvas.Pt.new(p.x+k*13.2,p.y+k*11.0)
+        let e = ui.canvas.Pt.new(p.x+k*5.5,p.y+k*11.0)
+        let f = ui.canvas.Pt.new(p.x+k*9.2,p.y+k*18.0)
+        let dark = ui.canvas.StrokeStyle { width: k*1.8,ink: rgb(2,2,2).with_alpha(alpha),caps: ui.CAP_ROUND }
+        c.line(a,b,dark)
+        c.line(b,e,dark)
+        c.line(e,d,dark)
+        c.line(d,a,dark)
+        c.line(e,f,ui.canvas.StrokeStyle { width: k*5.2,..dark })
+        let white = ink().with_alpha(alpha)
+        c.tri_solid(a,b,e,white,0)
+        c.tri_solid(a,d,e,white,0)
+        c.line(e,f,ui.canvas.StrokeStyle { width: k*3.3,ink: white,caps: ui.CAP_ROUND })
+    }
+}
+
+priv fn legend(r: Reel,mut v: ui.View<Msg>) {
+    let t = r.time
+    let mark = r.shot
+    if mark == "art" || mark == "bass" { return }
+    let agent = mark == "agents"
+    let waiting = agent && t >= 2.05
+    let key = if mark == "connect" { "Audio spectrum" }
+        else if mark == "typing" { "Typing" }
+        else if mark == "cpu" { "CPU load" }
+        else if mark == "json" { "JSON data" }
+        else if waiting { "Agent needs attention" }
+        else { "Claude Code + Codex" }
+    let entrance = if mark == "connect" { t-8.16 } else if waiting { t-2.05 } else { t }
+    let exit_time = if agent && !waiting { 2.05-t } else { r.duration-t }
+    let level = ease(entrance/0.26)*ease(exit_time/0.2)
+    if level <= 0.0 { return }
+    let inset = ui.Insets { left: 43.0,bottom: 35.0-6.0*(1.0-level),top: 0.0,right: 0.0 }
+    v.col("caption",ui.Box { h: .Fill,w: .Fill,justify: .End,pad: inset }) { v =>
+        v.row("signal",ui.Box { w: .Hug,h: .Fixed(33.0),align: .Center,gap: 10.0 }) { v =>
+            v.canvas("meter",ui.Size { w: 49.0,h: 30.0 }) { mut c,_ =>
+                let line = ui.canvas.StrokeStyle { width: 2.1,ink: rgb(241,56,66).with_alpha(level),caps: ui.CAP_ROUND }
+                for j in 0..14 {
+                    let x = 2.0+j.to_f32()*3.45
+                    let z = if r.meter.len()+j >= 14 { r.meter[r.meter.len()+j-14] } else { 0.0 }
+                    let l = 0.9+10.0*z
+                    c.line(ui.canvas.Pt.new(x,15.0-l),ui.canvas.Pt.new(x,15.0+l),line)
+                }
+            }
+            v.text("name",key,v.style(ui.Style { font: ui.Font { size_pt: 23.0,face: ui.FACE_MEDIUM },color: .Some(ink().with_alpha(level)) }))
+        }
+    }
+}
+
+priv fn lettering(mut sh: ui.Window) -> Vec<ui.ImageId> needs { std.sys.Fs,ui.WindowHost } {
+    let marks: Vec<ui.ImageId> = []
+    for name in ["vessel","built-with-blood"] {
+        let source = mcp_read_file("docs/$name.svg") ?? return []
+        let w: u64 = if name == "vessel" { 1440 } else { 1480 }
+        let h: u64 = if name == "vessel" { 384 } else { 360 }
+        let glyph = svg.render(source,w,h) ?? return []
+        marks.push(sh.upload_image(glyph.pixels.view_range(0,glyph.pixels.len()),w,h))
+    }
+    move marks
+}
+
+priv fn slate(r: Reel,mut v: ui.View<Msg>) {
+    let t = r.time
+    let w = v.width()
+    let k = w/1024.0
+    let intro = phase(t,0.06,0.54)
+    let draw_in = phase(t,0.36,1.24)
+    let tag = phase(t,0.55,1.14)
+    let url = phase(t,0.86,1.32)
+    let left = k*70.0
+    let top = k*(76.0+16.0*(1.0-intro))
+    let zero = ui.Insets { left: left,top: top,right: 0.0,bottom: 0.0 }
+    let box = ui.Box { w: .Fill,h: .Fill,pad: zero }
+    v.col("title",ui.Box { style: v.style(ui.Style { opacity: intro }),..box }) { v =>
+        v.image("wordmark",ui.Size { w: 396.0*k,h: 105.6*k },r.marks[0])
+    }
+    if draw_in > 0.0 {
+        let pos = ui.Insets { left: left+k*192.0,top: top+k*82.0,..zero }
+        v.col("script",ui.Box { pad: pos,..box }) { v =>
+            v.col("mask",ui.Box { w: .Fixed(237.0*k*draw_in),h: .Fixed(61.0*k),style: v.style(ui.Style { clip_children: true }) }) { v =>
+                v.image("ink",ui.Size { w: 237.0*k,h: 57.65*k },r.marks[1])
+            }
+        }
+    }
+    v.col("strap",ui.Box { pad: ui.Insets { top: top+k*(152.0+8.0*(1.0-tag)),..zero },..box }) { v =>
+        v.text("line","The everything visualizer.",v.style(ui.Style { font: ui.Font { size_pt: 27.0*k,face: ui.FACE_MEDIUM },color: .Some(ink().with_alpha(tag)) }))
+    }
+    v.col("cta",ui.Box { justify: .End,pad: ui.Insets { left: 0.0,right: k*57.0,top: 0.0,bottom: k*42.0 },align: .End,..box }) { v =>
+        v.text("url","github.com/mubarakmarafa/vessel",v.style(ui.Style { font: ui.Font { size_pt: 21.0*k,face: ui.FACE_MEDIUM },color: .Some(ink().with_alpha(url)) }))
+    }
+}
+
+priv fn shoot(r: Reel,mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    if r.shot == "editor" || r.shot == "shelf" { draw(r.app,mut v); return }
+    v.stack("shot",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
+        if r.app.full {
+            v.image("artwork",ui.Size { w,h },ui.ImageId.external(SLOT))
+            if r.shot == "closing" { slate(r,mut v) } else { legend(r,mut v) }
+        } else {
+            canvas(r.app,w,h,mut v)
+            pointer_art(r.app,r.time,mut v)
+        }
+    }
+}
+
+priv fn number(i: u64,fallback: u64) -> u64 needs { std.sys.Env } {
+    std.num.parse_u64(std.sys.Env.arg(i) ?? "") ?? fallback
+}
+
+// frames <preset or absolute file> <shot> <width> <fps> <first> <count>
+//        <png or bgra> <duration in frames>. All outputs are 16:10.
+pub fn main() -> u8 {
+    provide { ui.WindowHost,ui.MacUnsafeHost,Metal,std.sys.Host } {
+        let name = std.sys.Env.arg(0) ?? "Iris"
+        let shot = std.sys.Env.arg(1) ?? "connect"
+        let width = number(2,2048)
+        let height = width*5/8
+        let fps = number(3,60)
+        let first = number(4,0)
+        let count = number(5,1)
+        let png = (std.sys.Env.arg(6) ?? "png") == "png"
+        let duration = number(7,first+count).to_f32()/fps.to_f32()
+        if width < 320 || width > 4096 || width%16 != 0 || fps < 12 || fps > 120 || first > 100000 || count == 0 || count > 100000 { return 1 }
+        if shot == "connect" && name != "Iris" { return 2 }
+        let .Some(patch) = (if name.starts_with("/") { read_project(name) } else { preset(name) }) else { return 2 }
+        let w = width.to_f32()*0.5
+        let h = height.to_f32()*0.5
+        let sh = ui.Window.open(w,h,"Vessel",.Dark,.Headless { scale: .Retina2x })
+        if !sh.is_open() { return 3 }
+        defer sh.close()
+        let size = sh.pixel_size()
+        if size.w.to_u64() != width || size.h.to_u64() != height { return 4 }
+        let scene = ui.Scene.open<Msg>(64,w,h)
+        defer scene.close()
+        let app = State { icons: load_icons(mut sh), viewport: point(w,h),patch: move patch,rate: "" }
+        fit(mut app,w,h)
+        if shot == "shelf" { let _ = on(mut app,.Menu(1),ui.Cmds.new<Msg>()) }
+        if shot != "shelf" && shot != "editor" && shot != "connect" { let _ = on(mut app,.Screen,ui.Cmds.new<Msg>()) }
+        let reel = Reel { app: move app,shot: shot.clone(),duration }
+        if shot == "closing" {
+            reel.marks = lettering(mut sh)
+            if reel.marks.len() != 2 { return 15 }
+        }
+        let .Some(gpu) = open_gpu() else { return 5 }
+        defer close_gpu(move gpu)
+        if !sh.bind_external(LIGHT,.MetalTexture,gpu.glow.raw,true) { return 6 }
+        let cache = GalleryGPU {}
+        defer close_gallery(move cache)
+        let zero = std.buf.filled<f32>(1024,0.0)
+        let n = 4*width*height
+        let px = std.Vec.filled<u8>(n,0)
+        let last: u64 = 0
+        for i in 0..(first+count) {
+            let pool = Metal.push()
+            defer Metal.pop(pool)
+            let now = i*1000000000/fps
+            let dt = (now-last).to_f32()*0.000000001
+            advance(mut reel.app,now-last)
+            last = now
+            reel.time = i.to_f32()/fps.to_f32()
+            if !sample_take(mut reel,i,fps) { return 7 }
+            let _ = fan_cables(mut reel.app,dt)
+            if reel.app.pulse_age < reel.app.pulse_end { reel.app.pulse_age += dt }
+            flow_tick(mut reel.app,dt)
+            let plan = live_plan(reel.app.patch,reel.app.live.seconds,reel.app.live)
+            if !plan.warning.is_empty() { return 8 }
+            reel.app.sites = plan.count
+            let tex = frame(mut gpu,plan,zero,zero,reel.app.dirty)
+            reel.app.dirty = false
+            if tex == 0 || !sh.bind_external(SLOT,.MetalTexture,tex,true) { return 9 }
+            if reel.app.menu == 1 {
+                while reel.app.gallery.ready.len() < preset_names().len() {
+                    if !gallery_tick(mut reel.app.gallery,mut cache,mut gpu,mut sh,now,false) { return 10 }
+                }
+            }
+            scene.invalidate()
+            let kind = scene.step_host_with(reel,mut sh,shoot)
+            if sh.present_offscreen(mut scene,kind,true) == 0 { return 11 }
+            if i < first { continue }
+            if sh.read_pixels(mut px.slice_mut(0,n)) != n { return 12 }
+            if png {
+                for j in 0..(n/4) {
+                    let red = px[j*4+2]
+                    px[j*4+2] = px[j*4]
+                    px[j*4] = red
+                }
+                let bytes = image.png_encode(image.Image { w: width.to_u32(),h: height.to_u32(),pixels: px.clone() }) ?? return 13
+                std.sys.Stdio.write_out(bytes.view_range(0,bytes.len())) ?? return 14
+            } else {
+                std.sys.Stdio.write_out(px.view_range(0,n)) ?? return 14
+            }
+        }
+        0
+    }
+}
