@@ -23,7 +23,7 @@ priv fn wall_interval(low:bool,battery:bool) -> u64 {
     if low { 1000000000 } else if battery { 66666667 } else { 33333334 }
 }
 
-priv fn open_wallpaper(mut host:Option<Viewer>,name:str) -> Option<Wallpaper> needs { WallHost,Gestures,Desktop,Metal,Documents,ui.WindowHost } {
+priv fn open_wallpaper(mut host:Option<Viewer>,name:str,app:State) -> Option<Wallpaper> needs { WallHost,Gestures,Desktop,Metal,Documents,ui.WindowHost } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let screens = Desktop.screens(Desktop.screenClass())
@@ -37,7 +37,7 @@ priv fn open_wallpaper(mut host:Option<Viewer>,name:str) -> Option<Wallpaper> ne
     if !window.is_open() { return .None }
     let .Some(panel) = output_window(title) else { window.close(); return .None }
     if !prepare_desktop(panel,screen) { window.close(); return .None }
-    let .Some(menu) = wallpaper_menu(name) else { window.close(); return .None }
+    let .Some(menu) = wallpaper_menu(name,app) else { window.close(); return .None }
     let _ = window.set_dock_icon_visible(false)
     host = .Some(Viewer { window:move window,scene:ui.Scene.open<ViewerMsg>(8,w,h),state:ViewerState { backdrop:true } })
     .Some(Wallpaper { panel,menu:move menu,screen })
@@ -109,6 +109,8 @@ priv fn wait_wallpaper(mut w:Wallpaper,mut v:Viewer,mut app:State,mut events:[ui
     if action == 4 || !alive || v.state.close { return .Quit }
     if action == 3 { return .Window }
     if action == 1 { app.paused = !app.paused }
+    if wall_input(action) is .Some(id) { player_switch(mut app,id) }
+    update_wall_inputs(mut w.menu,app,app.paused || w.clock.sleeping)
     if action == 1 || w.check == 0 { WallHost.title(w.menu.pause,wall_text(if app.paused {"Resume"} else {"Pause"})) }
     let now = std.perf.now_ns()
     refresh_wallpaper(mut w,mut v,now,action == 2)

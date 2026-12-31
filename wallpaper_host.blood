@@ -34,6 +34,9 @@ priv extern service WallHost {
     @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(cls:Obj,name:Obj,description:Obj) -> Option<Obj>
     @objc("setImage:") fn image(button:Obj,icon:Obj)
     @objc_class("NSMenu") fn menuClass() -> Obj
+    @objc_class("NSMenuItem") fn itemClass() -> Obj
+    @objc("separatorItem") fn separator(cls:Obj) -> Obj
+    @objc("addItem:") fn add(menu:Obj,item:Obj)
     @objc("setMenu:") fn menu(item:Obj,menu:Obj)
     @objc("setAutoenablesItems:") fn automatic(menu:Obj,enabled:bool)
     @objc("addItemWithTitle:action:keyEquivalent:") fn item(menu:Obj,title:Obj,selector:u64,key:Obj) -> Obj
@@ -53,7 +56,15 @@ pub fn wall_action(delegate:u64,sel:u64,sender:u64) {
     provide { Documents } { Documents.associate(delegate,sel,sender,1) }
 }
 
+@derive(Copy)
+priv struct WallInput {
+    id:PlayerInput
+    item:Obj
+}
 priv struct WallpaperMenu {
+    inputs:Vec<WallInput> = []
+    last:PlayerStatus = PlayerStatus {}
+    sleeping:bool = false
     status:Obj
     pause:Obj
     display:Obj
@@ -75,7 +86,22 @@ priv fn wall_entry(menu:Obj,delegate:Obj,sel:u64,name:str,id:i64) -> Obj needs {
     item
 }
 
-priv fn wallpaper_menu(name:str) -> Option<WallpaperMenu> needs { WallHost,Gestures,Documents,Metal } {
+// Only audio actions belong here. Inputs with file pickers or text fields
+// need an interactive window and stay in the player's Inputs panel.
+priv fn wall_input(tag:i64) -> Option<PlayerInput> {
+    match tag { 5 => .Some(.System), 6 => .Some(.Test), 7 => .Some(.Mic), _ => .None }
+}
+
+priv fn update_wall_inputs(mut menu:WallpaperMenu,app:State,sleeping:bool) needs { WallHost,Metal } {
+    if menu.inputs.is_empty() { return }
+    let t = player_status(app)
+    if t == menu.last && sleeping == menu.sleeping { return }
+    for row in menu.inputs { WallHost.title(row.item,wall_text(input_label(row.id,t,sleeping))) }
+    menu.last = t
+    menu.sleeping = sleeping
+}
+
+priv fn wallpaper_menu(name:str,app:State) -> Option<WallpaperMenu> needs { WallHost,Gestures,Documents,Metal } {
     let .Some(delegate) = WallHost.delegate(Gestures.app(Gestures.appClass())) else { return .None }
     let cls = Documents.find(c"UiAppDelegate")
     let sel = Documents.selector(c"vesselWallpaperItem:")
@@ -96,11 +122,22 @@ priv fn wallpaper_menu(name:str) -> Option<WallpaperMenu> needs { WallHost,Gestu
     WallHost.automatic(menu,false)
     let _ = wall_entry(menu,delegate,sel,name,0)
     let pause = wall_entry(menu,delegate,sel,"Pause",1)
+    let sources = player_sources(app.patch)
+    let inputs:Vec<WallInput> = []
+    let last = player_status(app)
+    for tag in 5..8 {
+        let .Some(id) = wall_input(tag.to_i64()) else { continue }
+        if !sources.contains(id) { continue }
+        if inputs.is_empty() { WallHost.add(menu,WallHost.separator(WallHost.itemClass())) }
+        let entry = wall_entry(menu,delegate,sel,input_label(id,last,app.paused),tag.to_i64())
+        inputs.push(WallInput { id,item:entry })
+    }
+    if !inputs.is_empty() { WallHost.add(menu,WallHost.separator(WallHost.itemClass())) }
     let display = wall_entry(menu,delegate,sel,"Move to Next Display",2)
     let _ = wall_entry(menu,delegate,sel,"Return to Window",3)
     let _ = wall_entry(menu,delegate,sel,"Quit $name",4)
     WallHost.menu(item,menu)
-    .Some(WallpaperMenu { status:Metal.retain(item),pause,display,delegate,selector:sel })
+    .Some(WallpaperMenu { status:Metal.retain(item),pause,display,delegate,selector:sel,inputs:move inputs,last,sleeping:app.paused })
 }
 
 priv fn wallpaper_action(menu:WallpaperMenu) -> i64 needs { WallHost,Documents } {

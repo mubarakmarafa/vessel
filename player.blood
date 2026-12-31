@@ -49,13 +49,27 @@ priv fn player_status(s: State) -> PlayerStatus {
         data:s.live.has_data,github:s.live.has_github,agents:s.activity.enabled,demo:s.agent_demo }
 }
 
-priv fn input_label(id: PlayerInput,t: PlayerStatus) -> str {
+priv fn player_capture_label(name:str,active:bool,phase:Capture,sleeping:bool) -> str {
+    if !active { return "Enable $name" }
+    if phase == .Failed { return "Retry $name" }
+    let state = if sleeping { "Paused" } else {
+        match phase {
+            .Live => "Live"
+            .Silent => "Silent"
+            .Permission => "Check permission"
+            .Stalled => "No samples"
+            _ => "Waiting"
+        }
+    }
+    let short = if name == "microphone" { "mic" } else { "audio" }
+    "$state · Stop $short"
+}
+
+priv fn input_label(id: PlayerInput,t: PlayerStatus,sleeping:bool = false) -> str {
     match id {
-        .System => if t.source != .System { "Enable system audio" } else if t.system == .Failed { "Retry system audio" }
-            else if t.system == .Silent { "Silent · Stop audio" } else { "Stop system audio" }
+        .System => player_capture_label("system audio",t.source == .System,t.system,sleeping)
         .Test => if t.source == .Test { "Stop test bands" } else { "Play test bands" }
-        .Mic => if !t.mic { "Enable microphone" } else if t.microphone == .Failed { "Retry microphone" }
-            else if t.microphone == .Silent { "Silent · Stop mic" } else { "Stop microphone" }
+        .Mic => player_capture_label("microphone",t.mic,t.microphone,sleeping)
         .Cursor => if t.mouse { "Stop cursor" } else { "Enable cursor" }
         .Typing => if t.typing { "Stop typing rate" } else { "Enable typing rate" }
         .Socket => if !t.socket { "Listen & copy local URL" } else if t.connected { "Connected · Stop" } else { "Listening · Stop" }
@@ -118,7 +132,7 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
         defer Metal.pop(pool)
         if desktop && wallpaper.is_none() {
             close_viewer(mut viewer)
-            wallpaper = open_wallpaper(mut viewer,name)
+            wallpaper = open_wallpaper(mut viewer,name,s)
             desktop = wallpaper.is_some()
             s.dirty = true
             last = std.perf.now_ns()

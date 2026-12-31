@@ -51,3 +51,32 @@ test "standalone export and agent prompts keep wallpaper an explicit launch choi
     prompt_copied(mut s,true)
     assert !s.draft.waiting && s.mcp_mode == 0 && s.revision == State {}.revision
 }
+
+test "wallpaper menu actions control the player and report its own audio state" {
+    let s = State { patch:quill(),popped:true }
+    let graph = encode_patch(s.patch)
+    let .Some(system) = wall_input(5) else { assert false; return }
+    let .Some(test_input) = wall_input(6) else { assert false; return }
+    assert wall_input(7) == .Some(.Mic) && wall_input(4).is_none()
+    assert input_label(system,player_status(s)) == "Enable system audio"
+    player_switch(mut s,system)
+    assert s.audio.source == .System && input_label(system,player_status(s)).contains("Waiting")
+    s.audio.phase = .Silent
+    assert input_label(system,player_status(s)).contains("Silent")
+    s.audio.phase = .Live
+    assert input_label(system,player_status(s)).contains("Live")
+    assert input_label(system,player_status(s),true).contains("Paused")
+    s.audio.phase = .Stalled
+    assert input_label(system,player_status(s)).contains("No samples")
+    s.audio.phase = .Failed
+    assert input_label(system,player_status(s)) == "Retry system audio"
+    player_switch(mut s,system)
+    assert s.audio.source == .System && s.audio.phase == .Start
+    player_switch(mut s,test_input)
+    assert s.audio.source == .Test && input_label(test_input,player_status(s)) == "Stop test bands"
+    player_switch(mut s,test_input)
+    assert player_status(s) == PlayerStatus {} && s.revision == 0 && encode_patch(s.patch) == graph
+    let blank = State {}
+    player_switch(mut blank,system)
+    assert player_status(blank) == PlayerStatus {}
+}

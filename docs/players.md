@@ -35,7 +35,11 @@ Controls adjust the current run. Open the source project in Vessel to change the
 
 A wallpaper app draws into a native, click-through window behind the icons on one display. Your ordinary wallpaper is still there. Quit the player to uncover it. Vessel leaves System Settings and login items alone. A wallpaper app starts in the menu bar. A player started in a window can also move to the desktop.
 
-Use the menu bar to pause, resume, move to the next display, return to the window or quit. To react to music, choose **Return to Window**, turn on the desired input and press **⇧⌘D**. The player keeps the same patch when switching views.
+Click the picture frame in the menu bar to pause, resume, move to the next display, return to the window or quit. For a music-driven wallpaper, connect **Bass**, **System Audio** or another playback input to a visible control before exporting.
+
+1. Open the wallpaper's menu and choose **Play test bands**. The simulated beats are silent. Look for movement.
+2. Choose **Enable system audio** and allow the exported player to capture system audio if macOS asks. Play something in another app. Check the menu again. **Live** means the tap is receiving sound. **Silent** means it is receiving quiet buffers. **No samples** means no new buffers have arrived. Stop and re-enable audio to retry. For microphone-only graphs use **Enable microphone**.
+3. Each export is an independent app. Optional inputs start off on each launch. To use a player made before Preview 11, choose **Return to Window**, press **⌘I**, open **Inputs**, choose the source and press **⇧⌘D**. The same controls and input choices follow you between the window and desktop for this run.
 
 The desktop renderer targets 30 fps on power, 15 on battery and 1 in Low Power Mode. It stops drawing when paused or fully covered. When macOS reports sustained occlusion it releases active audio taps. Frame rate depends on the scene and hardware. This feature is experimental. The release was tested on a single display with a locked Mac. See the [test notes](preview-10.md#verification) for the limits of that check.
 
