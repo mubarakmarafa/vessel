@@ -105,7 +105,7 @@ float3 customColor(float tint) {
     float3 c = float3(bits >> 16, (bits >> 8) & 255, bits & 255) / 255.0;
     return select(pow((c+.055)/1.055, float3(2.4)), c/12.92, c<=.04045);
 }
-struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; float star [[flat]]; };
+struct Dot { float4 pos [[position]]; float size [[point_size]]; float3 ink; float star [[flat]]; float3 streak [[flat]]; };
 
 // Fixed-seed value noise. Interpolate adjacent lattice values with zero slope at the knots.
 float sample1(float x) {
@@ -184,6 +184,17 @@ float sliceStar(float2 uv,float extent) {
     return profile.z+.048*profile.y+.005*profile.x+.065*flare;
 }
 fragment float4 dotInk(Dot d [[stage_in]], float2 xy [[point_coord]]) {
+    if(d.star==-2.) {
+        float2 q=xy-.5;
+        // Distance to the projected trail segment, in spark diameters.
+        // Do this in the fragment shader so slow frames never dot the line.
+        float2 edge=d.streak.xy;
+        q-=edge*clamp(dot(q,edge)/max(dot(edge,edge),1.e-8),-.5,.5);
+        q*=d.streak.z;
+        float r2=dot(q,q);
+        float light=(exp(-32.*r2)+.095*exp(-11.*r2))*(1.-smoothstep(.16,.25,r2));
+        return float4(d.ink*light,saturate(light*max(d.ink.r,max(d.ink.g,d.ink.b))));
+    }
     float a=d.star<0 ? max(0.0,1.0-2.0*length(xy-.5)) : sliceStar(xy,d.star);
     return float4(d.ink*a,a);
 }
@@ -642,8 +653,10 @@ float volumeCells(float3 site,float frequency,float phase,int mode) {
     return mode==5 ? colour : saturate(sqrt(a)*1.12);
 }
 
+${bezier_shader()}
 float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 site,
-                   constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice) {
+                   constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,
+                   float2 life=float2(0.)) {
     float v=0;
     float4 held=0;
     for(int i=int(instructionCount)-1;i>=0;i--) {
@@ -663,6 +676,12 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
                     case 5: v=abs(a-v); break;
                 }
                 v=clamp(x==1. ? v : mix(a,v,x),-1.e5,1.e5);
+                break;
+            }
+            case $LIFETIME: v=lifetimeChannel(life,uint(d[ptr+2])); break;
+            case $FLOAT_CURVE: {
+                v=mix(v,easeField(d+ptr-6,v),saturate(x));
+                i-=2;
                 break;
             }
             case 20: v=float(id)*x; break;
@@ -770,14 +789,14 @@ float3 unitOr(float3 p, float3 fallback) {
 // The same field program works on a placement site, a shared prototype or
 // an entire object. For an instance, the site operation leaves its mesh rigid.
 float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,uint end,uint id,float time,
-              constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice) {
+              constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.)) {
     for(uint i=first;i<end;i++) {
         uint ptr=$MODIFIERS+i*$WARP_FLOATS;
         uint mode=uint(d[ptr+1]), count=uint(d[ptr+3]);
         // Every vertex of a shared prototype sees the same scale and rotation.
         // This lets a spatial field articulate instances without tearing faces.
         float3 domain=(prototype && (d[ptr]==65 || d[ptr]==68)) ? site : p;
-        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram,lattice);
+        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram,lattice,life);
         float amount=d[ptr+2]*clamp(w,-10.,10.);
         if (d[ptr]==65) {
             float factor=mix(1.,d[ptr+2],saturate(w));
@@ -812,15 +831,15 @@ float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,ui
     }
     return p;
 }
-float emissionAt(uint id,float time,float3 site,constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice) {
+float emissionAt(uint id,float time,float3 site,constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.)) {
     if(d[378]==0) return 0;
     uint count=uint(d[306]);
-    return d[378]*(count==0 ? 1. : saturate(fieldValueAt($LIGHT_PROGRAM,count,id,time,site,d,samples,ram,lattice)));
+    return d[378]*(count==0 ? 1. : saturate(fieldValueAt($LIGHT_PROGRAM,count,id,time,site,d,samples,ram,lattice,life)));
 }
 float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d,
-                    constant float* samples,constant float* ram,texture3d<half> lattice) {
+                    constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.)) {
     if (d[356] == 0) return base;
-    float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice);
+    float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice,life);
     t = saturate((t+d[359])/(1.0+d[359]));
     float m = clamp(d[358],.01,.99);
     if (d[376] < 0) {
@@ -855,10 +874,12 @@ float3 spriteTarget(thread uint &id,thread Params &sample,constant float *d,cons
     return point;
 }
 
+${particle_shader()}
 vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
     constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
     constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
     constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
+    if(params.shape==$BURST) return launchDot(id,params,d,samples,ram,shot,lattice);
     uint index=id;
     Params sample=params;
     float fade;
@@ -869,6 +890,9 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         point=eased.xyz;
         sample.size=eased.w;
     }
+    if(d[8]>0.) sample.size*=clamp(fieldValueAt(12,uint(d[8]),id,sample.time,item.xyz,d,samples,ram,lattice),0.,8.);
+    if(d[9]>0.) fade*=saturate(fieldValueAt(108,uint(d[9]),id,sample.time,item.xyz,d,samples,ram,lattice));
+    if(fade<=0. || sample.size<=0.) return darkSpark();
     bool cloud=sample.shape==$STAR_CLOUD;
     float perspective=1.;
     if(shot[12]>0. || cloud) {
@@ -879,7 +903,7 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
             point.z-=4.5;
         }
         float depth=-point.z;
-        if(depth<.099 || depth>=10.) return {float4(2,2,2,1),1.,float3(0),0};
+        if(depth<.099 || depth>=10.) return {float4(2,2,2,1),1.,float3(0),0,float3(0)};
         perspective=4.5*(shot[12]>0. ? shot[12] : 1.)/depth;
         point.xy*=float2(.625,1.)*perspective;
         if(cloud) fade*=smoothstep(.10,.42,depth)*(1.-smoothstep(8.,10.,depth));
@@ -919,9 +943,9 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         float angular=cloud ? clamp(sqrt(perspective),.68,2.8) : perspective;
         float diameter=clamp((2.8+.41*m)*(1.+13.*giant)*sample.size*d[346]*angular,2.,365.);
         float scaled=diameter*pixelScale, r=max(scaled,1.6);
-        return {float4(p,0,1),r,ink*min(16.,intensity)*gain*fade*(scaled*scaled/(r*r)),giant>.5 ? 1. : 0.};
+        return {float4(p,0,1),r,ink*min(16.,intensity)*gain*fade*(scaled*scaled/(r*r)),giant>.5 ? 1. : 0.,float3(0)};
     }
-    if (params.instanced == 0) return {float4(p,0,1), 2.0, pixelScale*pixelScale*gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink),-1.};
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, pixelScale*pixelScale*gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink),-1.,float3(0)};
     ink*=gain;
     float size=min(480.,perspective * sample.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade));
     if(pixelScale<1.) {
@@ -929,7 +953,7 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         size=max(scaled,1.4);
         ink*=scaled*scaled/(size*size);
     }
-    return {float4(p,0,1), size, ink * (.32 + .68*k)*fade,-1.};
+    return {float4(p,0,1), size, ink * (.32 + .68*k)*fade,-1.,float3(0)};
 }
 
 
@@ -1475,9 +1499,19 @@ float4 flutedGlass(texture2d<float> src,float2 p,float amount,float count) {
 
 ${storm_shader()}
 
+float profileMask(float2 uv,float pixelHeight,float amount,float baseline,constant float* profile) {
+    float col=saturate(uv.x)*11.;
+    uint a=min(10u,uint(col));
+    float value=mix(profile[a],profile[a+1],smoothstep(0.f,1.f,col-float(a)));
+    float above=baseline-uv.y;
+    float h=value*amount;
+    float shoulder=max(pixelHeight,min(.018,amount*.07));
+    return (1.-smoothstep(h-shoulder,h+shoulder,above))*smoothstep(0.,shoulder,h)*step(0.,above);
+}
+
 kernel void finish(texture2d<float> src, texture2d<float> history,
                    texture2d<float, access::write> dst, constant Params &params [[buffer(0)]],
-                   uint2 pixel [[thread_position_in_grid]]) {
+                   constant float *profile [[buffer(1)]],uint2 pixel [[thread_position_in_grid]]) {
     constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 p = float2(pixel) + .5;
     if(params.operation==98) {
@@ -1518,6 +1552,12 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     float coverage=sample.a;
     float amount = params.strength;
     switch (int(params.operation)) {
+        case $FIELD_MASK: {
+            float mask=profileMask(p/(2.*extent),1./extent.y,amount,params.frequency,profile);
+            light*=mask;
+            coverage*=mask;
+            break;
+        }
         case $STORM: {
             if (amount>0.) {
                 float3 weather=stormLight(light,p/(extent*2.),params.time,saturate(amount),scale,params.frequency*.01);

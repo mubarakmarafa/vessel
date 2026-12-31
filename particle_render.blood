@@ -1,0 +1,92 @@
+namespace vessel
+
+// A compact table after the last modifier describes every shell in one
+// draw. The vertex shader expands these records, including historical
+// trail samples. One launch uploads one record regardless of spark count.
+priv const BURST_STRIDE:u64=24
+priv const BURST_SPACE:u64=DRAW_FLOATS+MAX_BURSTS*BURST_STRIDE
+
+priv fn pack_launches(clock:EventClock,id:u64,now:f32,mut data:buf<f32>) -> u64 {
+    if id>=clock.tracks.len() { return 0 }
+    let track=clock.tracks[id]
+    let offset=draw_size(std.buf.get(data,374).to_u64())
+    std.buf.set(mut data,0,BURST.to_f32())
+    std.buf.set(mut data,1,offset.to_f32())
+    let total:u64=0
+    let records:u64=0
+    for b in track.launches {
+        let age=now-b.born-b.flight
+        if age>=b.longest || now<b.born || records>=MAX_BURSTS { continue }
+        let ptr=offset+records*BURST_STRIDE
+        // Store cumulative counts to find the shell without padding out
+        // a smaller launch to match the largest one in the frame.
+        total+=b.count
+        std.buf.set(mut data,ptr,total.to_f32())
+        std.buf.set(mut data,ptr+1,age)
+        std.buf.set(mut data,ptr+2,b.seed.to_f32())
+        store_v3(mut data,ptr+3,b.origin)
+        std.buf.set(mut data,ptr+6,b.speed)
+        std.buf.set(mut data,ptr+7,b.hue)
+        std.buf.set(mut data,ptr+8,b.spread)
+        std.buf.set(mut data,ptr+9,b.gravity)
+        std.buf.set(mut data,ptr+10,b.drag)
+        std.buf.set(mut data,ptr+11,b.turbulence)
+        std.buf.set(mut data,ptr+12,b.shortest)
+        std.buf.set(mut data,ptr+13,b.longest)
+        std.buf.set(mut data,ptr+14,b.colour_jitter)
+        std.buf.set(mut data,ptr+15,b.speed_jitter)
+        std.buf.set(mut data,ptr+16,b.size_jitter)
+        std.buf.set(mut data,ptr+17,b.flight)
+        std.buf.set(mut data,ptr+18,b.angle)
+        std.buf.set(mut data,ptr+19,b.fade)
+        std.buf.set(mut data,ptr+20,b.launch_y)
+        records+=1
+    }
+    std.buf.set(mut data,2,records.to_f32())
+    std.buf.set(mut data,3,total.to_f32())
+    total
+}
+
+// One analytic cubic for the card, the per-curve sampler and Metal. Handles
+// are x/y coordinates, so evaluate by inverting the horizontal component.
+priv fn cubic01(a:f32,b:f32,c:f32,d:f32,t:f32) -> f32 {
+    let u=1.0-t
+    u*u*u*a+3.0*u*u*t*b+3.0*u*t*t*c+t*t*t*d
+}
+priv fn response_curve(t:Tuning,input:f32) -> f32 {
+    let v=t.values
+    if input<=0.0 {return v[1]}
+    if input>=1.0 {return v[8]}
+    let lo:f32=0.0
+    let hi:f32=1.0
+    for _ in 0..16 {
+        let m=(lo+hi)*0.5
+        let x=cubic01(0.0,v[3],v[6],1.0,m)
+        if x<input {lo=m} else {hi=m}
+    }
+    cubic01(v[1],v[4],v[7],v[8],(lo+hi)*0.5)
+}
+
+// Walk sprite modifiers without changing the emitter or its history.
+// Size and opacity are evaluated in each spark's own lifetime domain.
+priv fn sprite_chain(p:Patch,start:u64,live:Signals,mut u:Uniforms,mut data:buf<f32>) -> u64 {
+    let id=start
+    while id<p.nodes.len() {
+        let n=p.nodes[id]
+        if n.kind==INSTANCE {
+            if n.signal!=NONE && scalar(p.nodes[n.signal].kind) {
+                if !field_program(p,n.signal,live,u.time,mut data,0,life_channel(p,id,2)) { return NONE }
+            }
+            if n.field!=NONE && !field_program(p,n.field,live,u.time,mut data,1,life_channel(p,id,1)) { return NONE }
+            u.size=clamp(u.size*driven(p,n,live)*0.01,0.0,8.0)
+            u.instanced=1.0
+        } else if n.kind==TRAIL {
+            std.buf.set(mut data,375,driven(p,n,live)*0.01)
+            std.buf.set(mut data,377,n.detail.to_f32())
+        } else if n.kind==POSITION {
+            apply_position(p,n,live,mut u)
+        } else { break }
+        id=n.src
+    }
+    id
+}

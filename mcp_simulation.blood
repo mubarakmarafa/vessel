@@ -17,6 +17,8 @@ priv fn mcp_frame_properties() -> str {
       "description":"Replace all live inputs for this frame only. Unspecified levels are zero and the default hour is 17. Appearance is 0 for light and 1 for dark. Compare low and high CPU or audio at the same time. Positive typing, beat, github, work, tools, tokens and attention trigger an Envelope. Agent levels apply to any host selection.",
       "properties":{
         $controls
+        "beat_age":{"type":"number","minimum":0,"maximum":30,"description":"Seconds after a simulated beat. Set beat to 1 and vary beat_age to inspect a launch, sparks and extinction."},
+        "bpm":{"type":"number","minimum":30,"maximum":240,"description":"Tempo for synchronised Trigger Delay."},
         "hour":{"type":"number","minimum":0,"exclusiveMaximum":24,"default":17,"description":"Local hour for live Time of Day nodes, e.g. 6.5 for 06:30. Independent of animation time."},
         "spectrum":{"type":"array","minItems":12,"maxItems":12,"items":$level,
           "description":"Twelve levels from low to high. Defaults to four bins each of bass, mid and treble."}
@@ -58,6 +60,13 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
         let key = field.key_str()
         if seen.contains(key) { return .Err("Repeated simulate input.") }
         seen.push(key.clone())
+        if key=="beat_age" || key=="bpm" {
+            let .Some(v)=field.value.as_f64() else { return .Err("Use a number for $key.") }
+            if key=="beat_age" && v>=0.0 && v<=30.0 { s.beat_age=v.to_f32() }
+            else if key=="bpm" && v>=30.0 && v<=240.0 { s.bpm=v.to_f32() }
+            else { return .Err("Use beat_age from 0 to 30 seconds and bpm from 30 to 240.") }
+            continue
+        }
         if key == "hour" {
             let .Some(hour) = field.value.as_f64() else { return .Err("simulate.hour must be numeric.") }
             if !(hour >= 0.0 && hour < 24.0) { return .Err("simulate.hour must be at least 0 and below 24.") }
@@ -102,7 +111,7 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
             "tools" => agent.tools = AgentSample { level, age: mcp_event_age(p,AGENT_TOOLS,level) }
             "tokens" => agent.tokens = AgentSample { level, age: mcp_event_age(p,AGENT_TOKENS,level) }
             "attention" => agent.attention = AgentSample { level, age: mcp_event_age(p,AGENT_ATTENTION,level) }
-            _ => return .Err("Unknown simulate input. Use hour, appearance, cpu, gpu, ram, audio, microphone, bass, mid, treble, beat, typing, cursor_x, cursor_y, cursor_speed, cursor_acceleration, socket_1 through socket_8, github, data, work, tools, tokens, attention or spectrum.")
+            _ => return .Err("Unknown simulate input. Use hour, appearance, cpu, gpu, ram, audio, microphone, bass, mid, treble, beat, beat_age, bpm, typing, cursor_x, cursor_y, cursor_speed, cursor_acceleration, socket_1 through socket_8, github, data, work, tools, tokens, attention or spectrum.")
         }
     }
     if !seen.contains("spectrum") {
@@ -113,7 +122,7 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
     s.agents = AgentFrame { enabled: true, both: agent, codex: agent, claude: agent }
     s.spectrum = spectrum_snapshot(bins)
     s.key_age = mcp_event_age(p,TYPING,s.typing)
-    s.beat_age = mcp_event_age(p,BEAT,s.beat)
+    if !seen.contains("beat_age") || s.beat==0.0 {s.beat_age = mcp_event_age(p,BEAT,s.beat)}
     s.github_age = mcp_event_age(p,GITHUB,s.github)
     .Ok(move s)
 }

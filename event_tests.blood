@@ -1,0 +1,378 @@
+namespace vessel
+
+priv fn test_gate(mut events:EventClock,p:Patch,seconds:f32,level:f32) -> Signals {
+    let live=Signals { seconds,listening:true,beat:level }
+    update_events(p,mut live,mut events)
+    move live
+}
+
+test "Fireworks latch one launch per rising edge, preserve the old shell and clear at rest" {
+    let p=Patch { nodes:[
+        Node {src:2,field:1,..node(BURST,460.0,0.0)},
+        Node {src:2,..node(SAMPLE_HOLD,220.0,0.0)},
+        node(BEAT,0.0,0.0)
+    ] }
+    let clock=EventClock {}
+    let _=test_gate(mut clock,p,0.0,0.0)
+    assert clock.tracks[0].launches.is_empty()
+    let live=test_gate(mut clock,p,0.1,1.0)
+    let first=clock.tracks[0].launches[0]
+    assert first.count==320 && std.f32.abs(first.origin.x-(2.0*source_value(p,p.nodes[1],live)-1.0))<0.0001
+    let _=test_gate(mut clock,p,0.14,0.95)
+    let _=test_gate(mut clock,p,0.18,0.31)
+    let _=test_gate(mut clock,p,0.19,0.80)
+    assert clock.tracks[0].launches.len()==1
+    let _=test_gate(mut clock,p,0.2,0.0)
+    let knobs=tuning(p,0)
+    knobs.values[7]=235.0
+    knobs.values[6]=2.5
+    knobs.values[9]=2.1
+    store_tuning(mut p,0,knobs)
+    p.nodes[0].value=180
+    let _=test_gate(mut clock,p,0.3,1.0)
+    let now=clock.tracks[0].launches
+    assert now.len()==2 && now[0].origin.x==first.origin.x && now[1].origin.x!=first.origin.x
+    assert now[0].hue==first.hue && now[1].hue!=first.hue
+    assert now[0].speed==first.speed && now[1].speed==2.5
+    assert now[0].count==320 && now[1].count==180
+    assert now[0].gravity==first.gravity && now[1].gravity==2.1
+    let _=test_gate(mut clock,p,2.1,0.0)
+    assert clock.tracks[0].launches.len()==1
+    let _=test_gate(mut clock,p,2.3,0.0)
+    assert clock.tracks[0].launches.len()==0
+}
+
+test "Fireworks example rerolls two coordinates and hue together without moving earlier launches" {
+    let p=fireworks()
+    let id=NONE
+    for i in 0..p.nodes.len() {
+        let n=p.nodes[i]
+        if n.kind==BURST && n.src!=NONE && p.nodes[n.src].kind==LFO { id=i;break }
+    }
+    assert id!=NONE
+    let clock=EventClock {}
+    let _=test_gate(mut clock,p,0.01,0.0)
+    assert clock.tracks[id].launches.len()==1
+    let a=clock.tracks[id].launches[0]
+    let _=test_gate(mut clock,p,0.84,0.0)
+    let live=test_gate(mut clock,p,1.62,0.0)
+    let shots=clock.tracks[id].launches
+    assert shots.len()==2
+    assert shots[0].origin.x==a.origin.x && shots[0].origin.y==a.origin.y && shots[0].hue==a.hue
+    let b=shots[1]
+    assert a.origin.x!=b.origin.x && a.origin.y!=b.origin.y && a.hue!=b.hue
+    let hue=wire_source(p,id,7)
+    assert p.nodes[hue].kind==SAMPLE_HOLD
+    let base=tuning(p,id).values[7]/360.0
+    assert std.f32.abs(b.hue-base-source_value(p,p.nodes[hue],live,hue))<0.0001
+    let proof=Signals {seconds:1.62}
+    let replay=EventClock {}
+    replay_events(p,mut proof,mut replay)
+    assert replay.tracks[id].launches.len()==2
+    let seen=replay.tracks[id].launches[1]
+    assert seen.origin.x==b.origin.x && seen.origin.y==b.origin.y && seen.hue==b.hue
+}
+
+test "Fireworks hold draws once per edge and smooths independently with repeatable seeds" {
+    let p=Patch { nodes:[node(BEAT,0.0,0.0),
+        Node {src:0,value:83,..node(SAMPLE_HOLD,20.0,0.0)},
+        Node {src:0,value:83,..node(SAMPLE_HOLD,20.0,60.0)}] }
+    let t=tuning(p,1)
+    t.values[1]=48.0
+    t.values[3]=300.0
+    t.values[17]=997.0
+    store_tuning(mut p,1,t)
+    t.values[17]=78.0
+    store_tuning(mut p,2,t)
+    let clock=EventClock {}
+    let a=test_gate(mut clock,p,0.0,1.0)
+    let first=source_value(p,p.nodes[1],a)
+    assert first>=0.48 && first<=0.83 && first!=source_value(p,p.nodes[2],a)
+    let b=test_gate(mut clock,p,2.0,0.0)
+    assert source_value(p,p.nodes[1],b)==first
+    let _=test_gate(mut clock,p,3.0,1.0)
+    let target=clock.tracks[1].target
+    assert first!=target && clock.tracks[1].output==first
+    let c=test_gate(mut clock,p,3.04,1.0)
+    let glide=source_value(p,p.nodes[1],c)
+    assert std.f32.abs(glide-target)<std.f32.abs(first-target) && target!=glide
+    let reset=test_gate(mut clock,p,0.0,1.0)
+    assert source_value(p,p.nodes[1],reset)==first
+}
+
+test "Fireworks queued delays can land together and keep two sampled origins" {
+    let p=Patch { nodes:[
+        Node {src:2,field:1,..node(BURST,600.0,0.0)},
+        Node {src:2,..node(SAMPLE_HOLD,380.0,0.0)},
+        Node {src:3,value:500,..node(TRIGGER_DELAY,200.0,0.0)},
+        node(BEAT,0.0,0.0)] }
+    let clock=EventClock {}
+    let _=test_gate(mut clock,p,0.0,1.0)
+    let _=test_gate(mut clock,p,0.1,0.0)
+    p.nodes[2].value=350
+    let _=test_gate(mut clock,p,0.2,1.0)
+    assert clock.tracks[2].pending.len()==2
+    let _=test_gate(mut clock,p,0.48,0.0)
+    assert clock.tracks[0].launches.len()==0
+    let fire=test_gate(mut clock,p,0.57,0.0)
+    assert source_value(p,p.nodes[2],fire)==1.0
+    let batch=clock.tracks[0].launches
+    assert batch.len()==2 && batch[0].born==0.5
+    assert std.f32.abs(batch[1].born-0.55)<0.00001 && batch[0].origin.x!=batch[1].origin.x
+    let done=test_gate(mut clock,p,0.6,0.0)
+    assert source_value(p,p.nodes[2],done)==0.0 && clock.tracks[2].pending.is_empty()
+    assert clock.tracks[0].launches.len()==2
+}
+
+test "Fireworks delay quantises by tempo and respects probability, cooldown and queue bounds" {
+    let p=Patch { nodes:[node(BEAT,0.0,0.0),Node {src:0,..node(TRIGGER_DELAY,240.0,0.0)}] }
+    let t=tuning(p,1)
+    t.values[4]=3.0
+    t.values[3]=380.0
+    assert delay_seconds(p.nodes[1],t,Signals {bpm:60.0})==0.5
+    assert delay_seconds(p.nodes[1],t,Signals {})==0.25
+    store_tuning(mut p,1,t)
+    let clock=EventClock {}
+    let _=test_gate(mut clock,p,0.0,1.0)
+    let _=test_gate(mut clock,p,0.02,0.0)
+    let _=test_gate(mut clock,p,0.13,1.0)
+    assert clock.tracks[1].pending.len()==1
+    let _=test_gate(mut clock,p,0.25,0.0)
+    assert clock.tracks[1].fired.len()==1
+    t.values[1]=0.0
+    store_tuning(mut p,1,t)
+    let _=test_gate(mut clock,p,0.8,1.0)
+    assert clock.tracks[1].pending.len()==0 && clock.tracks[1].fired.len()==0
+    let track=EventTrack {}
+    for i in 0..200 {
+        queue_trigger(mut track,p.nodes[1],tuning_default(TRIGGER_DELAY),PulseEvent {time:i.to_f32()*0.001,power:1.0},12,Signals {})
+    }
+    assert track.pending.len()==MAX_PENDING
+}
+
+test "Fireworks count skipped oscillator edges and share a single timeline across outputs" {
+    let p=Patch { nodes:[node(BURST,280.0,0.0),Node {detail:3,value:400,..node(LFO,0.0,0.0)}] }
+    plug(mut p,1,0,0)
+    let clock=EventClock {}
+    let _=test_gate(mut clock,p,0.0,0.0)
+    let _=test_gate(mut clock,p,0.79,0.0)
+    let _=test_gate(mut clock,p,0.79,0.0)
+    assert clock.tracks[0].launches.len()==4
+    assert clock.tracks[0].launches[3].born==0.75
+    let _=test_gate(mut clock,p,0.1,0.0)
+    assert clock.tracks[0].launches.len()==1
+}
+
+test "Fireworks preserve equal-time queue order and independent same-position holds" {
+    let p=Patch {nodes:[
+        node(BEAT,0.0,0.0),
+        Node {src:0,value:500,..node(TRIGGER_DELAY,210.0,0.0)},
+        Node {src:1,..node(SAMPLE_HOLD,420.0,0.0)},
+        Node {src:1,..node(SAMPLE_HOLD,420.0,0.0)},
+        Node {src:1,field:2,..node(BURST,630.0,0.0)}
+    ]}
+    plug(mut p,3,4,3)
+    let clock=EventClock {}
+    let _=test_gate(mut clock,p,0.0,1.0)
+    let _=test_gate(mut clock,p,0.1,0.0)
+    p.nodes[1].value=300
+    let _=test_gate(mut clock,p,0.2,1.0)
+    let fired=test_gate(mut clock,p,0.52,0.0)
+    assert clock.tracks[4].launches.len()==2
+    let a=clock.tracks[4].launches[0]
+    let b=clock.tracks[4].launches[1]
+    assert a.born==b.born && a.origin.x!=b.origin.x && a.origin.y!=b.origin.y
+    let x=source_value(p,p.nodes[2],fired,2)
+    let y=source_value(p,p.nodes[3],fired,3)
+    assert x!=y && b.origin.x==2.0*x-1.0
+    assert std.f32.abs(b.origin.y-(tuning(p,4).values[3]+2.0*y-1.0))<0.0001
+    assert clock.tracks[1].pending.is_empty()
+}
+
+test "Fireworks MCP builds a quiet emitter, names outlets and rejects an invalid edit atomically" {
+    let s=State {mcp_mode:2}
+    let original=encode_patch(s.patch)
+    let reply=mcp_apply(mut s,r#"{"base_revision":0,"ops":[
+        {"op":"clear"},
+        {"op":"add_node","kind":"Beat","id":0},
+        {"op":"add_node","kind":"Trigger Delay","id":1},
+        {"op":"add_node","kind":"Sample and Hold","id":2},
+        {"op":"add_node","kind":"Particle Burst","id":3},
+        {"op":"add_node","kind":"Lifetime","id":4},
+        {"op":"add_node","kind":"Float Curve","id":5},
+        {"op":"add_node","kind":"Point Sprites","id":6},
+        {"op":"add_node","kind":"Particle Trails","id":7},
+        {"op":"add_node","kind":"Emission","id":8},
+        {"op":"add_node","kind":"Render","id":9},
+        {"op":"add_node","kind":"Output","id":10},
+        {"op":"set_param","id":1,"value":125},
+        {"op":"set_param","id":2,"parameter":"minimum","value":25},
+        {"op":"set_param","id":3,"parameter":"lifetime_min","value":0.37},
+        {"op":"set_param","id":3,"parameter":"hue","value":221},
+        {"op":"set_param","id":3,"parameter":"pinned","enabled":true},
+        {"op":"connect","source":0,"id":1},
+        {"op":"connect","source":1,"id":2},
+        {"op":"connect","source":1,"id":3},
+        {"op":"connect","source":2,"id":3,"lane":1},
+        {"op":"connect","source":2,"id":3,"lane":7},
+        {"op":"connect","source":4,"outlet":"Remaining","id":5},
+        {"op":"connect","source":3,"id":6},
+        {"op":"connect","source":4,"outlet":"Alive","id":6,"lane":1},
+        {"op":"connect","source":5,"id":6,"lane":2},
+        {"op":"connect","source":6,"id":7},
+        {"op":"connect","source":7,"id":8},
+        {"op":"connect","source":4,"outlet":"Progress","id":8,"lane":1},
+        {"op":"connect","source":8,"id":9},
+        {"op":"connect","source":9,"id":10}
+    ]}"#)
+    assert !reply.failed && s.undo.len()==1
+    let quiet=evaluate(s.patch,0.0)
+    assert quiet.emitter && quiet.count==0 && quiet.warning.is_empty()
+    assert s.patch.nodes[3].pinned && s.patch.active==10
+    let file=encode_patch(s.patch)
+    let .Some(p)=decode_patch(file) else {assert false;return}
+    assert encode_patch(p)==file
+    assert wire_source(p,3,7)==2 && tuning(p,3).values[7]==221.0
+    assert life_channel(p,5,0)==3 && life_channel(p,6,1)==4
+    assert life_channel(p,8,1)==0 && tuning(p,3).values[12]==0.37
+    let info=std.json.encode(mcp_graph(s))
+    assert info.contains("\"outlet\":\"Remaining\"") && info.contains("\"outlet\":\"Alive\"")
+    let revision=s.revision
+    let bad=mcp_apply(mut s,"""
+{"base_revision":$revision,"ops":[{"op":"set_param","id":3,"value":23},{"op":"connect","source":4,"id":5,"outlet":"Invalid"}]}
+""")
+    assert bad.failed && encode_patch(s.patch)==file && s.revision==revision
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==original
+}
+
+test "Fireworks drag each Lifetime outlet in both directions and keep its channel after undo" {
+    let s=State {patch:Patch {nodes:[node(LIFETIME,0.0,0.0),node(FLOAT_CURVE,330.0,0.0)]}}
+    fit(mut s,1200.0,820.0)
+    for i in 0..5 {
+        let a=jack_at(s,0,false,false,i)
+        let b=input_at(s,1,0)
+        let (id,out)=socket(s,a,false)
+        assert id==0 && out==i
+        let _=start(mut s,if i%2==0 {a} else {b},false,1)
+        motion(mut s,if i%2==0 {b} else {a},true)
+        assert s.patch.nodes[1].src==0 && life_channel(s.patch,1,0)==i
+    }
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert life_channel(s.patch,1,0)==3
+    let _=on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert life_channel(s.patch,1,0)==4
+    s.patch.nodes[0].selected=true
+    s.patch.nodes[1].selected=true
+    edit_selection(mut s,true)
+    assert s.patch.nodes[3].src==2 && life_channel(s.patch,3,0)==4
+    plug(mut s.patch,NONE,3,0)
+    assert life_channel(s.patch,3,0)==0
+}
+
+test "Fireworks drag a response handle, fold dynamics and undo both edits" {
+    let s=State {patch:Patch {nodes:[node(FLOAT_CURVE,0.0,0.0),node(BURST,330.0,0.0)]}}
+    fit(mut s,1200.0,820.0)
+    let t=tuning(s.patch,0)
+    let handle=curve_handle(t,3,1.0)
+    let a=screen(s,GUTTER+handle.x,BODY_START+handle.y)
+    let _=start(mut s,a,false,1)
+    assert s.action==.Scrub && s.lane==3
+    motion(mut s,point(a.x+12.0*s.scale,a.y-64.0*s.scale),true)
+    let after=tuning(s.patch,0)
+    assert after.values[3]>t.values[3] && after.values[4]>0.5
+    assert response_curve(after,0.36)>response_curve(t,0.36)
+    assert response_curve(after,0.0)==0.0 && response_curve(after,1.0)==1.0
+    let height=tall(s.patch.nodes[1])
+    let disclosure=screen(s,400.0,tune_top(s.patch.nodes[1],TUNE_FOLD)+ROW_H*0.5)
+    let _=start(mut s,disclosure,false,1)
+    assert tall(s.patch.nodes[1])>height
+    let .Some(q)=decode_patch(encode_patch(s.patch)) else {assert false;return}
+    assert tuning(q,0)==after && tall(q.nodes[1])>height
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert tall(s.patch.nodes[1])==height
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert tuning(s.patch,0)==t
+}
+
+
+// Read back the renderer itself. Compare RGB only, since an empty terminal
+// Output is black and an empty branch must also work as a transparent layer.
+priv fn spark_energy(p:Patch,live:Signals) -> u64 needs {Metal} {
+    let .Some(img)=snapshot_pixels(p,4.0,live) else {return NONE}
+    let sum:u64=0
+    for i in 0..(img.pixels.len()/4) {
+        let j=i*4
+        sum+=img.pixels[j].to_u64()+img.pixels[j+1].to_u64()+img.pixels[j+2].to_u64()
+    }
+    sum
+}
+
+@timeout(ms: 30000)
+test "Fireworks Metal renders the rocket, reads per-spark fields and leaves no residual sprite" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p=Patch {active:10,nodes:[
+            node(BEAT,0.0,0.0),
+            Node {src:0,..node(BURST,0.0,0.0)},
+            node(LIFETIME,0.0,0.0),
+            Node {src:2,..node(FLOAT_CURVE,0.0,0.0)},
+            Node {src:1,field:3,value:125,..node(INSTANCE,0.0,0.0)},
+            Node {src:4,value:12,detail:13,..node(TRAIL,0.0,0.0)},
+            Node {src:2,..node(RAMP,0.0,0.0)},
+            Node {src:5,field:6,..node(MATERIAL,0.0,0.0)},
+            Node {src:7,field:2,value:105,detail:1,..node(EMISSION,0.0,0.0)},
+            Node {src:8,..node(RENDER,0.0,0.0)},
+            Node {src:9,..node(OUTPUT,0.0,0.0)}
+        ]}
+        let t=tuning(p,1)
+        t.values[18]=400.0
+        t.values[12]=0.75
+        t.values[13]=1.3
+        store_tuning(mut p,1,t)
+        choose_channel(mut p,8,1,4)
+        let hit=Signals {listening:true,beat:1.0,beat_age:0.15}
+        let active=Signals {beat_age:0.63,..hit.clone()}
+        assert spark_energy(p,Signals {})==0
+        let comet=spark_energy(p,hit)
+        assert comet!=NONE && comet>0
+        let first=spark_energy(p,active)
+        choose_channel(mut p,3,0,3)
+        let last=spark_energy(p,active)
+        assert first>0 && first<last && last!=NONE
+        assert spark_energy(p,Signals {beat_age:2.4,..hit})==0
+        // Set Position deforms both ends of a trail segment on its path.
+        p.nodes.push(node(NOISE,0.0,0.0))
+        p.nodes.push(Node {src:1,field:11,value:120,..node(POSITION,0.0,0.0)})
+        p.nodes[4].src=12
+        let bent=spark_energy(p,active)
+        assert bent!=NONE && bent>0 && bent!=last
+        assert !accepts(p,1,12,true)
+        // Disconnected means no ignition, even if the beat meter is high.
+        p.nodes[1].src=NONE
+        assert spark_energy(p,active)==0
+    }
+}
+
+test "Fireworks Field Mask follows twelve bands and stays in one pass over artwork" {
+    let .Some(a)=svg_source("Windows.svg",r#"<svg width="30" height="20"><rect width="30" height="20" fill="white"/></svg>"#) else {assert false;return}
+    let p=Patch {art:[move a],active:3,nodes:[
+        Node {asset:1,..node(SVG_LAYER,0.0,0.0)},
+        Node {value:100,..node(SPECTRUM,0.0,0.0)},
+        Node {value:51,detail:75,src:0,field:1,..node(FIELD_MASK,0.0,0.0)},
+        Node {src:2,..node(OUTPUT,0.0,0.0)}
+    ]}
+    let quiet=live_plan(p,1.0,Signals {})
+    let .Some(off)=quiet.art[0].mask else {assert false;return}
+    assert quiet.passes.len()==0 && off.profile[3]==0.0
+    let bands:[f32;12]=[0.0;12]
+    bands[3]=0.65
+    let plan=live_plan(p,1.0,Signals {listening:true,spectrum:spectrum_snapshot(bands)})
+    let .Some(mask)=plan.art[0].mask else {assert false;return}
+    assert mask.value==0.51 && mask.gamma==0.75
+    assert mask.profile[3]>0.63 && mask.profile[0]==0.0 && mask.profile[11]==0.0
+    let .Some(q)=decode_patch(encode_patch(p)) else {assert false;return}
+    assert q.nodes[2].detail==75 && q.nodes[2].field==1
+}

@@ -4,11 +4,17 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 6.00 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 6.07 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 119 node types, fifteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 125 node types, sixteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 **Already have Vessel?** Preview 12 and earlier need one more manual update. Save a new copy of each board outside the app with **⇧⌘S** (**⌘S** before Preview 10), then quit normally. Keep your originals until you’ve reopened the copies. Starting with Preview 13, use **Vessel → Check for Updates…** to get the next release. [How updates work](docs/updates.md).
+
+**[Preview 15 · Fireworks](docs/fireworks.md)** · Open **Examples → Fireworks** to play a call and response over a mountain lake. Each rocket picks a place and a colour. Turn on **Audio → System audio** to launch low shells on the beat and brighten the sparks with treble.
+
+[![Gold and turquoise fireworks reflected below a crescent moon, a mountain and a lakeside gate.](docs/fireworks.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.15/Fireworks.mp4)
+
+[Watch Fireworks](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.15/Fireworks.mp4) · [Download the editable board](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.15/Fireworks.vessel) · [Build a particle system](docs/fireworks.md)
 
 **[Preview 14 · Soft Spectrum](examples/Spectrum.vessel)** · Vessel opens on a ring of 896 pearls when there’s no saved project to resume. Find it under **Examples → Spectrum**. Choose **Audio → Test bands**, press **⌘I** and drag **Settle** from **0 ms** for sharp hits to **320 ms** for bounce or **800 ms** for drift. **Pearl size** lives on the Pearls group.
 
@@ -73,13 +79,14 @@ make run
 
 ## Pick something to watch
 
-Scroll or use the arrow keys. Hover over any of the fifteen examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
+Scroll or use the arrow keys. Hover over any of the sixteen examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
 
 ![The scrollable gallery with Quill and Lightwell beside Vellum and Alpenglow.](docs/examples.png)
 
 | Start with | Try this |
 | --- | --- |
 | [Spectrum](examples/Spectrum.vessel) | Press **⌘I** to tune Bass lift, Mid lift, High scatter and Settle together. |
+| [Fireworks](examples/Fireworks.vessel) | Change Tempo and Delay in Cues. Use Reflection in Lake to take the ripples from a faint glint to a second show on the water. |
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
 | [Quill](examples/Quill.vessel) | Adjust Reach to lengthen the visible paper. Change Speed or Phase on one of Marigold’s strips. |
@@ -183,7 +190,7 @@ Ask the agent to benchmark complex drafts before applying them. It can compare t
 
 ## Under the hood
 
-- **115 node types** cover geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **125 node types** cover particles, geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
 - Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.

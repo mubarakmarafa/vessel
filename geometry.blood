@@ -1,7 +1,7 @@
 namespace vessel
 
 priv fn primitive(k: u64) -> bool { (k >= MESH_GRID && k <= ICO) || (k >= MESH_LINE && k <= TORUS) || curve_path(k) }
-priv fn scalar(k: u64) -> bool { (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == FRACTAL || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI || k == MIX_FIELDS }
+priv fn scalar(k: u64) -> bool { k == LIFETIME || k == FLOAT_CURVE || (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == FRACTAL || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI || k == MIX_FIELDS }
 
 // Compact optional links. Zero means unplugged, patch IDs are bounded to 4095.
 priv fn packed(id: u64) -> u16 { if id == NONE { 0 } else { (id+1).to_u16() } }
@@ -10,10 +10,11 @@ priv fn remap(id: u16, ids: Vec<u64>) -> u16 { if id == 0 { 0 } else { packed(id
 priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack(id)].selected { 0 } else { id } }
 priv fn inlet(k: u64, lane: u64) -> bool {
     if k==SWITCHER { return lane<LANE_END && lane!=OUTLET }
+    if k == BURST { return lane <= 8 && lane != OUTLET }
     if k == TRIM || k == CAMERA { return lane <= 8 && lane != OUTLET }
     match lane {
         0 => has_input(k)
-        1 => k == RENDER || k == CAUSTICS || k == PATH_LIGHTS || k == LAYER_TRANSFORM || volume_shape(k) || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
+        1 => k == FIELD_MASK || k == INSTANCE || k == RENDER || k == CAUSTICS || k == PATH_LIGHTS || k == LAYER_TRANSFORM || volume_shape(k) || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
         2 => has_value(k) && k != ASPECT && !source_kind(k)
         3 | 4 => k == SCATTER
         _ => false
@@ -29,6 +30,7 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
     if lane >= 3 {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind
+        if p.nodes[dst].kind == BURST { return source_kind(k) }
         if p.nodes[dst].kind == TRIM || p.nodes[dst].kind == CAMERA { return trim_input(k) }
         return p.nodes[dst].kind == SCATTER && (if lane == 4 { k == LESS } else { scalar(k) || source_kind(k) })
     }
@@ -60,7 +62,7 @@ priv struct Mesh {
 
 // First 12 floats describe the draw. Three field programs follow, each
 // with up to 32 instructions of (kind, value, phase or seed). Metal reads this at slot 1.
-priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, slot: u64) -> bool {
+priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, slot: u64,outlet:u64=0) -> bool {
     let id = root
     // Direct, inactive sources leave the scale multiplier at 1 and the
     // rotation at 0. An actual zero sample still means zero.
@@ -69,7 +71,7 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
     let start = if slot == LIGHT_SLOT { LIGHT_PROGRAM } else if slot >= FIRST_WARP { draw_size(slot-FIRST_WARP)+4 } else if slot == 3 { RAMP_PROGRAM } else { 12+slot*96 }
     let length = if slot == LIGHT_SLOT { 306 } else if slot >= FIRST_WARP { start-1 } else if slot == 3 { 356 } else { 8+slot }
     let count: u64 = 0
-    if !write_field(p,id,live,time,mut data,start,mut count,0) { return false }
+    if !write_field(p,id,live,time,mut data,start,mut count,0,NONE,outlet) { return false }
     std.buf.set(mut data,length,count.to_f32())
     true
 }
@@ -84,7 +86,7 @@ priv const FIELD_FORK: f32 = -2.0
 // as on the stack. In particular this saves a second full fractal lookup
 // for each pixel of a domain-warped surface.
 priv fn field_fork(p: Patch, n: Node) -> u64 {
-    if n.src == NONE { return NONE }
+    if n.src == NONE || p.nodes[n.src].kind==LIFETIME { return NONE }
     let id = n.field
     for _ in 0..32 {
         if id == n.src { return id }
@@ -94,7 +96,8 @@ priv fn field_fork(p: Patch, n: Node) -> u64 {
     NONE
 }
 
-priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, start: u64, mut count: u64, depth: u64, until: u64 = NONE) -> bool {
+priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, start: u64, mut count: u64, depth: u64, until: u64 = NONE,outlet:u64=0) -> bool {
+    let channel=outlet
     let id = root
     while id != NONE && id != until {
         if count >= 32 { return false }
@@ -123,25 +126,37 @@ priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf
             store_v3(mut data,start+count*3,V3 { x: t.x+anchor.x,y: t.y+anchor.y,z: t.z+anchor.z })
             count += 1
         }
+        // Two literal triples precede the Float Curve instruction. The
+        // evaluator consumes the handles in place, including nested curves.
+        if n.kind==FLOAT_CURVE {
+            if count+2>=32 { return false }
+            let t=tuning(p,id)
+            store_v3(mut data,start+count*3,V3 { x:t.values[1],y:t.values[3],z:t.values[4] })
+            store_v3(mut data,start+count*3+3,V3 { x:t.values[6],y:t.values[7],z:t.values[8] })
+            count+=2
+        }
         let offset = start+count*3
-        let value = if source_kind(n.kind) { source_value(p,n,live)*100.0 } else { driven(p,n,live) }
+        let value = if source_kind(n.kind) { source_value(p,n,live,id)*100.0 } else { driven(p,n,live) }
         std.buf.set(mut data,offset,n.kind.to_f32())
         std.buf.set(mut data,offset+1,value)
-        if n.kind == MIX_FIELDS {
+        if n.kind==LIFETIME {
+            std.buf.set(mut data,offset+2,channel.to_f32())
+        } else if n.kind == MIX_FIELDS {
             if depth >= 4 { return false }
             std.buf.set(mut data,offset+2,n.detail.to_f32())
             count += 1
             let fork = field_fork(p,n)
-            if !write_field(p,n.field,live,time,mut data,start,mut count,depth+1,fork) || count >= 32 { return false }
+            if !write_field(p,n.field,live,time,mut data,start,mut count,depth+1,fork,life_channel(p,id,1)) || count >= 32 { return false }
             std.buf.set(mut data,start+count*3,if fork != NONE { FIELD_FORK } else { FIELD_HOLD })
         } else if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM || n.kind == PROXIMITY || n.kind == VORONOI {
             std.buf.set(mut data,offset+2,n.detail.to_f32()+if literal { 10.0 } else { 0.0 })
         } else if n.field != NONE {
             let phase = p.nodes[n.field]
-            let angle = if phase.kind == CLOCK { time*0.78539816*driven(p,phase,live)/100.0 } else { source_value(p,phase,live) }
+            let angle = if phase.kind == CLOCK { time*0.78539816*driven(p,phase,live)/100.0 } else { source_value(p,phase,live,n.field) }
             std.buf.set(mut data,offset+2,angle)
         }
         count += 1
+        channel=life_channel(p,id,0)
         id = if source_kind(n.kind) { NONE } else { n.src }
     }
     true

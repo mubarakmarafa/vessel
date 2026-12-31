@@ -2,6 +2,9 @@ namespace vessel
 
 @derive(std.Json)
 priv struct Record {
+    @std.Json(omit_empty: true) tuning: Option<Vec<TunedValue>> = .None
+    @std.Json(omit_empty: true) outlets: Option<Vec<LifetimeWire>> = .None
+    @std.Json(omit_empty: true) expanded: Option<bool> = .None
     @std.Json(omit_empty: true) views: Option<Vec<SceneView>> = .None
     @std.Json(omit_empty: true) scenes: Option<Vec<Option<u64>>> = .None
     @std.Json(omit_empty: true) asset: Option<u8> = .None
@@ -49,6 +52,8 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
         nodes.push(Record {
+            tuning:saved_tuning(p,i),outlets:saved_outlets(p,i)
+            expanded:if n.kind==BURST && n.detail!=0 { .Some(true) } else { .None }
             scenes:saved_scenes(p,i),views:saved_views(p,i)
             asset: if n.asset > 0 { .Some(n.asset) } else { .None }
             path: if n.kind == SVG_PATH { .Some(ink_path(p,i)) } else { .None }
@@ -60,7 +65,7 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
             settings: saved_settings(extra(p,i))
             hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
-            detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != STORM && n.kind != CONTROL && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH && n.kind != VOLUME_NOISE && n.kind != CURL_NOISE && n.kind != VOLUME_MATERIAL) { .None } else { .Some(n.detail) }
+            detail: if n.kind==BURST || (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != STORM && n.kind!=FIELD_MASK && n.kind != CONTROL && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH && n.kind != VOLUME_NOISE && n.kind != CURL_NOISE && n.kind != VOLUME_MATERIAL) { .None } else { .Some(n.detail) }
             camera: if n.kind == CAMERA { .Some(camera_at(p,i)) } else { .None }
             trim: if n.kind == TRIM { .Some(trim_at(p,i)) } else { .None }
             rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
@@ -133,6 +138,10 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
         p.nodes[r.id] = Node { kind,asset:r.asset.unwrap_or(0),detail, preview, tint, group: if r.group is .Some(g) { g } else { 0 }, pinned: r.pinned.unwrap_or(kind == CONTROL || kind == SWITCHER), value: r.value.to_u32(), x: r.x, y: r.y }
+        if r.expanded is .Some(expanded) {
+            if kind!=BURST { return .None }
+            p.nodes[r.id].detail=if expanded {1} else {0}
+        }
         if !valid_art_node(p,p.nodes[r.id]) { return .None }
         if r.path is .Some(path) {
             if kind != SVG_PATH || !valid_ink(path) { return .None }
@@ -155,6 +164,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if p.nodes[r.id].kind==SWITCHER && (src!=NONE || field!=NONE) { return .None }
         if r.scenes is .Some(scenes) && !restore_scenes(mut p,r.id,scenes) { return .None }
         if r.views is .Some(views) && !restore_views(mut p,r.id,views) { return .None }
+        if r.tuning is .Some(t) && !restore_tuning(mut p,r.id,t) { return .None }
         if r.camera is .Some(c) {
             if p.nodes[r.id].kind != CAMERA { return .None }
             for lane in CAMERA_ROWS {
@@ -178,6 +188,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if field != NONE && !accepts(p,field,r.id,true) { return .None }
         if signal != NONE && !accepts_signal(p,signal,r.id) && !(p.nodes[r.id].kind == OUTPUT && accepts_legacy_gain(p,signal)) { return .None }
         p.nodes[r.id] = Node { src, field, signal, rotation: packed(rotation), selection: packed(selection), ..p.nodes[r.id] }
+        if r.outlets is .Some(rows) && !restore_outlets(mut p,r.id,rows) { return .None }
     }
     // Migrate the original Output controls after validating all original IDs.
     // Leave default direct Render → Output links alone.

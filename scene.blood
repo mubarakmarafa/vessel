@@ -133,7 +133,7 @@ priv fn encode_modifiers(p: Patch, branch: Branch, live: Signals, first: u64, en
         std.buf.set(mut data,header+1,n.detail.to_f32())
         let amount = control_value(p,unpack(branch.warps[j]),live)
         std.buf.set(mut data,header+2,if n.kind == TWIST || n.kind == ROTATE { amount*RAD } else { amount*0.01 })
-        if !field_program(p,n.field,live,live.seconds,mut data,FIRST_WARP+slot) { return false }
+        if !field_program(p,n.field,live,live.seconds,mut data,FIRST_WARP+slot,life_channel(p,unpack(branch.warps[j]),1)) { return false }
         store_pose(mut data,header+100,branch.after[j])
     }
     std.buf.set(mut data,end,(first+branch.steps).to_f32())
@@ -208,7 +208,7 @@ priv fn set_surface(p: Patch,id: u64,live: Signals,mut u: Uniforms,mut data: buf
         std.buf.set(mut data,358,0.5)
     }
     if root == NONE { return true }
-    if !field_program(p,root,live,u.time,mut data,3) { return false }
+    if !field_program(p,root,live,u.time,mut data,3,life_channel(p,pattern,0)) { return false }
     std.buf.set(mut data,359,colour_interval(p,root,live))
     true
 }
@@ -220,10 +220,19 @@ priv fn set_bump(p: Patch,id: u64,live: Signals,time: f32,mut data: buf<f32>) ->
     if n.field == NONE || amount <= 0.0 { return true }
     let start = draw_size(std.buf.get(data,374).to_u64())
     let count: u64 = 0
-    if !write_field(p,n.field,live,time,mut data,start,mut count,0) { return false }
+    if !write_field(p,n.field,live,time,mut data,start,mut count,0,NONE,life_channel(p,id,1)) { return false }
     std.buf.set(mut data,PAINT+2,amount*if n.detail == 0 { 0.0008 } else { -0.0008 })
     std.buf.set(mut data,PAINT+3,count.to_f32())
     true
+}
+
+priv fn apply_position(p:Patch,n:Node,live:Signals,mut u:Uniforms) {
+    if n.field == NONE {return}
+    let weight=driven(p,n,live)*0.01
+    if weight<=0.0 {return}
+    let frequency=driven(p,p.nodes[n.field],live)*0.1
+    u.frequency=(u.frequency*u.amount+frequency*weight)/(u.amount+weight)
+    u.amount+=weight
 }
 
 priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) -> u64 {
@@ -231,14 +240,7 @@ priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) ->
     while id != NONE {
         let n = p.nodes[id]
         if n.kind == POSITION {
-            if n.field != NONE {
-                let weight = driven(p,n,live)/100.0
-                if weight > 0.0 {
-                    let frequency = driven(p,p.nodes[n.field],live)/10.0
-                    u.frequency = (u.frequency*u.amount + frequency*weight) / (u.amount + weight)
-                    u.amount += weight
-                }
-            }
+            apply_position(p,n,live,mut u)
         } else if n.kind == INSTANCE {
             u.size = clamp(u.size*driven(p,n,live)/100.0,0.1,8.0)
             u.instanced = 1.0
@@ -267,6 +269,8 @@ priv fn flow_path(p: Patch,id: u64,mut data: buf<f32>,live: Signals = Signals {}
 priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {},compact:bool = false) -> Plan {
     let stack: Vec<Branch> = [Branch { id: start }]
     let layers: Vec<Draw> = []
+    let emitter=false
+    let events=clock.events.tracks.len()>0
     let trim_space = for entry in p.nodes { if entry.kind == TRIM { break true } } else { false }
     let ink_space=for entry in p.nodes { if entry.kind == SVG_PATH { break true } } else { false }
     let count: u64 = 0
@@ -307,11 +311,12 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             continue
         }
         let u = base
-        let data = std.buf.filled<f32>(if trim_space { TRIM_END } else if ink_space {INK_END} else {DRAW_FLOATS+96},0.0)
+        let data = std.buf.filled<f32>(if trim_space { TRIM_END } else if ink_space {INK_END} else if events {BURST_SPACE} else {DRAW_FLOATS+96},0.0)
         set_scene(mut data,b.pose,view,studio)
         if live.listening {
             for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
         }
+        let burst_id=NONE
         let step: u64 = 0
         let modifier_limit = "Use up to $MAX_WARPS deformations per draw and 32 nodes per weight."
         // Keep the legacy front-facing view for standalone grid studies.
@@ -409,7 +414,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 step = source.steps
                 let ok = true
                 for slot in 0..3 {
-                    if !field_program(p,link(n,slot+2),live,u.time,mut data,slot) { ok = false }
+                    if !field_program(p,link(n,slot+2),live,u.time,mut data,slot,life_channel(p,b.id,slot+2)) { ok = false }
                 }
                 if !ok { warning = "Limit each field chain to 32 nodes."; continue }
             }
@@ -422,26 +427,24 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
             step += model.steps
         } else {
-            let id = point_modifiers(p,if n.kind == TRAIL { n.src } else { b.id },live,mut u)
-            if id == NONE || !point_kind(p.nodes[id].kind) { continue }
+            let id = sprite_chain(p,b.id,live,mut u,mut data)
+            if id==NONE { if n.src!=NONE { warning="Connect points and limit each sprite field to 32 instructions." };continue }
+            if !point_kind(p.nodes[id].kind) && p.nodes[id].kind!=BURST { continue }
+            if p.nodes[id].kind==BURST { emitter=true;burst_id=id }
             if !flow_path(p,id,mut data,live,clock) { warning = "Connect a path to Flow on Curve."; continue }
             if p.nodes[id].kind == FLOW && std.buf.get(data,5) == TRIM.to_f32() && std.buf.get(data,TRIM_SITES+2)<=0.0 { continue }
             u.shape = p.nodes[id].kind.to_f32()
             if p.nodes[id].kind == STARS || p.nodes[id].kind == STAR_CLOUD { std.buf.set(mut data,6,p.nodes[id].detail.to_f32()) }
             u.strands = std.f32.floor(driven(p,p.nodes[id],live))
             sites = u.strands.to_u64()*500
-            if n.kind == TRAIL {
-                std.buf.set(mut data,375,driven(p,n,live)*0.01)
-                std.buf.set(mut data,377,n.detail.to_f32())
-                sites *= n.detail.to_u64()
-            }
+
         }
         if !encode_modifiers(p,b,live,step,374,mut data) { warning = modifier_limit.clone(); continue }
         if emission != NONE {
             let light = p.nodes[emission]
             std.buf.set(mut data,378,driven(p,light,live)*0.01)
             std.buf.set(mut data,379,light.detail.to_f32())
-            if !field_program(p,light.field,live,u.time,mut data,LIGHT_SLOT) { warning = "Limit the emission field to 32 nodes."; continue }
+            if !field_program(p,light.field,live,u.time,mut data,LIGHT_SLOT,life_channel(p,emission,1)) { warning = "Limit the emission field to 32 nodes."; continue }
         }
         if !set_surface(p,material,live,mut u,mut data) { warning = "Limit the colour field to 32 nodes."; continue }
         if !set_bump(p,bump,live,u.time,mut data) { warning = "Bump height exceeds the field limit."; continue }
@@ -449,11 +452,21 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             warning = "Surface Texture and Bump need a mesh. Use a Colour Ramp on sprites."
             continue
         }
+        if vertices==0 {
+            if burst_id!=NONE {
+                if b.smooth!=NONE { warning="Use Drag on Particle Burst or Smooth on its inputs. Smooth Motion requires stable point IDs." }
+                sites=pack_launches(clock.events,burst_id,live.seconds,mut data)
+                if sites==0 {continue}
+                u.strands=sites.to_f32()
+            }
+            let samples=std.buf.get(data,377).to_u64()
+            if samples>1 { sites*=samples }
+        }
         submitted += sites*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
         if vertices != 0 && studio.shadow > 0.0 { shadows = true }
         let motion = Motion {}
-        if b.smooth != NONE {
+        if b.smooth != NONE && burst_id==NONE {
             let filter = p.nodes[b.smooth]
             let ms = driven(p,filter,live)
             if ms > 0.0 {
@@ -472,7 +485,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single
-        return Plan { count, medium: move medium, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
+        return Plan { count, emitter, medium: move medium, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
     }
-    Plan { count, medium: move medium, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
+    Plan { count, emitter, medium: move medium, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
 }

@@ -20,7 +20,7 @@ priv fn trim_field(p: Patch,id: u64,ctx: CurveSample,mut left: u64) -> Option<f3
     left -= 1
     let n = p.nodes[id]
     let live = ctx.live
-    if source_kind(n.kind) { return .Some(source_value(p,n,live)) }
+    if source_kind(n.kind) { return .Some(source_value(p,n,live,id)) }
     if !trim_input(n.kind) { return .None }
     let amount = driven(p,n,live)
     let x = amount*0.01
@@ -46,6 +46,7 @@ priv fn trim_field(p: Patch,id: u64,ctx: CurveSample,mut left: u64) -> Option<f3
         let .Some(offset) = trim_field(p,n.field,ctx,mut left) else { return .None }
         return .Some(std.f32.sin(v+offset)*x)
     }
+    if n.kind==FLOAT_CURVE { return .Some(v+(response_curve(tuning(p,id),v)-v)*x) }
     if n.kind == MAP_RANGE {
         let start = n.detail.to_f32()*0.01
         return .Some(start+(x-start)*clamp(0.5+0.5*v,0.0,1.0))
@@ -117,6 +118,7 @@ priv struct Travel {
 }
 
 priv struct CurveClock {
+    events: EventClock = EventClock {}
     takes: Vec<Take> = []
     paths: Vec<Travel> = []
     maps: Vec<ArcMap> = []

@@ -1,0 +1,320 @@
+namespace vessel
+
+// One scheduler per playing board, shared by every Render and Output.
+// Tracks and spawn records never enter project files or the undo stack.
+// Only PulseLevel is needed by downstream scalar inputs.
+@derive(Copy,std.Json)
+priv struct PulseLevel {
+    id:u64
+    value:f32
+    age:f32
+}
+@derive(Copy)
+priv struct PulseEvent {
+    time:f32
+    power:f32
+}
+priv struct Launch {
+    born:f32
+    count:u64
+    seed:u32
+    origin:V3
+    speed:f32
+    hue:f32
+    spread:f32
+    gravity:f32
+    drag:f32
+    turbulence:f32
+    shortest:f32
+    longest:f32
+    colour_jitter:f32
+    speed_jitter:f32
+    size_jitter:f32
+    launch_y:f32
+    flight:f32
+    angle:f32
+    fade:f32
+}
+
+priv const MAX_BURSTS:u64=32
+priv const MAX_PENDING:u64=128
+
+priv struct EventTrack {
+    kind:u64=NONE
+    wire:u64=NONE
+    upstream:u64=NONE
+    high:bool=false
+    sample_age:f32=100.0
+    last:f32=-1.0
+    last_emit:f32=-100.0
+    last_accept:f32=-100.0
+    serial:u32=0
+    previous:f32=0.0
+    output:f32=0.0
+    target:f32=0.0
+    fired:Vec<PulseEvent>=[]
+    pending:Vec<PulseEvent>=[]
+    launches:Vec<Launch>=[]
+}
+priv struct EventClock {
+    revision:u64=NONE
+    previous:f32=-1.0
+    ids:Vec<u64>=[]
+    tracks:Vec<EventTrack>=[]
+}
+
+priv fn pulse_level(p:Patch,n:Node,live:Signals,id:u64=NONE) -> PulseLevel {
+    for v in live.triggers {
+        if v.id==id || (id==NONE && v.id<p.nodes.len() && p.nodes[v.id]==n) { return v }
+    }
+    PulseLevel { id:NONE,value:0.0,age:100.0 }
+}
+
+priv fn event_seed(id:u64,t:Tuning) -> u32 {
+    let seed=t.values[17].to_u32()
+    if seed==0 { id.to_u32()+10001 } else { seed }
+}
+
+priv fn delay_seconds(n:Node,t:Tuning,live:Signals) -> f32 {
+    let division=t.values[4].to_u64()
+    if division==0 { return n.value.to_f32()*0.001 }
+    let bpm=if t.values[6]>0.0 { t.values[6] } else if live.bpm>=30.0 { live.bpm } else { 120.0 }
+    let beats:f32=match division { 1=>0.25,2=>0.33333334,3=>0.5,4=>1.0,5=>2.0,_=>4.0 }
+    60.0*beats/clamp(bpm,30.0,240.0)
+}
+
+priv fn sync_label(mode:u64) -> str {
+    match mode { 1=>"1/16",2=>"1/8 T",3=>"1/8",4=>"1/4",5=>"1/2",6=>"1 bar",_=>"Free" }
+}
+
+// The input is sampled once per event. Queue entries keep their original
+// due times, even when the musician changes tempo or turns the delay knob.
+priv fn queue_trigger(mut track:EventTrack,n:Node,t:Tuning,event:PulseEvent,seed:u32,live:Signals) {
+    let roll=trim_random(track.serial,seed)
+    track.serial=track.serial.wrapping_add(1)
+    if track.pending.len()>=MAX_PENDING || roll>=t.values[1]*0.01 ||
+        event.time-track.last_accept+0.000001<t.values[3]*0.001 { return }
+    track.last_accept=event.time
+    let due=PulseEvent { time:event.time+delay_seconds(n,t,live),..event }
+    let i=track.pending.len()
+    track.pending.push(due)
+    // The soonest entry is last. Equal times preserve arrival order.
+    while i>0 && track.pending[i-1].time<=due.time {
+        track.pending[i]=track.pending[i-1]
+        i-=1
+    }
+    track.pending[i]=due
+}
+
+priv fn glide_hold(mut track:EventTrack,t:Tuning,time:f32) {
+    let ms=t.values[3]
+    if ms==0.0 { track.output=track.target }
+    else if track.last>=0.0 && time>track.last {
+        track.output=smooth(track.output,track.target,time-track.last,ms*0.00033333333)
+    }
+    track.last=time
+}
+
+priv fn sample_trigger(mut track:EventTrack,n:Node,t:Tuning,event:PulseEvent,seed:u32) {
+    glide_hold(mut track,t,event.time)
+    let draw=trim_random(track.serial,seed)
+    track.serial=track.serial.wrapping_add(1)
+    track.target=(t.values[1]+(n.value.to_f32()-t.values[1])*draw)*0.01
+    if track.serial==1 || t.values[3]==0.0 { track.output=track.target }
+    track.last_emit=event.time
+    track.fired.push(PulseEvent { time:event.time,power:track.output })
+}
+
+priv fn launch_input(p:Patch,id:u64,lane:u64,live:Signals,clock:EventClock,stamp:f32,neutral:f32,ordinal:u64) -> f32 {
+    let from=wire_source(p,id,lane)
+    if from>=p.nodes.len() { return neutral }
+    let n=p.nodes[from]
+    if n.kind==SAMPLE_HOLD && from<clock.tracks.len() && tuning(p,from).values[3]==0.0 {
+        // Two delayed edges can be due on the same display refresh.
+        let track=clock.tracks[from]
+        let v=track.previous
+        let seen:u64=0
+        for sample in track.fired {
+            if sample.time>stamp+0.000001 {break}
+            v=sample.power
+            if std.f32.abs(sample.time-stamp)<=0.000001 {
+                if seen==ordinal { break }
+                seen+=1
+            }
+        }
+        return v
+    }
+    clamp(source_value(p,n,live,from),0.0,1.0)
+}
+
+priv fn spawn_record(p:Patch,id:u64,t:Tuning,live:Signals,clock:EventClock,event:PulseEvent,serial:u32,ordinal:u64) -> Launch {
+    let n=p.nodes[id]
+    let v=t.values
+    let x=v[1]+2.0*launch_input(p,id,1,live,clock,event.time,0.5,ordinal)-1.0
+    let y=v[3]+2.0*launch_input(p,id,3,live,clock,event.time,0.5,ordinal)-1.0
+    let z=v[4]+2.0*launch_input(p,id,4,live,clock,event.time,0.5,ordinal)-1.0
+    let speed=v[6]*launch_input(p,id,6,live,clock,event.time,1.0,ordinal)
+    let hue=v[7]/360.0+launch_input(p,id,7,live,clock,event.time,0.0,ordinal)
+    let spread=v[8]*RAD*launch_input(p,id,8,live,clock,event.time,1.0,ordinal)
+    let seed=(trim_random(serial,event_seed(id,t))*16777216.0).to_u32()
+    let count=clamp(driven(p,n,live),1.0,4096.0).to_u64()
+    Launch { born:event.time,count,seed,origin:V3 {x,y,z},speed,hue,spread,
+        gravity:v[9],drag:v[10],turbulence:v[11],shortest:std.f32.min(v[12],v[13]),
+        longest:std.f32.max(v[12],v[13]),colour_jitter:v[14]/360.0,speed_jitter:v[15]*0.01,
+        size_jitter:v[16]*0.01,launch_y:v[0],flight:v[18]*0.001,angle:v[19]*RAD,fade:v[20]*0.01 }
+}
+
+priv fn expire_launches(mut track:EventTrack,now:f32) {
+    let keep:u64=0
+    for i in 0..track.launches.len() {
+        let burst=track.launches[i]
+        if now-burst.born>=burst.flight+burst.longest { continue }
+        if keep!=i { track.launches[keep]=burst.clone() }
+        keep+=1
+    }
+    while track.launches.len()>keep { let _=track.launches.try_pop() }
+}
+
+priv fn trigger_edges(mut track:EventTrack,p:Patch,src:u64,live:Signals,clock:EventClock) -> Vec<PulseEvent> {
+    let edges:Vec<PulseEvent>=[]
+    if src>=p.nodes.len() { return move edges }
+    let n=p.nodes[src]
+    let now=live.seconds
+    if n.kind==TRIGGER_DELAY {
+        if src<clock.tracks.len() { return clock.tracks[src].fired.clone() }
+        return move edges
+    }
+    let signal=source_value(p,n,live,src)
+    if n.kind==LFO {
+        let hz=n.value.to_f32()*0.01
+        if hz<=0.0 { return move edges }
+        let crossing:f32=match n.detail { 2=>0.5,3=>0.0,_=>0.25 }
+        let last=std.f32.floor(now*hz-crossing)
+        let first=if track.last<0.0 { last } else { std.f32.floor(track.last*hz-crossing)+1.0 }
+        if track.last<0.0 && signal<0.5 { return move edges }
+        // Count crossings between samples, including a dropped frame.
+        let step=std.f32.max(last-31.0,first)
+        for _ in 0..32 {
+            if step>last { break }
+            let stamp=(step+crossing)/hz
+            if stamp>=0.0 { edges.push(PulseEvent { time:if track.last<0.0 {now} else {stamp},power:1.0 }) }
+            step+=1.0
+        }
+        return move edges
+    }
+    let direct=n.kind==BEAT || n.kind==TYPING
+    let age=if n.kind==TYPING { live.key_age } else { live.beat_age }
+    let onset=direct && age<track.sample_age && age<0.15 && signal>0.0
+    if onset || (!track.high && signal>=0.5) {
+        let time=if onset { std.f32.max(0.0,now-age) } else { now }
+        edges.push(PulseEvent { time,power:clamp(signal,0.0,1.0) })
+        track.high=true
+    } else if signal<=0.22 { track.high=false }
+    track.sample_age=age
+    move edges
+}
+
+priv fn step_track(p:Patch,id:u64,mut live:Signals,mut clock:EventClock) {
+    let n=p.nodes[id]
+    let upstream=if n.src<p.nodes.len() {p.nodes[n.src].kind} else {NONE}
+    let track=std.mem.replace(mut clock.tracks[id],EventTrack {})
+    if track.kind!=n.kind { track=EventTrack {kind:n.kind} }
+    if track.wire!=n.src || track.upstream!=upstream {
+        let launches=std.mem.replace(mut track.launches,[])
+        track=EventTrack {kind:n.kind,wire:n.src,upstream,launches:move launches}
+    }
+    let now=live.seconds
+    let t=tuning(p,id)
+    track.fired.clear()
+    track.previous=track.output
+    let edges=trigger_edges(mut track,p,n.src,live,clock)
+    if n.kind==BURST { expire_launches(mut track,now) }
+    let prior_time:f32=-1.0
+    let ordinal:u64=0
+    for event in edges {
+        ordinal=if std.f32.abs(event.time-prior_time)<=0.000001 {ordinal+1} else {0}
+        prior_time=event.time
+        if n.kind==TRIGGER_DELAY { queue_trigger(mut track,n,t,event,event_seed(id,t),live) }
+        else if n.kind==SAMPLE_HOLD { sample_trigger(mut track,n,t,event,event_seed(id,t)) }
+        else if track.launches.len()<MAX_BURSTS {
+            track.launches.push(spawn_record(p,id,t,live,clock,event,track.serial,ordinal))
+            track.serial=track.serial.wrapping_add(1)
+            track.last_emit=event.time
+        }
+    }
+    if n.kind==TRIGGER_DELAY {
+        while !track.pending.is_empty() && track.pending[track.pending.len()-1].time<=now+0.000001 {
+            let .Some(fired)=track.pending.try_pop() else { break }
+            track.fired.push(fired)
+            track.last_emit=fired.time
+        }
+        track.output=if !track.fired.is_empty() || now-track.last_emit<0.035 {1.0} else {0.0}
+    } else if n.kind==SAMPLE_HOLD { glide_hold(mut track,t,now) }
+    if trigger_node(n.kind) {
+        live.triggers.push(PulseLevel {id,value:track.output,age:std.f32.max(0.0,now-track.last_emit)})
+    }
+    track.last=now
+    clock.tracks[id]=move track
+}
+
+priv fn has_events(p:Patch) -> bool {
+    for n in p.nodes { if event_node(n.kind) { return true } }
+    false
+}
+
+priv fn update_events(p:Patch,mut live:Signals,mut clock:EventClock,revision:u64=0) {
+    live.triggers.clear()
+    if live.seconds<clock.previous { clock=EventClock {} }
+    if clock.revision!=revision || clock.tracks.len()!=p.nodes.len() {
+        if !has_events(p) {
+            clock=EventClock {revision}
+            update_smoothing(p,mut live)
+            return
+        }
+        while clock.tracks.len()<p.nodes.len() { clock.tracks.push(EventTrack {}) }
+        while clock.tracks.len()>p.nodes.len() { let _=clock.tracks.try_pop() }
+        for id in clock.ids {
+            if id<p.nodes.len() && !event_node(p.nodes[id].kind) {clock.tracks[id]=EventTrack {}}
+        }
+        clock.ids.clear()
+        for id in ordered(p).ids {
+            let k=p.nodes[id].kind
+            if event_node(k) || k==SMOOTH { clock.ids.push(id) }
+        }
+        clock.revision=revision
+    }
+    let prior=std.mem.replace(mut live.eased,[])
+    for i in 0..clock.ids.len() {
+        let id=clock.ids[i]
+        let n=p.nodes[id]
+        if n.kind==SMOOTH {
+            if n.src<p.nodes.len() && source_active(p,n,live) {
+                sample_filter(p,id,prior,mut live)
+            }
+        } else if event_node(n.kind) { step_track(p,id,mut live,mut clock) }
+    }
+    clock.previous=live.seconds
+}
+
+// Still frames have a time and an input snapshot, not a running editor.
+// Reconstruct recent time locally, preserving the supplied age of a beat.
+// Bound the warm-up even for a request many hours into a show.
+priv fn replay_events(p:Patch,mut live:Signals,mut clock:EventClock) {
+    let end=live.seconds
+    let start=std.f32.max(0.0,end-24.0)
+    let beat=live.beat
+    let age=live.beat_age
+    let time=end-age
+    let steps=((end-start)*60.0).to_u64()
+    for i in 0..(steps+1) {
+        let now=end-(steps-i).to_f32()/60.0
+        live.seconds=now
+        if age<100.0 {
+            live.beat_age=if now<time {100.0} else {now-time}
+            live.beat=if now<time {0.0} else {beat}
+        }
+        update_events(p,mut live,mut clock)
+    }
+    live.beat=beat
+    live.beat_age=age
+}

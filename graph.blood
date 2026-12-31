@@ -120,7 +120,13 @@ priv const SMOOTH: u64 = 115
 priv const SMOOTH_MOTION: u64 = 116
 priv const GPU_LOAD: u64 = 117
 priv const STORM: u64 = 118
-priv const KINDS: u64 = 119
+priv const BURST: u64 = 119
+priv const SAMPLE_HOLD: u64 = 120
+priv const TRIGGER_DELAY: u64 = 121
+priv const LIFETIME: u64 = 122
+priv const FLOAT_CURVE: u64 = 123
+priv const FIELD_MASK:u64 = 124
+priv const KINDS: u64 = 125
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -137,11 +143,11 @@ priv fn output_type(id: u64) -> Port {
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == STAR_CLOUD || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
-priv fn source_kind(k: u64) -> bool { k == SMOOTH || k == GPU_LOAD || k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
-priv fn effect(k: u64) -> bool { k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
+priv fn source_kind(k: u64) -> bool { trigger_node(k) || k == SMOOTH || k == GPU_LOAD || k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn effect(k: u64) -> bool { k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -161,10 +167,11 @@ priv struct Uniforms {
     instanced: f32
 }
 
-@derive(Copy)
-priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0, motion: ArtMotion = ArtMotion {} }
+priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0, motion: ArtMotion = ArtMotion {}, profile:[f32;12]=[0.0;12] }
 
 priv struct Plan {
+    // A quiet emitter is a valid transparent layer, including in previews.
+    emitter:bool=false
     routes:Vec<u16> = []
     caustics: Option<CausticLight> = .None
     art: Vec<ArtTile> = []
@@ -205,6 +212,9 @@ priv struct Node {
 }
 
 priv struct Patch {
+    // Only non-default Lifetime connections need an outlet selector.
+    channels: std.Map<u64,u16> = std.Map.new<u64,u16>()
+    tuning: std.Map<u64,Tuning> = std.Map.new<u64,Tuning>()
     poses:std.Map<u64,SceneView> = std.Map.new<u64,SceneView>()
     banks:std.Map<u64,SceneBank> = std.Map.new<u64,SceneBank>()
     cameras: Vec<Camera> = []
@@ -253,6 +263,8 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         115 => 240
         116 => 320
         117 | 118 => 100
+        119 => 320
+        121 => 250
         61 => 750
         64 => 68
         65 => 200
@@ -287,6 +299,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
     let detail: u16 = match kind {
+        124 => 100
         118 => 55
         93 => 62, 94 => 55, 96 => 145, 98 => 3
         87 => 6, 86 => 60, 18 => 4, 23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
@@ -340,12 +353,18 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
+    if to == BURST || trigger_node(to) { return source_kind(from) && (!field || to == BURST) }
+    if to == INSTANCE && field { return scalar(from) || source_kind(from) }
+    if to == INSTANCE && from == TRAIL { return true }
+    if from == BURST { return !field && (to == TRAIL || to == INSTANCE || to == POSITION) ||
+        to == JOIN || (!field && (wrapper(to) || deformation(to) || to == RENDER)) }
     if from == CAMERA { return to == RENDER && field }
     if to == CAMERA { return trim_input(from) }
     if to == SWITCHER { return output_type(from)==.Texture }
     if to == TRIM { return if field { trim_input(from) } else { original_path(from) } }
     if to == CAUSTICS { return if field { source_kind(from) } else { scalar(from) } }
     if to == PATH_LIGHTS { return if field { source_kind(from) } else { from == SVG_PATH } }
+    if to==FIELD_MASK { return if field { trim_input(from) } else { output_type(from)==.Texture } }
     if to == LAYER_TRANSFORM { return if field { source_kind(from) } else { output_type(from) == .Texture } }
     // A 3D coordinate warp, a density pattern and a scalar are distinct.
     // Combining media happens before shading. Transform Geometry can sit
@@ -380,7 +399,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
         return output_type(from) == .Geometry && !volume_shape(from) && !volume_finish(from) && from != SMOOTH_MOTION
     }
     if to == CONTROL { return source_kind(from) && from != CONTROL }
-    if to == ENVELOPE { return from == BEAT || from == LFO || from == TYPING || from == GITHUB || agent_source(from) }
+    if to == ENVELOPE { return from == TRIGGER_DELAY || from == BEAT || from == LFO || from == TYPING || from == GITHUB || agent_source(from) }
     if deformation(to) { return output_type(from) == .Geometry }
     if to == TRAIL { return point_kind(from) || from == POSITION || from == INSTANCE }
     if scalar(to) || to == RAMP { return scalar(from) || source_kind(from) }
@@ -395,6 +414,7 @@ priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     let to = p.nodes[dst].kind
     if !has_value(to) || to == ASPECT || source_kind(to) || depends_on(p,src,dst) { return false }
     if to == TRIM || to == CAMERA { return trim_input(p.nodes[src].kind) }
+    if to == INSTANCE && scalar(p.nodes[src].kind) { return true }
     if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) && to < KINDS
 }
@@ -418,6 +438,7 @@ priv fn peak(p: Patch,n: Node) -> f32 {
 
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
     if n.kind == CAMERA { return camera_zoom_level(p,n,live) }
+    if n.kind == INSTANCE && n.signal != NONE && scalar(p.nodes[n.signal].kind) { return n.value.to_f32() }
     let base = peak(p,n)
     if n.signal == NONE { return base }
     let src = p.nodes[n.signal]
@@ -430,9 +451,9 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
         let (lo,hi) = bounds(n.kind)
         return clamp(base*f,lo,hi)
     }
-    if n.kind == STORM { return base*clamp(source_value(p,src,live),0.0,1.0) }
+    if n.kind == FIELD_MASK || n.kind == STORM { return base*clamp(source_value(p,src,live,n.signal),0.0,1.0) }
     if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == COMPOSITE || n.kind == MIX_FIELDS || n.kind == BUMP { 0.0 } else { base } }
-    let level = source_value(p,src,live)
+    let level = source_value(p,src,live,n.signal)
     // A deformer sets its peak travel in world units. Sensitivity decides
     // how soon it reaches that limit, never how far a loud transient can jump.
     if n.kind == STRETCH { return 100.0+(base-100.0)*clamp(level,0.0,1.0) }
@@ -502,7 +523,28 @@ priv fn pass_count(plan: Plan) -> u64 {
 
 priv fn live_plan(p: Patch, time: f32, input: Signals,clock: CurveClock = CurveClock {}) -> Plan {
     let live = Signals { seconds: time, ..input.clone() }
+    if clock.events.previous<0.0 && has_events(p) {
+        let isolated=CurveClock {}
+        replay_events(p,mut live,mut isolated.events)
+        return output_plan(p,p.active,live,isolated,false)
+    }
     output_plan(p,p.active,live,clock,false)
+}
+
+// The same twelve horizontal sites as Spectrum. Only the profile crosses
+// the CPU/GPU boundary. Metal interpolates and masks premultiplied light.
+priv fn mask_profile(p:Patch,id:u64,live:Signals) -> Option<[f32;12]> {
+    let profile:[f32;12]=[0.0;12]
+    if id==NONE {return .Some(profile)}
+    let ctx=CurveSample {index:0,phase:0.0,live:live.clone()}
+    for i in 0..SPECTRUM_BINS {
+        let left:u64=32
+        ctx.index=i
+        ctx.phase=i.to_f32()/11.0
+        let .Some(x)=trim_field(p,id,ctx,mut left) else { return .None }
+        profile[i]=clamp(x,0.0,1.0)
+    }
+    .Some(profile)
 }
 
 priv fn output_plan(p:Patch,id:u64,live:Signals,clock:CurveClock,compact:bool) -> Plan {
@@ -553,6 +595,11 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                 if budget.images>ART_LAYER_LIMIT {return Plan {count:0,uniforms:u,warning:"Limit artwork to 24 layers per Output."}}
                 for op in passes {
                     if op.kind==FOCUS && op.value>0.0 {return Plan {count:0,uniforms:u,warning:"Depth of Field needs a geometry Render branch."}}
+                }
+                // Sampling the mask at the final artwork pixel avoids an
+                // extra full-frame texture and pass on illustrated boards.
+                if !passes.is_empty() && passes[passes.len()-1].kind==FIELD_MASK {
+                    tiles[0].mask=passes.try_pop()
                 }
                 let count=tiles.len()
                 return Plan {count,art:move tiles,uniforms:u,passes:move passes}
@@ -610,7 +657,8 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                 let branches: Vec<Plan> = []
                 branches.push(move back)
                 branches.push(move front)
-                return Plan { count, uniforms: u, branches: move branches, passes: move passes, blend, shadows }
+                let emitter=branches[0].emitter || branches[1].emitter
+                return Plan { count, emitter, uniforms: u, branches: move branches, passes: move passes, blend, shadows }
             }
             5 | 85 => ()
             26 => {
@@ -620,7 +668,12 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                 u.gain = clamp(u.gain * value / 100.0,0.0,64.0)
             }
             k if effect(k) => {
-                if k == LAYER_TRANSFORM {
+                if k==FIELD_MASK {
+                    let .Some(profile)=mask_profile(p,n.field,live) else {
+                        return Plan {count:0,uniforms:u,warning:"Field Mask needs a scalar profile of up to 32 instructions."}
+                    }
+                    passes.push(Pass {kind:k,value:value*0.01,gamma:n.detail.to_f32()*0.01,profile})
+                } else if k == LAYER_TRANSFORM {
                     passes.push(Pass {kind:k,value,motion:art_motion(p,cursor,live)})
                 } else if k == FOCUS {
                     passes.push(Pass { kind: k, value, gamma: n.detail.to_f32()*0.01 })

@@ -29,7 +29,7 @@ test "the agent guide follows the live shelves and the installed socket descript
 }
 
 test "worked guide patches assemble on a blank board with editable groups and clear cables" {
-    for topic in ["beads","trails","volumes","trim"] {
+    for topic in ["beads","trails","volumes","trim","fireworks"] {
         let app = State { patch: Patch {},revision: 73,mcp_mode: 1 }
         let response = guide_answer("{\"topic\":\"$topic\"}")
         assert !response.failed
@@ -37,7 +37,12 @@ test "worked guide patches assemble on a blank board with editable groups and cl
         let ops = std.json.decode<Vec<McpOp>>(lesson.ops)?
         let request = McpBatch { base_revision: 73,arrange: .Some(true),dry_run: .Some(true),ops: move ops }
         let .Ok(stage) = move mcp_prepare(app,request) else { assert false; return }
-        assert stage.patch.active != NONE && stage.candidates > 0
+        assert stage.patch.active != NONE
+        if topic=="fireworks" {
+            assert stage.candidates==0
+            let launch=live_plan(stage.patch,4.0,Signals {listening:true,beat:1.0,beat_age:0.82})
+            assert launch.warning.is_empty() && launch.count==380*16
+        } else { assert stage.candidates>0 }
         assert app.revision == 73 && app.patch.nodes.len() == 0 && app.undo.len() == 0
         let report = board_report(stage.patch)
         assert report.issues.len() == 0 && !report.truncated && report.visible_cards > 3

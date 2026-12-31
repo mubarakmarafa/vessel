@@ -25,7 +25,7 @@ Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and 
 
 ## Design with the installed library
 
-Call `vessel_get_guide` for the installed shelves. Ask for `topic` **trim**, **illustrations**, **volumes**, **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
+Call `vessel_get_guide` for the installed shelves. Ask for `topic` **trim**, **illustrations**, **volumes**, **beads**, **trails** or **fireworks** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
@@ -40,6 +40,13 @@ Call `vessel_get_guide` for the installed shelves. Ask for `topic` **trim**, **i
 - **Data** · Give the strongest signal an unmistakable change of shape. Leave a good pose at zero. Map Range maps −1…1 to two endpoints, so a zero signal gets their midpoint. Let the user choose capture sources. Never enable an input or grant access on their behalf.
 
 A wire names the destination and its lane. For example, `{"op":"connect","source":1,"id":3,"lane":1}` feeds 1 into the second inlet of 3. Assign each additional parameter in its own `set_param` operation. Use `hex` for colours and `enabled` for pins.
+
+### Launches, lifetimes and light
+
+- Ask `vessel_get_guide` for `{"topic":"fireworks"}` to get a working patch. Share the same pulse between Particle Burst and separate Sample and Hold nodes on X (1), Y (3) and Hue (7). For launches use zero smoothing. A position of 50% keeps that axis centred. A 10% hue range spans 36°. Use independent seeds. Try a second bank with Trigger Delay for an answer across the sky.
+- Feed Lifetime into a field consumer. Name the source `outlet` on each `connect` operation. For example, shape Remaining through Float Curve into Point Sprites opacity (1) and Progress into Colour Ramp → Set Material. Set min/max life and fade on the emitter. Keep the trail shorter than a spark's life.
+- Test the isolated Beat example at `time=4`. Compare silence, `simulate={"beat":1,"beat_age":0.22}`, then ages 0.82 and 3 seconds. Look for a rising comet, an expanding shell, then darkness. The gallery example also has a free-running LFO. Disable that lane for a silence test. Check two overlapping bursts before declaring the graph finished.
+- For a musical skyline, separate lit windows from the building shapes. Feed Spectrum into Field Mask Profile, align Baseline to street level, then add the masked light over the city. Reflect just the luminous layer with Layer Transform → Reflection. Keep the foreground crisp.
 
 ### Illustrations and pointer motion
 

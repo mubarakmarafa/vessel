@@ -29,12 +29,13 @@ priv fn source_active(p: Patch, n: Node, live: Signals) -> bool {
     signal_available(n.kind,live)
 }
 
-priv fn source_level(p: Patch, n: Node, live: Signals) -> f32 {
+priv fn source_level(p: Patch, n: Node, live: Signals,id:u64=NONE) -> f32 {
     if !source_active(p,n,live) { return 0.0 }
     if n.kind == SMOOTH { return filter_value(p,n,live) }
+    if trigger_node(n.kind) { return pulse_level(p,n,live,id).value }
     if n.kind == CONTROL && n.src != NONE {
         let low = n.detail.to_f32()/100.0
-        return low+(1.0-low)*clamp(source_value(p,p.nodes[n.src],live),0.0,1.0)
+        return low+(1.0-low)*clamp(source_value(p,p.nodes[n.src],live,n.src),0.0,1.0)
     }
     if n.kind == APPEARANCE && n.value != 0 { return if n.value == 2 { 1.0 } else { 0.0 } }
     if n.kind == WEBSOCKET { return socket_level(live.socket,n.value) }
@@ -48,7 +49,8 @@ priv fn source_level(p: Patch, n: Node, live: Signals) -> f32 {
             if trigger.kind == LFO {
                 let rate = trigger.value.to_f32()*0.01
                 age = (live.seconds*rate-std.f32.floor(live.seconds*rate))/rate
-            } else if trigger.kind == TYPING { age = live.key_age }
+            } else if trigger.kind==TRIGGER_DELAY { age=pulse_level(p,trigger,live,n.src).age }
+            else if trigger.kind == TYPING { age = live.key_age }
             else if agent_source(trigger.kind) { age = agent_sample(live.agents,trigger).age }
             else if trigger.kind == GITHUB { age = live.github_age }
             else { age = live.beat_age }
@@ -64,15 +66,15 @@ priv fn source_level(p: Patch, n: Node, live: Signals) -> f32 {
     reading(n.kind,live)
 }
 
-priv fn source_value(p: Patch, n: Node, live: Signals) -> f32 {
-    let sample = source_level(p,n,live)
+priv fn source_value(p: Patch, n: Node, live: Signals,id:u64=NONE) -> f32 {
+    let sample = source_level(p,n,live,id)
     if n.kind == GPU_LOAD && n.detail > 0 {
         // Keep the meter honest. Only the outgoing signal subtracts the
         // user’s idle allowance, with full utilization still reaching 1.
         let floor = n.detail.to_f32()/100.0
         return clamp((sample-floor)/(1.0-floor),0.0,1.0)*n.value.to_f32()*0.01
     }
-    if n.kind == SMOOTH || n.kind == APPEARANCE || n.kind == WEBSOCKET || n.kind == TIME_OF_DAY || n.kind == LFO || n.kind == ENVELOPE || n.kind == BAND { return sample }
+    if trigger_node(n.kind) || n.kind == SMOOTH || n.kind == APPEARANCE || n.kind == WEBSOCKET || n.kind == TIME_OF_DAY || n.kind == LFO || n.kind == ENVELOPE || n.kind == BAND { return sample }
     if n.kind == CONTROL { return sample*n.value.to_f32()/100.0 }
     sample*n.value.to_f32()*0.01
 }

@@ -66,7 +66,17 @@ priv fn filter_value(p:Patch,n:Node,live:Signals) -> f32 {
     }
     // An isolated authoring render has no previous frame to ease from.
     if n.src >= p.nodes.len() { return 0.0 }
-    source_value(p,p.nodes[n.src],live)
+    source_value(p,p.nodes[n.src],live,n.src)
+}
+
+priv fn sample_filter(p:Patch,index:u64,prior:Vec<EasedSignal>,mut live:Signals) {
+    let n=p.nodes[index]
+    let target = source_value(p,p.nodes[n.src],live,n.src)
+    let item = EasedSignal { id:index,src:n.src,ms:n.value,time:live.seconds,level:target }
+    for old in prior {
+        if old.id == index { item = ease_signal(old,item); break }
+    }
+    live.eased.push(item)
 }
 
 // Sample each wire once per scene tick, regardless of how many Outputs use
@@ -89,12 +99,7 @@ priv fn update_smoothing(p:Patch,mut live:Signals) {
         while chain.try_pop() is .Some(index) {
             let n = p.nodes[index]
             if !source_active(p,n,live) { continue }
-            let target = source_value(p,p.nodes[n.src],live)
-            let item = EasedSignal { id:index,src:n.src,ms:n.value,time:live.seconds,level:target }
-            for old in prior {
-                if old.id == index { item = ease_signal(old,item); break }
-            }
-            live.eased.push(item)
+            sample_filter(p,index,prior,mut live)
         }
     }
 }

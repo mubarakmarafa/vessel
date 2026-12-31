@@ -1,0 +1,187 @@
+namespace vessel
+
+priv fn bezier_shader() -> str {
+    """
+float cubicUnit(float a,float b,float c,float d,float t) {
+    float u=1.-t;
+    return u*u*u*a+3.*u*u*t*b+3.*u*t*t*c+t*t*t*d;
+}
+float easeField(constant float *h,float x) {
+    if(x<=0.) return h[0];
+    if(x>=1.) return h[5];
+    // A safeguarded inverse works even with vertical tangents.
+    float low=0,high=1;
+    for(int i=0;i<16;++i) {
+        float m=(low+high)*.5;
+        if(cubicUnit(0.,h[1],h[3],1.,m)<x) low=m; else high=m;
+    }
+    return cubicUnit(h[0],h[2],h[4],h[5],(low+high)*.5);
+}
+float lifetimeChannel(float2 life,uint channel) {
+    if(life.y<=0.) return 0.;
+    float t=saturate(life.x/life.y);
+    switch(channel) {
+        case 1: return max(0.,life.x);
+        case 2: return life.y;
+        case 3: return 1.-t;
+        case 4: return life.x>=0. && life.x<life.y ? 1. : 0.;
+        default:return t;
+    }
+}
+"""
+}
+
+priv fn particle_shader() -> str {
+    """
+// Empty particles are clipped, including their coverage. A black point at
+// the origin would still erase a background with alpha-over compositing.
+Dot darkSpark() { return {float4(2,2,2,1),1.,float3(0),-2.,float3(0)}; }
+float3 sparkColour(float hue) {
+    float3 h=saturate(abs(fract(hue+float3(0.,2./3.,1./3.))*6.-3.)-1.);
+    return mix(float3(.016),float3(1),h*h);
+}
+float3 offsetSpark(float3 p,float time,constant Params &u) {
+    float t=time*.78539816;
+    return p+u.amount*.15*float3(sample1(p.y*u.frequency+t),sample1(p.z*u.frequency-t),sample1(p.x*u.frequency+t));
+}
+Dot launchDot(uint vid,constant Params &u,constant float* d,constant float* samples,
+              constant float* ram,constant float* shot,texture3d<half> lattice) {
+    uint total=uint(d[3]),global=vid%total;
+    float tail=d[377]>1. ? float(vid/total)/(d[377]-1.) : 0.;
+    float lag=tail*d[375];
+    uint slot=0,begin=0;
+    constant float *b=d+uint(d[1]);
+    while(global>=uint(b[0]) && slot+1<uint(d[2])) {
+        begin=uint(b[0]); b+=$BURST_STRIDE; ++slot;
+    }
+    // Only the index within its own shell and the frozen launch seed
+    // determine a spark. Expiring another shell never renumbers this one.
+    uint id=global-begin,seed=uint(b[2]);
+    float current=b[1],age=current-lag;
+    float duration=mix(b[12],b[13],fieldRandom(id,seed+1u));
+    if(current>=duration || age< -b[17]) return darkSpark();
+    float3 center=float3(b[3],b[4],b[5]);
+    float3 point=center,delta=0.;
+    float dt=tail>0. ? d[375]/(d[377]-1.) : 0.;
+    float3 ink;
+    float intensity=1., radius=1.;
+    float luck=fieldRandom(id,seed+7u);
+    float turnJitter=2.*fieldRandom(id,seed+8u)-1.;
+    bool rising=age<0.;
+    if(rising) {
+        // The optional fuse is a single ascending comet with a shed of
+        // short-lived cinders. Arrival coincides exactly with the burst.
+        if(id>=28 || b[17]<=0.) return darkSpark();
+        float jitter=id==0 ? 0. : .16*luck;
+        float t=saturate(1.+(age-jitter)/b[17]);
+        if(t<=0.) return darkSpark();
+        float arc=sin(t*3.14159265);
+        point.y=mix(b[20],center.y,t*(1.36-.36*t));
+        point.x+=arc*.075*(fieldRandom(0u,seed+6u)*2.-1.)+turnJitter*jitter*.10;
+        float head=min(1.,t+dt/b[17]);
+        delta.y=(center.y-b[20])*(head-t)*(1.36-.36*(head+t));
+        delta.x=(sin(head*3.14159265)-arc)*.075*(fieldRandom(0u,seed+6u)*2.-1.);
+        intensity=id==0 ? 6. : .38*(1.-luck)*(.3+.7*fieldRandom(id,seed+9u));
+        radius=id==0 ? 1.85 : .53;
+        ink=float3(1.,.48,.11);
+    } else {
+        float progress=age/duration;
+        float a=b[18]+(fieldRandom(id,seed+2u)-.5)*b[8];
+        float depth=2.*fieldRandom(id,seed+3u)-1.;
+        float circle=sqrt(saturate(1.-depth*depth));
+        float speed=b[6]*(1.+(2.*fieldRandom(id,seed+4u)-1.)*b[15]);
+        float3 velocity=float3(circle*sin(a),circle*cos(a),depth)*speed;
+        // Solve dv/dt = gravity - drag*v analytically. Evaluate the same
+        // path at earlier ages for trails, independent of the frame rate.
+        float k=b[10],s=k*age;
+        float travel=s<.025 ? age*(1.-s*(.5-s/6.)) : (1.-exp(-s))/k;
+        float fall=s<.025 ? age*age*(.5-s*(1./6.-s/24.)) : (age-travel)/k;
+        point+=velocity*travel;
+        point.y-=b[9]*fall;
+        // Advance to the next sample analytically. Reuse the velocity at
+        // the start of this segment for both the ballistic and drag cases.
+        float travelStep=k*dt<.025 ? dt*(1.-k*dt*.5) : (1.-exp(-k*dt))/k;
+        delta=velocity*exp(-s)*travelStep;
+        delta.y-=b[9]*(travel*travelStep+(k*dt<.025 ? dt*dt*.5 : (dt-travelStep)/k));
+        if(b[11]>0.) {
+            float3 phase=6.2831853*float3(luck,fieldRandom(id,seed+9u),fieldRandom(id,seed+10u));
+            float3 wave=sin(phase+age*float3(3.2,2.2,2.7))+.34*sin(phase.zxy*3.4+age*7.7);
+            point+=b[11]*wave*progress*progress;
+            float3 rate=float3(3.2,2.2,2.7);
+            float3 change=rate*cos(phase+age*rate)+2.618*cos(phase.zxy*3.4+age*7.7);
+            delta+=dt*b[11]*progress*(change*progress+wave*(2./duration));
+        }
+        float fade=b[19]>0. ? 1.-smoothstep(1.-b[19],1.,progress) : 1.;
+        float twinkle=.86+.14*sin(23.*age+luck*91.);
+        intensity=fade*twinkle*(.87+2.9*pow(luck,5.));
+        radius=(1.+(2.*fieldRandom(id,seed+5u)-1.)*b[16])*(1.-.44*progress);
+        float jitter=b[14]*turnJitter;
+        ink=sparkColour(b[7]+jitter);
+        if(u.tint<0.) ink=customColor(u.tint);
+        float2 life=float2(age,duration);
+        ink=materialRamp(ink,id,u.time-lag,point,d,samples,ram,lattice,life);
+        if(d[356]==0 && u.tint>=0.) {
+            ink=mix(ink,float3(1.,.175,.024),.82*smoothstep(.48,.92,progress));
+            ink=mix(ink,float3(1.,.95,.84),1.-smoothstep(.0,.12,progress));
+        }
+        if(d[8]>0.) radius*=clamp(fieldValueAt(12,uint(d[8]),id,u.time-lag,point,d,samples,ram,lattice,life),0.,8.);
+        if(d[9]>0.) intensity*=saturate(fieldValueAt(108,uint(d[9]),id,u.time-lag,point,d,samples,ram,lattice,life));
+        float emission=emissionAt(id,u.time-lag,point,d,samples,ram,lattice,life);
+        intensity*=(d[379]==3 ? 0. : 1.)+emission;
+        // Finite ignition energy per launch, independent of particle count.
+        intensity*=mix(.17,1.,smoothstep(.0,.065,age));
+    }
+    if(tail>0.) {
+        // Keep a bright leading bead as trail sample count changes.
+        float glint=.68+.32*sin(31.*tail+luck*81.);
+        intensity*=pow(1.-tail,1.65)*min(1.,8./d[377])*glint;
+        radius*=.93-.53*tail;
+    }
+    if(intensity<=.00001 || radius<=0. || u.size<=0.) return darkSpark();
+    float3 tip=point+delta;
+    if(u.amount>0.) {
+        point=offsetSpark(point,u.time-lag,u);
+        tip=dt>0. ? offsetSpark(tip,u.time-lag+dt,u) : point;
+    }
+    float3 end=transformPosition(d+308,tip);
+    point=transformPosition(d+308,point);
+    float3 normal=unitOr(point,float3(0,0,1));
+    point=deform(point,normal,point,false,0,uint(d[374]),id,u.time-lag,d,samples,ram,lattice,float2(max(0.,age),duration));
+    if(dt>0. && d[374]>0.) {
+        float3 tipNormal=unitOr(end,float3(0,0,1));
+        end=deform(end,tipNormal,end,false,0,uint(d[374]),id,u.time-lag+dt,d,samples,ram,lattice,float2(max(0.,age+dt),duration));
+    }
+    float perspective=1.;
+    float tipScale=1.;
+    if(shot[12]>0.) {
+        point=transpose(shotBasis(shot))*(point-shotEye(shot));
+        if(point.z>-.099 || point.z<=-10.) return darkSpark();
+        perspective=4.5*shot[12]/(-point.z);
+        end=transpose(shotBasis(shot))*(end-shotEye(shot));
+        tipScale=4.5*shot[12]/max(.099,-end.z);
+    } else {
+        point.xz=turn(point.xz,d[348]);
+        point.yz=turn(point.yz,d[347]);
+        end.xz=turn(end.xz,d[348]);
+        end.yz=turn(end.yz,d[347]);
+    }
+    float2 projected=point.xy*float2(.625,1.)*perspective*d[346]+float2(d[344],d[345]);
+    float size=7.6*u.size*radius*perspective*d[346]*u.operation;
+    float width=clamp(size,1.75,380.);
+    float weight=min(1.,size*size/(width*width));
+    float2 edge=0.;
+    if(dt>0.) {
+        // Bounded quads keep a wide spread, long trail or steep camera
+        // angle from issuing arbitrarily large sprites.
+        float pixels=float(${GRID.height})*u.operation;
+        edge=(end.xy*tipScale-point.xy*perspective)*d[346]*float2(.5,-.5)*pixels;
+        float span=length(edge);
+        edge*=min(1.,20./max(span,1.e-5));
+        projected+=edge*float2(.625,-1.)/pixels;
+        weight*=width/(width+.77*min(span,20.));
+    }
+    float box=width+max(abs(edge.x),abs(edge.y));
+    return {float4(projected,0,1),box,ink*intensity*weight,-2.,float3(edge/box,box/width)};
+}
+"""
+}

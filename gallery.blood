@@ -30,7 +30,7 @@ priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
 
 // Gallery and review frames never sample or advance the board's history.
 priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -> Option<Obj> needs { Metal } {
-    if plan.count == 0 || !plan.warning.is_empty() { return .None }
+    if (plan.count == 0 && !plan.emitter) || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
     let routes=std.mem.replace(mut gpu.routes,[])
     let histories = std.mem.replace(mut gpu.trails,[])
@@ -99,6 +99,7 @@ priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width
 priv fn gallery_time(name: str) -> f32 {
     match name {
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
+        "Fireworks" => 1.03
         "After Hours" => 3.4
         "Weather" => 18.82
         "Cumulus" => 2.5
@@ -142,6 +143,11 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     let time = (now-cache.start).to_f32()*0.000000001+gallery_time(name)
     let .Some(active) = cache.active_patch else {return false}
     let sample = gallery_sample(name,time)
+    if has_events(active) {
+        sample.seconds=time
+        if cache.curves.events.previous<0.0 { replay_events(active,mut sample,mut cache.curves.events) }
+        else { update_events(active,mut sample,mut cache.curves.events) }
+    }
     advance_curves(mut cache.curves,active,now-cache.start,sample)
     let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(active,time,sample,cache.curves),width) else { return false }
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
@@ -253,6 +259,7 @@ priv fn example_hint(name: str) -> str {
         "Loom" => "Agents"
         "Cardinal" => "Tool calls"
         "After Hours" => "SVG + audio"
+        "Fireworks" => "Beat + treble"
         "Weather" => "CPU + GPU"
         "Cumulus" => "Microphone"
         "Quill" => "Frequency bands"

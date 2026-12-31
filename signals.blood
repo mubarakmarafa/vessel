@@ -20,6 +20,7 @@ priv struct Signals {
     github_age: f32 = 100.0
     gpu: f32 = -1.0
     eased: Vec<EasedSignal> = []
+    triggers: Vec<PulseLevel> = []
     cpu: f32 = 0.0
     ram: f32 = 0.0
     audio: f32 = 0.0
@@ -45,7 +46,7 @@ priv fn audio_source(k: u64) -> bool { k == AUDIO || k == BASS || k == MID || k 
 
 priv fn signal_available(k: u64, live: Signals) -> bool {
     if k == GPU_LOAD { return live.gpu >= 0.0 }
-    if k == SMOOTH { return true }
+    if k == SMOOTH || trigger_node(k) { return true }
     if k == MICROPHONE { return live.mic_ready }
     if k == AUDIO && live.mic_bands { return false }
     if audio_source(k) { return live.listening }
@@ -229,5 +230,5 @@ priv fn tick_scene(mut app: State,mut metrics: Sampler,mut history: buf<f32>,mut
     }
     if app.audio.source == .Test { test_bands_response(mut app.live,app.elapsed.to_f32()*0.000000001,app.audio.attack_ms,app.audio.release_ms) }
     app.live.seconds = app.elapsed.to_f32()*0.000000001
-    if !app.paused || app.dirty { update_smoothing(app.patch,mut app.live) }
+    if !app.paused || app.dirty { update_events(app.patch,mut app.live,mut app.curves.events,app.revision) }
 }

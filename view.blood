@@ -95,9 +95,9 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: u
     let (target,lane) = magnet(s)
     if s.action == .FromOutput {
         let b = if target == NONE || !compatible(s.patch,s.pin,target,lane) { s.pointer } else { pull(s.pointer,input_at(s,target,lane)) }
-        wire(mut c,flying(s,jack_at(s,s.pin,false,false),b),ink(),s.scale)
+        wire(mut c,flying(s,jack_at(s,s.pin,false,false,s.lane),b),ink(),s.scale)
     } else {
-        let a = if target == NONE || !compatible(s.patch,target,s.pin,s.lane) { s.pointer } else { pull(s.pointer,jack_at(s,target,false,false)) }
+        let a = if target == NONE || !compatible(s.patch,target,s.pin,s.lane) { s.pointer } else { pull(s.pointer,jack_at(s,target,false,false,lane)) }
         wire(mut c,flying(s,a,input_at(s,s.pin,s.lane)),ink(),s.scale)
     }
 }
@@ -136,10 +136,17 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx, front: bool
             let catch = ease((pass+0.09)/0.09)*(1.0-ease(pass/0.25))
             let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink().mix_srgb(blood_red(),catch*std.f32.sqrt(pulse.peak)) }
             let field = if input {
-                (n.kind == TRIM && lane > 0) || n.kind == CAMERA || (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP || n.kind == CAUSTICS) && lane == 0)
+                (n.kind == TRIM && lane > 0) || n.kind == CAMERA || (n.kind==INSTANCE && lane>=1) || (n.kind==FIELD_MASK && lane==1) || (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP || n.kind == CAUSTICS) && lane == 0)
             } else { output_type(n.kind) == .Field }
             let filled = !input || (wire_source(s.patch,i,lane) != NONE && wire_progress(s,i,lane) >= 1.0)
             if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
+            if !input && n.kind==LIFETIME && !folded(s,i) {
+                for out in 1..5 {
+                    let a=jack_at(s,i,false,false,out)
+                    if ok && near(s.pointer,a) { c.ring(ui.canvas.Pt.new(a.x,a.y),9.0*z,0.0,6.284,1.0,ui.canvas.StrokeStyle {width:2.0*z,ink:ink()}) }
+                    diamond(mut c,a,color,true,z)
+                }
+            }
             let arrival_here = s.pulse_dst == i && s.pulse_lane == lane
             let continuation = s.second_splash is .Some(cut) && cut.dst == i && cut.lane == lane
             if lit && input && (arrival_here || continuation) { splash(mut c,p,age/0.31) }
@@ -270,10 +277,14 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             let count=scene_count(bank_at(s.patch,i))
                             let existing=if count==0 && editable { gather_count(s.patch,i) } else { 0 }
                             if existing>1 { "Gather $existing ↗" } else if count>0 { if count==1 { "1 scene" } else { "$count scenes" } } else { "Scenes" }
-                        } else if k == CONTROL { if n.src != NONE { title(s.patch.nodes[n.src].kind) } else if editable && hovered == i && z >= 0.68 { "Rename  ↵" } else { "Input" } } else if source_kind(k) {
+                        } else if k == CONTROL { if n.src != NONE { title(s.patch.nodes[n.src].kind) } else if editable && hovered == i && z >= 0.68 { "Rename  ↵" } else { "Input" } } else if trigger_node(k) { "Trigger" } else if source_kind(k) {
                             node_readout(s,n)
                         } else if has_input(k) && k != CAMERA { port_name(k,0) } else { "" }
                         let right = match k {
+                            119 => "Points"
+                            120 => if n.src==NONE {"Held"} else { "${(source_value(s.patch,n,s.live,i)*100.0+0.5).to_u64()}%" }
+                            121 => if pulse_level(s.patch,n,s.live,i).age<0.14 {"Fired"} else {"Pulse"}
+                            122 => "Progress"
                             93 => "Density"
                             112 => "Camera"
                             94 => "Curl"
@@ -294,7 +305,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             _ => if !editable { if s.patch.active != i { "" } else if s.proof { "Preview" } else { "Current" } }
                                  else if s.patch.active == i { "Live" } else if hovered == i { "Make active" } else { "Preview" }
                         }
-                        let clear = left == right || (z < 0.7 && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
+                        let clear = left == right || (z < 0.7 && !trigger_node(k) && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
                         label(mut v,"in",left,muted(),12.0*line)
                         if k == OUTPUT && i == s.patch.active && editable {
                             let mouse = world(s,s.pointer)
@@ -329,6 +340,14 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             }
                         }
                     }
+                } else if k==LIFETIME {
+                    for out in 1..5 {
+                        v.row("life$out",ui.Box { h:.Fixed(SOCKET_ROW*z), align:.Center,justify:.End }) { v =>
+                            label(mut v,"out",life_name(out),color,12.0*line)
+                        }
+                    }
+                } else if tuned_node(k) {
+                    tuning_controls(s,i,z,mut v)
                 } else if k == SWITCHER {
                     switch_rows(s,i,z,mut v)
                 } else if k == CAMERA {
@@ -353,7 +372,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     v.row("field", ui.Box { h: .Fixed((if meter { STRIP } else { SOCKET_ROW })*z),align: .Center }) { v =>
                         if meter {
                             v.canvas("meter",ui.Size { w: INNER*z,h: 15.0*z }) { mut c,_ =>
-                                meter_ticks(mut c,source_level(s.patch,n,s.live),color,z,INNER)
+                                meter_ticks(mut c,source_level(s.patch,n,s.live,i),color,z,INNER)
                             }
                         }
                         if part == .Instances || part == .Deform || part == .Secondary || part == .Join || part == .Surface { label(mut v,"input",port_name(k,1),muted(),12.0*line) }
@@ -395,7 +414,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 if has_value(k) && k != TRIM {
                     let (lo,hi) = panel_bounds(s.patch,i)
                     let value = editable_value(s,i)
-                    let name=if k!=SWITCHER { parameter(k) } else if n.detail==0 { "Select" }
+                    let name=if k==TRIGGER_DELAY && tuning(s.patch,i).values[4]!=0.0 { "Free delay" }
+                        else if k!=SWITCHER { parameter(k) } else if n.detail==0 { "Select" }
                         else if n.signal==NONE { "Every 4 s" } else { "Trigger" }
                     numeric_row(mut v,"parameter",name,display(k,(value+0.5).to_u64()),value_ratio(k,value,lo,hi),z,n.selected,n.signal != NONE)
                 }

@@ -19,8 +19,11 @@ priv struct McpKind { kind: str }
 @derive(std.Json)
 priv struct McpInlet { lane: u64, name: str, accepts: Vec<str> }
 
-@derive(Copy, std.Json)
-priv struct McpWire { source: u64, id: u64, lane: u64 }
+@derive(std.Json)
+priv struct McpWire {
+    source: u64, id: u64, lane: u64
+    @std.Json(omit_empty: true) outlet: Option<str> = .None
+}
 
 @derive(std.Json)
 priv struct McpColour {
@@ -55,6 +58,7 @@ priv struct McpCard { width: f32, height: f32 }
 
 @derive(std.Json)
 priv struct McpDescription {
+    @std.Json(omit_empty: true) outlets: Option<Vec<str>> = .None
     @std.Json(omit_empty: true) card: Option<McpCard> = .None
     kind: str
     output: Option<str>
@@ -105,6 +109,9 @@ priv fn mcp_output(k: u64) -> Option<str> {
 }
 
 priv fn mcp_unit(k: u64) -> str {
+    if k==BURST { return "particles per event" }
+    if k==TRIGGER_DELAY { return "milliseconds in free timing" }
+    if k==SAMPLE_HOLD { return "percent of full signal" }
     if k==SWITCHER { return "one-based position among connected scenes" }
     if k == TRIM { return "percent of arc length" }
     if k == WEBSOCKET { return "channel number" }
@@ -128,6 +135,13 @@ priv fn mcp_unit(k: u64) -> str {
 }
 
 priv fn node_usage(k: u64) -> str {
+    if k==BURST { return "A rising trigger launches value particles. An unconnected or silent trigger draws nothing. Position X/Y/Z add a bipolar offset (0.5 centres each). Velocity and Spread scale by the input. Hue adds a full turn per unit of signal. All six values are captured at launch. Velocity and gravity use scene units, life uses seconds, direction is degrees from up, flight is the rise in ms before bursting, fade is percent of life. Feed Point Sprites, Particle Trails, Set Material or Emission." }
+    if k==SAMPLE_HOLD { return "Each trigger draws a new signal between Minimum and Maximum (value), in percent. Seed 0 picks a stream per node. Smoothing eases to the held sample over milliseconds. Connect to position, hue or another signal socket." }
+    if k==TRIGGER_DELAY { return "Queue a pulse per rising edge, even when several are waiting. Probability is percent, cooldown and delay are ms. Sync overrides delay with a beat fraction. BPM 0 follows detected tempo or 120. Use seed for reproducible chance." }
+    if k==FIELD_MASK { return "Cut a Texture to a moving silhouette. Connect Spectrum (Spread Around or Index), Float Curve, or a signal at Profile. Baseline (detail) is measured down from the top in percent, Height is the upward reach. To light windows from the street up, mask their transparent SVG, then Composite Add over the buildings." }
+    if k==LIFETIME { return "Read the current spark without a geometry input. Set outlet on connect to Age or Lifetime (seconds), Progress (default), Remaining or Alive. Use Progress on Colour Ramp, Remaining on a Float Curve into Point Sprites size or opacity. Particle Burst assigns lifespans." }
+    if k==FLOAT_CURVE { return "Map a scalar field or signal through a cubic Bézier. Input and handle coordinates are 0 to 1. Factor blends with the original. Set start=1 and end=0 to fade over Lifetime Progress." }
+    if k==INSTANCE { return "Draw points as sprites. Connect a field to lane 1 for opacity and a field or signal to lane 2 for size. Particle Burst can feed this directly, then Particle Trails." }
     match k {
         0 => "An animated spiral of points. Connect it to Point Sprites for additive dots or Instance on Points for solid geometry."
         1 => "A noise field for Set Position on point clouds. For a mesh or a material, use Noise Texture instead."
@@ -226,7 +240,7 @@ priv fn node_usage(k: u64) -> str {
         99 => "A local SVG or one named layer as a transparent texture. Use set_artwork with inline svg or an existing asset. Detail 0 means all artwork. Other indices match the layers in vessel_get_graph. Signal scales opacity."
         100 => "Embedded PNG with transparency. Use set_artwork with png_base64 or an existing asset. Detail 0 samples smoothly, 1 preserves hard pixel edges."
         101 => "An editable cubic Bézier path. Use set_path with coordinates or a named SVG layer. Points sets the number of evenly spaced samples for Instance on Points or Path Lights. Also works with Ribbon, Curve to Tube and Flow on Curve."
-        102 => "Offset X and Y in image widths and heights. Zoom z is log2 scale. Rotate with rz. Signal controls Amount, lane 1 adds cool night shading. Motion adds procedural movement. Spin controls its rate in turns per eight seconds. Platter and Pivot interpret X/Y relative to the centre and z as log2 vertical squeeze. Reveal fades in as Amount rises from 29 to 71. Use before Composite."
+        102 => "Offset X and Y in image widths and heights. Zoom z is log2 scale. Rotate with rz. Signal controls Amount, lane 1 adds cool night shading. Motion adds procedural movement. Spin controls its rate in turns per eight seconds. Platter and Pivot interpret X/Y relative to the centre and z as log2 vertical squeeze. Reveal fades in as Amount rises from 29 to 71. Reflection (13) adds rippled light below a waterline. Set y relative to centre (+0.25 places it three quarters down), z as log2 vertical stretch, x for drift, rz for tilt and Amount for reflection strength. Use before Composite."
         103 => "Follow an SVG Path with lights or a stroke. Connect a signal to Sway, or Light to scale brightness. Works as a transparent overlay through Composite."
         98 => "Approximate indirect illumination in a volume with one to four orders of wider, more weakly shadowed scattering. Bounce controls the contribution."
         91 => "Microphone loudness. Connect to a value socket or a Control. Preview with simulate.microphone (0–1). Only the user can start the mic. Real mic levels and mic-driven bands stay local."
@@ -257,6 +271,7 @@ priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
         .Some(McpControl { name: parameter(k), minimum, maximum, initial: n.value.to_u64(), displayed: display(k,n.value.to_u64()), unit: mcp_unit(k) })
     }
     let result = McpDescription { kind: title(k), output: mcp_output(k), value: move value }
+    if k==LIFETIME { result.outlets=.Some(["Progress","Age","Lifetime","Remaining","Alive"]) }
     if !full { return move result }
     result.card = .Some(McpCard { width: wide(n),height: tall(n) })
     let help = node_usage(k)
@@ -322,6 +337,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
         } else if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
+        if n.kind == FIELD_MASK && n.field==NONE { missing.push("$i Field Mask needs Profile.") }
         if n.kind == COMPOSITE && n.field == NONE { missing.push("$i Composite needs Foreground.") }
         if n.kind == SMOOTH_UNION && n.field == NONE { missing.push("$i Smooth Union needs Volume B.") }
         if n.kind == MIX_FIELDS && n.field == NONE { missing.push("$i Mix Fields needs Field B.") }
@@ -344,7 +360,10 @@ priv fn mcp_graph(app: State) -> McpGraph {
         for lane in 0..input_end(app.patch.nodes[id].kind) {
             if lane==OUTLET { continue }
             let source = wire_source(app.patch,id,lane)
-            if source != NONE { result.wires.push(McpWire { source,id,lane }) }
+            if source != NONE {
+                let out:Option<str>=if app.patch.nodes[source].kind==LIFETIME { .Some(life_name(life_channel(app.patch,id,lane))) } else { .None }
+                result.wires.push(McpWire { source,id,lane,outlet:move out })
+            }
         }
         if colour_control(n.kind) {
             let entry = McpColour { id, colour: hex_colour(colour_of(n)) }
@@ -400,7 +419,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
-    let live = Signals { eased: [], socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live.clone() }
+    let live = Signals { triggers: [], eased: [], socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live.clone() }
     if live.mic_bands { clear_audio(mut live) }
     live.mic_ready = false
     live.microphone = 0.0
@@ -470,6 +489,7 @@ priv fn example_idea(name: str) -> str {
         "After Hours" => "An evening listening room, built from editable SVG layers. A record turns as a train crosses the city. Bass and treble move the needles and warm the lamps."
         "Lightwell" => "Caustics refracts light through moving water. Cursor X aims the beams and bass breaks up the surface."
         "Quill" => "Twenty-two paper strips travel along fixed Bézier spirals. Three frequency bands drive the speed of different curls. A fourth changes their visible length."
+        "Fireworks" => "Warm and cool rockets trade launches above a lake. Beat adds low shells and treble drives Brilliance. Open Peony to tune the sampled positions, hues, lifetimes and trail response."
         "Weather" => "CPU Load slowly builds a cloud. GPU Load brings rain and flashes of lightning. Storm detail 0 disables flashes. Try simulated cpu and gpu at 0.1 and 0.95."
         "Cumulus" => "Wind rolls through a backlit cloud. Microphone stirs the edges. The Sun dial moves and brightens the light."
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."

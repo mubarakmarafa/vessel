@@ -49,7 +49,7 @@ priv fn flow_map(p: Patch, revision: u64) -> Circulation {
 // Emit once for a meaningful change. A steady nonzero reading, a static
 // shape and the frame clock never start a sweep. Slow meters integrate small
 // changes against the last accepted reading. Audio uses positive onsets.
-priv fn flow_change(p: Patch, n: Node, live: Signals, previous: Spectrum, first: bool, mut cell: Pulse) -> f32 {
+priv fn flow_change(p: Patch, n: Node, live: Signals, previous: Spectrum, first: bool, mut cell: Pulse,id:u64=NONE) -> f32 {
     let k = n.kind
     if k == SPECTRUM {
         if first || !live.listening { return 0.0 }
@@ -65,7 +65,7 @@ priv fn flow_change(p: Patch, n: Node, live: Signals, previous: Spectrum, first:
     let history = k == HISTORY || k == RAM_HISTORY
     if !history && (!source_kind(k) || k == LFO || k == TIME_OF_DAY || k == ENVELOPE) { return 0.0 }
     let enabled = history || source_active(p,n,live)
-    let level = if k == HISTORY { live.cpu } else if k == RAM_HISTORY { live.ram } else { source_level(p,n,live) }
+    let level = if k == HISTORY { live.cpu } else if k == RAM_HISTORY { live.ram } else { source_level(p,n,live,id) }
     let percussive = audio_source(k) || k == MICROPHONE || k == GITHUB || k == TYPING || k == AGENT_TOKENS || k == AGENT_TOOLS
     let delta = level-cell.baseline
     if first || !enabled || (percussive && delta < 0.0) { cell.baseline = level; return 0.0 }
@@ -92,7 +92,7 @@ priv fn flow_tick(mut s: State, dt: f32) {
         let cell = s.stream.nodes[id]
         cell.age += delta
         cell.sent = false
-        let peak = flow_change(s.patch,n,s.live,s.stream.spectrum,first,mut cell)
+        let peak = flow_change(s.patch,n,s.live,s.stream.spectrum,first,mut cell,id)
         // Continue sampling while a packet travels so that a sustained level
         // cannot retrigger after the refractory period.
         if cell.age < 1.04 { peak = 0.0 }

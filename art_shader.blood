@@ -31,6 +31,7 @@ float2 artUV(float2 uv,constant float *d,float seconds) {
     float t=seconds*6.2831853*(speed==0. ? 1./12.5 : speed/8.);
     float angle=d[16], zoom=d[15];
     float2 shift=float2(d[13],d[14]);
+    if(mode==13) return uv;
     if(mode==10 || mode==11) {
         // Inverse map a rotation in the plane of a foreshortened disc.
         // The pivot is a fraction of the canvas relative to its centre.
@@ -133,10 +134,38 @@ kernel void illustrate(array<texture2d<float>,${ART_LAYER_LIMIT}> images [[textu
         if(kind==103 && d[1]==0.) pos.y-=wireSag(q.x,t,d[19])/720.;
         pos=(pos-float2(d[6],d[7]))/float2(d[8],d[9]);
         bool inside=all(pos>=-.005) && all(pos<=1.005);
-        if(!inside && kind!=103) continue;
+        if(!inside && kind!=103 && d[10]!=13.) continue;
         float4 pixel=0.;
         if(inside) {
             pixel=kind==100 && d[1]==1. ? images[i].sample(pixelS,pos) : images[i].sample(linearS,pos);
+        }
+        // Reflect just this branch in the canvas plane. A sparse emission
+        // layer can cast light on water without mirroring the whole board.
+        if(d[10]==13. && d[11]>0.) {
+            float2 scale=float2(1.6,1.);
+            float2 n=float2(-sin(d[16]),cos(d[16]));
+            float2 tangent=float2(n.y,-n.x);
+            float2 v=(uv-.5)*scale;
+            float depth=dot(v,n)-d[14];
+            if(depth>0.) {
+                float h=exp2(-d[15])*depth;
+                float x=dot(v,tangent);
+                float tm=seconds*(d[17]==0. ? 1. : d[17]);
+                float a=sin(depth*730.+5.*sin(9.*x+tm)+tm*2.6);
+                float b=sin(depth*372.+3.*sin(24.*x-tm)-tm*1.4);
+                float c=sin(depth*1670.+2.*sin(x*53.+tm*.75)+tm*4.);
+                float roughness=min(.064,.003+h*.14);
+                float2 r=v-n*(depth+h+roughness*(a+.52*b+.35*c));
+                r+=tangent*(depth*d[13]+roughness*.21*b);
+                float2 size=float2(d[8],d[9]);
+                float2 at=(r/scale+.5-float2(d[6],d[7]))/size;
+                float2 blur=roughness*.34*n/(scale*size);
+                float4 reflection=.5*images[i].sample(linearS,at)
+                    +.25*(images[i].sample(linearS,at+blur)+images[i].sample(linearS,at-blur));
+                float shine=d[11]*exp2(-h*.78)*(.78+.52*a+.22*c);
+                pixel+=reflection*shine*(1.-pixel.a*reflection.a*.4);
+                pixel.a=min(pixel.a,1.);
+            }
         }
         if(kind==103) {
             pixel=chainLight(pixel,q,d,t);
@@ -160,6 +189,10 @@ kernel void illustrate(array<texture2d<float>,${ART_LAYER_LIMIT}> images [[textu
         sum=artOver(sum,pixel,int(d[3]),d[4]);
     }
     if(program[${ART_HEADER}]!=102.) sum.rgb=-log(max(1.-sum.rgb,.0004));
+    if(program[10]>0.) {
+        float2 size=float2(out.get_width(),out.get_height());
+        sum*=profileMask((float2(xy)+.5)/size,2./size.y,program[11],program[12],program+13);
+    }
     out.write(sum,xy);
 }
 """

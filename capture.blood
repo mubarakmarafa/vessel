@@ -16,7 +16,7 @@ priv struct Region {
 // A player handoff uses the same isolated surface as a file-mode MCP preview.
 priv fn snapshot_pixels(p: Patch, time: f32, live: Signals) -> Option<image.Image> needs { Metal } {
     let plan = live_plan(p,time,live)
-    if plan.count == 0 { return .None }
+    if plan.count == 0 && !plan.emitter { return .None }
     let pool = Metal.push()
     defer Metal.pop(pool)
     let .Some(gpu) = open_gpu() else { return .None }
@@ -37,6 +37,7 @@ priv fn snapshot_pixels(p: Patch, time: f32, live: Signals) -> Option<image.Imag
     Metal.bind(c,src,1)
     Metal.bind(c,dst,2)
     Metal.computeParams(c,Uniforms { operation: 99.0, ..plan.uniforms },48,0)
+    Metal.computeParams(c,plan.uniforms,48,1)
     Metal.dispatch(c,size,Size3 { width: 16, height: 16 })
     Metal.end(c)
     Metal.commit(cb)
@@ -73,13 +74,17 @@ priv fn mcp_board_png(p: Patch,time: f32,live: Signals) -> Option<str> needs { M
     let .Some(gpu) = open_gpu() else { return .None }
     defer close_gpu(move gpu)
     let zero = std.buf.filled<f32>(1024,0.0)
-    let plan = live_plan(p,time,live)
-    if plan.warning != "" { return .None }
-    let s = State { patch: p.clone(), live: live.clone(), proof: true, no_frame: plan.count == 0, icons: load_icons(mut sh),
+    // Replay once so held values, the main preview and the other Output
+    // cards all see the same launches without touching the editor clock.
+    let s = State { patch: p.clone(), live: live.clone(), proof: true, icons: load_icons(mut sh),
         pointer: point(-500.0,-500.0), paused: true,flow_on: false }
     s.live.seconds = time
+    if has_events(p) { replay_events(p,mut s.live,mut s.curves.events) }
+    let plan = live_plan(p,time,s.live,s.curves)
+    if plan.warning != "" { return .None }
+    s.no_frame = plan.count == 0 && !plan.emitter
     fit(mut s,w,h)
-    if plan.count > 0 {
+    if plan.count > 0 || plan.emitter {
         let tex = frame(mut gpu,plan,zero,zero,true,preview_pixels(s,2.0))
         if tex == 0 || !sh.bind_external(STUDY,.MetalTexture,tex,true) { return .None }
     }

@@ -1,0 +1,188 @@
+namespace vessel
+
+// A small firing score made solely from editable nodes. Each flight samples
+// its own position and colour on the same edge that launches the rocket.
+priv fn shell_bank(mut p:Patch,name:str,trigger:u64,bank:u64) -> u64 {
+    let first=p.nodes.len()
+    for i in 0..3 {
+        let limit:u32=if i==0 {if bank==2 { 90 } else { 68 }} else if i==1 { 59 } else {if bank==0 {19} else if bank==1 {31} else {100}}
+        let id=put(mut p,Node {src:trigger,value:limit,..node(SAMPLE_HOLD,0.0,0.0)})
+        let hold=tuning_default(SAMPLE_HOLD)
+        hold.values[1]=if i==0 { if bank==2 {10.0} else {32.0} } else if i==1 {48.0} else {0.0}
+        hold.values[17]=(bank*173+i*41+920).to_f32()
+        store_tuning(mut p,id,hold)
+    }
+    let count:u32=match bank { 0=>540,1=>354,_=>178 }
+    let id=put(mut p,Node {src:trigger,field:first,value:count,..node(BURST,0.0,0.0)})
+    let t=tuning_default(BURST)
+    t.links[3]=packed(first+1)
+    t.links[7]=packed(first+2)
+    t.values[0]= -0.39
+    t.values[1]=match bank { 0=> -0.56,1=>0.60,_=>0.0 }
+    t.values[3]=match bank { 0=>0.28,1=>0.19,_=>0.055 }
+    t.values[6]=match bank { 0=>1.22,1=>1.03,_=>0.74 }
+    t.values[7]=match bank { 0=>344.0,1=>168.0,_=>20.0 }
+    t.values[9]=0.41
+    t.values[10]=1.37
+    t.values[11]=0.023
+    t.values[12]=if bank==2 {0.55} else {0.98}
+    t.values[13]=if bank==2 {1.17} else {1.91}
+    t.values[14]=if bank==0 {5.0} else {14.0}
+    t.values[15]=26.0
+    t.values[18]=match bank {0=>425.0,1=>343.0,_=>249.0}
+    t.values[20]=59.0
+    store_tuning(mut p,id,t)
+    let life=put(mut p,node(LIFETIME,0.0,0.0))
+    let curve=put(mut p,Node {src:life,..node(FLOAT_CURVE,0.0,0.0)})
+    choose_channel(mut p,curve,0,3)
+    let response=tuning_default(FLOAT_CURVE)
+    response.values[1]=0.16
+    response.values[3]=0.19
+    response.values[4]=0.95
+    response.values[6]=0.62
+    response.values[7]=0.74
+    store_tuning(mut p,curve,response)
+    let dots=put(mut p,Node {src:id,signal:curve,value:if bank==0 {124} else {101},..node(INSTANCE,0.0,0.0)})
+    let streak=put(mut p,Node {src:dots,detail:18,value:if bank==0 {20} else {14},..node(TRAIL,0.0,0.0)})
+    let light=put(mut p,Node {src:streak,detail:1,value:131,..node(EMISSION,0.0,0.0)})
+    plate_group(mut p,name,first,[port(id,"Launch",0),port(id,"Sparks"),port(streak,"Trail"),port(light,"Light",OUTLET)])
+    light
+}
+
+priv fn fireworks() -> Patch {
+    let .Some(art)=svg_source("Festival.svg",festival_lake()) else {return Patch {}}
+    let p=Patch {art:[move art],nodes:[
+        Node {value:66,detail:3,..node(LFO,0.0,0.0)},
+        Node {value:324,src:0,..node(TRIGGER_DELAY,0.0,0.0)},
+        Node {value:125,..node(BEAT,0.0,0.0)},
+        Node {value:114,src:2,..node(TRIGGER_DELAY,0.0,0.0)}
+    ]}
+    let gate=tuning_default(TRIGGER_DELAY)
+    gate.values[3]=590.0
+    store_tuning(mut p,3,gate)
+    section(mut p,"Cues",[0,1,2,3],[port(0,"Tempo"),port(1,"Delay"),port(0,"First",OUTLET),port(1,"Echo",OUTLET),port(3,"Beat",OUTLET)])
+    let left=shell_bank(mut p,"Peony",0,0)
+    let right=shell_bank(mut p,"Dahlia",1,1)
+    let beat=shell_bank(mut p,"Willow",3,2)
+    let pair=put(mut p,Node {src:left,field:right,..node(JOIN,0.0,0.0)})
+    let show=put(mut p,Node {src:pair,field:beat,..node(JOIN,0.0,0.0)})
+    let treble=put(mut p,Node {value:157,..node(TREBLE,0.0,0.0)})
+    let power=put(mut p,Node {src:treble,value:85,detail:70,..node(CONTROL,0.0,0.0)})
+    let render=put(mut p,Node {src:show,signal:power,value:186,..node(RENDER,0.0,0.0)})
+    let glint=put(mut p,Node {value:73,..node(CONTROL,0.0,0.0)})
+    let water=animate_plate(mut p,render,13,NONE,glint,Settings {y:0.196,z: -1.09})
+    let sky=plate(mut p,1)
+    let reflections=overlay(mut p,sky,water,1)
+    let gatehouse=plate(mut p,2)
+    let both=overlay(mut p,reflections,gatehouse)
+    let halo=put(mut p,Node {value:47,..node(CONTROL,0.0,0.0)})
+    let bright=put(mut p,Node {src:both,signal:halo,detail:51,value:100,..node(GLARE,0.0,0.0)})
+    let grain=put(mut p,Node {src:bright,value:7,..node(GRAIN,0.0,0.0)})
+    store_note(mut p,power,Note {title:"Brilliance"})
+    store_note(mut p,glint,Note {title:"Reflection"})
+    store_note(mut p,halo,Note {title:"Bloom"})
+    plate_group(mut p,"Lake",pair,[port(pair,"Left",0),port(pair,"Right",1),port(show,"Low",1),
+        port(power,"Brilliance"),port(glint,"Reflection"),port(halo,"Bloom"),port(grain,"View",OUTLET)])
+    p.active=put(mut p,Node {src:grain,preview:950,..node(OUTPUT,1480.0,147.0)})
+    caption(mut p,-58.0,12.0,"Fire in pairs","One pulse fires a warm shell. Delay makes the blue one answer. Change Tempo to set the pace.")
+    caption(mut p,-58.0,748.0,"Add music","Enable system audio. Beats launch low shells and treble brightens the sparks.")
+    position_groups("",move p,[point(0.0,323.0),point(433.0,26.0),point(433.0,350.0),point(433.0,674.0),point(926.0,304.0)])
+}
+
+// A separate, replaceable SVG plate. All the moving light above and
+// below the horizon comes from the same particle render.
+priv fn festival_lake() -> str {
+    let art=std.bytes.Bytes.new()
+    art.push_str("""
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+<defs>
+<linearGradient id="sky" x2="0" y2="1">
+<stop stop-color="#04061b"/><stop offset=".54" stop-color="#131d46"/>
+<stop offset=".78" stop-color="#353065"/><stop offset=".915" stop-color="#9b4e71"/>
+<stop offset="1" stop-color="#ff996d"/>
+</linearGradient>
+<linearGradient id="lake" x2="0" y2="1">
+<stop stop-color="#9c5575"/><stop offset=".07" stop-color="#533765"/>
+<stop offset=".3" stop-color="#222552"/><stop offset=".65" stop-color="#0e1434"/>
+<stop offset="1" stop-color="#040821"/>
+</linearGradient>
+<linearGradient id="ridge" x2="0" y2="1">
+<stop stop-color="#171c42"/><stop offset="1" stop-color="#302457"/>
+</linearGradient>
+</defs>
+<g id="Blue hour">
+<rect width="1600" height="700" fill="url(#sky)"/>
+""")
+    // Irregular pinpoints, diminishing toward the horizon.
+    for i in 0..152 {
+        let x=(1600.0*trim_random(i.to_u32(),49)).to_u64()
+        let y=(565.0*trim_random(i.to_u32(),61)).to_u64()
+        let radius:f32=if i%19==0 {1.56} else if i%3==0 {1.1} else {0.72}
+        let strength=0.26+0.49*trim_random(i.to_u32(),39)
+        art.push_str("""
+<circle cx="$x" cy="$y" r="$radius" fill="#dee8ff" opacity="$strength"/>
+""")
+    }
+    art.push_str("""
+<path fill="#fff1c3" d="M828 97a33 33 0 1 0 31 48 31 31 0 0 1-31-48Z"/>
+<g opacity=".36" fill="#e17a91">
+<path d="M423 545l159-9 62-2 49 4 31 1 23 4zm-5 8 199-4 74 3zm465 49 113-4 82 2-145 5zm313-111 178-13 51 5 102 1 73 7z"/>
+<path d="M0 486l69 1 41-7 65 1 83 9H0zm0 16 95-5 210 4-153 1z"/>
+</g>
+<path fill="#61375e" d="M0 547l126 29 118-11 109 50 68-11 85 23 137-39 97 15 32-5 26 9 85-21 96 24 177-40 41 12 104-44 115 32 184-41v168H0Z"/>
+<path fill="#432e59" d="M0 664l392-19 108-12 67-7 53-10 50-7 42-10 34-13 33-20 26-14 60-2 29 21 50 29 73 20 113 15 171 23 299-26v77H0Z"/>
+<path fill="#b97784" d="M716 596l32-14 56-31 60-2 56 39-49-21 17 17-45-21-15 18-2-12-27 21 8-22-30 17 6-9z"/>
+<path fill="url(#ridge)" d="M0 495l41 14 43 5 54 32 80 14 22 13 59 7 61 20 12-4 72 25 57 3 64 26 29-9 49 11 34-5 92 19 37 1 123-12 141-5 103-44 55 6 17-17 20 1 83-46 46-6 77-39 129-53v252H0Z"/>
+<path fill="#141535" d="M0 573l146 39 70-5 46 4 161 39 61-2 52 16 119 13 78 6 64-5 79 5 132-2 82-9 87-28 67 1 100-18 106-38 150-20v126H0Z"/>
+<rect y="696" width="1600" height="304" fill="url(#lake)"/>
+<path fill="#161332" d="M0 677l200 12 339 9-360 18L0 709zm1600-12-336 17-257 16 148 10 445 7z"/>
+""")
+    for i in 0..172 {
+        let x=(1600.0*trim_random(i.to_u32(),157)).to_u64()
+        let y=690+(trim_random(i.to_u32(),98)*7.0).to_u64()
+        let w=1+(trim_random(i.to_u32(),16)*5.0).to_u64()
+        let tint=if i%7==0 {"#ffd172"} else if i%3==0 {"#eca690"} else {"#ffdbc0"}
+        art.push_str("""
+<path stroke="$tint" stroke-width="2" d="M$x ${y}h$w"/>
+""")
+        let r=707+(trim_random(i.to_u32(),19)*33.0).to_u64()
+        let l=2*w
+        art.push_str("""
+<path stroke="$tint" opacity=".39" stroke-width="1.4" d="M$x ${r}h$l"/>
+""")
+    }
+    for i in 0..328 {
+        let x=(1600.0*trim_random(i.to_u32(),1)).to_u64()
+        let v=trim_random(i.to_u32(),1442)
+        let y=713+(284.0*v*v).to_u64()
+        let w=12+(133.0*trim_random(i.to_u32(),946)*v).to_u64()
+        let stroke=1.1+2.1*v
+        let tint=if i%3==0 {"#8369a1"} else {"#020522"}
+        art.push_str("""
+<path stroke="$tint" opacity=".22" stroke-width="$stroke" d="M$x ${y}h$w"/>
+""")
+    }
+    art.push_str("""
+</g>
+<g id="Shore">
+<g fill="#070922">
+<path d="M0 704l83 9 57 19 65 1 67 17-97 5-55-5L0 749Zm1600 12-61 12-7-4-80 19-46 1-39 8 133 7 100-8z"/>
+<path d="M0 824l83 23 25-3 41 27 33 6 38 26 38 7 73 14 17 8 24 2-36 7L0 965Zm1600-17-94 14-79 47-121 8-38 26-82 16-37 27 451 37Z"/>
+</g>
+<path fill="#05051a" d="M1600 1000H858l51-15 33 3 41-11 20 1 69-25 63-15 49-19 20-17 35-2 42-25 98-13 125-35 96 22ZM0 920l99 10 37-1 140 30 110 6 8 6 87 11 44 18H0Z"/>
+<g fill="#040617" stroke="#040617" stroke-linejoin="round">
+<path d="M1195 886l20-145h17l-9 145zm168-4-17-144h-18l9 144zm-211-153q112 19 253-4l-17 19q-120 13-215 1zm24 37 209-4v10l-208 5zm99-26h10v30h-10Z"/>
+<path d="M1144 721q134 19 270-6l-5 12q-127 24-261 5z"/>
+</g>
+<path d="M1145 721q136 19 269-6M1176 766l207-4M1215 746l-18 134m131-134 10 122" fill="none" stroke="#d56a56" stroke-width="2.1"/>
+<path fill="#07061b" d="M1180 881h57v25h-57zm144-16h52v29h-52z"/>
+<path d="M398 783h101l-14 9h-66zm53 0v-43l2-3 3 46z" fill="#100a2a"/>
+<circle cx="454" cy="750" r="14" fill="#ed5729" opacity=".28"/>
+<circle cx="454" cy="750" r="7" fill="#ff8f42" opacity=".55"/>
+<circle cx="454" cy="750" r="3.2" fill="#fff1b0"/>
+<path d="M444 794h18m-10 4h6m-13 3h12m-11 8h18m-11 6h4m-12 7h12m-8 6h11" stroke="#ff9f68" stroke-width="1.6" opacity=".71"/>
+</g>
+</svg>
+""")
+    art.to_str() ?? ""
+}

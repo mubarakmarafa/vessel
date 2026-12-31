@@ -43,13 +43,24 @@ priv fn measure_scene(p: Patch,mut gpu: Renderer,start: f32,live: Signals,bounde
     // Fixed external levels, sampled at absolute times. Reuse static path
     // maps as in the live player, even across the warm-up time wrap.
     let paths = CurveClock {}
+    let events=has_events(p)
+    let current=live.clone()
     for n in p.nodes { if n.kind == TRIM { cache_curve(mut paths,p,n.src) } }
     for i in 0..(WARM_UP+SAMPLE_COUNT) {
         // Prime feedback with the tail of the same sweep. The first timed
         // frame starts at the requested time. External levels stay fixed.
         let phase = (i+SAMPLE_COUNT-WARM_UP)%SAMPLE_COUNT
-        let plan = live_plan(p,start+8.0*phase.to_f32()/SAMPLE_COUNT.to_f32(),live,paths)
-        if !plan.warning.is_empty() || plan.count == 0 {
+        let t=start+8.0*phase.to_f32()/SAMPLE_COUNT.to_f32()
+        if events {
+            current.seconds=t
+            if paths.events.previous<0.0 || phase==0 {
+                paths.events=EventClock {}
+                current=Signals {seconds:t,..live.clone()}
+                replay_events(p,mut current,mut paths.events)
+            } else { update_events(p,mut current,mut paths.events) }
+        }
+        let plan = live_plan(p,t,current,paths)
+        if !plan.warning.is_empty() || (plan.count == 0 && !plan.emitter) {
             return .Err("No valid scene at sample $i. ${plan.warning}")
         }
         if has_surface(plan) && gpu.coverage is .Some(aa) { samples = aa.count }

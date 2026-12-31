@@ -65,6 +65,7 @@ priv fn mcp_patch_schema(preview: bool) -> str {
           },
           "id": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "Node ID. Choose an unused ID for add_node. For connect and disconnect use the destination ID."},
           "kind": {"type": "string", "description": "Exact node kind for add_node or preset name for preset."},
+          "outlet": {"type":"string","enum":["Progress","Age","Lifetime","Remaining","Alive"],"description":"Output on a Lifetime source. Defaults to Progress."},
           "source": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "Source node ID for connect."},
           "lane": {"type": "integer", "minimum": 0, "maximum": 33, "description": "Input index from vessel_describe_node. Defaults to 0."},
           "x": {"type": "number", "description": "Canvas X for add_node or set_layout."},
@@ -91,7 +92,7 @@ priv fn mcp_tool(move name: str, move description: str, schema: str, edit: bool 
 priv fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
     let empty = r#"{"type":"object","properties":{},"additionalProperties":false}"#
     let kind = r#"{"type":"object","properties":{"kind":{"type":"string"}},"required":["kind"],"additionalProperties":false}"#
-    let topic = r#"{"type":"object","properties":{"topic":{"type":"string","enum":["start","remix","layout","colour","performance","beads","trails","volumes","trim","illustrations"]}},"additionalProperties":false}"#
+    let topic = r#"{"type":"object","properties":{"topic":{"type":"string","enum":["start","remix","layout","colour","performance","beads","trails","volumes","trim","illustrations","fireworks"]}},"additionalProperties":false}"#
     let section = r#"{"type":"object","properties":{"section":{"type":"string","description":"Exact section name from vessel_get_guide. Omit for all kinds."}},"additionalProperties":false}"#
     let frame = """
     {"type":"object","additionalProperties":false,"properties":{${mcp_frame_properties()}}}
@@ -194,7 +195,7 @@ priv fn mcp_tool_result(move answer: McpAnswer,mut info: RenderInfo,preview: boo
         let .Some(png) = picture else {
             let plan = live_plan(patch,snapshot.time,snapshot.live)
             if plan.warning != "" { return mcp.Tool.Result.error(plan.warning.clone()) }
-            if plan.count == 0 { return mcp.Tool.Result.error("No renderable geometry. Connect geometry to Render and its texture to the active Output.") }
+            if plan.count == 0 && !plan.emitter { return mcp.Tool.Result.error("No renderable geometry. Connect geometry to Render and its texture to the active Output.") }
             return mcp.Tool.Result.error("Could not render a PNG. Check Metal availability.")
         }
         if snapshot.board && preview { info.layout = .Some(board_report(patch)) }

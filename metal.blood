@@ -419,6 +419,7 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
         let sites = std.buf.get(mesh.data,4) == TRIM.to_f32()+1.0 || std.buf.get(mesh.data,5) == TRIM.to_f32()
         floats = if sites { TRIM_END } else if std.buf.get(mesh.data,302) == TRIM.to_f32() { TRIM_SITES } else { INK_END }
     }
+    if u.shape==BURST.to_f32() { floats=std.buf.get(mesh.data,1).to_u64()+std.buf.get(mesh.data,2).to_u64()*BURST_STRIDE }
     let data = std.buf.slice<f32>(mesh.data,0,floats)
     if floats*4 <= 4096 {
         Metal.values(r,data,floats*4,1)
@@ -526,13 +527,14 @@ priv fn prior_texture(gpu: Renderer,path: u64) -> Option<Obj> {
     .None
 }
 
-priv fn filter_pass(gpu: Renderer,cb: Obj,input: Obj,auxiliary: Obj,target: Obj,uniforms: Uniforms) needs { Metal } {
+priv fn filter_pass(gpu: Renderer,cb: Obj,input: Obj,auxiliary: Obj,target: Obj,uniforms: Uniforms,profile:[f32;12]=[0.0;12]) needs { Metal } {
     let c = Metal.compute(cb)
     Metal.setCompute(c,gpu.post)
     Metal.bind(c,input,0)
     Metal.bind(c,auxiliary,1)
     Metal.bind(c,target,2)
     Metal.computeParams(c,uniforms,48,0)
+    Metal.computeValues(c,profile[0..12],48,1)
     Metal.dispatch(c,gpu.grid,Size3 { width: 16,height: 16 })
     Metal.end(c)
 }
@@ -614,7 +616,7 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
             if op.kind==LAYER_TRANSFORM {
                 let art:Vec<ArtTile>=[ArtTile {kind:LAYER_TRANSFORM,motion:op.motion}]
                 if !encode_art(mut gpu,cb,art,.Some(input),target,uniforms.time) {return false}
-            } else {filter_pass(gpu,cb,input,auxiliary,target,uniforms)}
+            } else {filter_pass(gpu,cb,input,auxiliary,target,uniforms,op.profile)}
             input = target
             ping = !ping
         }

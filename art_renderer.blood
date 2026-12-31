@@ -111,7 +111,7 @@ priv fn cache_art(device:Obj,mut cache:Illustrator,tile:ArtTile) -> u64 needs {M
     cache.tiles.len()-1
 }
 
-priv const ART_HEADER:u64=12
+priv const ART_HEADER:u64=25
 priv const ART_STRIDE:u64=280
 priv fn paint_tile(mut data:buf<f32>,i:u64,tile:ArtTile,origin:Point,extent:Point) {
     let t=tile.motion
@@ -143,6 +143,12 @@ priv fn encode_art(mut gpu:Renderer,cb:Obj,tiles:Vec<ArtTile>,input:Option<Obj>,
     let params=std.buf.filled<f32>(total,0.0)
     std.buf.set(mut params,0,time)
     std.buf.set(mut params,1,tiles.len().to_f32())
+    if tiles[0].mask is .Some(mask) {
+        std.buf.set(mut params,10,1.0)
+        std.buf.set(mut params,11,mask.value)
+        std.buf.set(mut params,12,mask.gamma)
+        for j in 0..SPECTRUM_BINS {std.buf.set(mut params,13+j,mask.profile[j])}
+    }
     let view=tiles[0].camera
     if view.x!=0.0 || view.y!=0.0 || view.z!=0.0 || view.rx!=0.0 || view.ry!=0.0 {
         let lens=[view.x,view.y,std.f32.exp2(-view.z),std.f32.cos(view.rx*RAD),std.f32.sin(view.rx*RAD),

@@ -3,6 +3,7 @@ namespace vessel
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct McpOp {
+    @std.Json(omit_empty: true) outlet: Option<str> = .None
     op: str
     @std.Json(omit_empty: true) asset: Option<u64> = .None
     @std.Json(omit_empty: true) layer: Option<u64> = .None
@@ -72,6 +73,7 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     if k == TRIM { return ["value","detail","start","end","offset","speed","length","phase","feather","loop_mode","pinned"] }
     let keys: Vec<str> = []
     if has_value(k) { keys.push("value"); keys.push("pinned") }
+    if tuned_node(k) { for slot in tuning_slots(k) { keys.push(tuning_key(k,slot)) } }
     let (_,hi) = detail_bounds(k)
     if hi > 0 { keys.push("detail") }
     if colour_control(k) { keys.push("colour") }
@@ -137,6 +139,15 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
     for key in mcp_settings(k) {
         let row = McpSetting { parameter: key.clone(), input: "value", label: key.clone() }
         if key == "pinned" { row.input = "enabled" }
+        else if tuned_node(k) && tuning_slot(k,key)!=NONE {
+            let slot=tuning_slot(k,key)
+            let (lo,hi)=tuning_limits(k,slot)
+            row.label=tuning_label(k,slot)
+            if k==TRIGGER_DELAY && slot==4 { row.label="0 ms, 1 sixteenth, 2 eighth triplet, 3 eighth, 4 quarter, 5 half, 6 whole" }
+            row.minimum=.Some(lo)
+            row.maximum=.Some(hi)
+            row.initial=.Some(tuning_default(k).values[slot])
+        }
         else if k == CAMERA && camera_lane(key) != NONE {
             let lane = camera_lane(key)
             let (lo,hi) = camera_limits(lane)
@@ -241,6 +252,14 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
     }
     if op.hex is .Some || op.enabled is .Some { return "Numeric control requires value only." }
     let .Some(v) = op.value else { return "Numeric value missing." }
+    if tuned_node(n.kind) && tuning_slot(n.kind,key)!=NONE {
+        let slot=tuning_slot(n.kind,key)
+        if !tuning_valid(n.kind,slot,v) { return "Invalid $key. See vessel_describe_node for units and range." }
+        let t=tuning(p,id)
+        t.values[slot]=v
+        store_tuning(mut p,id,t)
+        return ""
+    }
     if n.kind == CAMERA && camera_lane(key) != NONE {
         let lane = camera_lane(key)
         if !camera_valid(lane,v) { return "Camera setting outside its allowed range." }
@@ -342,6 +361,7 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     let reset = key == "clear" || key == "preset"
     if reset && (!first || op.id is .Some) { return "clear or preset must come first with no node ID." }
     if key != "add_node" && key != "preset" && op.kind is .Some { return "Unexpected kind." }
+    if key!="connect" && op.outlet.is_some() { return "Use outlet with connect." }
     if key != "connect" && op.source is .Some { return "Unexpected source." }
     if key != "connect" && key != "disconnect" && op.lane is .Some { return "Unexpected lane." }
     if key != "set_param" && key != "add_node" && (op.parameter is .Some || op.value is .Some || op.hex is .Some || op.enabled is .Some) {
@@ -374,6 +394,8 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
         while stage.patch.nodes.len() <= id { stage.patch.nodes.push(node(NONE,0.0,0.0)) }
         if stage.patch.nodes[id].kind != NONE { return "ID $id is in use." }
         stage.patch.nodes[id] = node(k,x,y)
+        let _=stage.patch.tuning.remove(id)
+        let _=stage.patch.channels.remove(id)
         set_extra(mut stage.patch,id,Settings {})
         store_trim(mut stage.patch,id,Trim {})
         if op.label is .Some(label) {
@@ -432,7 +454,14 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
         if src >= stage.patch.nodes.len() || stage.patch.nodes[src].kind == NONE { return "Unknown source ID." }
         if !compatible(stage.patch,src,id,lane) { return "Incompatible sockets or cycle." }
     }
-    plug(mut stage.patch,src,id,lane)
+    let out:u64=0
+    if op.outlet is .Some(name) {
+        out=outlet_index(name)
+        if out==NONE || src>=stage.patch.nodes.len() || stage.patch.nodes[src].kind!=LIFETIME {
+            return "Choose Progress, Age, Lifetime, Remaining or Alive on a Lifetime source."
+        }
+    }
+    plug(mut stage.patch,src,id,lane,true,out)
     if src != NONE && ordered(stage.patch).ids.len() != mcp_node_count(stage.patch) { return "Connection would create a cycle." }
     ""
 }
