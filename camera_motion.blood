@@ -1,0 +1,82 @@
+namespace vessel
+
+// Each camera samples its controls at one site. A signed field can steer
+// across the origin. A live input sets a fraction of the dial's excursion.
+priv fn camera_modulation(p: Patch,src: u64,live: Signals) -> Option<f32> {
+    if src == NONE { return .Some(1.0) }
+    if src >= p.nodes.len() { return .None }
+    let n = p.nodes[src]
+    if n.kind == CLOCK { return .Some(driven(p,n,live)*0.01) }
+    let budget: u64 = 32
+    let sample = CurveSample { index:0,phase:0.0,live:live.clone() }
+    let .Some(v) = trim_field(p,src,sample,mut budget) else { return .None }
+    .Some(clamp(v,-1.0,1.0))
+}
+
+priv fn camera_zoom_level(p: Patch,n: Node,live: Signals) -> f32 {
+    let f = camera_modulation(p,n.signal,live).unwrap_or(0.0)
+    clamp(100.0+(n.value.to_f32()-100.0)*f,25.0,400.0)
+}
+
+// Reuse the path integrator. Its source key is outside the patch ID space.
+// Share a single integral even when several Render branches use this view.
+priv fn turn_key(n: Node) -> u64 { 4096+n.detail.to_u64() }
+
+priv fn advance_camera(mut clock: CurveClock,p: Patch,id: u64,live: Signals,ns: u64,delta: f32,reset: bool) {
+    let n = p.nodes[id]
+    let source = turn_key(n)
+    let rate = camera_at(p,id).speed*camera_modulation(p,n.src,live).unwrap_or(0.0)
+    let smooth = n.src < p.nodes.len() && p.nodes[n.src].kind != CLOCK
+    if clock.paths.len() <= id {
+        clock.paths.reserve(id+1-clock.paths.len())
+        while clock.paths.len() <= id { clock.paths.push(Travel {}) }
+    }
+    let old = clock.paths[id]
+    if reset || old.source != source {
+        let distance = if smooth { 0.0 } else { ns.to_f64()*0.000000001*rate.to_f64() }
+        clock.paths[id] = Travel { source,rate,distance }
+    } else {
+        clock.paths[id] = propel(old,rate,delta,smooth)
+    }
+}
+
+// The first twelve floats are right, up, back, eye. A positive final
+// float selects the perspective camera and scales its focal length.
+priv const CAMERA_FLOATS: u64 = 13
+@derive(Copy)
+priv struct Shot { data: [f32;13] = [0.0;13] }
+
+priv fn camera_shot(p: Patch,id: u64,live: Signals,clock: CurveClock,view: Settings) -> Option<Shot> {
+    if id == NONE { return .Some(Shot {}) }
+    if id >= p.nodes.len() || p.nodes[id].kind != CAMERA { return .None }
+    let n = p.nodes[id]
+    let c = camera_at(p,id)
+    for lane in CAMERA_ROWS {
+        let src = wire_source(p,id,lane)
+        if src == NONE { continue }
+        let .Some(f) = camera_modulation(p,src,live) else { return .None }
+        let factor = if p.nodes[src].kind == CLOCK && lane != 0 { f*live.seconds*0.125 } else { f }
+        let value = camera_read(c,lane)*factor
+        c = camera_value(c,lane,if lane > 0 && lane <= 4 { clamp(value,-10.0,10.0) } else { value })
+    }
+    // Fixed-time previews assume constant input. The editor, gallery and
+    // standalone players use the actual integrated history since playback.
+    let distance = if id < clock.paths.len() && clock.paths[id].source == turn_key(n) {
+        clock.paths[id].distance
+    } else { live.seconds.to_f64()*c.speed.to_f64() }
+    let turn = (distance-360.0*std.f64.floor(distance/360.0)).to_f32()
+    if n.detail == 1 { c.pitch += turn }
+    else if n.detail == 2 { c.roll += turn }
+    else { c.yaw += turn }
+    // Keep a drag in Output as an orbit of the entire rig. The wired
+    // angles rotate at the eye, so turning never translates the camera.
+    let orbit = compose(Pose {},Settings { rx:-view.rx,ry:view.ry },1.0,0.0)
+    let aim = compose(orbit,Settings { x:c.x,y:c.y,z:c.z,rx:c.pitch,ry:-c.yaw },1.0,0.0)
+    let frame = compose(aim,Settings { rz:-c.roll },1.0,0.0)
+    let .Some(zoom) = camera_modulation(p,n.signal,live) else { return .None }
+    let scale = clamp(1.0+(n.value.to_f32()*0.01-1.0)*zoom,0.25,4.0)
+    .Some(Shot { data: [
+        frame.right.x,frame.right.y,frame.right.z,frame.up.x,frame.up.y,frame.up.z,
+        frame.out.x,frame.out.y,frame.out.z,frame.origin.x,frame.origin.y,frame.origin.z,scale
+    ] })
+}

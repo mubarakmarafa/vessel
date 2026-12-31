@@ -22,6 +22,7 @@ priv struct Record {
     @std.Json(omit_empty: true) tint: Option<u8>
     @std.Json(omit_empty: true) detail: Option<u16>
     @std.Json(omit_empty: true) trim: Option<Trim> = .None
+    @std.Json(omit_empty: true) camera: Option<Camera> = .None
     @std.Json(omit_empty: true) rotation: Option<u64>
     @std.Json(omit_empty: true) selection: Option<u64>
     @std.Json(omit_empty: true) instance: Option<u64>
@@ -57,6 +58,7 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
             hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
             detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != CONTROL && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH && n.kind != VOLUME_NOISE && n.kind != CURL_NOISE && n.kind != VOLUME_MATERIAL) { .None } else { .Some(n.detail) }
+            camera: if n.kind == CAMERA { .Some(camera_at(p,i)) } else { .None }
             trim: if n.kind == TRIM { .Some(trim_at(p,i)) } else { .None }
             rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
             mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
@@ -147,6 +149,14 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let rotation = resolve(r.rotation)
         let selection = resolve(r.selection)
         if !mesh && (r.rotation.is_some() || r.selection.is_some()) { return .None }
+        if r.camera is .Some(c) {
+            if p.nodes[r.id].kind != CAMERA { return .None }
+            for lane in CAMERA_ROWS {
+                let from = camera_link(c,lane)
+                if !camera_valid(lane,camera_read(c,lane)) || (from != NONE && !compatible(p,from,r.id,lane)) { return .None }
+            }
+            store_camera(mut p,r.id,c)
+        }
         if r.trim is .Some(t) {
             if p.nodes[r.id].kind != TRIM || t.loop_mode > 2 { return .None }
             let n = p.nodes[r.id]

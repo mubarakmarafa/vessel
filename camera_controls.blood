@@ -1,0 +1,90 @@
+namespace vessel
+
+priv fn camera_row(lane: u64) -> f32 {
+    let row: u64 = match lane {
+        1 => 0, 3 => 1, 4 => 2, 6 => 3, 7 => 4, 8 => 5, 0 => 7, 2 => 8, _ => 6
+    }
+    BODY_START+STRIDE*row.to_f32()
+}
+
+priv fn camera_hit(y: f32) -> u64 {
+    for lane in CAMERA_ROWS { if row_hit(y,camera_row(lane)) { return lane } }
+    if row_hit(y,camera_row(9)) { return 9 }
+    NONE
+}
+
+priv fn camera_text(lane: u64,v: f32) -> str {
+    let number = if std.f32.round(v) == v { "${v.to_i64()}" } else { hundredths(v) }
+    if lane == 0 { "$number°/s" } else if lane > 5 { "$number°" } else { move number }
+}
+
+priv fn camera_numeric(mut v: ui.View<Msg>,p: Patch,id: u64,lane: u64,name: str,z: f32,selected: bool,width: f32) {
+    let (lo,hi) = camera_limits(lane)
+    let value = camera_read(camera_at(p,id),lane)
+    let linked = wire_source(p,id,lane) != NONE
+    numeric_row(mut v,"camera$lane",name,camera_text(lane,value),(value-lo)/(hi-lo),z,selected,linked,width)
+}
+
+priv fn camera_rows(mut v: ui.View<Msg>,p: Patch,id: u64,z: f32) {
+    let n = p.nodes[id]
+    for lane in CAMERA_ROWS {
+        if lane == 0 { secondary_row(mut v,n,z) }
+        camera_numeric(mut v,p,id,lane,camera_name(lane),z,n.selected,INNER)
+        v.rect("cameraGap$lane",ui.Box { h: .Fixed(ROW_SPACE*z) })
+    }
+}
+
+priv fn begin_camera_row(mut s: State,id: u64,lane: u64,clicks: u32,at: Point) {
+    if lane == 9 { open_value(mut s,id,true,at); return }
+    if clicks >= 2 {
+        s.amount = ValueEdit { id,camera_lane:lane,at }
+        s.menu = VALUE_MENU
+        s.before = .None
+        s.action = .Idle
+        return
+    }
+    s.pin = id
+    s.lane = lane
+    s.action = .Scrub
+    s.before = .Some(s.patch.clone())
+}
+
+priv fn camera_drag(mut s: State,old: Camera) {
+    let lane = s.lane
+    let origin = camera_read(old,lane)
+    let (lo,hi) = camera_limits(lane)
+    let step: f32 = if lane == 0 { 0.15 } else if lane > 5 { 0.6 } else { 0.01 }
+    s.travel = clamp(s.travel,(lo-origin)/step,(hi-origin)/step)
+    let value = clamp(origin+s.travel*step,lo,hi)
+    let precision: f32 = if s.precision < 1.0 || (lane != 0 && lane < 5) { 100.0 } else { 10.0 }
+    store_camera(mut s.patch,s.pin,camera_value(old,lane,std.f32.round(precision*value)/precision))
+    s.dirty = true
+}
+
+priv fn typed_camera(lane: u64,input: str) -> Option<f32> {
+    if input.len > 64 { return .None }
+    let text = input.trim().replace("−","-").replace(",",".")
+    let unit = if lane == 0 { "°/s" } else { "°" }
+    let end = if (lane == 0 || lane > 5) && text.ends_with(unit) { text.len-unit.len } else { text.len }
+    let value = std.num.parse_f32(text[0..end].trim()) ?? return .None
+    if !camera_valid(lane,value) { return .None }
+    .Some(value)
+}
+
+priv fn finish_camera(mut s: State,value: f32) {
+    let id = s.amount.id
+    let lane = s.amount.camera_lane
+    let old = camera_at(s.patch,id)
+    if !camera_valid(lane,value) { return }
+    s.menu = 0
+    s.amount = ValueEdit {}
+    if camera_read(old,lane) == value { return }
+    checkpoint(mut s)
+    store_camera(mut s.patch,id,camera_value(old,lane,value))
+    s.dirty = true
+    sync_faces(mut s)
+    trace(mut s,id,NONE)
+    s.review = Review {}
+    s.draft = AgentDraft {}
+    s.build = Assembly {}
+}

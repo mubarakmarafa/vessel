@@ -85,6 +85,12 @@ priv fn face_down(mut s: State, id: u64, p: Point, shift: bool, clicks: u32) -> 
         let g = s.patch.groups[f.index]
         if index < g.ports.len() {
             let port = g.ports[index]
+            if s.patch.nodes[port.node].kind == CAMERA && port.lane != OUTLET && port.lane != 2 {
+                let member = port.node
+                let lane = port.lane
+                begin_camera_row(mut s,member,lane,clicks,p)
+                return false
+            }
             if s.patch.nodes[port.node].kind == TRIM && port.lane != OUTLET && port.lane > 0 {
                 let member = port.node
                 let lane = port.lane
@@ -95,6 +101,7 @@ priv fn face_down(mut s: State, id: u64, p: Point, shift: bool, clicks: u32) -> 
         if index < g.ports.len() && g.ports[index].lane == 2 {
             s.action = .Scrub
             s.pin = g.ports[index].node
+            s.lane = 2
         }
     }
     s.before = .Some(s.patch.clone())
@@ -137,7 +144,9 @@ priv fn group_card(s: State, id: u64, hovered: u64, w: f32, h: f32, mut v: ui.Vi
                     let out = port.lane == OUTLET
                     v.row("row$row",ui.Box { h: .Fixed(GROUP_ROW*z),align: .Center,pad: pad_x,
                         justify: if out { .End } else { .Start },gap: 6.0*z }) { v =>
-                        if n.kind == TRIM && !out && port.lane > 0 {
+                        if n.kind == CAMERA && !out && port.lane != 2 {
+                            camera_numeric(mut v,s.patch,port.node,port.lane,title_text,z,selected,GROUP_INNER)
+                        } else if n.kind == TRIM && !out && port.lane > 0 {
                             trim_numeric(mut v,n,trim_at(s.patch,port.node),port.lane,title_text,z,selected,GROUP_INNER)
                         } else if port.lane == 2 {
                             let (lo,hi) = bounds(n.kind)

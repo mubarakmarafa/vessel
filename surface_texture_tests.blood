@@ -354,3 +354,20 @@ test "Metal surface bump bypasses at zero and reads height after the final modif
         assert overflow.count == 0 && overflow.warning.contains("Bump")
     }
 }
+
+test "mixing a field with a transform of itself evaluates the shared branch once" {
+    let p = Patch { nodes:[
+        node(FRACTAL,0.0,0.0),
+        Node { src:0,..node(RANDOM_VALUE,0.0,0.0) },
+        Node { src:1,..node(MATH,0.0,0.0) },
+        Node { src:0,field:2,..node(MIX_FIELDS,0.0,0.0) }
+    ] }
+    let data = std.buf.filled<f32>(DRAW_FLOATS,0.0)
+    assert field_program(p,3,Signals {},0.0,mut data,3)
+    let ops = [MIX_FIELDS.to_f32(),MATH.to_f32(),RANDOM_VALUE.to_f32(),FIELD_FORK,FRACTAL.to_f32()]
+    assert std.buf.get(data,356) == ops.len().to_f32()
+    for i in 0..ops.len() { assert std.buf.get(data,RAMP_PROGRAM+3*i) == ops[i] }
+    p.nodes[3].field = 0
+    assert field_program(p,3,Signals {},0.0,mut data,3) && std.buf.get(data,356) == 3.0
+    assert std.buf.get(data,RAMP_PROGRAM+3) == FIELD_FORK
+}

@@ -10,6 +10,7 @@ priv fn accent(kind: Port) -> ui.Color {
         .Geometry => rgb(225,226,228)
         .Field => rgb(189,191,196)
         .Texture => rgb(245,245,246)
+        .Camera => rgb(208,213,222)
     }
 }
 priv fn tone(id: u64) -> ui.Color { accent(if id == OUTPUT { .Texture } else { output_type(id) }) }
@@ -134,7 +135,7 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx, front: bool
             let catch = ease((pass+0.09)/0.09)*(1.0-ease(pass/0.25))
             let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink().mix_srgb(blood_red(),catch*std.f32.sqrt(pulse.peak)) }
             let field = if input {
-                (n.kind == TRIM && lane > 0) || (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP || n.kind == CAUSTICS) && lane == 0)
+                (n.kind == TRIM && lane > 0) || n.kind == CAMERA || (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP || n.kind == CAUSTICS) && lane == 0)
             } else { output_type(n.kind) == .Field }
             let filled = !input || (wire_source(s.patch,i,lane) != NONE && wire_progress(s,i,lane) >= 1.0)
             if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
@@ -266,9 +267,10 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     v.row("ports", ui.Box { h: .Fixed(PORTS*z), align: .Center, justify: .SpaceBetween }) { v =>
                         let left = if k == CONTROL { if n.src != NONE { title(s.patch.nodes[n.src].kind) } else if editable && hovered == i && z >= 0.68 { "Rename  ↵" } else { "Input" } } else if source_kind(k) {
                             node_readout(s,n)
-                        } else if has_input(k) { port_name(k,0) } else { "" }
+                        } else if has_input(k) && k != CAMERA { port_name(k,0) } else { "" }
                         let right = match k {
                             93 => "Density"
+                            112 => "Camera"
                             94 => "Curl"
                             92 | 95 | 96 | 97 | 98 => "Volume"
                             id if point_kind(id) => "Points"
@@ -319,6 +321,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             }
                         }
                     }
+                } else if k == CAMERA {
+                    camera_rows(mut v,s.patch,i,z)
                 } else if k == TRIM {
                     trim_rows(mut v,n,trim_at(s.patch,i),z)
                 } else if artwork_source(k) || k == SVG_PATH {

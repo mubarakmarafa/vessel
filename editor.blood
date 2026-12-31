@@ -134,6 +134,8 @@ priv fn title(id: u64) -> str {
         109 => "WebSocket"
         110 => "Trim Curve"
         111 => "Appearance"
+        112 => "Camera"
+        113 => "Star Cloud"
         108 => "Caustics"
         76 => "Agent Work"
         77 => "Tool Calls"
@@ -209,6 +211,7 @@ priv fn parameter(id: u64) -> str {
         108 => "Ripples"
         109 => "Channel"
         111 => "Mode"
+        112 => "Zoom"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -297,6 +300,7 @@ priv fn bounds(id: u64) -> (f32, f32) {
         12 => (0.0, 95.0)
         109 => (1.0,8.0)
         111 => (0.0,2.0)
+        112 => (25.0,400.0)
         k if source_kind(k) => (0.0, 500.0)
         _ => (0.0, 250.0)
     }
@@ -334,10 +338,10 @@ priv fn body(k: u64) -> Body {
         95 => .Secondary
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
-        9 | 69 | 70 | 71 | 72 | 74 | 75 | 83 | 87 | 88 => .Detail
+        9 | 69 | 70 | 71 | 72 | 74 | 75 | 83 | 87 | 88 | 113 => .Detail
         53 | 54 | 64 | 65 | 66 | 68 | 82 | 84 | 89 => .Deform
         19 => .Instances
-        2 | 22 => .Secondary
+        2 | 4 | 22 => .Secondary
         26 | 67 => .Colour
         34 => .Transform
         35 => .Join
@@ -353,6 +357,7 @@ priv fn node_body(n: Node) -> Body {
 }
 priv fn tall(n: Node) -> f32 {
     if n.kind == NOTE { return NOTE_H }
+    if n.kind == CAMERA { return camera_row(2)+ROW_H+GUTTER }
     if n.kind == TRIM { return trim_row(2)+ROW_H+GUTTER }
     match node_body(n) {
         .Viewer => if n.preview == 0 { BODY_START+4.0 } else { BODY_START+card_picture(n)+FOOT }
@@ -379,6 +384,7 @@ priv fn tall(n: Node) -> f32 {
 }
 
 priv fn port_y(n: Node, lane: u64) -> f32 {
+    if n.kind == CAMERA && lane != OUTLET { return camera_row(lane)+ROW_H*0.5 }
     if n.kind == TRIM && lane > 0 && lane != OUTLET { return trim_row(lane)+ROW_H*0.5 }
     match lane {
         0 => JACK
@@ -604,7 +610,7 @@ priv fn checkpoint(mut s: State) {
 }
 priv fn put(mut p: Patch, n: Node) -> u64 {
     for i in 0..p.nodes.len() {
-        if p.nodes[i].kind == NONE { p.nodes[i] = n; set_extra(mut p,i,Settings {}); store_trim(mut p,i,Trim {}); clear_ink(mut p,i); return i }
+        if p.nodes[i].kind == NONE { p.nodes[i] = n; set_extra(mut p,i,Settings {}); store_trim(mut p,i,Trim {}); store_camera(mut p,i,Camera {}); clear_ink(mut p,i); return i }
     }
     p.nodes.push(n)
     p.nodes.len() - 1
@@ -658,8 +664,9 @@ priv fn edit_selection(mut s: State, duplicate: bool,compact_assets:bool = true)
     if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
     for i in 0..old.len() {
         let n = old[i]
-        if n.selected { store_trim(mut s.patch,i,Trim {}); clear_ink(mut s.patch,i); if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
+        if n.selected { store_trim(mut s.patch,i,Trim {}); store_camera(mut s.patch,i,Camera {}); clear_ink(mut s.patch,i); if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
         if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
+        if n.kind == CAMERA { store_camera(mut s.patch,i,camera_surviving(camera_at(s.patch,i),old)) }
         if n.kind == TRIM { store_trim(mut s.patch,i,trim_surviving(trim_at(s.patch,i),old)) }
         s.patch.nodes[i] = Node {
             rotation: surviving(n.rotation,old)
@@ -678,7 +685,7 @@ priv fn edit_selection(mut s: State, duplicate: bool,compact_assets:bool = true)
 priv fn jack_at(s: State, id: u64, input: bool, field: bool) -> Point {
     let n = s.patch.nodes[id]
     if folded(s,id) { return port_position(s,id,if !input { OUTLET } else if field { 1 } else { 0 }) }
-    screen(s, n.x + if input { 0.0 } else { CARD }, n.y + port_y(n,if field { 1 } else { 0 }))
+    screen(s, n.x + if input { 0.0 } else { CARD }, n.y + if input { port_y(n,if field { 1 } else { 0 }) } else { JACK })
 }
 priv fn near(a: Point, b: Point) -> bool {
     let x = a.x - b.x
@@ -824,6 +831,13 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         }
         let x = pos.x-n.x
         let y = pos.y-n.y
+        if n.kind == CAMERA {
+            if camera_hit(y) != NONE {
+                begin_camera_row(mut s,id,camera_hit(y),clicks,p)
+                return false
+            }
+            s.lane = 2
+        }
         if n.kind == TRIM && trim_hit(y) != NONE {
             begin_trim(mut s,id,trim_hit(y),clicks,p)
             return false
@@ -976,10 +990,21 @@ priv fn connect(mut s: State) {
 }
 priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
     plug(mut s.patch,src,dst,lane)
-    if src != NONE { trace(mut s,dst,lane) }
+    if src != NONE {
+        trace(mut s,dst,lane)
+        if s.patch.nodes[dst].kind == CAMERA {
+            let neutral = if lane == 2 { s.patch.nodes[dst].value == 100 } else { camera_read(camera_at(s.patch,dst),lane) == 0.0 }
+            if neutral { s.note = "Adjust ${camera_name(lane)} to set the signal’s reach" }
+        }
+    }
 }
 priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64) {
     let n = p.nodes[dst]
+    if n.kind == CAMERA && lane >= 3 {
+        let next = camera_connected(camera_at(p,dst),lane,src)
+        store_camera(mut p,dst,next)
+        return
+    }
     if n.kind == TRIM && lane >= 3 {
         let next = trim_connected(trim_at(p,dst),lane,src)
         store_trim(mut p,dst,next)
@@ -1081,6 +1106,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             let slope = 1.0/format_ratio(n.format.to_u16())
             let size = clamp(n.preview.to_f32() + (dx + slope*dy)/(1.0+slope*slope), 288.0, 1080.0)
             s.patch.nodes[s.pin] = Node { preview: (size+0.5).to_u16(), ..n }
+        } else if s.action == .Scrub && old.nodes[s.pin].kind == CAMERA && s.lane != 2 {
+            camera_drag(mut s,camera_at(old,s.pin))
         } else if s.action == .Scrub && old.nodes[s.pin].kind == TRIM {
             let origin = trim_read(old.nodes[s.pin],trim_at(old,s.pin),s.lane)
             trim_drag(mut s,origin)
@@ -1099,7 +1126,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         }
     } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
     if end {
-        if s.before is .Some(old) && (if s.action != .Move { old.nodes[s.pin] != s.patch.nodes[s.pin] || extra(old,s.pin) != extra(s.patch,s.pin) || trim_at(old,s.pin) != trim_at(s.patch,s.pin) } else { dx != 0.0 || dy != 0.0 }) {
+        if s.before is .Some(old) && (if s.action != .Move { old.nodes[s.pin] != s.patch.nodes[s.pin] || extra(old,s.pin) != extra(s.patch,s.pin) || trim_at(old,s.pin) != trim_at(s.patch,s.pin) || camera_at(old,s.pin) != camera_at(s.patch,s.pin) } else { dx != 0.0 || dy != 0.0 }) {
             let target = drop_frame(s)
             if s.action == .Move && s.splice is .Some(lead) { insert_lead(mut s,lead) }
             if target != 0 { add_members(mut s.patch,target) }

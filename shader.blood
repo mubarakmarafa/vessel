@@ -121,8 +121,26 @@ float fieldRandom(uint id,uint seed) {
     v=(v^(v>>15))*0x846ca68bu;
     return float(v>>8 ^ v>>24)*(1.0/16777216.0);
 }
+// The same world-space frame is used to project geometry and trace
+// volume rays. All-zero zoom is the compatibility path for older boards.
+float3x3 shotBasis(constant float *s) {
+    return float3x3(float3(s[0],s[1],s[2]),float3(s[3],s[4],s[5]),float3(s[6],s[7],s[8]));
+}
+float3 shotEye(constant float *s) { return float3(s[9],s[10],s[11]); }
+
 float4 pointPosition(uint id,Params params,uint seed) {
     float t = params.time * 0.78539816;
+    if(params.shape==$STAR_CLOUD) {
+        // A uniform solid angle and a sparse foreground. Positions are
+        // stable in world space even when the viewer turns a full circle.
+        float h=2.*fieldRandom(id,seed+40u)-1.;
+        float a=6.2831853*fieldRandom(id,seed+43u);
+        float r=.12+4.4*sqrt(fieldRandom(id,seed+42u));
+        float q=sqrt(saturate(1.-h*h));
+        float3 p=r*float3(q*cos(a),h,q*sin(a));
+        p+=params.amount*.15*float3(sample1(p.y*params.frequency+t),sample1(p.z*params.frequency-t),sample1(p.x*params.frequency+t));
+        return float4(p,fieldRandom(id,seed+41u));
+    }
     if(params.shape==88) {
         float2 p=2.*float2(fieldRandom(id,seed+40u),fieldRandom(id,seed+43u))-1.;
         float z=fieldRandom(id,seed+42u);
@@ -355,7 +373,7 @@ PathFrame pathFrame(int kind,float t,float shape,constant float* data,uint offse
     return {position,velocity,acceleration,normalize(side),unitSlope(side,float3(-acceleration.y,0,0))};
 }
 ${trim_shader()}
-float3 pathVertex(uint v,constant float* d,thread float3& normal) {
+float3 pathVertex(uint v,constant float* d,thread float3& normal,constant float* shot) {
     uint segments=uint(d[11]);
     CutPiece piece=pieceOfPath(v,segments,d);
     float taper=1.,fadeSlope=0.;
@@ -387,7 +405,7 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
         // Keep the fine path preview legible edge-on. A real Ribbon follows
         // its own twist and is independent of the viewing direction.
         float yaw=.53+d[348], pitch=-.46+d[347];
-        float3 eye=4.5*float3(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch));
+        float3 eye=shot[12]>0. ? shotEye(shot) : 4.5*float3(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch));
         float3 right=float3(d[308],d[309],d[310]), up=float3(d[311],d[312],d[313]);
         float3 out=float3(d[314],d[315],d[316]);
         eye-=float3(d[317],d[318],d[319]);
@@ -456,9 +474,9 @@ float3 solidVertex(uint v,constant float* d,thread float3& normal) {
     normal=side*(dot(n,n)>1.e-12 ? normalize(n) : (skin ? depth : across));
     return f.point+w*across+h*depth;
 }
-float3 unitMesh(uint v,constant float* d,thread float3& normal) {
+float3 unitMesh(uint v,constant float* d,thread float3& normal,constant float* shot) {
     if(d[0]==73) return solidVertex(v,d,normal);
-    if((d[0]>=48 && d[0]<=51) || d[0]==70 || d[0]==101) return pathVertex(v,d,normal);
+    if((d[0]>=48 && d[0]<=51) || d[0]==70 || d[0]==101) return pathVertex(v,d,normal,shot);
     normal=float3(0,0,1);
     if(d[0]==17 && d[2]>0) return bevelVertex(v,uint(d[11]),d[2]*.01,normal);
     if(d[0]==18) {
@@ -632,6 +650,7 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
         uint ptr=offset+3*i;
         float x=d[ptr+1]*.01;
         switch(int(d[ptr])) {
+            case -2: held=float4(v,held.xyz); break;
             case -1: held=float4(v,held.xyz); v=0; break;
             case 82: {
                 float a=held.x;
@@ -654,7 +673,7 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
             case 25: v=v<d[ptr+1]?1:0; break;
             case 32: {
                 uint key=id;
-                if(uint(i+1)<instructionCount && d[ptr+3]>=0) key=uint(int(clamp(floor(v),-1e9,1e9)));
+                if(uint(i+1)<instructionCount && d[ptr+3]!=-1.) key=uint(int(clamp(floor(v),-1e9,1e9)));
                 v=fieldRandom(key,uint(d[ptr+2]))*x;
                 break;
             }
@@ -813,7 +832,7 @@ float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d
 
 vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
     constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
-    texture3d<half> lattice [[texture(1)]]) {
+    constant float* shot [[buffer(4)]],texture3d<half> lattice [[texture(1)]]) {
     Params sample = params;
     float fade=1.;
     if(d[377]>1.) {
@@ -829,11 +848,27 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
     float3 point = transformPosition(d+308,item.xyz);
     float3 normal=unitOr(point,float3(0,0,1));
     point=deform(point,normal,point,false,0,uint(d[374]),id,sample.time,d,samples,ram,lattice);
-    point.xz=turn(point.xz,d[348]);
-    point.yz=turn(point.yz,d[347]);
+    bool cloud=sample.shape==$STAR_CLOUD;
+    float perspective=1.;
+    if(shot[12]>0. || cloud) {
+        if(shot[12]>0.) point=transpose(shotBasis(shot))*(point-shotEye(shot));
+        else {
+            point.xz=turn(point.xz,d[348]);
+            point.yz=turn(point.yz,d[347]);
+            point.z-=4.5;
+        }
+        float depth=-point.z;
+        if(depth<.099 || depth>=10.) return {float4(2,2,2,1),1.,float3(0),0};
+        perspective=4.5*(shot[12]>0. ? shot[12] : 1.)/depth;
+        point.xy*=float2(.625,1.)*perspective;
+        if(cloud) fade*=smoothstep(.10,.42,depth)*(1.-smoothstep(8.,10.,depth));
+    } else {
+        point.xz=turn(point.xz,d[348]);
+        point.yz=turn(point.yz,d[347]);
+    }
     float2 p = point.xy*d[346]+float2(d[344],d[345]);
     float v = item.w;
-    float k = saturate(.5 + .5 * item.z/.22);
+    float k = cloud ? fieldRandom(id,uint(d[6])+75u) : saturate(.5 + .5 * item.z/.22);
     float3 low = float3(.016,.075,.23), high = float3(.09,.86,.65), edge = float3(1,.67,.33);
     switch (int(params.tint)) {
         case 1: low = float3(.012,.018,.21); high = float3(.06,.35,1); edge = float3(.4,1,1); break;
@@ -851,7 +886,7 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
     ink=materialRamp(ink,id,sample.time,item.xyz,d,samples,ram,lattice);
     float strength=emissionAt(id,sample.time,item.xyz,d,samples,ram,lattice);
     float gain=(d[379]==3 ? 0. : 1.)+strength;
-    if(sample.shape==88) {
+    if(sample.shape==88 || cloud) {
         float temperature=fieldRandom(id,uint(d[6])+74u);
         if(d[356]==0 && params.tint>=0)
             ink=mix(float3(1,.47,.19),float3(.44,.65,1),temperature);
@@ -859,12 +894,13 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         float giant=m>11.1 ? 1. : 0.;
         float intensity=.066*exp2(.83*m);
         intensity*=.87+.13*sin(21.*k+sample.time*(.78+1.57*floor(k*5.)));
-        float diameter=clamp((2.8+.41*m)*(1.+13.*giant)*params.size*d[346],2.,365.);
+        float angular=cloud ? clamp(sqrt(perspective),.68,2.8) : perspective;
+        float diameter=clamp((2.8+.41*m)*(1.+13.*giant)*params.size*d[346]*angular,2.,365.);
         return {float4(p,0,1),diameter,ink*min(16.,intensity)*gain*fade,giant>.5 ? 1. : 0.};
     }
     if (params.instanced == 0) return {float4(p,0,1), 2.0, gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink),-1.};
     ink*=gain;
-    return {float4(p,0,1), params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade), ink * (.32 + .68*k)*fade,-1.};
+    return {float4(p,0,1), min(480.,perspective * params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade)), ink * (.32 + .68*k)*fade,-1.};
 }
 
 
@@ -895,7 +931,7 @@ struct Surface {
 vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
     constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
-    texture3d<half> lattice [[texture(1)]]) {
+    constant float* shot [[buffer(4)]],texture3d<half> lattice [[texture(1)]]) {
     float3 center=0, siteNormal=float3(0,0,1);
     float fit=1, spacing=1;
     int source=int(d[4])-1;
@@ -950,7 +986,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram,lattice)*d[3];
     float spin=fieldValue(1,id,u.time,center,d,samples,ram,lattice);
     float3 normal;
-    float3 localPoint=unitMesh(v,d,normal);
+    float3 localPoint=unitMesh(v,d,normal,shot);
     // Object space is the prototype before the instance and its modifiers.
     // Perspective-correct interpolation keeps the ink glued to the shape.
     float3 pattern=localPoint;
@@ -971,13 +1007,23 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     float pitch=gridView ? -.43 : -.46;
     yaw+=d[348];
     pitch+=d[347];
-    p.xz=turn(p.xz,yaw); p.yz=turn(p.yz,pitch);
-    normal.xz=turn(normal.xz,yaw); normal.yz=turn(normal.yz,pitch);
+    if(shot[12]<=0.) {
+        p.xz=turn(p.xz,yaw); p.yz=turn(p.yz,pitch);
+        normal.xz=turn(normal.xz,yaw); normal.yz=turn(normal.yz,pitch);
+    }
     float3 key=normalize(float3(-.55,.85,.52));
     key.yz=turn(key.yz,d[351]);
     key.xz=turn(key.xz,d[352]);
     float3 shadow=lightCoords(p,key);
     if(u.operation<0) return {float4(shadow,1),0,0,0,0,0,0,0,float2(0),0,0};
+    // Shadows stay in the light's space. Only the main pass transforms
+    // into camera coordinates, including normals and the studio light.
+    if(shot[12]>0.) {
+        float3x3 basis=transpose(shotBasis(shot));
+        p=basis*(p-shotEye(shot))+float3(0,0,4.5);
+        normal=basis*normal;
+        key=basis*key;
+    }
     float w=4.5-p.z;
     float3 color=float3(.08,.84,.73);
     switch(int(u.tint)) {
@@ -988,7 +1034,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         case 5: color=float3(.88); break;
     }
     if (u.tint < 0) color = customColor(u.tint);
-    float2 clip=4.5*p.xy*float2(.625,1)*d[346]+w*float2(d[344],d[345]);
+    float2 clip=4.5*p.xy*float2(.625,1)*d[346]*(shot[12]>0. ? shot[12] : 1.)+w*float2(d[344],d[345]);
     if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
             float4(d[354],d[355],d[349],d[350]),float4(shadow,softness),

@@ -1,0 +1,114 @@
+namespace vessel
+
+// Render has an optional, shareable camera. The editor's Output gestures
+// remain a separate framing adjustment, even while a signal drives a shot.
+// World units, degrees and degrees/second. The neutral eye is 4.5 units
+// in front of the origin, looking down -Z. Lane 5 is the group outlet.
+priv const CAMERA_ROWS: [u64;7] = [1,3,4,6,7,8,0]
+priv const CAMERA_EXTRA: [u64;5] = [3,4,6,7,8]
+
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Camera {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 4.5
+    pitch: f32 = 0.0
+    yaw: f32 = 0.0
+    roll: f32 = 0.0
+    speed: f32 = 0.0
+    @std.Json(omit_empty: true) y_source: Option<u16> = .None
+    @std.Json(omit_empty: true) z_source: Option<u16> = .None
+    @std.Json(omit_empty: true) pitch_source: Option<u16> = .None
+    @std.Json(omit_empty: true) yaw_source: Option<u16> = .None
+    @std.Json(omit_empty: true) roll_source: Option<u16> = .None
+}
+
+priv fn camera_at(p: Patch,id: u64) -> Camera {
+    if id < p.cameras.len() { p.cameras[id] } else { Camera {} }
+}
+
+priv fn store_camera(mut p: Patch,id: u64,c: Camera) {
+    if id >= p.nodes.len() || id >= 4096 { return }
+    if id >= p.cameras.len() {
+        if c == (Camera {}) { return }
+        p.cameras.reserve(id+1-p.cameras.len())
+        while p.cameras.len() <= id { p.cameras.push(Camera {}) }
+    }
+    p.cameras[id] = c
+}
+
+priv fn camera_link(c: Camera,lane: u64) -> u64 {
+    let id: Option<u16> = match lane {
+        3 => c.y_source, 4 => c.z_source, 6 => c.pitch_source
+        7 => c.yaw_source, 8 => c.roll_source, _ => .None
+    }
+    if id is .Some(i) { i.to_u64() } else { NONE }
+}
+
+priv fn camera_connected(c: Camera,lane: u64,src: u64) -> Camera {
+    let wire: Option<u16> = if src == NONE { .None } else { .Some(src.to_u16()) }
+    match lane {
+        3 => Camera { y_source: wire,..c }
+        4 => Camera { z_source: wire,..c }
+        6 => Camera { pitch_source: wire,..c }
+        7 => Camera { yaw_source: wire,..c }
+        8 => Camera { roll_source: wire,..c }
+        _ => c
+    }
+}
+
+priv fn camera_surviving(c: Camera,nodes: Vec<Node>) -> Camera {
+    let next = c
+    for lane in CAMERA_EXTRA {
+        let src = camera_link(c,lane)
+        if src != NONE && nodes[src].selected { next = camera_connected(next,lane,NONE) }
+    }
+    next
+}
+
+priv fn camera_remap(c: Camera,ids: Vec<u64>) -> Camera {
+    let next = c
+    for lane in CAMERA_EXTRA { next = camera_connected(next,lane,mapped_socket(ids,camera_link(c,lane))) }
+    next
+}
+
+priv fn camera_name(lane: u64) -> str {
+    match lane {
+        0 => "Speed", 1 => "X", 2 => "Zoom", 3 => "Y", 4 => "Z"
+        6 => "Pitch", 7 => "Yaw", 8 => "Roll", _ => "Turn axis"
+    }
+}
+
+priv fn camera_lane(key: str) -> u64 {
+    match key {
+        "speed" => 0, "x" => 1, "y" => 3, "z" => 4, "pitch" => 6, "yaw" => 7, "roll" => 8, _ => NONE
+    }
+}
+
+priv fn camera_limits(lane: u64) -> (f32,f32) {
+    if lane == 0 { (-180.0,180.0) } else if lane > 5 { (-360.0,360.0) } else { (-10.0,10.0) }
+}
+
+priv fn camera_read(c: Camera,lane: u64) -> f32 {
+    match lane {
+        1 => c.x, 3 => c.y, 4 => c.z, 6 => c.pitch, 7 => c.yaw, 8 => c.roll, _ => c.speed
+    }
+}
+
+priv fn camera_value(c: Camera,lane: u64,v: f32) -> Camera {
+    match lane {
+        1 => Camera { x:v,..c }
+        3 => Camera { y:v,..c }
+        4 => Camera { z:v,..c }
+        6 => Camera { pitch:v,..c }
+        7 => Camera { yaw:v,..c }
+        8 => Camera { roll:v,..c }
+        _ => Camera { speed:v,..c }
+    }
+}
+
+priv fn camera_valid(lane: u64,v: f32) -> bool {
+    let (lo,hi) = camera_limits(lane)
+    v >= lo && v <= hi
+}

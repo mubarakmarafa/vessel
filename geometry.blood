@@ -9,10 +9,10 @@ priv fn unpack(id: u16) -> u64 { if id == 0 { NONE } else { id.to_u64()-1 } }
 priv fn remap(id: u16, ids: Vec<u64>) -> u16 { if id == 0 { 0 } else { packed(ids[unpack(id)]) } }
 priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack(id)].selected { 0 } else { id } }
 priv fn inlet(k: u64, lane: u64) -> bool {
-    if k == TRIM { return lane <= 8 && lane != OUTLET }
+    if k == TRIM || k == CAMERA { return lane <= 8 && lane != OUTLET }
     match lane {
         0 => has_input(k)
-        1 => k == CAUSTICS || k == PATH_LIGHTS || k == LAYER_TRANSFORM || volume_shape(k) || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
+        1 => k == RENDER || k == CAUSTICS || k == PATH_LIGHTS || k == LAYER_TRANSFORM || volume_shape(k) || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
         2 => has_value(k) && k != ASPECT && !source_kind(k)
         3 | 4 => k == SCATTER
         _ => false
@@ -27,7 +27,7 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
     if lane >= 3 {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind
-        if p.nodes[dst].kind == TRIM { return trim_input(k) }
+        if p.nodes[dst].kind == TRIM || p.nodes[dst].kind == CAMERA { return trim_input(k) }
         return p.nodes[dst].kind == SCATTER && (if lane == 4 { k == LESS } else { scalar(k) || source_kind(k) })
     }
     accepts(p,src,dst,lane == 1)
@@ -50,6 +50,7 @@ priv fn spheres() -> Patch {
 }
 
 priv struct Mesh {
+    shot: Shot = Shot {}
     vertices: u64 = 0
     data: buf<f32> = std.buf.new<f32>()
 }
@@ -74,9 +75,25 @@ priv fn field_program(p: Patch, root: u64, live: Signals, time: f32, mut data: b
 // The hold saves A and starts B with a fresh accumulator. Only nested
 // right operands need stack space. All paths share the 32-word limit.
 priv const FIELD_HOLD: f32 = -1.0
-priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, start: u64, mut count: u64, depth: u64) -> bool {
+priv const FIELD_FORK: f32 = -2.0
+
+// If B is just a chain applied to A, leave A in the accumulator as well
+// as on the stack. In particular this saves a second full fractal lookup
+// for each pixel of a domain-warped surface.
+priv fn field_fork(p: Patch, n: Node) -> u64 {
+    if n.src == NONE { return NONE }
+    let id = n.field
+    for _ in 0..32 {
+        if id == n.src { return id }
+        if id == NONE || source_kind(p.nodes[id].kind) || p.nodes[id].kind == MIX_FIELDS { break }
+        id = p.nodes[id].src
+    }
+    NONE
+}
+
+priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf<f32>, start: u64, mut count: u64, depth: u64, until: u64 = NONE) -> bool {
     let id = root
-    while id != NONE {
+    while id != NONE && id != until {
         if count >= 32 { return false }
         let n = p.nodes[id]
         // An optional xyz literal sits immediately before Proximity. The
@@ -111,8 +128,9 @@ priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf
             if depth >= 4 { return false }
             std.buf.set(mut data,offset+2,n.detail.to_f32())
             count += 1
-            if !write_field(p,n.field,live,time,mut data,start,mut count,depth+1) || count >= 32 { return false }
-            std.buf.set(mut data,start+count*3,FIELD_HOLD)
+            let fork = field_fork(p,n)
+            if !write_field(p,n.field,live,time,mut data,start,mut count,depth+1,fork) || count >= 32 { return false }
+            std.buf.set(mut data,start+count*3,if fork != NONE { FIELD_FORK } else { FIELD_HOLD })
         } else if n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == MAP_RANGE || n.kind == WAVE || n.kind == MATH || n.kind == VECTOR || n.kind == SPECTRUM || n.kind == PROXIMITY || n.kind == VORONOI {
             std.buf.set(mut data,offset+2,n.detail.to_f32()+if literal { 10.0 } else { 0.0 })
         } else if n.field != NONE {

@@ -261,7 +261,7 @@ priv fn flow_path(p: Patch,id: u64,mut data: buf<f32>,live: Signals = Signals {}
     true
 }
 
-priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {}) -> Plan {
+priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {}) -> Plan {
     let stack: Vec<Branch> = [Branch { id: start }]
     let layers: Vec<Draw> = []
     let trim_space = for entry in p.nodes { if entry.kind == TRIM { break true } } else { false }
@@ -295,7 +295,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 warning = "Use Volume Material, Volume Noise or Mask on a volume. Keep mesh modifiers on the mesh branch."
                 continue
             }
-            match medium_plan(p,b,live,view,studio) {
+            match medium_plan(p,b,live,view,studio,shot) {
                 .Ok(program) => { medium = .Some(move program); count += 1 }
                 .Err(issue) => { warning = move issue }
             }
@@ -384,7 +384,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 u.shape = src.kind.to_f32()
                 std.buf.set(mut data,4,u.shape+1.0)
                 std.buf.set(mut data,5,u.strands)
-                std.buf.set(mut data,6,if src.kind == STARS { src.detail.to_f32() } else { primitive_detail(src).to_f32() })
+                std.buf.set(mut data,6,if src.kind == STARS || src.kind == STAR_CLOUD { src.detail.to_f32() } else { primitive_detail(src).to_f32() })
                 std.buf.set(mut data,7,sites.to_f32())
                 std.buf.set(mut data,301,extra(p,id).tube)
                 if !flow_path(p,id,mut data,live,clock) { warning = "Connect a path to Flow on Curve."; continue }
@@ -420,7 +420,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if !flow_path(p,id,mut data,live,clock) { warning = "Connect a path to Flow on Curve."; continue }
             if p.nodes[id].kind == FLOW && std.buf.get(data,5) == TRIM.to_f32() && std.buf.get(data,TRIM_SITES+2)<=0.0 { continue }
             u.shape = p.nodes[id].kind.to_f32()
-            if p.nodes[id].kind == STARS { std.buf.set(mut data,6,p.nodes[id].detail.to_f32()) }
+            if p.nodes[id].kind == STARS || p.nodes[id].kind == STAR_CLOUD { std.buf.set(mut data,6,p.nodes[id].detail.to_f32()) }
             u.strands = std.f32.floor(driven(p,p.nodes[id],live))
             sites = u.strands.to_u64()*500
             if n.kind == TRAIL {
@@ -446,7 +446,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
         if vertices != 0 && studio.shadow > 0.0 { shadows = true }
         count += sites
-        layers.push(Draw { mesh: Mesh { vertices, data: move data }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { vertices, data: move data,shot }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single

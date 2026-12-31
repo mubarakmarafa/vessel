@@ -1,0 +1,171 @@
+namespace vessel
+
+priv fn flight_test() -> Patch {
+    Patch { active:4,nodes:[
+        node(BASS,0.0,0.0),
+        node(CAMERA,280.0,0.0),
+        node(STAR_CLOUD,0.0,680.0),
+        Node { src:2,field:1,..node(RENDER,600.0,130.0) },
+        Node { src:3,..node(OUTPUT,910.0,130.0) }
+    ] }
+}
+
+test "Camera is a typed, optional input shared by independent Render branches" {
+    let p = flight_test()
+    assert compatible(p,1,3,1) && !compatible(p,1,3,0) && !compatible(p,1,3,2)
+    assert !compatible(p,1,4,0) && !compatible(p,1,0,0) && !compatible(p,2,3,1)
+    assert inlet(CAMERA,0) && !inlet(CAMERA,OUTLET) && !inlet(CAMERA,9)
+    for lane in INPUT_LANES {
+        assert compatible(p,0,1,lane) && !compatible(p,2,1,lane) && !compatible(p,3,1,lane)
+    }
+    let n = mcp_describe(CAMERA,true)
+    assert n.output is .Some(kind) && kind == "Camera"
+    assert n.inputs is .Some(inputs) && inputs.len() == 8
+    let plan = evaluate(p,0.0)
+    assert plan.warning.is_empty() && plan.count == 40000
+    let s = plan.mesh.shot.data
+    assert s[0] == 1.0 && s[4] == 1.0 && s[8] == 1.0 && s[11] == 4.5 && s[12] == 1.0
+    plug(mut p,NONE,3,1)
+    assert evaluate(p,0.0).mesh.shot.data[12] == 0.0
+}
+
+test "translation, roll and true in-place yaw keep the same perspective for volumes and solids" {
+    let p = flight_test()
+    store_camera(mut p,1,Camera { x:1.5,y:-0.4,z:0.0,yaw:90.0 })
+    p.nodes[1].value = 50
+    let shot = evaluate(p,0.0).mesh.shot.data
+    assert std.f32.abs(shot[6]+1.0)<0.0001 && std.f32.abs(shot[8])<0.0001
+    assert shot[9] == 1.5 && shot[10] == -0.4 && shot[11] == 0.0 && shot[12] == 0.5
+    p.nodes[2] = node(VOLUME,0.0,0.0)
+    let .Some(m) = evaluate(p,0.0).medium else { assert false;return }
+    for i in 0..CAMERA_FLOATS { assert std.buf.get(m.data,MEDIUM_CAMERA+i) == shot[i] }
+    store_camera(mut p,1,Camera { z:0.0,roll:-90.0 })
+    p.nodes[2] = node(CUBE,0.0,0.0)
+    let r = evaluate(p,2.0).mesh.shot.data
+    assert std.f32.abs(r[1]-1.0)<0.0001 && std.f32.abs(r[3]+1.0)<0.0001
+    set_extra(mut p,4,Settings { rx:20.0,ry:-33.0 })
+    let moved = evaluate(p,2.0).mesh.shot.data
+    assert std.f32.abs(moved[6])>0.1 && camera_at(p,1).roll == -90.0
+}
+
+priv fn flight_distance(hz: u64) -> f64 {
+    let p = flight_test()
+    p.nodes[0].value = 100
+    p.nodes[1].src = 0
+    store_camera(mut p,1,Camera { speed:30.0,z:0.0 })
+    let c = CurveClock {}
+    let quiet = Signals { listening:true }
+    let kick = Signals { listening:true,bass:1.0 }
+    advance_curves(mut c,p,0,quiet)
+    for i in 1..(hz+1) { advance_curves(mut c,p,i*1000000000/hz,kick) }
+    let turn = c.paths[1].distance
+    assert turn > 27.0 && turn < 30.0
+    advance_curves(mut c,p,1000000000,quiet)
+    assert c.paths[1].distance == turn
+    for i in 1..(hz+1) { advance_curves(mut c,p,1000000000+i*1000000000/hz,quiet) }
+    let rest = c.paths[1].distance
+    assert rest > turn+4.0 && rest < turn+5.5
+    let m = live_plan(p,2.0,quiet,c).mesh.shot.data
+    assert std.f32.abs(m[6]+std.f32.sin(rest.to_f32()*RAD)) < 0.0001
+    advance_curves(mut c,p,0,quiet)
+    assert c.paths[1].distance == 0.0
+    rest
+}
+
+test "speed uses momentum, is frame-rate independent and resets on rewind" {
+    assert std.f64.abs(flight_distance(30)-flight_distance(120)) < 0.001
+}
+
+test "a camera moves once per tick regardless of render count and remains independent of trim" {
+    let p = nebula_flight()
+    let c = CurveClock {}
+    let off = Signals {}
+    advance_curves(mut c,p,0,off)
+    advance_curves(mut c,p,1000000000,off)
+    let rest = c.paths[32].distance
+    assert rest > 2.3 && rest < 2.4
+    let bass = Signals { bass:0.85,listening:true }
+    advance_curves(mut c,p,2000000000,bass)
+    let before = c.paths[32].distance
+    let plan = live_plan(p,2.0,bass,c)
+    assert before > rest+14.0 && c.paths[32].distance == before
+    assert plan.branches.len() == 2
+    for i in 0..CAMERA_FLOATS { assert plan.branches[0].mesh.shot.data[i] == plan.branches[1].mesh.shot.data[i] }
+    assert plan.branches[0].mesh.shot.data[9]>0.01
+    let frozen = live_plan(p,2.0,bass)
+    assert frozen.branches[0].mesh.shot.data[6] != plan.branches[0].mesh.shot.data[6]
+}
+
+test "all eight camera wires remap through duplicate, delete and clipboard" {
+    let s = State { patch:flight_test() }
+    for lane in INPUT_LANES { plug(mut s.patch,0,1,lane) }
+    select_all(mut s.patch,true)
+    duplicate_nodes(mut s)
+    let .Some(copy) = decode_patch(encode_patch(selected_patch(s.patch))) else { assert false; return }
+    for lane in INPUT_LANES {
+        assert wire_source(s.patch,6,lane) == 5 && wire_source(copy,1,lane) == 0
+    }
+    assert copy.nodes[3].field == 1 && s.patch.nodes[8].field == 6
+    select_all(mut s.patch,false)
+    s.patch.nodes[0].selected = true
+    edit_selection(mut s,false)
+    for lane in INPUT_LANES { assert wire_source(s.patch,1,lane) == NONE }
+    assert put(mut s.patch,node(CAMERA,0.0,0.0)) == 0
+    assert camera_at(s.patch,0) == (Camera {})
+}
+
+test "MCP can author, group and pin a camera with signed numeric parameters in one transaction" {
+    let s = State { patch:flight_test(),mcp_mode:2 }
+    let old = encode_patch(s.patch)
+    let q = r#"{"base_revision":0,"ops":[
+        {"op":"connect","source":0,"id":1,"lane":0},
+        {"op":"connect","source":0,"id":1,"lane":8},
+        {"op":"set_param","id":1,"parameter":"z","value":0},
+        {"op":"set_param","id":1,"parameter":"x","value":-0.75},
+        {"op":"set_param","id":1,"parameter":"speed","value":-18.5},
+        {"op":"set_param","id":1,"parameter":"roll","value":14},
+        {"op":"set_param","id":1,"parameter":"pinned","enabled":true},
+        {"op":"set_group","group":{"id":1,"members":[0,1],"name":"Pilot","collapsed":true,
+          "ports":[{"node":1,"lane":0,"label":"Turn"},{"node":1,"lane":8,"label":"Bank"},{"node":1,"lane":5,"label":"View"}]}}
+    ]}"#
+    assert mcp_apply(mut s,q.replace("-18.5","181")).failed && encode_patch(s.patch) == old
+    assert !mcp_apply(mut s,q).failed
+    assert s.patch.nodes[1].pinned && s.patch.groups[0].collapsed
+    let saved = encode_patch(s.patch)
+    let .Some(copy) = decode_patch(saved) else { assert false;return }
+    assert camera_at(copy,1).x == -0.75 && camera_at(copy,1).speed == -18.5 && camera_at(copy,1).z == 0.0
+    assert wire_source(copy,1,8) == 0 && mcp_graph(s).wires.len() == 5
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == old
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == saved
+    store_camera(mut s.patch,1,Camera { roll_source:.Some(4095) })
+    assert decode_patch(encode_patch(s.patch)).is_none()
+}
+
+test "every camera row has a separate hit target and exact editing with undo" {
+    let s = State { patch:flight_test() }
+    for lane in INPUT_LANES {
+        let at = input_at(s,1,lane)
+        let (id,slot) = socket(s,at,true)
+        assert id == 1 && slot == lane
+        if lane != 2 { assert camera_hit(at.y) == lane }
+    }
+    let out = jack_at(s,1,false,false)
+    assert out.y == JACK
+    let speed = point(356.0,camera_row(0)+18.0)
+    let _ = start(mut s,speed,false,1)
+    motion(mut s,point(396.0,speed.y),true)
+    assert camera_at(s.patch,1).speed == 6.0 && s.undo.len() == 1
+    let _ = start(mut s,speed,false,2)
+    assert s.menu == VALUE_MENU && s.amount.camera_lane == 0
+    let .Some(rate) = typed_camera(0,"−7,25°/s") else { assert false;return }
+    finish_camera(mut s,rate)
+    assert camera_at(s.patch,1).speed == -7.25 && s.menu == 0
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert camera_at(s.patch,1).speed == 6.0
+    let _ = start(mut s,point(356.0,camera_row(9)+18.0),false,1)
+    assert s.menu == VALUE_MENU && s.amount.detail
+    finish_value(mut s,2)
+    assert s.patch.nodes[1].detail == 2 && typed_camera(1,"11").is_none()
+}

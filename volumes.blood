@@ -7,6 +7,7 @@ priv const MEDIUM_FLOATS: u64 = 768
 priv const MEDIUM_POSE: u64 = 40
 priv const MEDIUM_FIELD: u64 = 384
 priv const MEDIUM_LIMIT: u64 = 4
+priv const MEDIUM_CAMERA: u64 = MEDIUM_POSE+24*MEDIUM_LIMIT
 
 priv struct Medium { data: buf<f32> }
 
@@ -121,7 +122,7 @@ priv fn medium_leaf(p: Patch,n: Node,pose: Pose,live: Signals,mut data: buf<f32>
     true
 }
 
-priv fn medium_plan(p: Patch, b: Branch, live: Signals, view: Settings, studio: Settings) -> Result<Medium,str> {
+priv fn medium_plan(p: Patch, b: Branch, live: Signals, view: Settings, studio: Settings,shot: Shot = Shot {}) -> Result<Medium,str> {
     let data = std.buf.filled<f32>(MEDIUM_FLOATS,0.0)
     if b.spinning { std.buf.set(mut data,27,1.0) }
     let steps: Vec<MediumStep> = [MediumStep { id: b.id,pose: b.pose }]
@@ -185,7 +186,8 @@ priv fn medium_plan(p: Patch, b: Branch, live: Signals, view: Settings, studio: 
     std.buf.set(mut data,0,live.seconds)
     std.buf.set(mut data,1,view.x)
     std.buf.set(mut data,2,view.y)
-    std.buf.set(mut data,3,std.f32.exp2(view.z))
+    for i in 0..CAMERA_FLOATS { std.buf.set(mut data,MEDIUM_CAMERA+i,shot.data[i]) }
+    std.buf.set(mut data,3,std.f32.exp2(view.z)*if shot.data[12]>0.0 { shot.data[12] } else { 1.0 })
     std.buf.set(mut data,4,view.rx*RAD-0.46)
     std.buf.set(mut data,5,view.ry*RAD+0.53)
     std.buf.set(mut data,6,ops.to_f32())

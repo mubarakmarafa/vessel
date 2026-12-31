@@ -67,6 +67,7 @@ priv struct McpChange {
 }
 
 priv fn mcp_settings(k: u64) -> Vec<str> {
+    if k == CAMERA { return ["value","detail","x","y","z","pitch","yaw","roll","speed","pinned"] }
     if k == TRIM { return ["value","detail","start","end","offset","speed","length","phase","feather","loop_mode","pinned"] }
     let keys: Vec<str> = []
     if has_value(k) { keys.push("value"); keys.push("pinned") }
@@ -135,6 +136,18 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
     for key in mcp_settings(k) {
         let row = McpSetting { parameter: key.clone(), input: "value", label: key.clone() }
         if key == "pinned" { row.input = "enabled" }
+        else if k == CAMERA && camera_lane(key) != NONE {
+            let lane = camera_lane(key)
+            let (lo,hi) = camera_limits(lane)
+            row.minimum = .Some(lo)
+            row.maximum = .Some(hi)
+            row.initial = .Some(camera_read(Camera {},lane))
+            row.label = match lane {
+                0 => "Speed (signed degrees/s)"
+                1 | 3 | 4 => "Eye ${camera_name(lane)} (world units)"
+                _ => "${camera_name(lane)} (degrees)"
+            }
+        }
         else if k == TRIM {
             let lane = trim_lane(key)
             let (lo,hi) = trim_limits(lane)
@@ -226,6 +239,13 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
     }
     if op.hex is .Some || op.enabled is .Some { return "Numeric control requires value only." }
     let .Some(v) = op.value else { return "Numeric value missing." }
+    if n.kind == CAMERA && camera_lane(key) != NONE {
+        let lane = camera_lane(key)
+        if !camera_valid(lane,v) { return "Camera setting outside its allowed range." }
+        let next = camera_value(camera_at(p,id),lane,v)
+        store_camera(mut p,id,next)
+        return ""
+    }
     if n.kind == TRIM {
         let lane = trim_lane(key)
         if !trim_valid(lane,v) { return "Trim Curve value outside its range. Start, End and Loop mode use whole numbers." }

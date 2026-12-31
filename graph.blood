@@ -113,13 +113,16 @@ priv const CAUSTICS: u64 = 108
 priv const WEBSOCKET: u64 = 109
 priv const TRIM: u64 = 110
 priv const APPEARANCE: u64 = 111
-priv const KINDS: u64 = 112
+priv const CAMERA: u64 = 112
+priv const STAR_CLOUD: u64 = 113
+priv const KINDS: u64 = 114
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
-priv enum Port { Geometry, Field, Texture, Signal, Colour }
+priv enum Port { Geometry, Field, Texture, Signal, Colour, Camera }
 
 priv fn output_type(id: u64) -> Port {
+    if id == CAMERA { return .Camera }
     if artwork_source(id) || id == PATH_LIGHTS || id == CAUSTICS { return .Texture }
     if id == VOLUME_NOISE || id == CURL_NOISE { return .Field }
     if id == RAMP || id == SURFACE_TEXTURE { return .Colour }
@@ -127,13 +130,13 @@ priv fn output_type(id: u64) -> Port {
     if id == NOISE || scalar(id) { .Field } else if id == RENDER || effect(id) { .Texture } else { .Geometry }
 }
 
-priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
+priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == STAR_CLOUD || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
 priv fn source_kind(k: u64) -> bool { k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
 priv fn effect(k: u64) -> bool { k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -196,6 +199,7 @@ priv struct Node {
 }
 
 priv struct Patch {
+    cameras: Vec<Camera> = []
     trims: Vec<Trim> = []
     art: Vec<Artwork> = []
     inks: Vec<InkPath> = []
@@ -258,6 +262,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         88 => 16
         90 => LOCAL_CLOCK
         111 => 0
+        113 => 80
         93 => 22
         94 => 35
         95 => 24
@@ -322,6 +327,8 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
+    if from == CAMERA { return to == RENDER && field }
+    if to == CAMERA { return trim_input(from) }
     if to == TRIM { return if field { trim_input(from) } else { original_path(from) } }
     if to == CAUSTICS { return if field { source_kind(from) } else { scalar(from) } }
     if to == PATH_LIGHTS { return if field { source_kind(from) } else { from == SVG_PATH } }
@@ -369,7 +376,7 @@ priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let to = p.nodes[dst].kind
     if !has_value(to) || to == ASPECT || source_kind(to) || depends_on(p,src,dst) { return false }
-    if to == TRIM { return trim_input(p.nodes[src].kind) }
+    if to == TRIM || to == CAMERA { return trim_input(p.nodes[src].kind) }
     if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) && to < KINDS
 }
@@ -392,6 +399,7 @@ priv fn peak(p: Patch,n: Node) -> f32 {
 }
 
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
+    if n.kind == CAMERA { return camera_zoom_level(p,n,live) }
     let base = peak(p,n)
     if n.signal == NONE { return base }
     let src = p.nodes[n.signal]
@@ -521,7 +529,11 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
         match n.kind {
             4 => {
                 u.exposure = value/100.0
-                let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active),clock)
+                let view = extra(p,p.active)
+                let .Some(shot) = camera_shot(p,n.field,live,clock,view) else {
+                    return Plan { count:0,uniforms:u,warning:"Use a Camera with scalar inputs of up to 32 instructions." }
+                }
+                let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),view,clock,shot)
                 if scene.layers.len() == 0 {
                     budget.draws += 1
                     budget.vertices += (scene.count-if scene.medium.is_some() { 1 } else { 0 })*(if scene.mesh.vertices == 0 { 1 } else { scene.mesh.vertices })

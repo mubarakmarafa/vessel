@@ -8,6 +8,7 @@ priv struct ValueEdit {
     id: u64 = NONE
     detail: bool = false
     trim_lane: u64 = NONE
+    camera_lane: u64 = NONE
     text: str = ""
     at: Point = Point { x: 0.0,y: 0.0 }
 }
@@ -22,6 +23,9 @@ priv fn editable_value(s: State,id: u64) -> f32 {
 priv fn scrub_tip(s: State) -> str {
     if s.action == .Scrub || s.action == .Detail || s.action == .Dial {
         let n = s.patch.nodes[s.pin]
+        if n.kind == CAMERA && s.lane != 2 && s.action == .Scrub {
+            return "${camera_name(s.lane)}    ${camera_text(s.lane,camera_read(camera_at(s.patch,s.pin),s.lane))}     ·     ⌥ Fine     ·     Esc cancel"
+        }
         if n.kind == TRIM { return "${trim_name(s.lane)}    ${trim_text(s.lane,trim_read(n,trim_at(s.patch,s.pin),s.lane))}     ·     ⌥ Fine     ·     Esc cancel" }
         let name = if s.action == .Dial { dial_label(s.dial) } else if s.action == .Detail { detail_name(n.kind) }
             else if n.kind == CONTROL { control_name(s.patch,s.pin) } else { parameter(n.kind) }
@@ -43,6 +47,14 @@ priv fn scrub_tip(s: State) -> str {
         if row >= g.ports.len() || g.ports[row].lane != 2 { return "" }
     } else {
         let y = world(s,s.pointer).y-n.y
+        if n.kind == CAMERA && camera_hit(y) != NONE {
+            return match camera_hit(y) {
+                0 => "Turn in degrees per second    ·    A signal accelerates and coasts"
+                9 => "Choose the axis for Speed"
+                1 | 3 | 4 => "Eye position in world units    ·    Double-click to edit"
+                _ => "Angle in degrees    ·    A signal moves between zero and the dial"
+            }
+        }
         if n.kind == TRIM {
             return match trim_hit(y) {
                 4 => "Signed speed in % per second    ·    A signal changes speed with momentum"
@@ -87,7 +99,7 @@ priv fn track_value(n: Node,ev: ui.DragEvent) -> u32 {
 priv fn edit_choices(k: u64,detail: bool) -> bool {
     if !detail { return k == ASPECT || k == APPEARANCE }
     match k {
-        52 | 53 | 54 | 56 | 57 | 58 | 62 | 64 | 65 | 66 | 68 | 75 | 82 | 83 | 84 | 89 | 92 | 97 | 100 | 102 | 103 => true
+        52 | 53 | 54 | 56 | 57 | 58 | 62 | 64 | 65 | 66 | 68 | 75 | 82 | 83 | 84 | 89 | 92 | 97 | 100 | 102 | 103 | 112 => true
         _ => false
     }
 }
@@ -175,6 +187,10 @@ priv fn value_input(mut s: State,move msg: Msg) {
         .Amount(.Apply) => {
             if s.amount.text.trim().is_empty() { s.menu = 0; s.amount = ValueEdit {}; return }
             let k = s.patch.nodes[s.amount.id].kind
+            if s.amount.camera_lane != NONE {
+                if typed_camera(s.amount.camera_lane,s.amount.text) is .Some(value) { finish_camera(mut s,value) }
+                return
+            }
             if s.amount.trim_lane != NONE {
                 if typed_trim(s.amount.trim_lane,s.amount.text) is .Some(value) { finish_trim(mut s,value) }
                 return
@@ -190,13 +206,14 @@ priv fn value_window(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     let edit = s.amount
     let n = s.patch.nodes[edit.id]
     let k = n.kind
+    let camera = edit.camera_lane != NONE
     let trim = edit.trim_lane != NONE
     let loop_mode = edit.trim_lane == 9
     let (lo,hi) = if loop_mode { (0u64,2u64) } else { value_limits(k,edit.detail) }
     let choices = loop_mode || edit_choices(k,edit.detail)
     let value = if loop_mode { trim_at(s.patch,edit.id).loop_mode.to_u64() } else if edit.detail { n.detail.to_u64() } else { n.value.to_u64() }
-    let current = if trim { trim_text(edit.trim_lane,trim_read(n,trim_at(s.patch,edit.id),edit.trim_lane)) } else { value_caption(k,edit.detail,value) }
-    let name = if trim { trim_name(edit.trim_lane) } else if edit.detail { detail_name(k) } else if k == CONTROL { control_name(s.patch,edit.id) } else { parameter(k) }
+    let current = if camera { camera_text(edit.camera_lane,camera_read(camera_at(s.patch,edit.id),edit.camera_lane)) } else if trim { trim_text(edit.trim_lane,trim_read(n,trim_at(s.patch,edit.id),edit.trim_lane)) } else { value_caption(k,edit.detail,value) }
+    let name = if camera { camera_name(edit.camera_lane) } else if trim { trim_name(edit.trim_lane) } else if edit.detail { detail_name(k) } else if k == CONTROL { control_name(s.patch,edit.id) } else { parameter(k) }
     let width: f32 = if choices { 198.0 } else { 284.0 }
     let height: f32 = if choices { 51.0+32.0*(hi-lo+1).to_f32() } else { 127.0 }
     let x = clamp(edit.at.x-width*0.5,8.0,w-width-8.0)
@@ -219,13 +236,16 @@ priv fn value_window(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
                         button(mut v,"pick$j",if loop_mode { trim_text(9,j.to_f32()) } else { value_caption(k,edit.detail,j) },width-24.0,.Amount(.Choose(j)),j==value)
                     }
                 } else {
-                    let valid = edit.text.trim().is_empty() || (if trim { typed_trim(edit.trim_lane,edit.text).is_some() } else { typed_value(k,edit.detail,edit.text).is_some() })
+                    let valid = edit.text.trim().is_empty() || (if camera { typed_camera(edit.camera_lane,edit.text).is_some() } else if trim { typed_trim(edit.trim_lane,edit.text).is_some() } else { typed_value(k,edit.detail,edit.text).is_some() })
                     v.row("entry",ui.Box { h: .Fixed(46.0),align: .Center,gap: 8.0 }) { v =>
                         v.field("value",current,edit.text,ui.FieldSpec { w: .Fill,h: .Fixed(32.0) },|move q| .Amount(.Text(move q)))
                         button(mut v,"apply","Set",56.0,.Amount(.Apply),valid)
                     }
                     let hint = if point_kind(k) && !edit.detail { "  ·  Steps of 500" } else if !edit.detail && n.signal != NONE { "  ·  Before input" } else { "" }
-                    let limits = if trim {
+                    let limits = if camera {
+                        let (low,high) = camera_limits(edit.camera_lane)
+                        "${camera_text(edit.camera_lane,low)} – ${camera_text(edit.camera_lane,high)}"
+                    } else if trim {
                         let (low,high) = trim_limits(edit.trim_lane)
                         "${trim_text(edit.trim_lane,low)} – ${trim_text(edit.trim_lane,high)}"
                     } else { "${value_caption(k,edit.detail,lo)} – ${value_caption(k,edit.detail,hi)}$hint" }

@@ -248,6 +248,7 @@ float2 rayBox(float3 eye,float3 dir,float3 low,float3 span) {
     return float2(max(0.,max(l.x,max(l.y,l.z))),min(h.x,min(h.y,h.z)));
 }
 float3 worldView(float3 v,constant float *d) {
+    if(d[$MEDIUM_CAMERA+12]>0.) return shotBasis(d+$MEDIUM_CAMERA)*v;
     v.yz=turn(v.yz,-d[4]);
     v.xz=turn(v.xz,-d[5]);
     return v;
@@ -295,17 +296,18 @@ kernel void mediumMarch(texture3d<half> lit [[texture(0)]],texture3d<half> patte
                         constant float *d [[buffer(0)]],constant float4& info [[buffer(1)]],uint2 q [[thread_position_in_grid]]) {
     constexpr sampler tri(coord::normalized,address::clamp_to_zero,filter::linear);
     float2 uv=(float2(q)+.5+sampleOffset(info))/float2(rays.get_width(),rays.get_height());
-    float3 eye=worldView(float3(0.,0.,4.5),d);
+    float3 forward=worldView(float3(0.,0.,-1.),d);
+    float3 eye=d[$MEDIUM_CAMERA+12]>0. ? mediumVector(d+$MEDIUM_CAMERA+9) : -4.5*forward;
     float3 dir=lensRay(uv,d),sun=mediumVector(d+20);
     float3 low=mediumVector(d+7),span=max(float3(.00001),mediumVector(d+10));
     float2 hit=rayBox(eye,dir,low,span);
-    float cosine=dot(dir,-eye/4.5);
+    float cosine=max(1.e-5,dot(dir,forward));
     float stop=10./cosine;
     if(info.y>0.) {
         float z=depth.read(uint2(uv*float2(depth.get_width(),depth.get_height())));
         stop=min(stop,.1/(max(.01,1.01-z)*cosine));
     }
-    hit.x=max(.1,hit.x);
+    hit.x=max(d[$MEDIUM_CAMERA+12]>0. ? .1/(1.01*cosine) : .1,hit.x);
     hit.y=min(hit.y,stop);
     float jitter=fract(52.982*fract(dot(float2(q),float2(.06711056,.00583715)))+.61803399*info.x);
     float mu=dot(dir,sun);
