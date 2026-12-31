@@ -4,11 +4,19 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 5.48 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 6.00 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 115 node types, fourteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 119 node types, fifteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
-**Updating?** Save each open board to a new `.vessel` file before quitting. Use **⌘S** in older builds or **⇧⌘S** in Preview 10 and later. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-7.md#keep-your-board).
+**Already have Vessel?** Preview 12 and earlier need one more manual update. Save a new copy of each board outside the app with **⇧⌘S** (**⌘S** before Preview 10), then quit normally. Keep your originals until you’ve reopened the copies. Starting with Preview 13, use **Vessel → Check for Updates…** to get the next release. [How updates work](docs/updates.md).
+
+**[Preview 13 · Weather](docs/preview-13.md)** · Open **Examples → Weather**. CPU load builds a sunlit cloud. GPU load brings a storm. Set **Floor** on GPU Load just above your idle reading. Turn **Lightning** down to zero for rain without flashes.
+
+| At rest | Under load |
+| --- | --- |
+| ![A small sunlit cloud, rendered with light CPU and GPU usage](docs/weather-sun.png) | ![A lightning strike in the same cloud under simulated load](docs/weather-storm.png) |
+
+If audio makes your geometry jump, put **Smooth Motion** on the last cable before Render. Try **320 ms** on [Soft Spectrum](docs/reference/Soft-Spectrum.vessel). [Compare the same 896 spheres with and without smoothing](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.13/Soft-Spectrum.mp4).
 
 **[Preview 12 · Signal Room](docs/preview-12.md)** · [Open the ten-scene board](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.12/Signal-Room.vessel). Click a row on **Switcher** to cut the big picture from paper curls to a cloud, a nebula or a pool of refracted light. Every small screen keeps playing. Press **F** to present the selected Output.
 
@@ -63,7 +71,7 @@ make run
 
 ## Pick something to watch
 
-Scroll or use the arrow keys. Hover over any of the fourteen examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
+Scroll or use the arrow keys. Hover over any of the fifteen examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
 
 ![The scrollable gallery with Quill and Lightwell beside Vellum and Alpenglow.](docs/examples.png)
 
@@ -78,6 +86,7 @@ Scroll or use the arrow keys. Hover over any of the fourteen examples to preview
 | [Nebula Flight](examples/Nebula%20Flight.vessel) | Open Bass drive, set the resting turn with Cruise and change the camera’s axis to Roll. |
 | [Nebula](examples/Nebula.vessel) | Fade the star layer with Composite, then let treble brighten the points while the dust keeps drifting. |
 | [Torque](examples/Torque.vessel) | Raise Bass lift on Fin array to push the fins apart. |
+| [Weather](examples/Weather.vessel) | Open Cumulus inside the graph to change the direction of the sun. Swap GPU Load for Bass to play the storm. |
 | [Cumulus](examples/Cumulus.vessel) | Thin the core with Density, then drag Sun until the light breaks through. [Try two other volume studies](docs/volumes.md#two-more-boards). |
 | [Spectrum](examples/Spectrum.vessel) | Swap the three audio cables. The ring of 896 spheres expands, folds and scatters. |
 | [Keystroke](examples/Keystroke.vessel) | Enable **Count typing…** and type in another app. The petals respond to the number of presses. Vessel never reads the characters. |
@@ -173,7 +182,7 @@ Ask the agent to benchmark complex drafts before applying them. It can compare t
 ## Under the hood
 
 - **115 node types** cover geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
-- The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
+- The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
 - Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 

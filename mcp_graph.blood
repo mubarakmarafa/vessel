@@ -121,7 +121,7 @@ priv fn mcp_unit(k: u64) -> str {
     if k == TRAIL { return "hundredths of a second" }
     if k == LFO { return "hundredths of a hertz" }
     if k == BAND { return "Hz" }
-    if k == ENVELOPE { return "ms" }
+    if k == SMOOTH || k == SMOOTH_MOTION || k == ENVELOPE { return "ms" }
     if k == EXPOSURE { return "0.01 EV per step (400 = 0 EV)" }
     if k == MESH_GRID || k == LESS || (k >= MESH_LINE && k <= TORUS) { return "count" }
     "percent"
@@ -195,6 +195,10 @@ priv fn node_usage(k: u64) -> str {
         106 => "Pointer speed (0–1). Sustain motion while moving across apps. User opt-in. Preview with simulate.cursor_speed."
         110 => "Cut an editable path by distance. Connect one SVG Path, Spline, Helix or Arc to Curve, then connect Trim to Ribbon → Solidify, Curve Tube, Flow on Curve or Render. Start and End are independent percentages. Length > 0 follows End with a fixed tail. Use Wrap for travel, Clamp for reveals or Ping-pong to reverse. Speed is signed percent of a path per second. Speed input modulates the accumulated rate, never the distance already travelled. Use a Control with Rest for cruise between notes. Other signals set the fraction directly. Scene Time advances one path per eight seconds at 100%. Spectrum samples one bin per path (Index) or its initial Phase. Use length 0 without a wire to edit Start."
         112 => "Connect Camera to Render lane 1. The eye starts at (0, 0, 4.5) facing −Z. X, Y and Z move in world space. Pitch, yaw and roll are degrees at the eye. Speed accumulates signed degrees/second around detail 0 yaw, 1 pitch or 2 roll. A wire drives a fraction of the signed setting, so set a nonzero peak. For coasting, wire Bass through Control to Speed (lane 0) and set Rest. Zoom is value in percent, modulated from 100. Output drags orbit the whole rig."
+        115 => "Ease one live Signal before a value or field. Settle in milliseconds reaches 95% of a step. Zero bypasses. Use two branches for smooth motion and a snappy flash."
+        116 => "Damp moving geometry in 3D. Place after Displace or Instance on Points, before Render. Keep a stable point count. Settle is the time in ms to close 95% of a step. Zero bypasses. Camera and shading stay live."
+        117 => "GPU use across this Mac, including Vessel. The meter shows raw load. Set Floor (detail) near idle. Above Floor the signal rises from 0 to 1 at 100% load before Sensitivity. Check availability and route through Smooth."
+        118 => "Rain, atmospheric darkening and occasional lightning over a rendered Texture. Wire a Signal to Intensity for a live storm. Detail adjusts lightning from 0 (off) to 100%. At zero Intensity the image passes through unchanged."
         114 => "Take one of 32 textures to a single Output. Connect the sources feeding existing Outputs, never the Output cards. Texture lanes are 0, 1, 3, 4 and 6 through 33. Value starts at 1 and counts connected scenes. With detail 0 (Select), lane 2 maps Signal 0–1 across them. Detail 1 (Step) and 2 (Shuffle) advance on a rise to 0.5, rearming at or below 0.25, or every four seconds without a wire. Shuffle plays every scene once per round. Chain for larger sets. Only the chosen route renders. Place Aspect Ratio after Switcher. Allow 34 extra points in height per additional inlet beyond two, including one spare."
         113 => "Seeded three-dimensional stars around the origin. Start with 80–160 steps of 500 points. Wire through Point Sprites to Render and add Camera with x, y, z zero and zoom 55. Turn the eye to see all sides. Star Field remains available for flat compositions."
         111 => "Follow macOS Light Mode (signal 0) or Dark Mode (signal 1). Mode 0 follows the Mac, 1 previews light, 2 previews dark. Connect to Composite opacity to blend a night layer over a day layer. Simulate with appearance 0 or 1."
@@ -375,6 +379,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
             if n.kind == TIME_OF_DAY && n.value == LOCAL_CLOCK { out.local_seconds = live.local_seconds }
             if n.kind == APPEARANCE && n.value == 0 { out.appearance = live.appearance }
             if n.kind == CPU { out.cpu = live.cpu }
+            if n.kind == GPU_LOAD { out.gpu = live.gpu }
             if n.kind == RAM { out.ram = live.ram }
             if n.kind == AUDIO { out.audio = live.audio }
             if n.kind == BASS { out.bass = live.bass }
@@ -395,7 +400,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
-    let live = Signals { socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
+    let live = Signals { eased: [], socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live.clone() }
     if live.mic_bands { clear_audio(mut live) }
     live.mic_ready = false
     live.microphone = 0.0
@@ -465,6 +470,7 @@ priv fn example_idea(name: str) -> str {
         "After Hours" => "An evening listening room, built from editable SVG layers. A record turns as a train crosses the city. Bass and treble move the needles and warm the lamps."
         "Lightwell" => "Caustics refracts light through moving water. Cursor X aims the beams and bass breaks up the surface."
         "Quill" => "Twenty-two paper strips travel along fixed Bézier spirals. Three frequency bands drive the speed of different curls. A fourth changes their visible length."
+        "Weather" => "CPU Load slowly builds a cloud. GPU Load brings rain and flashes of lightning. Storm detail 0 disables flashes. Try simulated cpu and gpu at 0.1 and 0.95."
         "Cumulus" => "Wind rolls through a backlit cloud. Microphone stirs the edges. The Sun dial moves and brightens the light."
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."
         "Alpenglow" => "Sun, moon and stars follow local Time of Day. Scrub the hour to preview the light. CPU activity lifts the ridges."

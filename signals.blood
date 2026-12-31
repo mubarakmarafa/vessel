@@ -18,6 +18,8 @@ priv struct Signals {
     agents: AgentFrame = AgentFrame {}
     beat_age: f32 = 100.0
     github_age: f32 = 100.0
+    gpu: f32 = -1.0
+    eased: Vec<EasedSignal> = []
     cpu: f32 = 0.0
     ram: f32 = 0.0
     audio: f32 = 0.0
@@ -42,6 +44,8 @@ priv struct Signals {
 priv fn audio_source(k: u64) -> bool { k == AUDIO || k == BASS || k == MID || k == TREBLE || k == BEAT || k == BAND }
 
 priv fn signal_available(k: u64, live: Signals) -> bool {
+    if k == GPU_LOAD { return live.gpu >= 0.0 }
+    if k == SMOOTH { return true }
     if k == MICROPHONE { return live.mic_ready }
     if k == AUDIO && live.mic_bands { return false }
     if audio_source(k) { return live.listening }
@@ -60,6 +64,7 @@ priv fn reactive_reading(k: u64, live: Signals) -> f32 {
     if k == CONTROL { return 1.0 }
     if k == APPEARANCE { return live.appearance }
     if k == TIME_OF_DAY { return live.local_seconds.to_f32()/86400.0 }
+    if k == GPU_LOAD { return std.f32.max(live.gpu,0.0) }
     if k == CPU { return live.cpu }
     if k == RAM { return live.ram }
     if k == AUDIO { return live.audio }
@@ -79,6 +84,13 @@ priv fn reactive_reading(k: u64, live: Signals) -> f32 {
 }
 
 priv extern service Metrics {
+    fn matching(name:std.ffi.CStr) -> u64 = "IOServiceMatching"
+    fn accelerator(port:u32,query:u64) -> u32 = "IOServiceGetMatchingService"
+    fn statistic(device:u32,key:u64,allocator:u64,options:u32) -> u64 = "IORegistryEntryCreateCFProperty"
+    fn drop(device:u32) -> i32 = "IOObjectRelease"
+    fn freeStat(value:u64) = "CFRelease"
+    @objc("objectForKey:") fn lookup(dictionary:Obj,key:Obj) -> Option<Obj>
+    @objc("doubleValue") fn number(value:Obj) -> f64
     @objc_class("NSApplication") fn appClass() -> Obj
     @objc("sharedApplication") fn app(cls:Obj) -> Obj
     @objc("effectiveAppearance") fn appearance(app:Obj) -> Obj
@@ -210,10 +222,12 @@ priv fn record_ram(mut history: buf<f32>, value: f32) { record_metric(mut histor
 priv fn tick_scene(mut app: State,mut metrics: Sampler,mut history: buf<f32>,mut ram_history: buf<f32>,now: u64,last: u64,dt: f32) needs { Metrics,Metal } {
     if !app.paused {
         let sample_time = metrics.last
+        if (sample_time == 0 || now-sample_time >= 250000000) && wants_gpu(app.patch) { app.live.gpu = gpu_load() }
         sample(mut metrics,mut app.live,now,dt)
         if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu); record_ram(mut ram_history,metrics.target.ram) }
         advance(mut app,now-last)
     }
     if app.audio.source == .Test { test_bands_response(mut app.live,app.elapsed.to_f32()*0.000000001,app.audio.attack_ms,app.audio.release_ms) }
     app.live.seconds = app.elapsed.to_f32()*0.000000001
+    if !app.paused || app.dirty { update_smoothing(app.patch,mut app.live) }
 }

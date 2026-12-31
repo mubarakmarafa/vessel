@@ -830,24 +830,45 @@ float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d
     return mix(base,customColor(d[357]),t<m ? .5*t/m : .5+.5*(t-m)/(1-m));
 }
 
-vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
-    constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
-    constant float* shot [[buffer(4)]],texture3d<half> lattice [[texture(1)]]) {
-    Params sample = params;
-    float fade=1.;
+// One sample per persistent site, never one update per triangle or shadow pass.
+struct MotionSample { float4 value, velocity; };
+struct PlacedMotion {
+    MotionSample state;
+    float4 centerFit, offsetSpin, size;
+};
+float3 spriteTarget(thread uint &id,thread Params &sample,constant float *d,constant float *samples,
+                    constant float *ram,texture3d<half> lattice,thread float4 &item,thread float &fade) {
+    fade=1.;
     if(d[377]>1.) {
-        uint count=uint(params.strands)*500;
+        uint count=uint(sample.strands)*500;
         float age=float(id/count)/(d[377]-1.);
         id%=count;
         sample.time-=age*d[375];
         fade=pow(1.-.94*age,2.);
     }
     float life=1.;
-    float4 item=sample.shape==69 ? curveParticle(id,sample,d,life) : pointPosition(id,sample,uint(d[6]));
+    item=sample.shape==69 ? curveParticle(id,sample,d,life) : pointPosition(id,sample,uint(d[6]));
     fade*=life;
     float3 point = transformPosition(d+308,item.xyz);
     float3 normal=unitOr(point,float3(0,0,1));
     point=deform(point,normal,point,false,0,uint(d[374]),id,sample.time,d,samples,ram,lattice);
+    return point;
+}
+
+vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
+    constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
+    constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
+    constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
+    uint index=id;
+    Params sample=params;
+    float fade;
+    float4 item;
+    float3 point=spriteTarget(id,sample,d,samples,ram,lattice,item,fade);
+    if(mode==$SPRITES) {
+        float4 eased=motion[2*index];
+        point=eased.xyz;
+        sample.size=eased.w;
+    }
     bool cloud=sample.shape==$STAR_CLOUD;
     float perspective=1.;
     if(shot[12]>0. || cloud) {
@@ -896,13 +917,13 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         float intensity=.066*exp2(.83*m);
         intensity*=.87+.13*sin(21.*k+sample.time*(.78+1.57*floor(k*5.)));
         float angular=cloud ? clamp(sqrt(perspective),.68,2.8) : perspective;
-        float diameter=clamp((2.8+.41*m)*(1.+13.*giant)*params.size*d[346]*angular,2.,365.);
+        float diameter=clamp((2.8+.41*m)*(1.+13.*giant)*sample.size*d[346]*angular,2.,365.);
         float scaled=diameter*pixelScale, r=max(scaled,1.6);
         return {float4(p,0,1),r,ink*min(16.,intensity)*gain*fade*(scaled*scaled/(r*r)),giant>.5 ? 1. : 0.};
     }
     if (params.instanced == 0) return {float4(p,0,1), 2.0, pixelScale*pixelScale*gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink),-1.};
     ink*=gain;
-    float size=min(480.,perspective * params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade));
+    float size=min(480.,perspective * sample.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade));
     if(pixelScale<1.) {
         float scaled=size*pixelScale;
         size=max(scaled,1.4);
@@ -936,10 +957,9 @@ struct Surface {
     float2 siteTime [[flat]];
     float3 centroid [[centroid_perspective]];
 };
-vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
-    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
-    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
-    constant float* shot [[buffer(4)]],texture3d<half> lattice [[texture(1)]]) {
+struct Site { float3 center; float fit, scale, spin, radius; bool visible; };
+Site placement(uint id,constant Params &u,constant float *d,constant float *samples,
+               constant float *ram,texture3d<half> lattice) {
     float3 center=0, siteNormal=float3(0,0,1);
     float fit=1, spacing=1;
     int source=int(d[4])-1;
@@ -990,22 +1010,53 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     center=transformPosition(d+332,center);
     siteNormal=transformVector(d+332,siteNormal);
     center=deform(center,siteNormal,center,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
-    if(fieldValue(2,id,u.time,center,d,samples,ram,lattice)<.5) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
+    bool visible=fieldValue(2,id,u.time,center,d,samples,ram,lattice)>=.5;
     float scale=spacing*fieldValue(0,id,u.time,center,d,samples,ram,lattice)*d[3];
     float spin=fieldValue(1,id,u.time,center,d,samples,ram,lattice);
-    float3 normal;
-    float3 localPoint=unitMesh(v,d,normal,shot);
+    return {center,fit,scale,spin,d[1],visible};
+}
+
+float3 surfaceTarget(uint v,uint id,Site site,constant Params &u,constant float *d,constant float *samples,
+                     constant float *ram,constant float *shot,texture3d<half> lattice,
+                     thread float3 &normal,thread float3 &localPoint,thread float3 &pattern) {
+    float3 center=site.center;
+    localPoint=unitMesh(v,d,normal,shot);
     // Object space is the prototype before the instance and its modifiers.
     // Perspective-correct interpolation keeps the ink glued to the shape.
-    float3 pattern=localPoint;
-    localPoint=transformPosition(d+320,localPoint*d[1]);
+    pattern=localPoint;
+    localPoint=transformPosition(d+320,localPoint*site.radius);
     normal=transformVector(d+320,normal);
     localPoint=deform(localPoint,normal,center,true,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram,lattice);
-    localPoint.xy=turn(localPoint.xy,spin);
-    normal.xy=turn(normal.xy,spin);
-    float3 p=transformPosition(d+308,(center+localPoint*scale)*fit);
+    localPoint.xy=turn(localPoint.xy,site.spin);
+    normal.xy=turn(normal.xy,site.spin);
+    float3 p=transformPosition(d+308,(center+localPoint*site.scale)*site.fit);
     normal=transformVector(d+308,normal);
     p=deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram,lattice);
+    return p;
+}
+
+${motion_shader()}
+
+vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
+    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
+    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
+    constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
+    constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
+    int source=int(d[4])-1;
+    float3 offset=0;
+    Site site;
+    if(mode==$PLACEMENTS) {
+        device const PlacedMotion &m=((device const PlacedMotion *)motion)[id];
+        site=Site{m.centerFit.xyz,m.centerFit.w,m.size.x,m.offsetSpin.w,m.size.y,m.size.z>0};
+        offset=m.offsetSpin.xyz;
+    } else {
+        site=placement(id,u,d,samples,ram,lattice);
+    }
+    if(!site.visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
+    float3 normal,localPoint,pattern;
+    float3 center=site.center;
+    float3 p=surfaceTarget(v,id,site,u,d,samples,ram,shot,lattice,normal,localPoint,pattern)+offset;
+    if(mode==$SURFACE) p=motion[2*v].xyz;
     if(d[$PAINT+1]==1) pattern+=11.*float3(fieldRandom(id,1783),fieldRandom(id,1999),fieldRandom(id,9011));
     if(d[$PAINT+1]==2) pattern=p;
     if(d[$PAINT]>0) pattern*=d[$PAINT];
@@ -1422,6 +1473,8 @@ float4 flutedGlass(texture2d<float> src,float2 p,float amount,float count) {
     return glass;
 }
 
+${storm_shader()}
+
 kernel void finish(texture2d<float> src, texture2d<float> history,
                    texture2d<float, access::write> dst, constant Params &params [[buffer(0)]],
                    uint2 pixel [[thread_position_in_grid]]) {
@@ -1465,6 +1518,14 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     float coverage=sample.a;
     float amount = params.strength;
     switch (int(params.operation)) {
+        case $STORM: {
+            if (amount>0.) {
+                float3 weather=stormLight(light,p/(extent*2.),params.time,saturate(amount),scale,params.frequency*.01);
+                light=weather;
+                coverage=max(coverage,saturate(dot(weather,float3(.2126,.7152,.0722))));
+            }
+            break;
+        }
         case 89: {
             // Linear premultiplied RGB with independent foreground opacity.
             float4 back=history.sample(s,p);

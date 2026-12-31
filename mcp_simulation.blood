@@ -5,7 +5,7 @@ namespace vessel
 priv fn mcp_frame_properties() -> str {
     let level = r#"{"type":"number","minimum":0,"maximum":1}"#
     let controls = ""
-    for key in ["appearance","cpu","ram","audio","microphone","bass","mid","treble","beat","typing","cursor_x","cursor_y","cursor_speed","cursor_acceleration","socket_1","socket_2","socket_3","socket_4","socket_5","socket_6","socket_7","socket_8","github","data","work","tools","tokens","attention"] {
+    for key in ["appearance","cpu","gpu","ram","audio","microphone","bass","mid","treble","beat","typing","cursor_x","cursor_y","cursor_speed","cursor_acceleration","socket_1","socket_2","socket_3","socket_4","socket_5","socket_6","socket_7","socket_8","github","data","work","tools","tokens","attention"] {
         controls.push("\"$key\":$level,")
     }
     """
@@ -49,7 +49,7 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
     let doc = std.json.Doc.parse(text) ?? return .Err("Malformed simulate object.")
     let obj = doc.root()
     if !obj.is_object() { return .Err("simulate must be an object of levels from 0 to 1.") }
-    let s = Signals { mouse: CursorLevels {ready:true}, listening: true, mic_ready: true, typing_ready: true, data_ready: true, github_ready: true }
+    let s = Signals { gpu: 0.0, mouse: CursorLevels {ready:true}, listening: true, mic_ready: true, typing_ready: true, data_ready: true, github_ready: true }
     let agent = AgentChannels {}
     let seen: Vec<str> = []
     let bins: [f32; 12] = [0.0; 12]
@@ -83,6 +83,7 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
         match key {
             "appearance" => s.appearance = level
             "cpu" => s.cpu = level
+            "gpu" => s.gpu = level
             "ram" => s.ram = level
             "audio" => s.audio = level
             "microphone" => s.microphone = level
@@ -101,7 +102,7 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
             "tools" => agent.tools = AgentSample { level, age: mcp_event_age(p,AGENT_TOOLS,level) }
             "tokens" => agent.tokens = AgentSample { level, age: mcp_event_age(p,AGENT_TOKENS,level) }
             "attention" => agent.attention = AgentSample { level, age: mcp_event_age(p,AGENT_ATTENTION,level) }
-            _ => return .Err("Unknown simulate input. Use hour, appearance, cpu, ram, audio, microphone, bass, mid, treble, beat, typing, cursor_x, cursor_y, cursor_speed, cursor_acceleration, socket_1 through socket_8, github, data, work, tools, tokens, attention or spectrum.")
+            _ => return .Err("Unknown simulate input. Use hour, appearance, cpu, gpu, ram, audio, microphone, bass, mid, treble, beat, typing, cursor_x, cursor_y, cursor_speed, cursor_acceleration, socket_1 through socket_8, github, data, work, tools, tokens, attention or spectrum.")
         }
     }
     if !seen.contains("spectrum") {

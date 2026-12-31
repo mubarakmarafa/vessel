@@ -1,0 +1,74 @@
+#!/bin/sh
+# Run from the repository root on the signing Mac, after notarization.
+# This writes a local feed. Publishing the ZIP and committing the feed are separate.
+set -eu
+zip=${1:?Expected a notarized Vessel-macOS-arm64.zip}
+tag=${2:?Expected a release tag}
+note=${3:?Expected a plain text release note file}
+test -s "$note" && test "$(basename "$zip")" = Vessel-macOS-arm64.zip || exit 1
+case "$tag" in ''|*[!A-Za-z0-9._-]*) echo "Invalid tag" >&2; exit 1;; esac
+mkdir -p .build/update
+stage=$(mktemp -d .build/update/feed.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+. tools/sparkle.sh
+
+ditto -x -k "$zip" "$stage/app"
+app="$stage/app/Vessel.app"
+plist="$app/Contents/Info.plist"
+codesign --verify --deep --strict "$app"
+xcrun stapler validate "$app"
+spctl --assess --type execute "$app"
+read_info() { plutil -extract "$1" raw "$plist"; }
+id=$(read_info CFBundleIdentifier)
+build=$(read_info CFBundleVersion)
+short=$(read_info CFBundleShortVersionString)
+min=$(read_info LSMinimumSystemVersion)
+test "$id" = com.mubarakmarafa.vessel
+test "$(read_info SUFeedURL)" = "https://raw.githubusercontent.com/mubarakmarafa/vessel/main/docs/updates.xml"
+test "$(read_info SURequireSignedFeed)" = true
+test "$(read_info SURequireFeedBundleIdentifier)" = true
+test "$(read_info SUVerifyUpdateBeforeExtraction)" = true
+account=com.mubarakmarafa.vessel.sparkle
+public=$(cat tools/updates.pub)
+test "$("$stage/bin/generate_keys" --account "$account" -p)" = "$public"
+test "$(read_info SUPublicEDKey)" = "$public"
+sign() {
+    if test -n "${SPARKLE_ED_KEY_FILE:-}"; then
+        "$stage/bin/sign_update" -f "$SPARKLE_ED_KEY_FILE" "$@"
+    else
+        "$stage/bin/sign_update" --account "$account" "$@"
+    fi
+}
+
+signature=$(sign -p "$zip")
+sign --verify "$zip" "$signature"
+size=$(stat -f %z "$zip")
+case "$tag" in
+    *-preview.*) title="Vessel Preview ${tag##*.}";;
+    *) title="Vessel $tag";;
+esac
+text=$(sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' "$note")
+url="https://github.com/mubarakmarafa/vessel/releases/download/$tag/Vessel-macOS-arm64.zip"
+xml="$stage/updates.xml"
+cat > "$xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Vessel</title>
+    <sparkle:bundleIdentifier>$id</sparkle:bundleIdentifier>
+    <item>
+      <title>$title</title>
+      <sparkle:version>$build</sparkle:version>
+      <sparkle:shortVersionString>$short</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>$min</sparkle:minimumSystemVersion>
+      <description sparkle:format="plain-text">$text</description>
+      <enclosure url="$url" type="application/octet-stream" length="$size" sparkle:edSignature="$signature" />
+    </item>
+  </channel>
+</rss>
+EOF
+xmllint --noout "$xml"
+sign "$xml"
+sign --verify "$xml"
+mv "$xml" docs/updates.xml
+echo "Verified the archive and feed for build $build."

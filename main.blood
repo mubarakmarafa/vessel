@@ -1,7 +1,7 @@
 namespace vessel
 
 pub fn main() -> u8 {
-    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, Files, Documents, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, Updates, Files, Documents, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
         let binary = runtime_path() ?? return 2
         if binary.ends_with(PLAYER_BINARY) { return play_wrapped(binary) }
         if std.sys.Env.arg(0) is .Some(command) && command == "wrap" { return wrap_cli(binary) }
@@ -43,6 +43,8 @@ pub fn main() -> u8 {
         app.reduced_motion = Gestures.reduced(Gestures.workspace(Gestures.workspaceClass()))
         projects_start(mut app)
         defer projects_finish(mut app)
+        let updates = updates_start()
+        defer { if updates is .Some(menu) { Metal.release(menu.controller) } }
         if std.sys.Env.arg(0) is .Some(path) && path.ends_with(".vessel") {
             let absolute = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.cwd() ?? ".",path) }
             open_project(mut app,absolute)
@@ -115,6 +117,7 @@ pub fn main() -> u8 {
             let now = std.perf.now_ns()
             let dt = (now-last).to_f32()*0.000000001
             if finder_tick(mut app,documents) { scene.invalidate() }
+            if updates is .Some(menu) && updates_tick(menu,mut app,now) { scene.invalidate() }
             if projects_tick(mut app,now) { scene.invalidate() }
             app.zoom_time += dt
             if socket_tick(mut sockets,mut app,sh,now) { scene.invalidate() }

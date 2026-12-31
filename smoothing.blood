@@ -1,0 +1,100 @@
+namespace vessel
+
+// IOAccelerator publishes a device-wide percentage, not the time taken by
+// Vessel's command buffer. Some drivers don't publish this metric.
+priv fn wants_gpu(p:Patch) -> bool {
+    for n in p.nodes { if n.kind == GPU_LOAD { return true } }
+    false
+}
+
+priv fn gpu_load() -> f32 needs { Metrics,Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let query = Metrics.matching(c"IOAccelerator")
+    if query == 0 { return -1.0 }
+    let device = Metrics.accelerator(0,query)
+    if device == 0 { return -1.0 }
+    defer { let _ = Metrics.drop(device) }
+    let name = Metal.string(Metal.stringClass(),c"PerformanceStatistics")
+    let stats = Metrics.statistic(device,name.raw,0,0)
+    if stats == 0 { return -1.0 }
+    defer Metrics.freeStat(stats)
+    let key = Metal.string(Metal.stringClass(),c"Device Utilization %")
+    let .Some(n) = Metrics.lookup(Obj { raw: stats },key) else { return -1.0 }
+    let load = Metrics.number(n).to_f32()
+    if load >= 0.0 && load <= 100.0 { load/100.0 } else { -1.0 }
+}
+
+// A critically damped step reaches 95% at (1 + x) exp(-x) = .05.
+// Exact integration keeps the response consistent across refresh rates.
+priv const SETTLE: f32 = 4.7438645
+
+@derive(std.Json,Copy)
+priv struct EasedSignal {
+    id: u64
+    src: u64
+    ms: u32
+    time: f32
+    level: f32
+    velocity: f32 = 0.0
+}
+
+priv fn ease_signal(last:EasedSignal, target:EasedSignal) -> EasedSignal {
+    let dt = target.time-last.time
+    if target.ms == 0 || dt < 0.0 || dt > 1.0 || last.src != target.src { return target }
+    let rate = SETTLE*1000.0/target.ms.to_f32()
+    let diff = last.level-target.level
+    let damp = std.f32.exp(-rate*dt)
+    let delta = (last.velocity+diff*rate)*dt
+    EasedSignal { level: target.level+(diff+delta)*damp,velocity:(last.velocity-rate*delta)*damp,..target }
+}
+
+priv fn smooth_available(p:Patch,n:Node,live:Signals) -> bool {
+    let id = n.src
+    for _ in 0..p.nodes.len() {
+        if id >= p.nodes.len() { return false }
+        let src = p.nodes[id]
+        if src.kind != SMOOTH { return source_active(p,src,live) }
+        id = src.src
+    }
+    false
+}
+
+priv fn filter_value(p:Patch,n:Node,live:Signals) -> f32 {
+    for item in live.eased {
+        if item.src == n.src && item.ms == n.value { return item.level }
+    }
+    // An isolated authoring render has no previous frame to ease from.
+    if n.src >= p.nodes.len() { return 0.0 }
+    source_value(p,p.nodes[n.src],live)
+}
+
+// Sample each wire once per scene tick, regardless of how many Outputs use
+// it. Walk source chains in dependency order even if a board was reordered.
+priv fn update_smoothing(p:Patch,mut live:Signals) {
+    let prior = std.mem.replace(mut live.eased,[])
+    let seen:Vec<bool> = []
+    let chain:Vec<u64> = []
+    for i in 0..p.nodes.len() {
+        if p.nodes[i].kind != SMOOTH { continue }
+        if seen.is_empty() { seen = std.Vec.filled<bool>(p.nodes.len(),false) }
+        let id = i
+        while id < p.nodes.len() && !seen[id] {
+            let n = p.nodes[id]
+            if n.kind != SMOOTH && n.kind != CONTROL { break }
+            seen[id] = true
+            if n.kind == SMOOTH && n.src < p.nodes.len() { chain.push(id) }
+            id = n.src
+        }
+        while chain.try_pop() is .Some(index) {
+            let n = p.nodes[index]
+            if !source_active(p,n,live) { continue }
+            let target = source_value(p,p.nodes[n.src],live)
+            let item = EasedSignal { id:index,src:n.src,ms:n.value,time:live.seconds,level:target }
+            for old in prior {
+                if old.id == index { item = ease_signal(old,item); break }
+            }
+            live.eased.push(item)
+        }
+    }
+}

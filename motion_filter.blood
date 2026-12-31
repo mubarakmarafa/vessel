@@ -1,0 +1,140 @@
+namespace vessel
+
+// A separate binding selects the domain that owns a history. A mesh instanced
+// 50,000 times needs 50,000 records, independent of its triangle count.
+priv const SPRITES: u64 = 1
+priv const PLACEMENTS: u64 = 2
+priv const SURFACE: u64 = 3
+
+@derive(Copy)
+priv struct Motion {
+    node:u64 = NONE
+    source:u64 = NONE
+    shape:u64 = NONE
+    mode:u64 = 0
+    items:u64 = 0
+    ms:f32 = 0.0
+}
+
+priv fn motion_bytes(m:Motion) -> u64 {
+    // Keep in sync with the float4 layout of MotionSample and PlacedMotion.
+    m.items*(if m.mode == PLACEMENTS { 80 } else { 32 })
+}
+
+priv fn same_motion(a:Motion,b:Motion) -> bool {
+    a.mode == b.mode && a.items == b.items && a.node == b.node && a.source == b.source && a.shape == b.shape
+}
+
+priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>,ram:buf<f32>,
+                   path:u64,slot:u64,reset:bool,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
+    let m = mesh.motion
+    if m.mode == 0 || m.items == 0 { return true }
+    if gpu.follower.is_none() { gpu.follower = compute_pipeline(gpu.device,gpu.library,c"easeMotion") }
+    let .Some(pipe) = gpu.follower else { return false }
+    let saved:Option<Obj> = .None
+    let dt:f32 = -1.0
+    for h in gpu.trails {
+        if h.path != path || h.slot != slot || !same_motion(h.motion,m) { continue }
+        saved = .Some(Metal.retain(h.texture))
+        let elapsed = u.time-h.seconds
+        if !reset && elapsed >= 0.0 && elapsed <= 1.0 { dt = elapsed }
+        break
+    }
+    if saved.is_none() { saved = Metal.scratch(gpu.device,motion_bytes(m),32) }
+    let .Some(storage) = saved else { return false }
+    next.push(LayerHistory { path,slot,motion:m,seconds:u.time,texture:storage })
+    let c = Metal.compute(cb)
+    defer Metal.end(c)
+    Metal.setCompute(c,pipe)
+    Metal.computeParams(c,u,48,0)
+    let floats = if std.buf.len(mesh.data) == TRIM_END || std.buf.len(mesh.data) == INK_END {
+        std.buf.len(mesh.data)
+    } else { draw_size(std.buf.get(mesh.data,374).to_u64()) }
+    let data = std.buf.slice<f32>(mesh.data,0,floats)
+    if floats <= 1024 { Metal.computeValues(c,data,floats*4,1) }
+    else {
+        let .Some(extra) = Metal.drawBuffer(gpu.device,data,floats*4,0) else { return false }
+        Metal.dataBuffer(c,extra,0,1)
+        Metal.release(extra)
+    }
+    Metal.computeValues(c,std.buf.slice<f32>(history,0,1024),4096,2)
+    Metal.computeValues(c,std.buf.slice<f32>(ram,0,1024),4096,3)
+    Metal.computeValues(c,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
+    Metal.dataBuffer(c,storage,0,5)
+    // Compute the response once per draw, in seconds, independent of frame rate.
+    let rate = SETTLE*1000.0/m.ms
+    let response:[f32;4] = [dt,rate,std.f32.exp(-rate*std.f32.max(0.0,dt)),m.mode.to_f32()]
+    Metal.computeValues(c,response[0..4],16,6)
+    Metal.bind(c,gpu.lattice,1)
+    Metal.dispatch(c,Size3 { width:m.items,height:1 },Size3 { width:64,height:1 })
+    true
+}
+
+priv fn track_scene(mut gpu:Renderer,cb:Obj,plan:Plan,history:buf<f32>,ram:buf<f32>,
+                    path:u64,reset:bool,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
+    if plan.layers.is_empty() {
+        return track_draw(mut gpu,cb,plan.mesh,plan.uniforms,history,ram,path,0,reset,mut next)
+    }
+    for slot in 0..plan.layers.len() {
+        let layer = plan.layers[slot]
+        if !track_draw(mut gpu,cb,layer.mesh,layer.uniforms,history,ram,path,slot,reset,mut next) { return false }
+    }
+    true
+}
+
+priv fn motion_shader() -> str {
+    """
+// Same closed-form critically damped step as the scalar Smooth node.
+// Reuse one record in place. Shadow and colour only read the finished pose.
+float4 settle(device MotionSample &s,float4 target,float4 step) {
+    if(step.x<0.) {
+        s.value=target;
+        s.velocity=0;
+    } else if(step.x>0.) {
+        float4 distance=s.value-target;
+        float4 delta=(s.velocity+step.y*distance)*step.x;
+        s.value=target+(distance+delta)*step.z;
+        s.velocity=(s.velocity-step.y*delta)*step.z;
+    }
+    return s.value;
+}
+
+kernel void easeMotion(uint i [[thread_position_in_grid]],constant Params &u [[buffer(0)]],
+    constant float *d [[buffer(1)]],constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
+    constant float *shot [[buffer(4)]],device float4 *records [[buffer(5)]],constant float4 &step [[buffer(6)]],
+    texture3d<half> lattice [[texture(1)]]) {
+    if(step.w==$PLACEMENTS) {
+        device PlacedMotion &out=((device PlacedMotion *)records)[i];
+        Site s=placement(i,u,d,samples,ram,lattice);
+        float3 anchor=transformPosition(d+308,s.center*s.fit);
+        float3 n=float3(0,0,1);
+        anchor=deform(anchor,n,anchor,false,uint(d[373]),uint(d[374]),i,u.time,d,samples,ram,lattice);
+        float globalScale=max(1.e-6,length(float3(d[308],d[309],d[310])));
+        float4 eased=settle(out.state,float4(anchor,globalScale*s.scale*s.radius),step);
+        // Cache the field program's results once per site, including rotation.
+        // Only position and scale have inertia. Visibility is a hard selection.
+        float radius=s.radius>.00001 ? s.radius : 1.;
+        out.centerFit=float4(s.center,s.fit);
+        out.offsetSpin=float4(eased.xyz-anchor,s.spin);
+        out.size=float4(eased.w/(radius*globalScale),radius,s.visible?1.:0.,0.);
+        return;
+    }
+    device MotionSample &record=((device MotionSample *)records)[i];
+    if(step.w==$SPRITES) {
+        Params sample=u;
+        float fade;
+        float4 item;
+        uint id=i;
+        float3 p=spriteTarget(id,sample,d,samples,ram,lattice,item,fade);
+        settle(record,float4(p,sample.size),step);
+    } else {
+        float3 normal,localPoint,pattern;
+        // Skip unused addresses in each packed triangular corner grid.
+        if(d[0]==$CUBE && d[2]>0 && ((i>>4)&15)+(i&15)>uint(d[11])) return;
+        Site s=placement(0,u,d,samples,ram,lattice);
+        float3 p=surfaceTarget(i,0,s,u,d,samples,ram,shot,lattice,normal,localPoint,pattern);
+        settle(record,float4(p,0.),step);
+    }
+}
+"""
+}

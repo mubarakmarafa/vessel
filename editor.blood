@@ -33,6 +33,10 @@ priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
 }
 
 priv fn title(id: u64) -> str {
+    if id == SMOOTH { return "Smooth" }
+    if id == SMOOTH_MOTION { return "Smooth Motion" }
+    if id == GPU_LOAD { return "GPU Load" }
+    if id == STORM { return "Storm" }
     if id == SWITCHER { return "Switcher" }
     match id {
         0 => "Spiral Points"
@@ -154,6 +158,8 @@ priv fn title(id: u64) -> str {
 }
 
 priv fn parameter(id: u64) -> str {
+    if id == SMOOTH || id == SMOOTH_MOTION { return "Settle" }
+    if id == STORM { return "Intensity" }
     if id == SWITCHER { return "Scene" }
     if artwork_source(id) { return "Opacity" }
     if id == TRIM { return "End" }
@@ -243,6 +249,8 @@ priv fn parameter(id: u64) -> str {
 }
 
 priv fn bounds(id: u64) -> (f32, f32) {
+    if id == SMOOTH || id == SMOOTH_MOTION { return (0.0,3000.0) }
+    if id == STORM { return (0.0,100.0) }
     if id == SWITCHER { return (1.0,CHANNELS.to_f32()) }
     if artwork_source(id) || id == LAYER_TRANSFORM { return (0.0,100.0) }
     if id == TRIM { return (0.0,100.0) }
@@ -320,7 +328,7 @@ priv fn display(id: u64, value: u64) -> str {
     if id == TWIST || id == ROTATE || id == KALEIDOSCOPE { return "$value°" }
     if id == TRAIL { return "${hundredths(value.to_f32()*0.01)} s" }
     if id == LFO { return "${hundredths(value.to_f32()*0.01)} Hz" }
-    if id == ENVELOPE { return "$value ms" }
+    if id == SMOOTH || id == SMOOTH_MOTION || id == ENVELOPE { return "$value ms" }
     if id == BAND { return "$value Hz" }
     if id == BLUR || id == FOCUS || id == CHROMATIC { return "$value px" }
     if point_kind(id) { return "${value * 500}" }
@@ -336,13 +344,13 @@ priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Det
 priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
-        86 | 90 | 111 => .Plain
+        86 | 90 | 111 | 115 => .Plain
         92 | 96 | 97 | 102 | 103 | 108 => .Deform
         93 | 94 | 98 => .Detail
         95 => .Secondary
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
         48 | 49 | 50 | 51 | 52 | 55 | 56 | 57 | 58 | 59 | 61 | 62 => .Detail
-        9 | 69 | 70 | 71 | 72 | 74 | 75 | 83 | 87 | 88 | 113 => .Detail
+        9 | 69 | 70 | 71 | 72 | 74 | 75 | 83 | 87 | 88 | 113 | 118 => .Detail
         53 | 54 | 64 | 65 | 66 | 68 | 82 | 84 | 89 => .Deform
         19 => .Instances
         2 | 4 | 22 => .Secondary
@@ -368,7 +376,7 @@ priv fn tall(n: Node) -> f32 {
         .Viewer => if n.preview == 0 { BODY_START+4.0 } else { BODY_START+card_picture(n)+FOOT }
         .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER
         .Plain | .Colour => MAIN_H+if artwork_source(n.kind) || n.kind == SVG_PATH {STRIDE*2.0} else {0.0}
-        .Meter => MAIN_H+STRIP
+        .Meter => MAIN_H+STRIP+if n.kind == GPU_LOAD { STRIDE } else { 0.0 }
         .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE
         .Detail => MAIN_H+if n.kind == TORUS || n.kind == FLOW || n.kind == VOLUME_NOISE { STRIDE*2.0 } else { STRIDE }
         .Ramp => MAIN_H+STRIDE
@@ -952,7 +960,9 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         }
         s.pin = id
         s.action = if has_value(n.kind) && row_hit(y,tall(n)-GUTTER-ROW_H) { .Scrub } else { .Move }
-        if (node_body(n) == .Detail && row_hit(y,BODY_START)) || (body(n.kind) == .Deform && row_hit(y,SECOND_START)) { s.action = .Detail }
+        if (node_body(n) == .Detail && row_hit(y,BODY_START)) ||
+           (n.kind == GPU_LOAD && row_hit(y,METER_END)) ||
+           (body(n.kind) == .Deform && row_hit(y,SECOND_START)) { s.action = .Detail }
         s.before = .Some(s.patch.clone())
         if clicks >= 2 && (s.action == .Scrub || s.action == .Detail) { open_value(mut s,id,s.action == .Detail,p) }
     }

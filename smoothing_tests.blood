@@ -1,0 +1,145 @@
+namespace vessel
+
+test "Smooth settles by elapsed time, preserves momentum and bypasses a seek or rewire" {
+    for fps in [30u64,60,120] {
+        let target = EasedSignal { id:1,src:0,level:1.0,ms:500,time:0.0 }
+        let state = EasedSignal { level:0.0,..target }
+        for i in 1..=fps/2 {
+            let next = ease_signal(state,EasedSignal { time:i.to_f32()/fps.to_f32(),..target })
+            assert next.level>state.level && next.level<1.0
+            state = next
+        }
+        assert state.level>0.9499 && state.level<0.9501 && state.velocity>0.0
+        let still = ease_signal(state,EasedSignal { time:0.5,level:0.0,..target })
+        assert still.level==state.level && still.velocity==state.velocity
+        assert ease_signal(state,EasedSignal { ms:0,time:0.51,..target }).level==1.0
+        assert ease_signal(state,EasedSignal { src:2,time:0.51,..target }).velocity==0.0
+        assert ease_signal(state,target).level==1.0
+    }
+}
+
+test "Signal smoothing evaluates a reversed chain once and drops unavailable measurements" {
+    let p = Patch { nodes:[
+        Node { src:1,value:400,..node(SMOOTH,0.0,0.0) },
+        Node { src:2,value:400,..node(SMOOTH,0.0,0.0) },
+        node(GPU_LOAD,0.0,0.0)
+    ] }
+    let live = Signals { gpu:0.0 }
+    update_smoothing(p,mut live)
+    live.gpu=1.0
+    live.seconds=0.05
+    update_smoothing(p,mut live)
+    let slow = source_value(p,p.nodes[0],live)
+    let fast = source_value(p,p.nodes[1],live)
+    assert slow>0.0 && slow<fast && fast<0.25
+    assert source_value(p,p.nodes[0],live)==slow && live.eased.len()==2
+    live.gpu = -1.0
+    update_smoothing(p,mut live)
+    assert live.eased.is_empty() && !source_active(p,p.nodes[0],live)
+    live.gpu=0.5
+    update_smoothing(p,mut live)
+    assert source_value(p,p.nodes[0],live)==0.5
+}
+
+test "GPU Floor keeps the raw readout and maps the remaining headroom before sensitivity" {
+    let p=Patch {}
+    let n=node(GPU_LOAD,0.0,0.0)
+    let live=Signals { gpu:0.6 }
+    assert n.detail==0 && source_value(p,n,live)==0.6
+    let s=State { patch:Patch { nodes:[n] } }
+    let _=start(mut s,point(90.0,METER_END+ROW_H*0.5),false,1)
+    assert s.action == .Detail
+    cancel(mut s)
+    n.detail=60
+    assert source_level(p,n,live)==0.6 && source_value(p,n,live)==0.0
+    live.gpu=0.52
+    assert source_value(p,n,live)==0.0
+    live.gpu=0.8
+    assert std.f32.abs(source_value(p,n,live)-0.5)<0.00001
+    live.gpu=1.0
+    n.value=125
+    n.detail=95
+    assert std.f32.abs(source_value(p,n,live)-1.25)<0.00001
+    assert source_value(p,n,Signals {})==0.0
+}
+
+test "Weather can be authored and simulated without a device metric and storm lightning is independent" {
+    let p=weather()
+    assert wants_gpu(p) && accepts(p,11,12,false) && accepts_signal(p,12,14)
+    assert accepts(p,7,14,false) && !accepts(p,3,14,false)
+    assert driven(p,p.nodes[14],Signals {})==0.0
+    let .Ok(live)=mcp_simulated(p,"{\"gpu\":0.8,\"cpu\":0.2}") else { assert false;return }
+    let plan = live_plan(p,18.71,live)
+    assert plan.count==1 && plan.warning.is_empty()
+    assert plan.passes.len()==2 && plan.passes[1].kind==STORM
+    let expected=source_value(p,p.nodes[11],live)
+    assert expected > 0.0 && expected < 0.8
+    assert std.f32.abs(plan.passes[1].value-expected)<0.0001 && plan.passes[1].gamma==92.0
+    p.nodes[14].detail=0
+    let .Some(saved)=decode_patch(encode_patch(p)) else { assert false;return }
+    let no_flash=live_plan(saved,18.71,live)
+    assert no_flash.passes[1].gamma==0.0 && no_flash.passes[1].value==plan.passes[1].value
+    assert mcp_simulated(p,"{\"gpu\":2.0}") is .Err(_)
+}
+
+// Put the object in front of a fixed camera and count the covered samples
+// through its equator. This measures the rendered Metal result, including MSAA.
+priv fn motion_width(mut gpu:Renderer,p:Patch,t:f32,reset:bool) -> u64 needs { Metal } {
+    let zero=std.buf.filled<f32>(1024,0.0)
+    if frame(mut gpu,evaluate(p,t),zero,zero,reset)==0 { return NONE }
+    let bytes=GRID.width*8
+    let px=std.Vec.filled<u8>(bytes,0)
+    Metal.readback(gpu.field,mut px.slice_mut(0,bytes),bytes,Region { width:GRID.width,y:GRID.height/2,height:1 },0)
+    let w:u64=0
+    for i in 0..GRID.width { if px[i*8+7]>0 { w+=1 } }
+    w
+}
+
+@timeout(ms: 30000)
+test "Smooth Motion eases true mesh vertices and instance scales with one GPU state per site" {
+    provide { Metal } {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu)=open_gpu() else { assert false;return }
+        defer close_gpu(move gpu)
+        let desc=Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,GRID.width,GRID.height,false)
+        Metal.storage(desc,0)
+        Metal.usage(desc,RENDER_TARGET | SHADER_READ)
+        let .Some(field)=Metal.texture(gpu.device,desc) else { assert false;return }
+        Metal.release(gpu.field)
+        gpu.field=field
+        let p=Patch { active:3,nodes:[
+            Node { value:22,..node(ICO,0.0,0.0) },
+            Node { src:0,value:500,..node(SMOOTH_MOTION,0.0,0.0) },
+            Node { src:1,..node(RENDER,0.0,0.0) },
+            Node { src:2,..node(OUTPUT,0.0,0.0) },
+            Node { value:3,detail:3,..node(MESH_GRID,0.0,0.0) },
+            Node { src:4,field:0,value:60,..node(SCATTER,0.0,0.0) }
+        ] }
+        assert accepts(p,5,1,false) && accepts(p,1,2,false)
+        for id in [0u64,5] {
+            p.nodes[1].src=id
+            p.nodes[0].value=22
+            let a=motion_width(mut gpu,p,0.0,true)
+            assert a>0 && a<1000 && gpu.trails.len()==1
+            let m=gpu.trails[0].motion
+            if id==5 { assert m.mode==PLACEMENTS && m.items==9 } else { assert m.mode==SURFACE && m.items>9 }
+            p.nodes[0].value=78
+            let b=motion_width(mut gpu,p,0.016,false)
+            let c=motion_width(mut gpu,p,0.14,false)
+            let d=motion_width(mut gpu,p,0.50,false)
+            let end=motion_width(mut gpu,p,0.0,false)
+            assert b>=a && b<=a+24 && b<c && c<d && d<=end && end<GRID.width
+            assert prior_texture(gpu,2).is_none()
+        }
+        p.nodes[1].value=0
+        assert motion_width(mut gpu,p,0.01,false)!=NONE && gpu.trails.is_empty()
+        p.nodes[1]=Node { src:0,value:200,..p.nodes[1] }
+        p.nodes[0]=Node { detail:12,..node(CUBE,0.0,0.0) }
+        assert motion_width(mut gpu,p,0.0,true)>0 && gpu.trails[0].motion.items==2048
+        p.nodes[0]=Node { value:5,..node(SPIRAL,0.0,0.0) }
+        assert motion_width(mut gpu,p,0.1,false)!=NONE
+        assert gpu.trails[0].motion.mode==SPRITES && gpu.trails[0].motion.items==2500
+    }
+}

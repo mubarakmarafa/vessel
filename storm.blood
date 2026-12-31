@@ -1,0 +1,94 @@
+namespace vessel
+
+// A texture pass in the same linear light as Glare. A drop's ID comes from
+// a wind-sheared, moving lattice. Increasing the level admits more drops
+// without re-seeding the ones already in flight.
+priv fn storm_shader() -> str {
+    """
+float rainVeil(float2 uv, float t, float amount, float scale, uint layer) {
+    float z = float(layer);
+    float cells = 115. / (1. + .95 * z);
+    float height = 17. / (1. + z);
+    float wind = .139 + .024*sin(t*.71) - .022*z;
+    float2 q = float2((uv.x + wind*uv.y + .016*sin(t*.35))*cells, uv.y*height);
+    uint column = uint(floor(q.x)+10000.);
+    float speed = mix(.83,1.49,fieldRandom(column,774u+layer));
+    q.y -= t*speed*(14.3+3.4*z);
+    uint drop = column+uint(floor(q.y)+100000.)*3557u+layer*19571u;
+    float pick = fieldRandom(drop,233u);
+    float weight = smoothstep(pick,pick+.14,amount*(.88-.24*z));
+    if(weight<=0.) return 0.;
+    float2 r=fract(q)-float2(.12+.76*fieldRandom(drop,731u),.5);
+    float a=.10+.28*fieldRandom(drop,18u);
+    float along=r.y/a;
+    float pixels=r.x*(1728./cells);
+    float radius=(.45+.24*z*z)/max(scale,.7);
+    float core=max(0.,1.-abs(pixels)/radius);
+    return weight*core*core*max(0.,1.-along*along)*(.41+.55*fieldRandom(drop,71u));
+}
+
+// One-dimensional midpoint displacement in screen height. All fragments
+// traverse the same bolt. Side channels leave the parent exactly at a fork.
+float fault(float y, uint seed) {
+    float v=0., f=4.21, a=.136;
+    for(uint i=0;i<8;i++) {
+        float b=y*f;
+        uint j=uint(4096.+floor(b));
+        v+=a*(mix(fieldRandom(j,seed+i),fieldRandom(j+1,seed+i),fract(b))-.5);
+        a*=.506;
+        f*=2.03;
+    }
+    return v;
+}
+float discharge(float distance, float size) {
+    float p=abs(distance)/size;
+    return 5.8/(1.+p*p) + .64/(1.+.016*p*p);
+}
+float3 stormLight(float3 image,float2 uv,float t,float amount,float scale,float lightning) {
+    float pressure=smoothstep(.04,.98,amount);
+    float value=dot(max(image,0.),float3(.2126,.7152,.0722));
+    float3 blue=float3(.19,.47,.79);
+    float3 base=mix(image,(value*blue+image*.21)*.194,pressure);
+    float veil=pow(saturate(uv.y),2.);
+    base+=pressure*float3(.007,.018,.047)*(.27+1.12*veil);
+    float rain=0.;
+    for(uint layer=0;layer<3;layer++) rain+=rainVeil(uv,t,pressure,scale,layer);
+    // A staggered storm front, with room for long, unlit stretches.
+    float clock=fmod(t,36.);
+    float age=10.;
+    uint event=0;
+    const float strikes[]={1.42,5.72,8.51,12.04,15.21,18.666667,21.333333,23.333333,25.333333,29.27,34.04};
+    for(uint i=0;i<11;i++) if(clock>=strikes[i]) { age=clock-strikes[i]; event=i; }
+    float flash=lightning*smoothstep(.58,.88,amount)*smoothstep(0.,.036,age)*exp(-8.5*age);
+    if(flash>.001) {
+        float start=.255+.49*fieldRandom(event,82u);
+        float origin=.275+.087*fieldRandom(event,1u);
+        float bend=.56*(fieldRandom(event,31u)-.5);
+        float2 pos=uv-float2(start,origin);
+        float3 white=float3(.55,.76,1.46);
+        float halo=exp(-6.6*length(pos*float2(1.6,1.)));
+        float lit=.21+.71*smoothstep(.002,.14,value)+.41*min(value,1.);
+        base+=flash*white*(.119+3.3*halo)*lit;
+        base+=flash*white*(.06+.13*smoothstep(.005,.11,value));
+        if(pos.y>0. && age<.46 && abs(pos.x)<.53) {
+            float y=pos.y;
+            float x=pos.x-bend*y-fault(y,event+71u);
+            float bolt=discharge(x,.00066);
+            for(uint fork=1;fork<=7;fork++) {
+                float at=.065+.42*fieldRandom(event,fork+42u);
+                float h=y-at;
+                if(h<=0. || h>.25) continue;
+                float dir=fieldRandom(event,fork+120u)>.5 ? 1. : -1.;
+                float dx=pos.x-bend*y-fault(at,event+71u)-dir*h*(.32+.56*fieldRandom(fork,71u));
+                dx-=.46*(fault(h,event+88u*fork)-fault(0.,event+88u*fork));
+                bolt+=.41*discharge(dx,.00048)*(1.-smoothstep(.02,.22,h));
+            }
+            float mask=smoothstep(.005,.165,y)*(1.-smoothstep(.49,.72,y));
+            base+=white*bolt*mask*flash*2.6;
+        }
+    }
+    float3 spray=float3(.57,.71,.97)*rain*(.43+.10*min(value,1.)+flash);
+    return base+spray;
+}
+"""
+}

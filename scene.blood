@@ -17,6 +17,7 @@ priv struct Branch {
     id: u64
     pose: Pose = Pose {}
     spinning: bool = false
+    smooth: u64 = NONE
     material: u64 = NONE
     emission: u64 = NONE
     bump: u64 = NONE
@@ -69,9 +70,11 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
     let depth: u64 = 0
     while b.id != NONE {
         let n = p.nodes[b.id]
-        if !wrapper(n.kind) && !deformation(n.kind) { break }
+        if !wrapper(n.kind) && !deformation(n.kind) && n.kind != SMOOTH_MOTION { break }
         if depth >= 32 { return Branch { id: NONE } }
-        if n.kind == TRANSFORM {
+        if n.kind == SMOOTH_MOTION {
+            if b.smooth == NONE { b.smooth = b.id }
+        } else if n.kind == TRANSFORM {
             let settings = extra(p,b.id)
             if settings.spin != 0.0 { b.spinning = true }
             b.pose = compose(b.pose,settings,driven(p,n,live)*0.01,time)
@@ -268,6 +271,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
     let ink_space=for entry in p.nodes { if entry.kind == SVG_PATH { break true } } else { false }
     let count: u64 = 0
     let submitted: u64 = 0
+    let tracking: u64 = 0
     let joined = false
     let medium: Option<Medium> = .None
     let shadows = false
@@ -290,6 +294,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             continue
         }
         if volume_shape(n.kind) || volume_finish(n.kind) {
+            if b.smooth != NONE { warning = "Use Smooth on a volume’s input. Smooth Motion follows points and meshes."; continue }
             if medium.is_some() { warning = "Combine volumes with Smooth Union before lighting, or Composite two Renders."; continue }
             if b.bump != NONE || b.material != NONE || b.emission != NONE || b.steps != 0 {
                 warning = "Use Volume Material, Volume Noise or Mask on a volume. Keep mesh modifiers on the mesh branch."
@@ -371,6 +376,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             store_pose(mut data,332,Pose {})
             if !direct {
                 let source = unwrap_geometry(p,Branch { id: n.src },u.time,live)
+                if b.smooth == NONE { b.smooth = source.smooth }
                 if source.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
                 let id = point_modifiers(p,source.id,live,mut u)
                 if id == NONE { warning = "Points needs one mesh or point source."; continue }
@@ -446,8 +452,23 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         submitted += sites*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
         if vertices != 0 && studio.shadow > 0.0 { shadows = true }
+        let motion = Motion {}
+        if b.smooth != NONE {
+            let filter = p.nodes[b.smooth]
+            let ms = driven(p,filter,live)
+            if ms > 0.0 {
+                let mode:u64 = if vertices == 0 { SPRITES } else if n.kind == SCATTER { PLACEMENTS } else { SURFACE }
+                // Rounded cubes pack the corner and two arc coordinates in
+                // their index. The maximum vertex ID differs from index count.
+                let packed_cube = n.kind == CUBE && n.detail != 0
+                let items = if mode != SURFACE { sites } else if packed_cube { 2048 } else { vertices }
+                motion = Motion { node:b.smooth,source:filter.src,shape:b.id,mode,items,ms }
+                tracking += motion_bytes(motion)
+                if tracking > 67108864 { warning = "Smooth Motion needs too much history. Reduce subdivisions or smooth a signal instead."; break }
+            }
+        }
         count += sites
-        layers.push(Draw { mesh: Mesh { vertices, data: move data,shot }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { vertices, motion, data: move data,shot }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single

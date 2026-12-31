@@ -23,6 +23,7 @@ priv fn envelope(n: Node, age: f32) -> f32 {
 }
 
 priv fn source_active(p: Patch, n: Node, live: Signals) -> bool {
+    if n.kind == SMOOTH { return smooth_available(p,n,live) }
     if n.kind == WEBSOCKET { return socket_level(live.socket,n.value) >= 0.0 }
     if n.kind == ENVELOPE && n.src != NONE { return signal_available(p.nodes[n.src].kind,live) }
     signal_available(n.kind,live)
@@ -30,6 +31,7 @@ priv fn source_active(p: Patch, n: Node, live: Signals) -> bool {
 
 priv fn source_level(p: Patch, n: Node, live: Signals) -> f32 {
     if !source_active(p,n,live) { return 0.0 }
+    if n.kind == SMOOTH { return filter_value(p,n,live) }
     if n.kind == CONTROL && n.src != NONE {
         let low = n.detail.to_f32()/100.0
         return low+(1.0-low)*clamp(source_value(p,p.nodes[n.src],live),0.0,1.0)
@@ -64,7 +66,13 @@ priv fn source_level(p: Patch, n: Node, live: Signals) -> f32 {
 
 priv fn source_value(p: Patch, n: Node, live: Signals) -> f32 {
     let sample = source_level(p,n,live)
-    if n.kind == APPEARANCE || n.kind == WEBSOCKET || n.kind == TIME_OF_DAY || n.kind == LFO || n.kind == ENVELOPE || n.kind == BAND { return sample }
+    if n.kind == GPU_LOAD && n.detail > 0 {
+        // Keep the meter honest. Only the outgoing signal subtracts the
+        // user’s idle allowance, with full utilization still reaching 1.
+        let floor = n.detail.to_f32()/100.0
+        return clamp((sample-floor)/(1.0-floor),0.0,1.0)*n.value.to_f32()*0.01
+    }
+    if n.kind == SMOOTH || n.kind == APPEARANCE || n.kind == WEBSOCKET || n.kind == TIME_OF_DAY || n.kind == LFO || n.kind == ENVELOPE || n.kind == BAND { return sample }
     if n.kind == CONTROL { return sample*n.value.to_f32()/100.0 }
     sample*n.value.to_f32()*0.01
 }

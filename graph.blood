@@ -116,7 +116,11 @@ priv const APPEARANCE: u64 = 111
 priv const CAMERA: u64 = 112
 priv const STAR_CLOUD: u64 = 113
 priv const SWITCHER: u64 = 114
-priv const KINDS: u64 = 115
+priv const SMOOTH: u64 = 115
+priv const SMOOTH_MOTION: u64 = 116
+priv const GPU_LOAD: u64 = 117
+priv const STORM: u64 = 118
+priv const KINDS: u64 = 119
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -133,11 +137,11 @@ priv fn output_type(id: u64) -> Port {
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == STAR_CLOUD || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
-priv fn source_kind(k: u64) -> bool { k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
-priv fn effect(k: u64) -> bool { k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
+priv fn source_kind(k: u64) -> bool { k == SMOOTH || k == GPU_LOAD || k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn effect(k: u64) -> bool { k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -246,6 +250,9 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         56 | 57 | 60 | 62 | 63 | 104 | 105 | 106 | 107 | 110 => 100
         58 => 25
         59 => 390
+        115 => 240
+        116 => 320
+        117 | 118 => 100
         61 => 750
         64 => 68
         65 => 200
@@ -280,6 +287,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
     let detail: u16 = match kind {
+        118 => 55
         93 => 62, 94 => 55, 96 => 145, 98 => 3
         87 => 6, 86 => 60, 18 => 4, 23 => 7, 49 => 100, 50 => 270, 55 => 10, 56 => 1, 59 => 35, 61 => 135
         _ => primitive_detail(n)
@@ -367,12 +375,16 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if to == SUBDIVIDE { return from == MESH_GRID }
     if to == SURFACE_TEXTURE { return from == RAMP || scalar(from) || source_kind(from) }
     if curve_sweep(to) || to == FLOW { return curve_path(from) }
+    if to == SMOOTH { return source_kind(from) }
+    if to == SMOOTH_MOTION {
+        return output_type(from) == .Geometry && !volume_shape(from) && !volume_finish(from) && from != SMOOTH_MOTION
+    }
     if to == CONTROL { return source_kind(from) && from != CONTROL }
     if to == ENVELOPE { return from == BEAT || from == LFO || from == TYPING || from == GITHUB || agent_source(from) }
     if deformation(to) { return output_type(from) == .Geometry }
     if to == TRAIL { return point_kind(from) || from == POSITION || from == INSTANCE }
     if scalar(to) || to == RAMP { return scalar(from) || source_kind(from) }
-    if to == SCATTER { return from == SUBDIVIDE || primitive(from) || point_kind(from) || from == POSITION || wrapper(from) || deformation(from) }
+    if to == SCATTER { return from == SUBDIVIDE || primitive(from) || point_kind(from) || from == POSITION || from == SMOOTH_MOTION || wrapper(from) || deformation(from) }
     if to == OUTPUT || effect(to) { return output_type(from) == .Texture }
     if to == RENDER || to == JOIN || wrapper(to) { return output_type(from) == .Geometry }
     point_kind(from) || from == POSITION || from == INSTANCE
@@ -418,6 +430,7 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
         let (lo,hi) = bounds(n.kind)
         return clamp(base*f,lo,hi)
     }
+    if n.kind == STORM { return base*clamp(source_value(p,src,live),0.0,1.0) }
     if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == COMPOSITE || n.kind == MIX_FIELDS || n.kind == BUMP { 0.0 } else { base } }
     let level = source_value(p,src,live)
     // A deformer sets its peak travel in world units. Sensitivity decides
@@ -613,7 +626,7 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                     passes.push(Pass { kind: k, value, gamma: n.detail.to_f32()*0.01 })
                 } else if k == KALEIDOSCOPE {
                     passes.push(Pass { kind: k, value: value*RAD, gamma: n.detail.to_f32() })
-                } else if k == GLARE || k == FLUTED {
+                } else if k == GLARE || k == FLUTED || k == STORM {
                     passes.push(Pass { kind: k, value: value/100.0, gamma: n.detail.to_f32() })
                 } else if k == BACKDROP {
                     passes.push(Pass { kind: k, value: value/100.0, gamma: render_colour(n) })

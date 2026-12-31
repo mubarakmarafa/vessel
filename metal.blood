@@ -111,6 +111,7 @@ priv linear struct Renderer {
     routes:Vec<u16> = []
     grid: Size3 = GRID
     library: Obj
+    follower: Option<Obj> = .None
     caustics: Option<CausticGPU> = .None
     art: Illustrator = Illustrator {}
     media: Option<MediumGPU> = .None
@@ -350,7 +351,8 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _, library, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _, library, follower, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    if follower is .Some(pipe) { Metal.release(pipe) }
     if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
     if media is .Some(resources) { close_medium(resources) }
@@ -382,8 +384,20 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     Metal.release(device)
 }
 
-priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) -> bool needs { Metal } {
+priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shadow: bool,
+               path:u64,slot:u64,next:Vec<LayerHistory>) -> bool needs { Metal } {
     if count == 0 || (shadow && mesh.vertices == 0) { return true }
+    // Metal requires a bound buffer even in the branch that never reads it.
+    let storage = gpu.bevel
+    if mesh.motion.mode != 0 {
+        for h in next {
+            if h.path == path && h.slot == slot && h.motion.mode != 0 { storage = h.texture; break }
+        }
+        if storage.raw == gpu.bevel.raw { return false }
+    }
+    Metal.vertexBuffer(r,storage,0,5)
+    let domain:[f32;1] = [mesh.motion.mode.to_f32()]
+    Metal.values(r,domain[0..1],4,6)
     let point_scale = gpu.grid.height.to_f32()/GRID.height.to_f32()
     Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else if mesh.vertices==0 {
         Uniforms { operation:point_scale,..u }
@@ -425,7 +439,8 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     true
 }
 
-priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool, image: Obj) -> bool needs { Metal } {
+priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool, image: Obj,
+                     path:u64,next:Vec<LayerHistory>) -> bool needs { Metal } {
     let pass = Metal.pass(Metal.passClass())
     let coverage: Option<Coverage> = if !shadow && has_surface(plan) { gpu.coverage } else { .None }
     if !shadow {
@@ -481,10 +496,11 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
         }
         if plan.layers.len() == 0 {
             let sites = plan.count-if plan.medium.is_some() { 1 } else { 0 }
-            if sites != 0 && (plan.mesh.vertices != 0) == solid && !submit(r,gpu,plan.mesh,sites,plan.uniforms,shadow) { return false }
+            if sites != 0 && (plan.mesh.vertices != 0) == solid && !submit(r,gpu,plan.mesh,sites,plan.uniforms,shadow,path,0,next) { return false }
         } else {
-            for layer in plan.layers {
-                if (layer.mesh.vertices != 0) == solid && !submit(r,gpu,layer.mesh,layer.count,layer.uniforms,shadow) { return false }
+            for slot in 0..plan.layers.len() {
+                let layer = plan.layers[slot]
+                if (layer.mesh.vertices != 0) == solid && !submit(r,gpu,layer.mesh,layer.count,layer.uniforms,shadow,path,slot,next) { return false }
             }
         }
     }
@@ -493,19 +509,20 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
 
 // Share the heavy render targets and ping/pong pair. Only a branch's
 // finished texture survives while its sibling uses those buffers.
-@derive(Copy)
 priv struct LayerHistory {
     path: u64, texture: Obj
     // Nonzero only for a volume. Its temporal sample predates compositing,
     // so the Feedback node can still keep a separate image at this path.
     sample: u64 = 0, seconds: f32 = 0.0
+    // Motion stores a private MTLBuffer in the same owned resource list.
+    motion:Motion = Motion {}, slot:u64 = 0
 }
 priv fn release_layers(images: Vec<LayerHistory>) needs { Metal } {
     for entry in images { Metal.release(entry.texture) }
 }
 priv fn prior_texture(gpu: Renderer,path: u64) -> Option<Obj> {
     if path == 1 { return gpu.previous }
-    for entry in gpu.trails { if entry.path == path && entry.sample == 0 { return .Some(entry.texture) } }
+    for entry in gpu.trails { if entry.path == path && entry.sample == 0 && entry.motion.mode == 0 { return .Some(entry.texture) } }
     .None
 }
 
@@ -551,8 +568,9 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
         if direct && total == 0 { input = image }
         let has_mesh = plan.medium.is_none() || plan.count > 1
         let surface = if plan.medium.is_some() { gpu.field } else { input }
-        if has_mesh && ((plan.shadows && !render_scene(gpu,cb,plan,history,ram,true,false,surface)) ||
-            !render_scene(gpu,cb,plan,history,ram,false,do_focus || plan.medium.is_some(),surface)) { return false }
+        if has_mesh && !track_scene(mut gpu,cb,plan,history,ram,path,reset,mut next) { return false }
+        if has_mesh && ((plan.shadows && !render_scene(gpu,cb,plan,history,ram,true,false,surface,path,next)) ||
+            !render_scene(gpu,cb,plan,history,ram,false,do_focus || plan.medium.is_some(),surface,path,next)) { return false }
         if plan.medium is .Some(program) {
             if input.raw == surface.raw { input = gpu.pong }
             if !encode_medium(mut gpu,cb,program,history,ram,has_mesh,input,path,reset,mut next) { return false }

@@ -202,7 +202,7 @@ A board preview includes a `layout` report. Use the card bounds, fit percentage 
 
 The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted levels in a simulation are zero. The clock defaults to 17:00. Simulated inputs, `time`, `view` and `review` never carry over to another request.
 
-- Numbers from 0 to 1 are valid for `cpu`, `ram`, `audio`, `microphone`, `bass`, `mid`, `treble`, `beat`, `typing`, `cursor_x`, `cursor_y`, `cursor_speed`, `cursor_acceleration`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
+- Numbers from 0 to 1 are valid for `cpu`, `gpu`, `ram`, `audio`, `microphone`, `bass`, `mid`, `treble`, `beat`, `typing`, `cursor_x`, `cursor_y`, `cursor_speed`, `cursor_acceleration`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
 - `spectrum` takes exactly 12 levels in order from low to high. Without it, each broad band supplies four bins. Synthetic agent levels apply to any host selection.
 
 ### Illustrations and pointer inputs
@@ -221,6 +221,12 @@ For example, on the bundled After Hours board, the following **individual operat
 Supply exactly one of `asset` and `artwork`. Inline input uses `{"name":"Sky.svg","svg":"<svg …>…</svg>"}` or `{"name":"Moon.png","png_base64":"…"}`. Filesystem paths are rejected. SVG layer 0 means all artwork. Layer numbers index the returned `layers` list. Use `set_path` with `path` alone for explicit normalized Bézier points. Include an initial anchor followed by triples of outgoing handle, incoming handle and next anchor. See [format limits](illustrations.md#format-limits).
 
 For the [Night Shift board](illustrations.md#drive-it-from-another-display), compare `{"time":2,"simulate":{"cursor_x":0.2,"cursor_y":0.1}}` against the same time with only `cursor_x` increased to 1. Test `cursor_speed` and `cursor_acceleration` separately. Only the user can enable the cursor. Live desktop position and motion are excluded from MCP readings, including pinned controls.
+
+### Preview the weather
+
+Open [Weather](../examples/Weather.vessel) and call `vessel_render_frame` at `time=18.70`. Hold `simulate.gpu` at 0.08 and change `simulate.cpu` from 0.1 to 0.9. The cloud grows. Keep CPU at 0.9 and raise GPU to 0.91 to see a lightning strike. Set Storm’s `detail` to 0 to keep rain without flashes.
+
+`simulate.gpu` is a 0–1 input representing load across the device. The GPU Load meter shows the raw reading. The signal stays at zero up to Floor (`detail`, 0–95%) and rises to 1 at full load before Sensitivity. `benchmark.gpu` measures the scene’s own render time. Still frames start without temporal history. Evaluate **Smooth** and **Smooth Motion** in live playback as well.
 
 ### Preview a microphone
 

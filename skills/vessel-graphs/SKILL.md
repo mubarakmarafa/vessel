@@ -56,6 +56,12 @@ Trace the existing Output before adding a branch. On a duplicate of Cumulus, ins
 - Use the light's sky mode for a standalone scene or Clear for Composite. With a straight camera (Output rx=26.356, ry=-30.367), light angles near zero give backlight. Move the sun toward a thin edge. Check that the core still casts a shadow before adding a little haze or Glare.
 - Merge up to four transformed densities with Smooth Union before the material. Use a second Render for another material or light. Each active medium adds a density and lighting pass. Check `benchmark.volumes` and the GPU timings for each draft. For voice, compare identical times with `simulate.microphone` at 0 and 1, then inspect motion in the editor. Single stills have independent history.
 
+### Ease sudden movement
+
+- To soften just one driver, wire **Bass → Smooth → Scale**. Start at 160–240 ms. Branch before Smooth to keep flashes immediate. Use Control for a resting value and a maximum.
+- If the points still jump, put **Smooth Motion** on the last geometry wire going into **Render**. Start at 320 ms for moving beads. Preserve point count and order. It follows sites and mesh vertices in 3D, so you can still orbit the camera. For clouds, use Smooth on the input instead.
+- Settle is milliseconds to travel 95% of a step. Zero bypasses the filter. Compare actual playback through several transients. A single isolated frame has no previous pose. Changing topology or seeking resets motion history.
+
 ## Motion along a path
 
 Use `vessel_get_guide` with `topic="trim"` for a working graph. Wire SVG Path, Spline, Helix or Arc → Trim Curve → Ribbon → Solidify → Set Material → Render → Output. The eight inputs are Curve 0, Start 1, End 2, Offset 3, Speed 4, Length 6, Phase 7 and Feather 8. Leave lane 5 for group outputs. Use one Trim per independently moving path. Keep the path still.
@@ -65,6 +71,8 @@ Use `vessel_get_guide` with `topic="trim"` for a working graph. Wire SVG Path, S
 - For moving pools of light use Caustics → Glare → Output. Caustics is a texture source. Drive Ripples with a signal and Aim with Cursor X. Keep a quiet patch legible before pushing highlights.
 
 ## Follow the Mac or another app
+
+In **Weather**, **CPU Load → Smooth** swells the cloud. **GPU Load → Smooth → Storm** controls the rain. Try `simulate` with `cpu` and `gpu` independently at 0.1 and 0.9. At time 18.70 a high GPU input can trigger lightning. Set Storm `detail=0` for rain without flashes. GPU Load includes Vessel’s own work and can be unavailable. Its meter shows raw load. Set Floor (`detail`) near the resting percentage to keep the sky clear at idle. Offer a Control or Bass as an alternative. Use `benchmark.gpu` to time the scene itself.
 
 Appearance in mode `value=0` follows macOS. The signal is 0 in Light Mode, 1 in Dark Mode. Try it on Composite opacity or a Nightfall control. Preview `simulate.appearance` at 0 and 1 without changing the user's settings. Forced `value=1` holds light and `value=2` holds dark.
 

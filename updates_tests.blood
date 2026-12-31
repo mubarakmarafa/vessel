@@ -1,0 +1,56 @@
+namespace vessel
+
+test "Update restart waits for edits and saves the final board before autosave is due" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let s = State { projects: projects_at(root.clone(),0) }
+        assert update_checkpoint(mut s)
+        let _ = on(mut s,.Example("Weather",1360.0,790.0),ui.Cmds.new<Msg>())
+        add(mut s,CUBE)
+        let expected = encode_patch(s.patch)
+        assert dirty_project(s)
+        s.action = .Move
+        assert !update_checkpoint(mut s)
+        s.action = .Idle
+        s.io = 1
+        assert !update_checkpoint(mut s)
+        s.io = 0
+        s.before = .Some(s.patch.clone())
+        assert !update_checkpoint(mut s)
+        s.before = .None
+        assert (try std.sys.Fs.lstat(root)) is .Err
+        assert update_checkpoint(mut s) && !dirty_project(s)
+        assert update_checkpoint(mut s)
+        let reopened = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut reopened)
+        assert encode_patch(reopened.patch) == expected
+        assert working_project(reopened.projects).version == 1
+    }
+}
+
+test "Update restart blocks on an unsafe library and retries all pending edits" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let unrelated = dir.join("Unrelated")?
+        std.sys.Fs.make_dir_all(unrelated)?
+        std.sys.Fs.symlink(unrelated,root)?
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,ICO)
+        let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+        add(mut s,CUBE)
+        let expected = encode_patch(s.patch)
+        assert !update_checkpoint(mut s) && s.projects.warned
+        assert !s.projects.pending.is_empty() && dirty_project(s)
+        assert std.sys.Fs.list(unrelated)?.len() == 0
+        std.sys.Fs.remove(root)?
+        assert update_checkpoint(mut s) && !s.projects.warned
+        assert local_projects(root).len() == 2
+        let reopened = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut reopened)
+        assert encode_patch(reopened.patch) == expected
+    }
+}

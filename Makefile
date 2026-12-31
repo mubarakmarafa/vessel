@@ -1,5 +1,8 @@
 .PHONY: app run check package
 SIGN_IDENTITY ?= -
+UPDATES ?= 0
+# Keep the framework symlinks outside Blood’s package scan.
+BUNDLE := $(if $(filter 1,$(UPDATES)),.build/dist/Vessel.app,Vessel.app)
 SIGN_FLAGS = $(if $(filter -,$(SIGN_IDENTITY)),,--options runtime --timestamp)
 MIN_OS := $(shell plutil -extract LSMinimumSystemVersion raw Info.plist)
 ARCHIVE := Vessel-macOS-arm64.zip
@@ -10,26 +13,29 @@ ASSET_COMPILER ?= $(shell xcrun --find actool 2>/dev/null)
 app:
 	blood build -o vessel
 	# Only sign files produced by this build, including when switching icon tools.
-	rm -rf Vessel.app .build/icons
-	mkdir -p Vessel.app/Contents/MacOS Vessel.app/Contents/Resources .build/icons
-	cp Info.plist Vessel.app/Contents/
-	mkdir -p Vessel.app/Contents/Resources/skills/vessel-graphs/agents
-	cp skills/vessel-graphs/SKILL.md Vessel.app/Contents/Resources/skills/vessel-graphs/
-	cp skills/vessel-graphs/agents/openai.yaml Vessel.app/Contents/Resources/skills/vessel-graphs/agents/
-	cp LICENSE docs/central-licence.md docs/icons.md Vessel.app/Contents/Resources/
+	rm -rf $(BUNDLE) .build/icons
+	mkdir -p $(BUNDLE)/Contents/MacOS $(BUNDLE)/Contents/Resources .build/icons
+	cp Info.plist $(BUNDLE)/Contents/
+	mkdir -p $(BUNDLE)/Contents/Resources/skills/vessel-graphs/agents
+	cp skills/vessel-graphs/SKILL.md $(BUNDLE)/Contents/Resources/skills/vessel-graphs/
+	cp skills/vessel-graphs/agents/openai.yaml $(BUNDLE)/Contents/Resources/skills/vessel-graphs/agents/
+	cp LICENSE docs/central-licence.md docs/icons.md $(BUNDLE)/Contents/Resources/
 	@if test -n "$(ASSET_COMPILER)" && "$(ASSET_COMPILER)" --compile "$(CURDIR)/.build/icons" \
 	  --platform macosx --minimum-deployment-target "$(MIN_OS)" --app-icon AppIcon \
 	  --output-partial-info-plist "$(CURDIR)/.build/icons/Info.plist" --output-format human-readable-text "$(CURDIR)/assets/AppIcon.icon" && \
 	  test -s .build/icons/AppIcon.icns && test -s .build/icons/Assets.car; then \
-	  cp .build/icons/AppIcon.icns .build/icons/Assets.car Vessel.app/Contents/Resources/ && \
-	  plutil -replace CFBundleIconName -string AppIcon Vessel.app/Contents/Info.plist; \
+	  cp .build/icons/AppIcon.icns .build/icons/Assets.car $(BUNDLE)/Contents/Resources/ && \
+	  plutil -replace CFBundleIconName -string AppIcon $(BUNDLE)/Contents/Info.plist; \
 	else \
 	  echo "Using the flattened app icon (Icon Composer compilation unavailable)"; \
-	  $(MAKE) .build/AppIcon.icns && cp .build/AppIcon.icns Vessel.app/Contents/Resources/; \
+	  $(MAKE) .build/AppIcon.icns && cp .build/AppIcon.icns $(BUNDLE)/Contents/Resources/; \
 	fi
-	cp vessel Vessel.app/Contents/MacOS/
-	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) --entitlements Vessel.entitlements Vessel.app
-	codesign --verify --strict Vessel.app
+	cp vessel $(BUNDLE)/Contents/MacOS/
+ifeq ($(UPDATES),1)
+	tools/embed-updates.sh $(BUNDLE) "$(SIGN_IDENTITY)"
+endif
+	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) --entitlements Vessel.entitlements $(BUNDLE)
+	codesign --verify --strict $(BUNDLE)
 
 .build/AppIcon.icns: assets/AppIcon.png
 	mkdir -p .build/AppIcon.iconset
@@ -41,7 +47,7 @@ app:
 	iconutil --convert icns --output "$@" .build/AppIcon.iconset
 
 run: app
-	open Vessel.app
+	open $(BUNDLE)
 
 check:
 	blood check
@@ -51,10 +57,15 @@ check:
 # Verify the actual payload before replacing the previous local preview.
 package: app
 	@set -eu; stage=$$(mktemp -d .build/preview.XXXXXX); trap 'rm -rf "$$stage"' EXIT; \
-	ditto -c -k --keepParent --norsrc --noextattr --noacl Vessel.app "$$stage/$(ARCHIVE)"; \
+	ditto -c -k --keepParent --norsrc --noextattr --noacl $(BUNDLE) "$$stage/$(ARCHIVE)"; \
 	ditto -x -k "$$stage/$(ARCHIVE)" "$$stage/Extracted Preview"; \
 	app="$$stage/Extracted Preview/Vessel.app"; bin="$$app/Contents/MacOS/vessel"; \
-	codesign --verify --strict "$$app"; \
+	codesign --verify --deep --strict "$$app"; \
+	if test "$(UPDATES)" = 1; then \
+	  test -s "$$app/Contents/Resources/Sparkle-LICENSE.txt"; \
+	  test -x "$$app/Contents/Frameworks/Sparkle.framework/Sparkle"; \
+	  test "$$(plutil -extract SURequireSignedFeed raw "$$app/Contents/Info.plist")" = true; \
+	fi; \
 	for resource in AppIcon.icns LICENSE central-licence.md icons.md skills/vessel-graphs/SKILL.md skills/vessel-graphs/agents/openai.yaml; do test -s "$$app/Contents/Resources/$$resource" || exit 1; done; \
 	test -x "$$bin" || exit 1; \
 	test "$$(lipo -archs "$$bin")" = arm64 || { echo "Expected an arm64 app" >&2; exit 1; }; \

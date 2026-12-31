@@ -1,0 +1,127 @@
+namespace vessel
+
+// Only the release bundle embeds Sparkle. Source builds, headless commands
+// and locally wrapped players have no dependency on an installed framework.
+priv extern service Updates {
+    @objc("privateFrameworksURL") fn frameworks(bundle:Obj) -> Option<Obj>
+    @objc("URLByAppendingPathComponent:") fn append(base:Obj,name:Obj) -> Obj
+    @objc("bundleWithURL:") fn loadBundle(cls:Obj,url:Obj) -> Option<Obj>
+    @objc("load") fn load(bundle:Obj) -> bool
+    @objc("classNamed:") fn lookup(bundle:Obj,name:Obj) -> Option<Obj>
+    @objc("initWithStartingUpdater:updaterDelegate:userDriverDelegate:") fn controller(obj:Obj,start:bool,delegate:Obj,driver:u64) -> Option<Obj>
+    @objc("updater") fn updater(controller:Obj) -> Obj
+    @objc("automaticallyChecksForUpdates") fn automatic(updater:Obj) -> bool
+    @objc("setAutomaticallyChecksForUpdates:") fn schedule(updater:Obj,on:bool)
+    @objc("setState:") fn state(item:Obj,state:i64)
+    @objc("mainMenu") fn menu(app:Obj) -> Option<Obj>
+    @objc("setMainMenu:") fn setMenu(app:Obj,menu:Obj)
+    @objc("numberOfItems") fn count(menu:Obj) -> u64
+    @objc("itemAtIndex:") fn entry(menu:Obj,idx:u64) -> Obj
+    @objc("submenu") fn submenu(item:Obj) -> Option<Obj>
+    @objc("setSubmenu:") fn attach(item:Obj,menu:Obj)
+    @objc("insertItemWithTitle:action:keyEquivalent:atIndex:") fn insert(menu:Obj,title:Obj,action:u64,shortcut:Obj,idx:u64) -> Obj
+    @objc_class("NSBlockOperation") fn operation() -> Obj
+    @objc("blockOperationWithBlock:") fn resume(cls:Obj,block:u64) -> Obj
+    @objc("start") fn run(action:Obj)
+    @c_symbol("vessel_hold_restart") fn hold() -> std.ffi.CFn<fn(u64,u64,u64,u64,u64) -> u8>
+    fn install(cls:u64,sel:u64,imp:std.ffi.CFn<fn(u64,u64,u64,u64,u64) -> u8>,types:std.ffi.CStr) -> u8 = "class_addMethod"
+    @c_symbol("vessel_check_schedule") fn toggle() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+}
+
+@derive(Copy)
+priv struct UpdateMenu { controller:Obj,delegate:Obj,hold:u64 }
+
+// Sparkle calls the delegate on the AppKit thread. Copy the continuation
+// into an operation and finish the current input batch before saving.
+@c_fn("vessel_hold_restart")
+pub fn hold_restart(delegate:u64,sel:u64,_updater:u64,_item:u64,block:u64) -> u8 {
+    provide { Updates,Documents } {
+        let action = Updates.resume(Updates.operation(),block)
+        Documents.associate(delegate,sel,action.raw,1)
+        1
+    }
+}
+
+@c_fn("vessel_check_schedule")
+pub fn toggle_schedule(delegate:u64,sel:u64,sender:u64) {
+    provide { Updates,Documents } {
+        let updater = Obj { raw: Documents.pending(delegate,sel) }
+        if updater.raw == 0 { return }
+        Updates.schedule(updater,!Updates.automatic(updater))
+        Updates.state(Obj { raw:sender },if Updates.automatic(updater) { 1 } else { 0 })
+    }
+}
+
+priv fn application_menu(app:Obj) -> Obj needs { Updates,WallHost,Documents,Metal } {
+    let bar = if Updates.menu(app) is .Some(existing) { existing } else {
+        let menu = Metal.newObject(WallHost.menuClass())
+        Updates.setMenu(app,menu)
+        Metal.release(menu)
+        menu
+    }
+    let total = Updates.count(bar)
+    if total>0 && Updates.submenu(Updates.entry(bar,0)) is .Some(existing) { return existing }
+    let root = Updates.insert(bar,wall_text("Vessel"),0,wall_text(""),0)
+    let menu = Metal.newObject(WallHost.menuClass())
+    Updates.attach(root,menu)
+    Metal.release(menu)
+    let _ = WallHost.item(menu,wall_text("About Vessel"),Documents.selector(c"orderFrontStandardAboutPanel:"),wall_text(""))
+    WallHost.add(menu,WallHost.separator(WallHost.itemClass()))
+    let _ = WallHost.item(menu,wall_text("Hide Vessel"),Documents.selector(c"hide:"),wall_text("h"))
+    let _ = WallHost.item(menu,wall_text("Quit Vessel"),Documents.selector(c"terminate:"),wall_text("q"))
+    menu
+}
+
+priv fn updates_start() -> Option<UpdateMenu> needs { Updates,Documents,Sound,WallHost,Metal,Gestures } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let bundle = Sound.bundle(Sound.bundleClass())
+    if Sound.info(bundle,wall_text("SUFeedURL")).is_none() || Sound.info(bundle,wall_text("SUPublicEDKey")).is_none() { return .None }
+    let .Some(dir) = Updates.frameworks(bundle) else { return .None }
+    let .Some(framework) = Updates.loadBundle(Sound.bundleClass(),Updates.append(dir,wall_text("Sparkle.framework"))) else { return .None }
+    if !Updates.load(framework) { return .None }
+    let .Some(cls) = Updates.lookup(framework,wall_text("SPUStandardUpdaterController")) else { return .None }
+    let app = Gestures.app(Gestures.appClass())
+    let .Some(delegate) = WallHost.delegate(app) else { return .None }
+    let host = Documents.find(c"UiAppDelegate")
+    let hold = Documents.selector(c"updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:")
+    let toggle = Documents.selector(c"vesselCheckSchedule:")
+    if host == 0 || Updates.install(host,hold,Updates.hold(),c"B@:@@@?") == 0 { return .None }
+    if WallHost.install(host,toggle,Updates.toggle(),c"v@:@") == 0 { return .None }
+    let .Some(controller) = Updates.controller(Gestures.alloc(cls),true,delegate,0) else { return .None }
+    let menu = application_menu(app)
+    let idx:u64 = if Updates.count(menu)>0 { 1 } else { 0 }
+    let check = Updates.insert(menu,wall_text("Check for Updates…"),Documents.selector(c"checkForUpdates:"),wall_text(""),idx)
+    WallHost.target(check,controller)
+    let auto = Updates.insert(menu,wall_text("Automatically Check for Updates"),toggle,wall_text(""),idx+1)
+    WallHost.target(auto,delegate)
+    let updater = Updates.updater(controller)
+    Documents.associate(delegate.raw,toggle,updater.raw,1)
+    Updates.state(auto,if Updates.automatic(updater) { 1 } else { 0 })
+    .Some(UpdateMenu { controller,delegate,hold })
+}
+
+priv fn update_checkpoint(mut s:State) -> bool needs { std.sys.Fs } {
+    if s.action != .Idle || s.io != 0 { return false }
+    if s.before.is_some() {
+        s.note = "Finish editing to restart Vessel"
+        return false
+    }
+    if !dirty_project(s) && s.projects.pending.is_empty() && !s.projects.remember && s.projects.last == "" { return true }
+    if s.projects.root == "" { s.note = PROJECT_WARNING; return false }
+    projects_flush(mut s)
+}
+
+priv fn updates_tick(menu:UpdateMenu,mut s:State,now:u64) -> bool needs { Documents,Metal,Updates,std.sys.Fs } {
+    let job = Documents.pending(menu.delegate.raw,menu.hold)
+    if job == 0 || (s.projects.warned && now < s.projects.due) { return false }
+    if !update_checkpoint(mut s) {
+        if s.projects.warned { s.projects.due = now+PROJECT_INTERVAL*5 }
+        return true
+    }
+    let resume = Metal.retain(Obj { raw:job })
+    Documents.associate(menu.delegate.raw,menu.hold,0,1)
+    Updates.run(resume)
+    Metal.release(resume)
+    true
+}
