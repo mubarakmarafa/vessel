@@ -1,71 +1,119 @@
-const hero = document.querySelector('#torque')
-const motionButton = document.querySelector('#motion')
-const watch = document.querySelector('.watch')
-const dialog = document.querySelector('dialog')
-const film = dialog.querySelector('video')
+const reel = document.querySelector('#reel')
+const transport = document.querySelector('#transport')
+const motion = document.querySelector('#motion')
+const nameLabel = document.querySelector('#scene-name')
+const numberLabel = document.querySelector('#scene-number')
+const rails = transport.querySelectorAll('[data-scene]')
+const portrait = matchMedia('(max-aspect-ratio: 4/5)')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+const scenes = ['Nebula Flight', 'Cumulus', 'Lightwell', 'Quill']
+const seconds = 6
 
-let animate = !reduced.matches && !navigator.connection?.saveData
+let active = -1
+let playing = !reduced.matches && !navigator.connection?.saveData
+let pendingTime = null
+let frame = null
 
-function showState() {
-  motionButton.classList.toggle('running', !hero.paused)
-  motionButton.setAttribute('aria-label', hero.paused ? 'Play animation' : 'Pause animation')
+function showTime(time) {
+  const index = Math.min(Math.floor(time / seconds), scenes.length - 1)
+  if (index !== active) {
+    active = index
+    nameLabel.textContent = scenes[index]
+    numberLabel.textContent = String(index + 1).padStart(2, '0')
+    rails.forEach((rail, i) => {
+      if (i === index) rail.setAttribute('aria-current', 'true')
+      else rail.removeAttribute('aria-current')
+      if (i < index) rail.dataset.fill = 'true'
+      else delete rail.dataset.fill
+      rail.style.removeProperty('--progress')
+    })
+  }
+  rails[index].style.setProperty('--progress', time / seconds - index)
 }
 
-// Keep a deliberate pause across tab switches and film playback. Serve just
-// the still until someone asks for motion if they prefer reduced motion.
-function updateMotion() {
-  if (!animate || document.hidden || dialog.open) {
-    hero.pause()
+function tick(now, metadata) {
+  frame = null
+  if (reel.paused || reel.seeking) return
+  showTime(metadata?.mediaTime ?? reel.currentTime)
+  frame = reel.requestVideoFrameCallback?.(tick) ?? requestAnimationFrame(tick)
+}
+
+function stopTick() {
+  if (frame === null) return
+  if (reel.cancelVideoFrameCallback) reel.cancelVideoFrameCallback(frame)
+  else cancelAnimationFrame(frame)
+  frame = null
+}
+
+function decoded() {
+  if (reel.seeking || reel.readyState < 2) return
+  reel.classList.add('ready')
+  if (reel.paused) showTime(reel.currentTime)
+  else if (frame === null) tick()
+}
+
+function load(time = 0) {
+  stopTick()
+  reel.classList.remove('ready')
+  pendingTime = time
+  reel.preload = playing ? 'none' : 'auto'
+  reel.src = portrait.matches ? reel.dataset.tall : reel.dataset.wide
+}
+
+// Keep the visitor's choice separate from temporary pauses in a hidden tab.
+function setMotion(enabled) {
+  playing = enabled
+  transport.dataset.paused = String(!playing)
+  motion.setAttribute('aria-label', playing ? 'Pause animation' : 'Play animation')
+  if (!playing || document.hidden) {
+    if (!reel.paused) reel.pause()
     return
   }
-  if (!hero.getAttribute('src')) hero.src = 'torque.mp4'
-  hero.play().catch(error => {
-    if (error.name !== 'AbortError') animate = false
-    showState()
+  if (!reel.src) load()
+  reel.play().catch(error => {
+    if (error.name !== 'AbortError') setMotion(false)
   })
 }
 
-if (hero.canPlayType('video/mp4; codecs="avc1.64002A"')) {
-  motionButton.hidden = false
-  motionButton.addEventListener('click', () => {
-    animate = hero.paused
-    updateMotion()
+if (reel.canPlayType('video/mp4; codecs="avc1.640029"')) {
+  transport.hidden = false
+  motion.addEventListener('click', () => setMotion(!playing))
+  rails.forEach(rail => rail.addEventListener('click', () => {
+    const time = Number(rail.dataset.scene) * seconds
+    showTime(time)
+    if (!reel.src) load(time)
+    else if (reel.readyState) reel.currentTime = time
+    else {
+      pendingTime = time
+      reel.preload = 'auto'
+    }
+  }))
+  reel.addEventListener('loadedmetadata', () => {
+    if (pendingTime) reel.currentTime = pendingTime
+    pendingTime = null
   })
-  hero.addEventListener('play', showState)
-  hero.addEventListener('pause', showState)
-  hero.addEventListener('error', () => {
-    animate = false
-    motionButton.hidden = true
-    hero.removeAttribute('src')
-    hero.load()
+  reel.addEventListener('loadeddata', decoded)
+  reel.addEventListener('playing', decoded)
+  reel.addEventListener('seeked', decoded)
+  reel.addEventListener('pause', () => {
+    if (!reel.paused) return
+    stopTick()
+    if (!document.hidden && playing) setMotion(false)
   })
-  document.addEventListener('visibilitychange', updateMotion)
+  reel.addEventListener('error', () => {
+    setMotion(false)
+    reel.classList.remove('ready')
+    transport.hidden = true
+  })
+  portrait.addEventListener('change', () => {
+    if (!reel.src || transport.hidden) return
+    load(pendingTime ?? reel.currentTime)
+    setMotion(playing)
+  })
   reduced.addEventListener('change', () => {
-    animate = !reduced.matches
-    updateMotion()
+    if (reduced.matches) setMotion(false)
   })
-  updateMotion()
-}
-
-// The link is also a usable direct download without scripting or <dialog>.
-if (dialog.showModal && film.canPlayType('video/mp4')) {
-  watch.addEventListener('click', event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-    event.preventDefault()
-    dialog.showModal()
-    updateMotion()
-    film.src = watch.href
-    film.play().catch(() => { /* Native controls allow manual playback. */ })
-  })
-  dialog.addEventListener('click', event => {
-    if (event.target === dialog) dialog.close()
-  })
-  dialog.addEventListener('close', () => {
-    film.pause()
-    film.removeAttribute('src')
-    film.load()
-    updateMotion()
-    watch.focus({preventScroll: true})
-  })
+  document.addEventListener('visibilitychange', () => setMotion(playing))
+  showTime(0)
+  setMotion(playing)
 }
