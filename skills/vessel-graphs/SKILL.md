@@ -60,6 +60,7 @@ Trace the existing Output before adding a branch. On a duplicate of Cumulus, ins
 
 - To soften just one driver, wire **Bass → Smooth → Scale**. Start at 160–240 ms. Branch before Smooth to keep flashes immediate. Use Control for a resting value and a maximum.
 - If the points still jump, put **Smooth Motion** on the last geometry wire going into **Render**. Start at 320 ms for moving beads. Preserve point count and order. It follows sites and mesh vertices in 3D, so you can still orbit the camera. For clouds, use Smooth on the input instead.
+- The **Spectrum** preset already has Smooth Motion between Pearls and Studio. Look for **Settle** in `vessel_get_controls` and adjust it in milliseconds. Check older boards before adding a filter. Changing the preset replaces the whole board.
 - Settle is milliseconds to travel 95% of a step. Zero bypasses the filter. Compare actual playback through several transients. A single isolated frame has no previous pose. Changing topology or seeking resets motion history.
 
 ## Motion along a path

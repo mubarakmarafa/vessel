@@ -10,13 +10,15 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **Already have Vessel?** Preview 12 and earlier need one more manual update. Save a new copy of each board outside the app with **⇧⌘S** (**⌘S** before Preview 10), then quit normally. Keep your originals until you’ve reopened the copies. Starting with Preview 13, use **Vessel → Check for Updates…** to get the next release. [How updates work](docs/updates.md).
 
+**[Preview 14 · Soft Spectrum](examples/Spectrum.vessel)** · Vessel opens on a ring of 896 pearls when there’s no saved project to resume. Find it under **Examples → Spectrum**. Choose **Audio → Test bands**, press **⌘I** and drag **Settle** from **0 ms** for sharp hits to **320 ms** for bounce or **800 ms** for drift. **Pearl size** lives on the Pearls group.
+
 **[Preview 13 · Weather](docs/preview-13.md)** · Open **Examples → Weather**. CPU load builds a sunlit cloud. GPU load brings a storm. Set **Floor** on GPU Load just above your idle reading. Turn **Lightning** down to zero for rain without flashes.
 
 | At rest | Under load |
 | --- | --- |
 | ![A small sunlit cloud, rendered with light CPU and GPU usage](docs/weather-sun.png) | ![A lightning strike in the same cloud under simulated load](docs/weather-storm.png) |
 
-If audio makes your geometry jump, put **Smooth Motion** on the last cable before Render. Try **320 ms** on [Soft Spectrum](docs/reference/Soft-Spectrum.vessel). [Compare the same 896 spheres with and without smoothing](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.13/Soft-Spectrum.mp4).
+To soften motion in your own board, put **Smooth Motion** on the last geometry cable before Render. [Compare the same 896 spheres with and without smoothing](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.13/Soft-Spectrum.mp4).
 
 **[Preview 12 · Signal Room](docs/preview-12.md)** · [Open the ten-scene board](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.12/Signal-Room.vessel). Click a row on **Switcher** to cut the big picture from paper curls to a cloud, a nebula or a pool of refracted light. Every small screen keeps playing. Press **F** to present the selected Output.
 
@@ -77,6 +79,7 @@ Scroll or use the arrow keys. Hover over any of the fifteen examples to preview 
 
 | Start with | Try this |
 | --- | --- |
+| [Spectrum](examples/Spectrum.vessel) | Press **⌘I** to tune Bass lift, Mid lift, High scatter and Settle together. |
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
 | [Quill](examples/Quill.vessel) | Adjust Reach to lengthen the visible paper. Change Speed or Phase on one of Marigold’s strips. |
@@ -88,7 +91,6 @@ Scroll or use the arrow keys. Hover over any of the fifteen examples to preview 
 | [Torque](examples/Torque.vessel) | Raise Bass lift on Fin array to push the fins apart. |
 | [Weather](examples/Weather.vessel) | Open Cumulus inside the graph to change the direction of the sun. Swap GPU Load for Bass to play the storm. |
 | [Cumulus](examples/Cumulus.vessel) | Thin the core with Density, then drag Sun until the light breaks through. [Try two other volume studies](docs/volumes.md#two-more-boards). |
-| [Spectrum](examples/Spectrum.vessel) | Swap the three audio cables. The ring of 896 spheres expands, folds and scatters. |
 | [Keystroke](examples/Keystroke.vessel) | Enable **Count typing…** and type in another app. The petals respond to the number of presses. Vessel never reads the characters. |
 | [Topograph](examples/Topograph.vessel) | Start **Agent activity → Try demo**. Work and output tokens lift the ridges. Add bass for a smaller ripple. |
 | [Cardinal](examples/Cardinal.vessel) | [Connect an agent](docs/agent-activity.md) and watch each tool call light up a sheet of particles. |

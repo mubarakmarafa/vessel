@@ -67,12 +67,17 @@ test "all examples expose three or four named live controls while keeping every 
         assert ids.len() >= 3 && ids.len() <= 4
         let names = std.Set.new<str>()
         for id in ids {
-            assert p.nodes[id].kind == CONTROL
-            let text = note_at(p,id).title
+            let text = panel_name(p,id,1.0)
             assert valid_control_name(text) && !names.contains(text)
             names.insert(text.clone())
-            let i = group_index(p,p.nodes[id].group)
-            assert i != NONE && portal_index(p.groups[i],id,2) != NONE
+            if p.nodes[id].kind == CONTROL {
+                assert text == note_at(p,id).title
+                let i = group_index(p,p.nodes[id].group)
+                assert i != NONE && portal_index(p.groups[i],id,2) != NONE
+            } else {
+                assert name == "Spectrum" && p.nodes[id].kind == SMOOTH_MOTION
+                assert p.nodes[id].group == 0 && text == "Settle"
+            }
             let wired = false
             for dst in 0..p.nodes.len() {
                 for lane in INPUT_LANES { if wire_source(p,dst,lane) == id { wired = true } }
@@ -85,6 +90,34 @@ test "all examples expose three or four named live controls while keeping every 
         assert board_report(p).issues.len() == 0
     }
     assert total == 49
+}
+
+test "the default Spectrum puts the real motion control on the first page and keeps size on Pearls" {
+    assert DEFAULT_EXAMPLE == "Spectrum" && preset_names()[0] == DEFAULT_EXAMPLE
+    let .Some(p) = preset(DEFAULT_EXAMPLE) else { assert false;return }
+    let .Some(soft) = preset("Soft Spectrum") else { assert false;return }
+    assert encode_patch(p) == encode_patch(soft)
+    let pins = pinned_ids(p)
+    assert pins.len() == 4
+    let labels = ["Bass lift","Mid lift","High scatter","Settle"]
+    for i in 0..pins.len() { assert panel_name(p,pins[i],0.4) == labels[i] }
+    let radius = p.nodes[1].signal
+    assert !p.nodes[radius].pinned && control_name(p,radius) == "Pearl size"
+    let group = group_index(p,p.nodes[radius].group)
+    assert p.groups[group].name == "Pearls" && portal_index(p.groups[group],radius,2) != NONE
+    assert driven(p,p.nodes[1],Signals { listening:true,bass:1.0 }) > driven(p,p.nodes[1],Signals {})
+    let settle = pins[3]
+    let motion = evaluate(p,0.0).mesh.motion
+    assert motion.mode == PLACEMENTS && motion.items == 896
+    assert motion.node == settle && motion.ms == 320.0
+    let s = State { patch: move p }
+    let panel = RemotePanel {}
+    assert remote_refresh(mut panel,s) && panel.knobs[3].name == "Settle" && panel.knobs[3].value == 320
+    let _ = on(mut s,.Slider(settle,perform_drag(.Start,settle,50.0).event),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Slider(settle,perform_drag(.End,settle,0.0).event),ui.Cmds.new<Msg>())
+    assert s.patch.nodes[settle].value == 0 && evaluate(s.patch,0.0).mesh.motion.items == 0
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == encode_patch(soft)
 }
 
 test "copy prompt opens an editable example and a labelled edit is one undoable copy" {
