@@ -19,7 +19,7 @@ priv fn grid_texture(device: Obj, size: Size3, format: u64) -> Option<Obj> needs
     Metal.storage(desc,2)
     Metal.texture(device,desc)
 }
-priv fn open_medium(device: Obj,lib: Obj,queue: Obj) -> Option<MediumGPU> needs { Metal } {
+priv fn open_medium(device: Obj,lib: Obj,queue: Obj,pixels: Size3 = MEDIUM_PIXELS) -> Option<MediumGPU> needs { Metal } {
     let .Some(seed) = compute_pipeline(device,lib,c"weatherTile") else { return .None }
     defer Metal.release(seed)
     let .Some(wind) = compute_pipeline(device,lib,c"weatherFlow") else { return .None }
@@ -45,7 +45,7 @@ priv fn open_medium(device: Obj,lib: Obj,queue: Obj) -> Option<MediumGPU> needs 
     defer Metal.release(weights)
     let .Some(lit) = grid_texture(device,MEDIUM_GRID,RGBA16_FLOAT) else { return .None }
     defer Metal.release(lit)
-    let .Some(rays) = sized_texture(device,SHADER_READ | SHADER_WRITE,MEDIUM_PIXELS) else { return .None }
+    let .Some(rays) = sized_texture(device,SHADER_READ | SHADER_WRITE,pixels) else { return .None }
     defer Metal.release(rays)
     let cb = Metal.buffer(queue)
     for i in 0..2 {
@@ -90,7 +90,8 @@ priv fn prior_medium(images: Vec<LayerHistory>, path: u64, time: f32) -> Option<
 
 priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32>,ram: buf<f32>,
                       opaque: bool,dst: Obj,path: u64,reset: bool,mut next: Vec<LayerHistory>) -> bool needs { Metal } {
-    if gpu.media.is_none() { gpu.media = open_medium(gpu.device,gpu.library,gpu.queue) }
+    let pixels = Size3 { width: gpu.grid.width/2,height: gpu.grid.height/2 }
+    if gpu.media.is_none() { gpu.media = open_medium(gpu.device,gpu.library,gpu.queue,pixels) }
     let .Some(m) = gpu.media else { return false }
     let seconds = std.buf.get(program.data,0)
     let temporal = std.buf.get(program.data,27) != 0.0
@@ -98,7 +99,7 @@ priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32
     // target to the dormant save slot instead of allocating another full frame.
     let saved = gpu.ping
     if temporal {
-        let .Some(fresh) = texture(gpu.device,SHADER_READ | SHADER_WRITE) else { return false }
+        let .Some(fresh) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE,gpu.grid) else { return false }
         saved = fresh
     }
     let old: Option<LayerHistory> = if reset || !temporal { .None } else { prior_medium(gpu.trails,path,seconds) }
@@ -136,7 +137,7 @@ priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32
             Metal.bind(c,m.pattern,5)
         }
         if i >= 2 { Metal.computeValues(c,frame_info.slice(0,4),16,1) }
-        Metal.dispatch(c,if i < 2 { MEDIUM_GRID } else if i == 2 { MEDIUM_PIXELS } else { GRID },
+        Metal.dispatch(c,if i < 2 { MEDIUM_GRID } else if i == 2 { pixels } else { gpu.grid },
             if i < 2 { MEDIUM_GROUP } else { Size3 { width: 16,height: 16 } })
         Metal.end(c)
     }

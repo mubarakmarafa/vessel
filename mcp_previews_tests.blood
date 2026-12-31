@@ -52,3 +52,71 @@ test "a large staged scene accepts one initial parameter per node and remains bo
     assert s.patch.nodes[0].value == 77 && s.patch.nodes[0].pinned
     assert hex_colour(colour_of(s.patch.nodes[1])).contains("05DD73")
 }
+
+test "apply from_preview reuses the exact verified proposal and rejects mixed or stale commits" {
+    let s = State { patch: spheres(),mcp_mode:2,can_review:true }
+    let drafts = McpDrafts {}
+    let request = r#"{"base_revision":0,"time":3,"view":"board","simulate":{"bass":1},"arrange":false,"ops":[{"op":"set_param","id":2,"value":68}]}"#
+    let _ = remember_preview(mut drafts,std.json.decode<McpPreview>(request)?)
+    let reuse = r#"{"base_revision":0,"from_preview":1}"#
+    let .Ok(edit) = expand_commit(drafts,reuse) else { assert false; return }
+    assert !edit.contains("simulate") && !edit.contains("time") && !edit.contains("from_preview")
+    assert expand_commit(drafts,r#"{"base_revision":0,"from_preview":1,"arrange":true}"#) is .Err
+    assert expand_commit(drafts,r#"{"base_revision":0,"from_preview":1,"ops":[{"op":"clear"}]}"#) is .Err
+    assert expand_commit(drafts,r#"{"base_revision":1,"from_preview":1}"#) is .Err
+    assert expand_commit(McpDrafts {},reuse) is .Err
+    assert mcp_apply(mut s,reuse).failed
+    assert mcp_preview(mut s,request,7).frame && watching(s)
+    assert !mcp_apply(mut s,edit,7).failed && !watching(s) && can_revert_agent(s)
+    assert s.patch.nodes[2].value == 68 && s.undo.len() == 1 && s.revision == 1
+    assert mcp_apply(mut s,edit,7).failed && s.revision == 1
+}
+
+priv fn agent_value(rev:u64,value:u64) -> str {
+    """
+    {"base_revision":$rev,"ops":[{"op":"set_param","id":2,"value":$value}]}
+    """
+}
+
+test "Revert rolls back an agent run in one action and redo restores the finished scene" {
+    let s = State { patch: spheres(),mcp_mode:2,can_review:true }
+    let initial = encode_patch(s.patch)
+    assert !mcp_apply(mut s,agent_value(0,35),1).failed
+    assert !mcp_apply(mut s,agent_value(1,79),1).failed
+    let final = encode_patch(s.patch)
+    let _ = on(mut s,.RevertAgent(1,0),ui.Cmds.new<Msg>())
+    assert s.revision == 2 && s.undo.len()==2
+    assert mcp_preview(mut s,agent_value(2,65),1).frame && watching(s)
+    let gen = s.draft.generation
+    let _ = on(mut s,.RevertAgent(2,gen),ui.Cmds.new<Msg>())
+    assert !has_draft(s) && !can_revert_agent(s) && encode_patch(s.patch)==initial && s.revision==3
+    assert mcp_apply(mut s,agent_value(2,65),1).text.contains("reverted")
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==final && s.revision==4
+}
+
+test "Revert boundaries protect intervening work, separate clients and new requests" {
+    let s = State { patch: spheres(),mcp_mode:2,can_review:true }
+    assert !mcp_apply(mut s,agent_value(0,35),10).failed
+    assert !mcp_apply(mut s,agent_value(1,79),11).failed
+    assert s.agent.steps==1
+    prompt_copied(mut s,false)
+    assert !mcp_apply(mut s,agent_value(2,53),11).failed && s.agent.steps==1
+    let _ = on(mut s,.RevertAgent(3,0),ui.Cmds.new<Msg>())
+    assert s.patch.nodes[2].value==79
+    assert !mcp_apply(mut s,agent_value(4,56),11).failed
+    add(mut s,CUBE)
+    assert !can_revert_agent(s)
+    let human = encode_patch(s.patch)
+    let _ = on(mut s,.RevertAgent(5,0),ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==human
+}
+
+test "a burst beyond undo capacity retains the first agent checkpoint" {
+    let s = State { patch: spheres(),mcp_mode:2,can_review:true }
+    let old = encode_patch(s.patch)
+    for i in 0..83 { assert !mcp_apply(mut s,agent_value(i,21+i%5),13).failed }
+    assert s.revision==83 && s.undo.len()==UNDO_LIMIT
+    let _ = on(mut s,.RevertAgent(83,0),ui.Cmds.new<Msg>())
+    assert s.undo.len()==0 && encode_patch(s.patch)==old && !can_revert_agent(s)
+}

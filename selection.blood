@@ -200,6 +200,18 @@ priv fn transfer_nodes(source: Patch, mut dest: Patch, offset: Point, mode: Tran
         let id = ids[i]
         store_trim(mut dest,id,trim_remap(trim_at(source,i),ids))
         if source.nodes[i].kind == CAMERA { store_camera(mut dest,id,camera_remap(camera_at(source,i),ids)) }
+        if n.kind==SWITCHER {
+            let bank=bank_at(source,i)
+            for slot in 0..CHANNELS {
+                bank.bank[slot]=packed(mapped_socket(ids,unpack(bank.bank[slot])))
+            }
+            store_bank(mut dest,id,bank)
+            if saved_views(source,i) is .Some(views) {
+                for v in views {
+                    if bank.bank[v.slot]!=0 { dest.poses.insert(id*CHANNELS+v.slot,v) }
+                }
+            }
+        }
         dest.nodes[id] = Node {
             src: mapped_socket(ids,n.src), field: mapped_socket(ids,n.field), signal: mapped_socket(ids,n.signal)
             rotation: packed(mapped_socket(ids,unpack(n.rotation)))

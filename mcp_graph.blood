@@ -105,6 +105,7 @@ priv fn mcp_output(k: u64) -> Option<str> {
 }
 
 priv fn mcp_unit(k: u64) -> str {
+    if k==SWITCHER { return "one-based position among connected scenes" }
     if k == TRIM { return "percent of arc length" }
     if k == WEBSOCKET { return "channel number" }
     if k == APPEARANCE { return "0=Follow Mac, 1=Light, 2=Dark" }
@@ -194,6 +195,7 @@ priv fn node_usage(k: u64) -> str {
         106 => "Pointer speed (0–1). Sustain motion while moving across apps. User opt-in. Preview with simulate.cursor_speed."
         110 => "Cut an editable path by distance. Connect one SVG Path, Spline, Helix or Arc to Curve, then connect Trim to Ribbon → Solidify, Curve Tube, Flow on Curve or Render. Start and End are independent percentages. Length > 0 follows End with a fixed tail. Use Wrap for travel, Clamp for reveals or Ping-pong to reverse. Speed is signed percent of a path per second. Speed input modulates the accumulated rate, never the distance already travelled. Use a Control with Rest for cruise between notes. Other signals set the fraction directly. Scene Time advances one path per eight seconds at 100%. Spectrum samples one bin per path (Index) or its initial Phase. Use length 0 without a wire to edit Start."
         112 => "Connect Camera to Render lane 1. The eye starts at (0, 0, 4.5) facing −Z. X, Y and Z move in world space. Pitch, yaw and roll are degrees at the eye. Speed accumulates signed degrees/second around detail 0 yaw, 1 pitch or 2 roll. A wire drives a fraction of the signed setting, so set a nonzero peak. For coasting, wire Bass through Control to Speed (lane 0) and set Rest. Zoom is value in percent, modulated from 100. Output drags orbit the whole rig."
+        114 => "Take one of 32 textures to a single Output. Connect the sources feeding existing Outputs, never the Output cards. Texture lanes are 0, 1, 3, 4 and 6 through 33. Value starts at 1 and counts connected scenes. With detail 0 (Select), lane 2 maps Signal 0–1 across them. Detail 1 (Step) and 2 (Shuffle) advance on a rise to 0.5, rearming at or below 0.25, or every four seconds without a wire. Shuffle plays every scene once per round. Chain for larger sets. Only the chosen route renders. Place Aspect Ratio after Switcher. Allow 34 extra points in height per additional inlet beyond two, including one spare."
         113 => "Seeded three-dimensional stars around the origin. Start with 80–160 steps of 500 points. Wire through Point Sprites to Render and add Camera with x, y, z zero and zoom 55. Turn the eye to see all sides. Star Field remains available for flat compositions."
         111 => "Follow macOS Light Mode (signal 0) or Dark Mode (signal 1). Mode 0 follows the Mac, 1 previews light, 2 previews dark. Connect to Composite opacity to blend a night layer over a day layer. Simulate with appearance 0 or 1."
         109 => "Receive a number in 0–1 from a local WebSocket sender. Value selects channel 1–8. The user starts listening and copies a session URL in Vessel. Send a number for channel 1 or JSON with channel and value. Preview with simulate.socket_1 through socket_8."
@@ -257,7 +259,8 @@ priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
     if !help.is_empty() { result.usage = .Some(move help) }
     let inputs: Vec<McpInlet> = []
     let pair = Patch { nodes: [node(NONE,0.0,0.0),n] }
-    for lane in INPUT_LANES {
+    for lane in 0..input_end(k) {
+        if lane==OUTLET { continue }
         if !inlet(k,lane) { continue }
         let accepts: Vec<str> = []
         for src in 0..KINDS {
@@ -310,7 +313,9 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
         let optional = n.kind == CAMERA || n.kind == CAUSTICS || n.kind == VOLUME || n.kind == CURL_NOISE || n.kind == VOLUME_NOISE || n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
-        if n.src == NONE && has_input(n.kind) && !optional {
+        if n.kind==SWITCHER {
+            if scene_count(bank_at(p,i))==0 { missing.push("$i Switcher needs a scene texture.") }
+        } else if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
         if n.kind == COMPOSITE && n.field == NONE { missing.push("$i Composite needs Foreground.") }
@@ -332,7 +337,8 @@ priv fn mcp_graph(app: State) -> McpGraph {
         // Legacy files used "Instance on Points" for point sprites. On the wire
         // every kind matches the catalogue, so it can be fed back to add_node.
         result.graph.nodes[i].kind = title(n.kind)
-        for lane in INPUT_LANES {
+        for lane in 0..input_end(app.patch.nodes[id].kind) {
+            if lane==OUTLET { continue }
             let source = wire_source(app.patch,id,lane)
             if source != NONE { result.wires.push(McpWire { source,id,lane }) }
         }
@@ -378,7 +384,8 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
             if n.kind == DATA { out.data = live.data; out.data_ready = true }
             if n.kind == GITHUB { out.github = live.github; out.github_ready = true }
         }
-        for lane in INPUT_LANES {
+        for lane in 0..input_end(p.nodes[id].kind) {
+            if lane==OUTLET { continue }
             let source = wire_source(p,id,lane)
             if source != NONE { stack.push(source) }
         }
@@ -432,8 +439,8 @@ priv fn mcp_snapshot(app: State, p: Patch, requested: Option<f32>, preview: bool
 priv fn mcp_dispatch(mut app: State, call: McpRequest) -> McpAnswer {
     if app.mcp_mode == 0 { return mcp_error("MCP access is off.") }
     if call.arguments.len > MCP_MESSAGE_BYTES { return mcp_error("Arguments exceed 8 MiB.") }
-    if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments) }
-    if call.name == "vessel_preview_patch" { return mcp_preview(mut app,call.arguments) }
+    if call.name == "vessel_apply_patch" { return mcp_apply(mut app,call.arguments,call.client) }
+    if call.name == "vessel_preview_patch" { return mcp_preview(mut app,call.arguments,call.client) }
     if call.name == "vessel_render_frame" {
         let args = std.json.decode<McpTime>(call.arguments) ?? return mcp_error("Use optional time in seconds, view, simulate and benchmark.")
         return mcp_snapshot(app,app.patch,args.time,false,args.simulate,args.view.unwrap_or("output"),args.benchmark.unwrap_or(false))

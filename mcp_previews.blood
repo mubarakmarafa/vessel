@@ -49,8 +49,33 @@ priv fn remember_preview(mut drafts: McpDrafts,move req: McpPreview,info: Render
     "{\"preview_id\":$id,\"base_revision\":${req.base_revision},\"operations\":$count$extra}"
 }
 
+// A commit replays the exact saved operations and arrangement against the
+// live revision. Simulation, frame time and review flags never cross over.
+priv fn expand_commit(drafts: McpDrafts,text: str) -> Result<str,str> {
+    let edit = std.json.decode<McpBatch>(text) ?? return .Err("Supply base_revision, either ops or from_preview, and optional dry_run.")
+    let .Some(id) = edit.from_preview.take() else { return .Ok(text.clone()) }
+    if !edit.ops.is_empty() || edit.arrange.is_some() { return .Err("Send from_preview alone with base_revision. Preview any extra ops or layout changes first.") }
+    for saved in drafts.entries {
+        if saved.id != id { continue }
+        if saved.revision != edit.base_revision { return .Err("Preview $id belongs to revision ${saved.revision}. Read the graph before starting a new edit.") }
+        edit.ops = saved.ops.clone()
+        edit.arrange = saved.arrange
+        let args = std.json.encode(edit)
+        if args.len > MCP_MESSAGE_BYTES { return .Err("Saved edit exceeds 8 MiB. Resend a shorter edit.") }
+        return .Ok(move args)
+    }
+    .Err("Unknown preview $id. Reuse one of this client's last eight previews.")
+}
+
 priv fn mcp_client_call(mut file: McpFile,mut drafts: McpDrafts,move call: McpRequest) -> mcp.Tool.Result needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, Metal,ui.WindowHost,ui.MacUnsafeHost } {
     let info = RenderInfo {}
+    if call.name == "vessel_apply_patch" {
+        let args = match move expand_commit(drafts,call.arguments) {
+            .Err(reason) => return mcp.Tool.Result.error(move reason)
+            .Ok(value) => move value
+        }
+        return mcp_result(mcp_route(mut file,McpRequest { name: call.name,arguments: move args }))
+    }
     if call.name != "vessel_preview_patch" {
         return mcp_result(mcp_route(mut file,call))
     }

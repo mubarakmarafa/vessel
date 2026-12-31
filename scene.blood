@@ -261,7 +261,7 @@ priv fn flow_path(p: Patch,id: u64,mut data: buf<f32>,live: Signals = Signals {}
     true
 }
 
-priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {}) -> Plan {
+priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {},compact:bool = false) -> Plan {
     let stack: Vec<Branch> = [Branch { id: start }]
     let layers: Vec<Draw> = []
     let trim_space = for entry in p.nodes { if entry.kind == TRIM { break true } } else { false }
@@ -335,7 +335,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 thickness = driven(p,shell,live)*0.01
             }
             if proto_id == NONE { warning = "Instance needs a mesh primitive."; continue }
-            let .Some(proto) = split_grid(p,p.nodes[proto_id],live) else { warning = "Connect Grid directly to Subdivide Grid."; continue }
+            let .Some(original) = split_grid(p,p.nodes[proto_id],live) else { warning = "Connect Grid directly to Subdivide Grid."; continue }
+            let proto = if compact { monitor_prototype(original,!direct) } else { original }
             if !(primitive(proto.kind) || curve_sweep(proto.kind)) {
                 warning = "Instance needs a mesh primitive."
                 continue
@@ -407,7 +408,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 if !ok { warning = "Limit each field chain to 32 nodes."; continue }
             }
             if vertices == 0 {
-                let segments = if proto.kind == CUBE && proto.detail > 0 { bevel_steps(sites) } else { size.to_u64() }
+                let segments = if proto.kind == CUBE && proto.detail > 0 { if compact && sites>16 {1} else { bevel_steps(sites) } } else { size.to_u64() }
                 vertices = draw_vertices(proto,segments)
                 std.buf.set(mut data,11,segments.to_f32())
             }

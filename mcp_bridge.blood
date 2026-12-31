@@ -1,7 +1,7 @@
 namespace vessel
 
 // A single newline-delimited request per connection. The CLI owns MCP framing.
-// Only the opted-in app listens. No socket is created when MCP is off.
+// The editor owns one same-user listener. Player windows never start it.
 // An inline PNG uses up to 5.34 MiB as base64. JSON-encoding the
 // arguments string again for the socket can double its size.
 priv const MCP_MESSAGE_BYTES: u64 = 8388608
@@ -14,6 +14,9 @@ priv const MCP_TIMEOUT_NS: u64 = 5000000000
 priv struct McpRequest {
     name: str
     arguments: str
+    // Client lifetime marker for undo grouping only. Peer credentials come
+    // from the socket, never from this message.
+    client: u64 = 0
 }
 
 @derive(std.Json)
@@ -34,7 +37,9 @@ priv struct McpExchange {
     start: u64 = 0
 }
 
+priv const MCP_RETRY_NOTE: str = "Agent connection unavailable  ·  Check for another open Vessel editor"
 priv linear struct McpBridge {
+    retry: u64 = 0
     listener: Option<std.os.Fd> = .None
     lock: Option<std.os.Fd> = .None
     identity: Option<std.sys.FileId> = .None
@@ -62,7 +67,7 @@ priv fn mcp_drop_fd(move owned: Option<std.os.Fd>) needs { std.sys.Net } {
 }
 
 priv fn mcp_close(move bridge: McpBridge) needs { std.sys.Net, std.sys.Fs } {
-    let McpBridge { listener, peer, path, io, lock, identity } = move bridge
+    let McpBridge { listener, peer, path, io, lock, identity, retry } = move bridge
     mcp_drop_fd(move peer)
     mcp_drop_fd(move listener)
     if identity.is_some() && (try std.sys.Fs.lstat(path)) is .Ok(entry) && entry.file_id() == identity {
@@ -171,12 +176,22 @@ priv fn mcp_tick(mut bridge: McpBridge, mut app: State) -> bool needs { std.sys.
         mcp_close(std.mem.replace(mut bridge,McpBridge {}))
         return true
     }
-    if bridge.listener.is_none() && !mcp_start(mut bridge) {
-        app.note = "Could not start MCP. Check for another Vessel session or a stale socket."
-        app.mcp_mode = 0
-        return true
+    let restored = false
+    if bridge.listener.is_none() {
+        let now = std.sys.Clock.now()
+        if now < bridge.retry { return false }
+        if !mcp_start(mut bridge) {
+            bridge.retry = now+2000000000
+            if app.agent_unavailable { return false }
+            app.agent_unavailable = true
+            if app.note == "" { app.note = MCP_RETRY_NOTE }
+            return true
+        }
+        restored = app.agent_unavailable
+        app.agent_unavailable = false
+        if app.note == MCP_RETRY_NOTE { app.note = "" }
     }
-    if bridge.peer.is_none() && !mcp_accept(mut bridge) { return false }
+    if bridge.peer.is_none() && !mcp_accept(mut bridge) { return restored }
     let generation = app.draft.generation
     let offered = app.review.offer.is_some()
     let before = app.revision
@@ -187,14 +202,14 @@ priv fn mcp_tick(mut bridge: McpBridge, mut app: State) -> bool needs { std.sys.
         }
     } else { true }
     if done { mcp_drop_fd(bridge.peer.take()) }
-    app.revision != before || generation != app.draft.generation || offered != app.review.offer.is_some()
+    restored || app.revision != before || generation != app.draft.generation || offered != app.review.offer.is_some()
 }
 
 // The stdio process can wait for the editor, with a deadline even if it is
 // busy in a system sheet. Never replay an edit after an ambiguous timeout.
 priv fn mcp_forward(call: McpRequest) -> McpAnswer needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env } {
     let .Some(path) = mcp_endpoint() else { return mcp_error("No Vessel socket path.") }
-    let fd = std.sys.Unix.connect(path) ?? return mcp_error("Open Vessel and enable MCP Observe or Patch in the editor.")
+    let fd = std.sys.Unix.connect(path) ?? return mcp_error("Open the Vessel editor on this Mac and retry.")
     defer std.sys.Net.close_quiet(move fd)
     if !mcp_peer_allowed(fd) { return mcp_error("The editor must be running as the same user.") }
     std.sys.Net.set_nonblocking(fd,true) ?? return mcp_error("Could not configure the connection.")

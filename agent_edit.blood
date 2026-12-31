@@ -1,0 +1,70 @@
+namespace vessel
+
+// Keep regular undo granularity. Revert collapses only an uninterrupted run by
+// the same local client. The extra state holds no artwork or project copies.
+@derive(Copy)
+priv struct AgentChange {
+    client: u64 = 0
+    revision: u64 = 0
+    steps: u64 = 0
+    age: f32 = 0.0
+    split: bool = false
+}
+
+priv fn ask_agent(mut s: State) {
+    s.menu = 0
+    s.prompt = .Agent
+    s.copy_prompt = 2
+}
+
+priv fn can_revert_agent(s: State) -> bool {
+    s.agent.steps > 0 && s.agent.revision == s.revision && s.agent.steps <= s.undo.len() &&
+        s.undo[s.undo.len()-s.agent.steps].session == s.projects.current
+}
+
+priv fn continuing_agent(s: State,client: u64) -> bool {
+    can_revert_agent(s) && !s.agent.split && s.agent.client == client && s.agent.age < 90.0
+}
+
+priv fn agent_checkpoint(mut s: State,client: u64) {
+    if !s.can_review { before_agent(mut s); checkpoint(mut s); return }
+    let steps = if continuing_agent(s,client) { s.agent.steps } else { 0 }
+    if steps == 0 { before_agent(mut s) }
+    // Even a long stream cannot evict its own starting point.
+    if steps == UNDO_LIMIT {
+        let _ = s.undo.remove(1) ?? HistoryStep { patch: Patch {} }
+        steps -= 1
+    }
+    checkpoint(mut s)
+    s.agent = AgentChange { client,revision: s.revision,steps: steps+1 }
+}
+
+// Bind the click to what was on screen. A second agent, a user's gesture or
+// a new preview may have landed between pointer down and pointer up.
+priv fn revert_agent(mut s: State,rev: u64,gen: u64) {
+    if rev != s.revision || gen != s.draft.generation || s.action != .Idle || s.io != 0 { return }
+    let preview = has_draft(s)
+    let undo = if preview { s.draft.continuation && can_revert_agent(s) } else { can_revert_agent(s) }
+    if !undo && !preview { return }
+    s.draft = AgentDraft {}
+    s.review = Review {}
+    s.build = Assembly {}
+    if undo {
+        for _ in 1..s.agent.steps { let _ = s.undo.try_pop() }
+        if s.undo.try_pop() is .Some(step) { project_history(mut s,move step,false) }
+        s.agent = AgentChange {}
+        s.note = "Agent changes reverted  ·  ⇧⌘Z to redo"
+        sync_faces(mut s)
+        if s.patch.active == NONE { s.popped = false; s.canvas_output = false }
+    } else {
+        // Invalidate pending requests without turning a preview into a save.
+        let clean = !dirty_project(s)
+        let recent = can_revert_agent(s)
+        s.revision += 1
+        if clean { s.projects.saved = s.revision }
+        if recent { s.agent.revision = s.revision; s.agent.split = true }
+        s.note = "Agent preview discarded"
+    }
+    s.agent_reverted = .Some(rev)
+    stop_flow(mut s)
+}

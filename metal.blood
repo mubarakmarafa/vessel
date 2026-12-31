@@ -108,6 +108,8 @@ priv const SHADER_WRITE: u64 = 2
 priv const RENDER_TARGET: u64 = 4
 
 priv linear struct Renderer {
+    routes:Vec<u16> = []
+    grid: Size3 = GRID
     library: Obj
     caustics: Option<CausticGPU> = .None
     art: Illustrator = Illustrator {}
@@ -348,7 +350,7 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { library, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _, library, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
     if media is .Some(resources) { close_medium(resources) }
@@ -382,7 +384,10 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
 
 priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shadow: bool) -> bool needs { Metal } {
     if count == 0 || (shadow && mesh.vertices == 0) { return true }
-    Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else { u },48,0)
+    let point_scale = gpu.grid.height.to_f32()/GRID.height.to_f32()
+    Metal.vertexParams(r,if shadow { Uniforms { operation: -1.0, ..u } } else if mesh.vertices==0 {
+        Uniforms { operation:point_scale,..u }
+    } else { u },48,0)
     // Independent of the compact modifier buffer so four warps still fit inline.
     Metal.values(r,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     let height = std.buf.get(mesh.data,PAINT+3).to_u64()
@@ -511,7 +516,7 @@ priv fn filter_pass(gpu: Renderer,cb: Obj,input: Obj,auxiliary: Obj,target: Obj,
     Metal.bind(c,auxiliary,1)
     Metal.bind(c,target,2)
     Metal.computeParams(c,uniforms,48,0)
-    Metal.dispatch(c,GRID,Size3 { width: 16,height: 16 })
+    Metal.dispatch(c,gpu.grid,Size3 { width: 16,height: 16 })
     Metal.end(c)
 }
 
@@ -532,10 +537,10 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
         if direct && total==0 {input=image}
         if !encode_art(mut gpu,cb,plan.art,.None,input,uniforms.time) {return false}
     } else if plan.branches.len() == 2 {
-        let .Some(back) = texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET) else { return false }
+        let .Some(back) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET,gpu.grid) else { return false }
         defer Metal.release(back)
         if !encode_layer(mut gpu,cb,plan.branches[0],history,ram,back,path*2,reset,mut next) { return false }
-        let .Some(front) = texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET) else { return false }
+        let .Some(front) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET,gpu.grid) else { return false }
         defer Metal.release(front)
         if !encode_layer(mut gpu,cb,plan.branches[1],history,ram,front,path*2+1,reset,mut next) { return false }
         input = if direct && total == 0 { image } else { gpu.pong }
@@ -569,7 +574,7 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
         if op.kind == FOCUS {
             if !do_focus || op.value <= 0.0 { continue }
             let target = if ping { gpu.ping } else { gpu.pong }
-            if !focus_image(mut gpu.focus,gpu.device,cb,input,gpu.depth,target,uniforms) {
+            if !focus_image(mut gpu.focus,gpu.device,cb,input,gpu.depth,target,uniforms,gpu.grid) {
                 return false
             }
             input = target
@@ -583,7 +588,7 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
             let target = if i+1 == steps && axis+1 == axes { image } else if ping { gpu.ping } else { gpu.pong }
             let auxiliary = if previous is .Some(prev) { prev } else { gpu.field }
             if op.kind == GLARE && op.gamma > 0.0 && op.value > 0.0 {
-                let .Some(fog) = bloom_image(mut gpu.bloom,gpu.device,cb,input,uniforms) else {
+                let .Some(fog) = bloom_image(mut gpu.bloom,gpu.device,cb,input,uniforms,gpu.grid) else {
                     return false
                 }
                 auxiliary = fog
@@ -606,10 +611,10 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
     defer Metal.pop(pool)
     trim_illustrator(mut gpu.art)
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
-    let .Some(image) = texture(gpu.device, SHADER_READ | SHADER_WRITE) else { return 0 }
+    let .Some(image) = sized_texture(gpu.device, SHADER_READ | SHADER_WRITE,gpu.grid) else { return 0 }
     let cb = Metal.buffer(gpu.queue)
     let next: Vec<LayerHistory> = []
-    if !encode_layer(mut gpu,cb,plan,history,ram,image,1,reset,mut next) {
+    if !encode_layer(mut gpu,cb,plan,history,ram,image,1,reset || plan.routes!=gpu.routes,mut next) {
         release_layers(next)
         Metal.release(image)
         return 0
@@ -630,6 +635,7 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
     }
     if gpu.previous is .Some(old) { Metal.release(old) }
     release_layers(gpu.trails)
+    gpu.routes=plan.routes.clone()
     gpu.trails = move next
     gpu.previous = .Some(image)
     set_display(mut gpu,small,display_width,image)

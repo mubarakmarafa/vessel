@@ -33,6 +33,7 @@ priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
 }
 
 priv fn title(id: u64) -> str {
+    if id == SWITCHER { return "Switcher" }
     match id {
         0 => "Spiral Points"
         1 => "Noise"
@@ -153,6 +154,7 @@ priv fn title(id: u64) -> str {
 }
 
 priv fn parameter(id: u64) -> str {
+    if id == SWITCHER { return "Scene" }
     if artwork_source(id) { return "Opacity" }
     if id == TRIM { return "End" }
     if id == SVG_PATH { return "Points" }
@@ -241,6 +243,7 @@ priv fn parameter(id: u64) -> str {
 }
 
 priv fn bounds(id: u64) -> (f32, f32) {
+    if id == SWITCHER { return (1.0,CHANNELS.to_f32()) }
     if artwork_source(id) || id == LAYER_TRANSFORM { return (0.0,100.0) }
     if id == TRIM { return (0.0,100.0) }
     if id == SVG_PATH { return (2.0,512.0) }
@@ -311,6 +314,7 @@ priv fn display(id: u64, value: u64) -> str {
     if id == ASPECT { return format_name(value) }
     if id == TIME_OF_DAY { return clock_label(value) }
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
+    if id == SWITCHER { return "$value" }
     if id == WEBSOCKET || original_path(id) || id == WAVE || id == SUBDIVIDE { return "$value" }
     if id == SMOOTH_UNION || curve_sweep(id) || id == SOLIDIFY || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
     if id == TWIST || id == ROTATE || id == KALEIDOSCOPE { return "$value°" }
@@ -357,6 +361,7 @@ priv fn node_body(n: Node) -> Body {
 }
 priv fn tall(n: Node) -> f32 {
     if n.kind == NOTE { return NOTE_H }
+    if n.kind==SWITCHER { return switch_modes_y(n)+STRIDE+ROW_H+GUTTER }
     if n.kind == CAMERA { return camera_row(2)+ROW_H+GUTTER }
     if n.kind == TRIM { return trim_row(2)+ROW_H+GUTTER }
     match node_body(n) {
@@ -384,6 +389,7 @@ priv fn tall(n: Node) -> f32 {
 }
 
 priv fn port_y(n: Node, lane: u64) -> f32 {
+    if n.kind==SWITCHER && scene_index(lane)!=NONE { return switch_y(scene_index(lane)) }
     if n.kind == CAMERA && lane != OUTLET { return camera_row(lane)+ROW_H*0.5 }
     if n.kind == TRIM && lane > 0 && lane != OUTLET { return trim_row(lane)+ROW_H*0.5 }
     match lane {
@@ -413,6 +419,7 @@ priv struct State {
     sheet: PortSheet = PortSheet {}
     clipboard: Option<Patch> = .None
     icons: Vec<ui.ImageId> = []
+    monitors:Vec<u64> = []
     gallery: Gallery = Gallery {}
     zoom_id: u64 = NONE
     zoom_time: f32 = 0.0
@@ -423,7 +430,10 @@ priv struct State {
     end_hsv: HSV = HSV { hue: 0.0, saturation: 0.0, brightness: 1.0 }
     menu: u8 = 0
     copy_prompt: u8 = 0
-    prompt: PromptGoal = .Build
+    prompt: PromptGoal = .Agent
+    agent: AgentChange = AgentChange {}
+    agent_unavailable: bool = false
+    agent_reverted: Option<u64> = .None
     mcp_mode: u8 = 0
     can_review: bool = false
     review: Review = Review {}
@@ -513,7 +523,7 @@ priv struct State {
 priv enum Msg {
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
-    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
@@ -597,9 +607,10 @@ priv fn select_all(mut p: Patch, selected: bool) {
         p.nodes[i] = Node { selected: selected && n.kind != NONE, ..n }
     }
 }
+priv const UNDO_LIMIT: u64 = 80
 priv fn save(mut s: State, move prior: Patch) {
     s.revision += 1
-    if s.undo.len() >= 80 { let _ = s.undo.remove(0) ?? HistoryStep { patch: Patch {} } }
+    if s.undo.len() >= UNDO_LIMIT { let _ = s.undo.remove(0) ?? HistoryStep { patch: Patch {} } }
     s.undo.push(HistoryStep { patch: move prior,session: s.projects.current })
     s.redo.clear()
 }
@@ -664,10 +675,17 @@ priv fn edit_selection(mut s: State, duplicate: bool,compact_assets:bool = true)
     if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
     for i in 0..old.len() {
         let n = old[i]
+        if n.kind==SWITCHER && n.selected { store_bank(mut s.patch,i,SceneBank {}) }
         if n.selected { store_trim(mut s.patch,i,Trim {}); store_camera(mut s.patch,i,Camera {}); clear_ink(mut s.patch,i); if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
         if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
         if n.kind == CAMERA { store_camera(mut s.patch,i,camera_surviving(camera_at(s.patch,i),old)) }
         if n.kind == TRIM { store_trim(mut s.patch,i,trim_surviving(trim_at(s.patch,i),old)) }
+        if n.kind==SWITCHER {
+            let bank=bank_at(s.patch,i)
+            for slot in 0..CHANNELS { bank.bank[slot]=surviving(bank.bank[slot],old) }
+            store_bank(mut s.patch,i,bank)
+            n.format=s.patch.nodes[i].format
+        }
         s.patch.nodes[i] = Node {
             rotation: surviving(n.rotation,old)
             selection: surviving(n.selection,old)
@@ -715,7 +733,8 @@ priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
         let i = s.patch.nodes.len()-1-j
         let k = s.patch.nodes[i].kind
         if k == NONE || (!input && k == OUTPUT) { continue }
-        for slot in INPUT_LANES {
+        for slot in 0..input_end(k) {
+            if slot==OUTLET { continue }
             if !input && slot != 0 { break }
             if input && !inlet(k,slot) { continue }
             if !socket_shown(s,i,if input { slot } else { OUTLET }) { continue }
@@ -831,6 +850,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         }
         let x = pos.x-n.x
         let y = pos.y-n.y
+        if n.kind==SWITCHER && switch_down(mut s,id,x,y) { return false }
         if n.kind == CAMERA {
             if camera_hit(y) != NONE {
                 begin_camera_row(mut s,id,camera_hit(y),clicks,p)
@@ -949,7 +969,8 @@ priv fn magnet(s: State) -> (u64,u64) {
     for i in 0..s.patch.nodes.len() {
         let n = s.patch.nodes[i]
         if n.kind == NONE { continue }
-        for j in INPUT_LANES {
+        for j in 0..input_end(n.kind) {
+            if j==OUTLET { continue }
             if reverse && j != 0 { break }
             if !reverse && !inlet(n.kind,j) { continue }
             if !socket_shown(s,i,if reverse { OUTLET } else { j }) || inside_group(s,s.pin,i) { continue }
@@ -998,8 +1019,21 @@ priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
         }
     }
 }
-priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64) {
+priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64,copy_view:bool=true) {
     let n = p.nodes[dst]
+    if n.kind==SWITCHER && lane!=2 {
+        let index=scene_index(lane)
+        if index!=NONE {
+            let bank=bank_at(p,dst)
+            let changed=bank.bank[index]!=packed(src)
+            bank.bank[index]=packed(src)
+            store_bank(mut p,dst,bank)
+            if copy_view && changed && src!=NONE && scene_pose(p,src,index) is .Some(pose) {
+                p.poses.insert(dst*CHANNELS+index,pose)
+            }
+        }
+        return
+    }
     if n.kind == CAMERA && lane >= 3 {
         let next = camera_connected(camera_at(p,dst),lane,src)
         store_camera(mut p,dst,next)
@@ -1113,14 +1147,14 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             trim_drag(mut s,origin)
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
-            let (lo, hi) = bounds(n.kind)
+            let (lo, hi) = panel_bounds(old,s.pin)
             let ramp_bar = !folded(s,s.pin) && n.kind == RAMP && row_hit(world(s,s.origin).y-n.y,BODY_START)
             let step = if ramp_bar { 100.0/(s.scale*RAMP_W) } else { clamp((hi-lo)/300.0,0.04,100.0) }
             let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),s.travel*0.67) }
                 else if n.kind == TIME_OF_DAY && s.travel != 0.0 {
                     let from = control_value(old,s.pin,s.live)
                     clamp(from+s.travel*(1440.0/200.0),0.0,1439.0)
-                } else { clamp(n.value.to_f32() + s.travel*step, lo, hi) }
+                } else { clamp(clamp(n.value.to_f32(),lo,hi) + s.travel*step, lo, hi) }
             s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u32(), ..n }
             s.dirty = true
         }
@@ -1151,8 +1185,6 @@ priv fn cancel(mut s: State) {
     s.before = .None
     s.action = .Idle
 }
-// Starting a remix loads an ordinary copy and opens the connection sheet.
-// Access is always a separate decision, even on a blank board.
 priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
     let .Some(p) = preset(name) else { return }
     checkpoint(mut s)
@@ -1161,7 +1193,7 @@ priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
     s.controls = false
     stop_flow(mut s)
     fit(mut s,w,h)
-    if agent { s.menu = 2 }
+    if agent { ask_agent(mut s) }
 }
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -1220,7 +1252,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                     review_action(mut s,.Open)
                 }
             }
-            .Access(0) => { s.mcp_mode = 0; s.review = Review {}; s.draft = AgentDraft {} }
+            .RevertAgent(rev,gen) => revert_agent(mut s,rev,gen)
             _ => ()
         }
         return move cmds
@@ -1240,11 +1272,10 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     let moving = s.action == .Move
     let was_idle = s.action == .Idle
     let lassoing = s.action == .Lasso
-    let agent_open = s.menu == 2
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -1275,16 +1306,11 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Purpose(goal) => { s.prompt = goal; s.controls = false; s.menu = 2 }
         .Proposal(action) => review_action(mut s,action)
         .Draft(action) => draft_action(mut s,action)
-        .Access(mode) => {
-            let watch = s.mcp_mode == 0 && mode != 0 && s.draft.waiting && s.menu == 2
-            if mode != s.mcp_mode || mode == 0 { s.review = Review {}; s.draft = AgentDraft { waiting: watch } }
-            if watch { s.menu = 0 }
-            s.mcp_mode = mode
-            s.note = match mode { 1 => "MCP can read this session", 2 => "MCP can edit this session  ·  ⌘Z to undo", _ => "MCP off" }
-        }
+        .AskAgent => ask_agent(mut s)
+        .RevertAgent(rev,gen) => revert_agent(mut s,rev,gen)
         .Home(id) => home_view(mut s,id)
         .Example(name,w,h) => open_example(mut s,name,w,h,false)
-        .RemixExample(name,w,h) => open_example(mut s,name,w,h,true)
+        .PromptExample(name,w,h) => open_example(mut s,name,w,h,true)
         .Pin(id) => {
             if id < s.patch.nodes.len() && has_value(s.patch.nodes[id].kind) {
                 let n = s.patch.nodes[id]
@@ -1332,7 +1358,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 if s.action == .Slider && s.pin == id {
                     let n = s.patch.nodes[id]
                     let .Some(initial) = s.before else { return move cmds }
-                    let value = track_value(initial.nodes[id],ev)
+                    let value = track_value(initial.nodes[id],ev,bank_at(initial,id))
                     s.patch.nodes[id] = Node { value, ..n }
                     s.dirty = true
                     if ev.kind is .End {
@@ -1392,7 +1418,6 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             else if s.full { toggle_stage(mut s) }
             else if s.palette { s.palette = false; s.pending = NONE }
             else if lassoing || s.lasso_on { s.lasso_on = false }
-            else if s.draft.waiting && was_idle { draft_action(mut s,.Back) }
             else if s.canvas_output && was_idle { toggle_canvas_output(mut s) }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
         }
@@ -1457,11 +1482,6 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Prev => { if s.cursor > 0 { s.cursor -= 1 } }
         .Insert(k,w,h) => insert_visible(mut s,k,w,h)
         .Choose(w,h) => { if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) } }
-    }
-    if s.mcp_mode == 0 && s.menu != 2 { s.draft.waiting = false }
-    if !agent_open && s.menu == 2 {
-        let key = if s.mcp_mode == 2 { "write" } else if s.mcp_mode == 1 { "read" } else { "off" }
-        cmds.focus(ui.key("root").child("menu").child("choices").child("agent").child("access").child(key))
     }
     if s.menu == VALUE_MENU {
         cmds.focus(ui.key("amount").child("place").child("panel").child("entry").child("value"))

@@ -115,7 +115,8 @@ priv const TRIM: u64 = 110
 priv const APPEARANCE: u64 = 111
 priv const CAMERA: u64 = 112
 priv const STAR_CLOUD: u64 = 113
-priv const KINDS: u64 = 114
+priv const SWITCHER: u64 = 114
+priv const KINDS: u64 = 115
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -133,7 +134,7 @@ priv fn output_type(id: u64) -> Port {
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == STAR_CLOUD || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
 priv fn source_kind(k: u64) -> bool { k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
-priv fn effect(k: u64) -> bool { k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
+priv fn effect(k: u64) -> bool { k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
 priv fn has_input(k: u64) -> bool { k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
@@ -160,6 +161,7 @@ priv struct Uniforms {
 priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0, motion: ArtMotion = ArtMotion {} }
 
 priv struct Plan {
+    routes:Vec<u16> = []
     caustics: Option<CausticLight> = .None
     art: Vec<ArtTile> = []
     medium: Option<Medium> = .None
@@ -199,6 +201,8 @@ priv struct Node {
 }
 
 priv struct Patch {
+    poses:std.Map<u64,SceneView> = std.Map.new<u64,SceneView>()
+    banks:std.Map<u64,SceneBank> = std.Map.new<u64,SceneBank>()
     cameras: Vec<Camera> = []
     trims: Vec<Trim> = []
     art: Vec<Artwork> = []
@@ -258,7 +262,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         81 => 2
         82 => 50
         84 => 25
-        85 | 109 => 1
+        85 | 109 | 114 => 1
         88 => 16
         90 => LOCAL_CLOCK
         111 => 0
@@ -270,7 +274,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         101 => 13
         _ => 100
     }
-    let n = Node { kind, x, y, value,pinned: kind == CONTROL }
+    let n = Node { kind, x, y, value,pinned: kind == CONTROL || kind == SWITCHER }
     if kind == CAUSTICS { return painted(Node { detail: 42,..n },HSV { hue: 0.52,saturation: 0.18,brightness: 1.0 }) }
     if kind == PATH_LIGHTS { return painted(n,HSV { hue: 0.093,saturation: 0.76,brightness: 1.0 }) }
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
@@ -312,7 +316,8 @@ priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
         if i == dst { return true }
         if i >= p.nodes.len() || seen[i] { continue }
         seen[i] = true
-        for lane in INPUT_LANES {
+        for lane in 0..input_end(p.nodes[i].kind) {
+            if lane==OUTLET { continue }
             let id = wire_source(p,i,lane)
             if id != NONE { stack.push(id) }
         }
@@ -329,6 +334,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
     if from == CAMERA { return to == RENDER && field }
     if to == CAMERA { return trim_input(from) }
+    if to == SWITCHER { return output_type(from)==.Texture }
     if to == TRIM { return if field { trim_input(from) } else { original_path(from) } }
     if to == CAUSTICS { return if field { source_kind(from) } else { scalar(from) } }
     if to == PATH_LIGHTS { return if field { source_kind(from) } else { from == SVG_PATH } }
@@ -465,8 +471,9 @@ priv fn evaluate(p: Patch, time: f32) -> Plan { live_plan(p, time, Signals {}) }
 // Each Composite has exactly two subplans. Their textures stay in linear
 // light until the active Output. Bound the expanded tree as well as its
 // paths so that sharing the same branch cannot multiply work without limit.
-@derive(Copy)
 priv struct ImageBudget {
+    routes:Vec<u16> = []
+    compact:bool = false
     scenes: u64 = 1
     images: u64 = 0
     passes: u64 = 0
@@ -482,11 +489,18 @@ priv fn pass_count(plan: Plan) -> u64 {
 
 priv fn live_plan(p: Patch, time: f32, input: Signals,clock: CurveClock = CurveClock {}) -> Plan {
     let live = Signals { seconds: time, ..input.clone() }
-    let budget = ImageBudget {}
-    texture_plan(p,p.active,live,.None,mut budget,clock)
+    output_plan(p,p.active,live,clock,false)
 }
 
-priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut budget: ImageBudget,clock: CurveClock) -> Plan {
+priv fn output_plan(p:Patch,id:u64,live:Signals,clock:CurveClock,compact:bool) -> Plan {
+    let budget=ImageBudget { compact }
+    let plan=texture_plan(p,id,live,.None,mut budget,clock,extra(p,id))
+    plan.routes=std.mem.replace(mut budget.routes,[])
+    move plan
+}
+
+priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut budget: ImageBudget,clock: CurveClock,framing: Settings) -> Plan {
+    let view=framing.clone()
     let passes: Vec<Pass> = []
     let u = Uniforms { time: live.seconds, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
                        exposure: 1.0, gain: 1.0, instanced: 0.0 }
@@ -495,6 +509,18 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
     let cursor = root
     while cursor != NONE {
         let n = p.nodes[cursor]
+        // A switch is a route, not a compositing pass. Never plan, allocate
+        // targets for or charge the scene budget for an unselected branch.
+        if n.kind==SWITCHER {
+            let index=selected_scene(p,cursor,live,clock)
+            if index==NONE { return Plan { count:0,uniforms:u,warning:"Connect a texture to Switcher." } }
+            budget.routes.push(cursor.to_u16())
+            view=switch_view(p,cursor,index,view)
+            let source=bank_at(p,cursor).bank[index]
+            budget.routes.push(source)
+            cursor=unpack(source)
+            continue
+        }
         let value = driven(p,n,live)
         if n.kind == CAUSTICS {
             for op in passes {
@@ -502,7 +528,7 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                     return Plan { count: 0,uniforms: u,warning: "Depth of Field needs a geometry Render branch." }
                 }
             }
-            let .Some(light) = caustic_light(p,cursor,live) else {
+            let .Some(light) = framed_caustic(p,cursor,live,view) else {
                 return Plan { count: 0,uniforms: u,warning: "Limit the caustic height field to 32 instructions." }
             }
             return Plan { count: 1,caustics: .Some(move light),uniforms: u,passes: move passes }
@@ -529,11 +555,10 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
         match n.kind {
             4 => {
                 u.exposure = value/100.0
-                let view = extra(p,p.active)
                 let .Some(shot) = camera_shot(p,n.field,live,clock,view) else {
                     return Plan { count:0,uniforms:u,warning:"Use a Camera with scalar inputs of up to 32 instructions." }
                 }
-                let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),view,clock,shot)
+                let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),view,clock,shot,budget.compact)
                 if scene.layers.len() == 0 {
                     budget.draws += 1
                     budget.vertices += (scene.count-if scene.medium.is_some() { 1 } else { 0 })*(if scene.mesh.vertices == 0 { 1 } else { scene.mesh.vertices })
@@ -562,9 +587,9 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                     }
                 }
                 let palette: Option<f32> = if graded { .Some(u.tint) } else { .None }
-                let back = texture_plan(p,n.src,live,palette,mut budget,clock)
+                let back = texture_plan(p,n.src,live,palette,mut budget,clock,view)
                 if !back.warning.is_empty() { return move back }
-                let front = texture_plan(p,n.field,live,palette,mut budget,clock)
+                let front = texture_plan(p,n.field,live,palette,mut budget,clock,view)
                 if !front.warning.is_empty() { return move front }
                 let count = back.count+front.count
                 let shadows = back.shadows || front.shadows

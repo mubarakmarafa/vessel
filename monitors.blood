@@ -1,0 +1,281 @@
+namespace vessel
+
+// The primary Output owns the full renderer. All the other visible cards
+// share this smaller set of targets and one asynchronous command queue.
+// Keep the slots disjoint from the viewer, cables, review and gallery.
+priv const MONITOR_GRID: Size3 = Size3 { width:384,height:240 }
+priv const MONITOR_LIMIT: u64 = 32
+priv fn monitor_slot(index:u64) -> ui.ExternalSlot {
+    ui.ExternalSlot { raw: ui.MAX_EXTERNAL-index.to_u32() }
+}
+
+// At board scale a 260-point card on a Retina display does not need a
+// 1728-wide render. Keep at least 25% headroom over the physical width,
+// full geometry, MSAA and frame priority. Enlarge, detach or present to
+// use the original full-size targets. History follows the Output.
+priv const BOARD_GRID: Size3 = Size3 { width:960,height:600 }
+priv fn board_coverage(device:Obj,aa:Coverage,grid:Size3) -> Option<Coverage> needs { Metal } {
+    let .Some(color)=sample_target(device,RGBA16_FLOAT,aa.count,grid) else {return .None}
+    defer Metal.release(color)
+    let .Some(depth)=sample_target(device,252,aa.count,grid) else {return .None}
+    .Some(Coverage { count:aa.count,color:Metal.retain(color),depth,
+        solids:Metal.retain(aa.solids),matte:Metal.retain(aa.matte),textured:Metal.retain(aa.textured),
+        scatter:Metal.retain(aa.scatter),points:Metal.retain(aa.points) })
+}
+priv fn move_display(mut src:Renderer,mut dst:Renderer) {
+    dst.previous=src.previous.take()
+    dst.shown=src.shown.take()
+    dst.shown_width=src.shown_width
+    dst.measured_ns=src.measured_ns
+    dst.routes=std.mem.replace(mut src.routes,[])
+    dst.trails=std.mem.replace(mut src.trails,[])
+}
+priv fn board_frame(mut m:Monitors,mut gpu:Renderer,plan:Plan,history:buf<f32>,ram:buf<f32>,reset:bool,width:u64,reduced:bool) -> u64 needs { Metal } {
+    if !reduced || width==0 || width>BOARD_GRID.width*4/5 {
+        if m.program.take() is .Some(old) { close_gpu(move old) }
+        return frame(mut gpu,plan,history,ram,reset,width)
+    }
+    let aux=if m.program.take() is .Some(existing) {move existing} else {
+        monitor_gpu(gpu,true) ?? return frame(mut gpu,plan,history,ram,reset,width)
+    }
+    move_display(mut gpu,mut aux)
+    let tex=frame(mut aux,plan,history,ram,reset,width)
+    move_display(mut aux,mut gpu)
+    match std.mem.replace(mut m.program,.Some(move aux)) { .Some(old) => close_gpu(move old), .None => () }
+    tex
+}
+
+priv fn monitor_gpu(src:Renderer,program:bool=false) -> Option<Renderer> needs { Metal } {
+    let grid = if program { BOARD_GRID } else { MONITOR_GRID }
+    let device = src.device
+    let z = Metal.descriptor(Metal.textureClass(),252,grid.width,grid.height,false)
+    Metal.storage(z,2)
+    Metal.usage(z,RENDER_TARGET | SHADER_READ)
+    let .Some(depth) = Metal.texture(device,z) else { return .None }
+    defer Metal.release(depth)
+    let span:u64=if program {2048} else {768}
+    let map = Metal.descriptor(Metal.textureClass(),250,span,span,false)
+    Metal.storage(map,2)
+    Metal.usage(map,RENDER_TARGET | SHADER_READ)
+    let .Some(shadow) = Metal.texture(device,map) else { return .None }
+    defer Metal.release(shadow)
+    let .Some(field) = sized_texture(device,SHADER_READ | RENDER_TARGET,grid) else { return .None }
+    defer Metal.release(field)
+    let .Some(ping) = sized_texture(device,SHADER_READ | SHADER_WRITE,grid) else { return .None }
+    defer Metal.release(ping)
+    let .Some(pong) = sized_texture(device,SHADER_READ | SHADER_WRITE,grid) else { return .None }
+    let coverage:Option<Coverage>=.None
+    if program && src.coverage is .Some(aa) {
+        coverage=board_coverage(device,aa,grid)
+        if coverage.is_none() { Metal.release(pong); return .None }
+    }
+    // Immutable pipelines and tables are shared. MSAA, history and all
+    // writable attachments stay independent of the main scene.
+    .Some(Renderer {
+        grid,device:Metal.retain(device),queue:Metal.queue(device),library:Metal.retain(src.library),
+        coverage,depth:Metal.retain(depth),shadow_map:Metal.retain(shadow),
+        field:Metal.retain(field),ping:Metal.retain(ping),pong,
+        bloom:Bloom { pipeline:Metal.retain(src.bloom.pipeline) },
+        focus:Focus { gather:Metal.retain(src.focus.gather),resolve:Metal.retain(src.focus.resolve) },
+        lattice:Metal.retain(src.lattice),bevel:Metal.retain(src.bevel),
+        shadow_pipe:Metal.retain(src.shadow_pipe),solids:Metal.retain(src.solids),
+        textured:Metal.retain(src.textured),scatter:Metal.retain(src.scatter),
+        state:Metal.retain(src.state),additive:Metal.retain(src.additive),
+        points:Metal.retain(src.points),post:Metal.retain(src.post),
+        vein_pipe:Metal.retain(src.vein_pipe),wake_pipe:Metal.retain(src.wake_pipe)
+    })
+}
+
+priv struct Monitor {
+    routes:Vec<u16> = []
+    id:u64
+    revision:u64 = NONE
+    submitted:bool = false
+    last:u64 = 0
+    image:Option<Obj> = .None
+    trails:Vec<LayerHistory> = []
+}
+
+priv linear struct Monitors {
+    program:Option<Renderer> = .None
+    gpu:Option<Renderer> = .None
+    pending:Option<Obj> = .None
+    cards:Vec<Monitor> = []
+    cursor:u64 = 0
+    project:u64 = NONE
+    cost:f32 = 1.0
+}
+
+priv fn release_monitor(card:Monitor) needs { Metal } {
+    if card.image is .Some(img) { Metal.release(img) }
+    release_layers(card.trails)
+}
+priv fn close_monitors(move m:Monitors) needs { Metal } {
+    let Monitors { program,gpu,pending,cards,cursor:_,project:_,cost:_ } = move m
+    if pending is .Some(cb) { Metal.wait(cb); Metal.release(cb) }
+    for card in cards { release_monitor(card) }
+    match move program { .Some(aux) => close_gpu(move aux), .None => () }
+    match move gpu { .Some(aux) => close_gpu(move aux), .None => () }
+}
+
+priv fn monitor_index(s:State,id:u64) -> u64 {
+    for i in 0..s.monitors.len() { if s.monitors[i]==id { return i } }
+    NONE
+}
+priv fn visible_monitors(s:State) -> Vec<u64> {
+    let visible:Vec<u64> = []
+    if s.full || s.patch.nodes.len()<2 { return move visible }
+    for id in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[id]
+        if n.kind!=OUTPUT || id==s.patch.active || n.preview==0 || n.src==NONE || folded(s,id) { continue }
+        let corner = screen(s,n.x+GUTTER,n.y+BODY_START)
+        if corner.x>=s.viewport.x || corner.y>=s.viewport.y ||
+            corner.x+n.preview.to_f32()*s.scale<=0.0 || corner.y+card_picture(n)*s.scale<=0.0 { continue }
+        visible.push(id)
+        if visible.len()==MONITOR_LIMIT { break }
+    }
+    move visible
+}
+
+priv fn publish_monitors(mut m:Monitors,mut s:State,mut sh:ui.Window,cb:Obj) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    let ok = Metal.status(cb)==4
+    let count:u64 = 0
+    for i in 0..m.cards.len() {
+        if !m.cards[i].submitted { continue }
+        m.cards[i].submitted = false
+        count+=1
+        if ok && m.cards[i].image is .Some(img) && sh.bind_external(monitor_slot(i),.MetalTexture,img.raw,true) {
+            s.monitors[i] = m.cards[i].id
+        } else {
+            s.monitors[i] = NONE
+            sh.clear_external(monitor_slot(i))
+            release_monitor(m.cards[i])
+            m.cards[i] = Monitor { id:m.cards[i].id }
+        }
+    }
+    if ok && count>0 {
+        let elapsed = Metal.ended(cb)-Metal.started(cb)
+        if std.f64.is_finite(elapsed) && elapsed>0.0 {
+            let ms = elapsed.to_f32()*1000.0/count.to_f32()
+            m.cost += (clamp(ms,0.10,30.0)-m.cost)*0.25
+        }
+    }
+    Metal.release(cb)
+    count>0
+}
+
+priv fn sync_monitors(mut m:Monitors,mut s:State,mut sh:ui.Window,ids:Vec<u64>) -> bool needs { Metal,ui.WindowHost } {
+    let changed = false
+    for i in 0..m.cards.len() {
+        if m.project==s.projects.current && i<ids.len() && m.cards[i].id==ids[i] { continue }
+        release_monitor(m.cards[i])
+        sh.clear_external(monitor_slot(i))
+        if i<ids.len() { m.cards[i]=Monitor { id:ids[i] }; s.monitors[i]=NONE }
+        changed = true
+    }
+    m.project=s.projects.current
+    if ids.len()<m.cards.len() { m.cards.truncate(ids.len()); s.monitors.truncate(ids.len()) }
+    while m.cards.len()<ids.len() {
+        m.cards.push(Monitor { id:ids[m.cards.len()] })
+        s.monitors.push(NONE)
+        changed = true
+    }
+    if m.cursor>=ids.len() { m.cursor=0 }
+    changed
+}
+
+// Reduce tessellation of a drawn prototype only. Placement sites, fields,
+// controls and path lengths stay identical when promoting a card.
+priv fn monitor_prototype(n:Node,instanced:bool) -> Node {
+    if n.kind==ICO {
+        let detail:u16 = if instanced { 1 } else { 3 }
+        if primitive_detail(n)>detail { return Node { detail,..n } }
+    }
+    if n.kind==MESH_GRID && (n.value>97 || n.detail>97) {
+        return Node { value: if n.value>97 { 97 } else { n.value },
+            detail:if n.detail>97 { 97 } else { n.detail },..n }
+    }
+    if n.kind==TORUS && (n.value>80 || n.detail>24) {
+        return Node { value:if n.value>80 {80} else {n.value}, detail:if n.detail>24 {24} else {n.detail},..n }
+    }
+    n
+}
+
+priv fn monitor_plan(s:State,id:u64) -> Plan {
+    output_plan(s.patch,id,s.live,s.curves,true)
+}
+
+priv fn render_monitor(mut gpu:Renderer,mut card:Monitor,cb:Obj,plan:Plan,history:buf<f32>,ram:buf<f32>,revision:u64) -> bool needs { Metal } {
+    let .Some(img)=sized_texture(gpu.device,SHADER_READ | SHADER_WRITE,gpu.grid) else { return false }
+    let next:Vec<LayerHistory> = []
+    gpu.previous=card.image
+    gpu.trails=std.mem.replace(mut card.trails,[])
+    let ok = encode_layer(mut gpu,cb,plan,history,ram,img,1,card.revision!=revision || card.routes!=plan.routes,mut next)
+    gpu.previous=.None
+    card.trails=std.mem.replace(mut gpu.trails,[])
+    if !ok { Metal.release(img); release_layers(next); return false }
+    release_monitor(card)
+    card.image=.Some(img)
+    card.routes=plan.routes.clone()
+    card.trails=move next
+    card.revision=revision
+    card.submitted=true
+    true
+}
+
+// At most one batch in flight. No waiting for thumbnails on the UI thread.
+// Budget from the last main scene and the measured cost per secondary card.
+priv fn monitor_batch(cost:f32,primary:u64) -> u64 {
+    let free = clamp(13.0-primary.to_f32()*0.000001,0.5,8.0)
+    clamp(free/clamp(cost,0.1,30.0),1.0,6.0).to_u64()
+}
+priv fn monitor_tick(mut m:Monitors,mut s:State,main_gpu:Renderer,mut sh:ui.Window,now:u64,primary:u64,history:buf<f32>,ram:buf<f32>) -> bool needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    let changed=false
+    if m.pending is .Some(command) {
+        if Metal.status(command)<4 { return false }
+        m.pending=.None
+        changed=publish_monitors(mut m,mut s,mut sh,command)
+    }
+    if s.menu!=0 || s.palette || watching(s) { return changed }
+    let ids=visible_monitors(s)
+    if sync_monitors(mut m,mut s,mut sh,ids) { changed=true }
+    if ids.is_empty() {
+        if m.gpu.take() is .Some(aux) { close_gpu(move aux) }
+        return changed
+    }
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    let gpu=if m.gpu.take() is .Some(aux) { move aux } else { monitor_gpu(main_gpu) ?? return changed }
+    let limit=monitor_batch(m.cost,primary)
+    let encoded:u64=0
+    let command:Option<Obj> = .None
+    for _ in 0..ids.len() {
+        let i=m.cursor
+        m.cursor=(i+1)%ids.len()
+        if m.cards[i].revision==s.revision && (s.paused || now-m.cards[i].last<31500000) { continue }
+        let plan=monitor_plan(s,ids[i])
+        m.cards[i].last=now
+        if plan.count==0 || !plan.warning.is_empty() {
+            if s.monitors[i]!=NONE {
+                sh.clear_external(monitor_slot(i))
+                s.monitors[i]=NONE
+                changed=true
+            }
+            release_monitor(m.cards[i])
+            m.cards[i]=Monitor { id:ids[i],revision:s.revision,last:now }
+            continue
+        }
+        if command.is_none() {
+            trim_illustrator(mut gpu.art)
+            command=.Some(Metal.buffer(gpu.queue))
+        }
+        if command is .Some(cb) && render_monitor(mut gpu,mut m.cards[i],cb,plan,history,ram,s.revision) { encoded+=1 }
+        if encoded>=limit { break }
+    }
+    if command is .Some(cb) && encoded>0 {
+        m.pending=.Some(Metal.retain(cb))
+        Metal.commit(cb)
+    }
+    match std.mem.replace(mut m.gpu,.Some(move gpu)) { .Some(old) => close_gpu(move old), .None => () }
+    changed
+}

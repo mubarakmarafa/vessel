@@ -14,7 +14,10 @@ priv fn port_position(s: State, id: u64, lane: u64) -> Point {
 }
 priv fn socket_shown(s: State, id: u64, lane: u64) -> bool {
     if id >= s.patch.nodes.len() || s.patch.nodes[id].kind == NOTE { return false }
-    if !folded(s,id) { return true }
+    if !folded(s,id) {
+        let n=s.patch.nodes[id]
+        return n.kind!=SWITCHER || lane==OUTLET || lane==2 || scene_index(lane)<scene_rows(n)
+    }
     if portal_index(s.patch.groups[s.faces[id].index],id,lane) == NONE { return false }
     // A socket occupied by an internal connection is not a public inlet.
     lane == OUTLET || !inside_group(s,wire_source(s.patch,id,lane),id)
@@ -149,7 +152,7 @@ priv fn group_card(s: State, id: u64, hovered: u64, w: f32, h: f32, mut v: ui.Vi
                         } else if n.kind == TRIM && !out && port.lane > 0 {
                             trim_numeric(mut v,n,trim_at(s.patch,port.node),port.lane,title_text,z,selected,GROUP_INNER)
                         } else if port.lane == 2 {
-                            let (lo,hi) = bounds(n.kind)
+                            let (lo,hi) = panel_bounds(s.patch,port.node)
                             let value = editable_value(s,port.node)
                             let active = n.signal != NONE && n.kind != SCATTER
                             numeric_row(mut v,"slider",title_text,display(n.kind,(value+0.5).to_u64()),

@@ -12,8 +12,10 @@ priv const SHAFT_SIDE: u64 = 64
 
 priv struct CausticLight { data: buf<f32> }
 priv fn caustic_light(p: Patch,id: u64,live: Signals) -> Option<CausticLight> {
+    framed_caustic(p,id,live,extra(p,p.active))
+}
+priv fn framed_caustic(p:Patch,id:u64,live:Signals,view:Settings) -> Option<CausticLight> {
     let n = p.nodes[id]
-    let view = extra(p,p.active)
     let aim = clamp(medium_input(p,n.field,live,0.5),0.0,1.0)
     let data = std.buf.filled<f32>(LIGHT_FLOATS,0.0)
     let values = [live.seconds,view.x,view.y,std.f32.exp2(view.z),view.rx*RAD+0.48,view.ry*RAD+0.26,
@@ -56,7 +58,7 @@ priv fn caustic_pass(device: Obj,lib: Obj,vs: std.ffi.CStr,fs: std.ffi.CStr) -> 
     result
 }
 
-priv fn open_caustics(device: Obj,lib: Obj) -> Option<CausticGPU> needs { Metal } {
+priv fn open_caustics(device: Obj,lib: Obj,shafts: Size3 = SHAFTS) -> Option<CausticGPU> needs { Metal } {
     let .Some(surface) = compute_pipeline(device,lib,c"causticSurface") else { return .None }
     defer Metal.release(surface)
     let .Some(receiver) = caustic_pass(device,lib,c"causticHit",c"causticFootprint") else { return .None }
@@ -67,7 +69,7 @@ priv fn open_caustics(device: Obj,lib: Obj) -> Option<CausticGPU> needs { Metal 
     defer Metal.release(resolve)
     let .Some(normals) = sized_texture(device,SHADER_READ | SHADER_WRITE,WATER) else { return .None }
     defer Metal.release(normals)
-    let .Some(fog) = sized_texture(device,SHADER_READ | RENDER_TARGET,SHAFTS) else { return .None }
+    let .Some(fog) = sized_texture(device,SHADER_READ | RENDER_TARGET,shafts) else { return .None }
     let indices = std.Vec.with_capacity<u16>((LIGHT_SIDE-1)*(LIGHT_SIDE-1)*6)
     for y in 0..(LIGHT_SIDE-1) {
         for x in 0..(LIGHT_SIDE-1) {
@@ -96,7 +98,7 @@ priv fn close_caustics(g: CausticGPU) needs { Metal } {
 }
 
 priv fn encode_caustics(mut gpu: Renderer,cb: Obj,light: CausticLight,history: buf<f32>,ram: buf<f32>,dst: Obj) -> bool needs { Metal } {
-    if gpu.caustics.is_none() { gpu.caustics = open_caustics(gpu.device,gpu.library) }
+    if gpu.caustics.is_none() { gpu.caustics = open_caustics(gpu.device,gpu.library,Size3 { width:gpu.grid.width/3,height:gpu.grid.height/3 }) }
     let .Some(g) = gpu.caustics else { return false }
     let group = Size3 { width: 16,height: 16 }
     let data = std.buf.slice<f32>(light.data,0,LIGHT_FLOATS)
@@ -132,7 +134,7 @@ priv fn encode_caustics(mut gpu: Renderer,cb: Obj,light: CausticLight,history: b
     Metal.bind(resolve,gpu.field,0)
     Metal.bind(resolve,g.fog,1)
     Metal.bind(resolve,dst,2)
-    Metal.dispatch(resolve,GRID,group)
+    Metal.dispatch(resolve,gpu.grid,group)
     Metal.end(resolve)
     true
 }

@@ -8,6 +8,7 @@ priv struct RemoteKnob {
     name: str
     kind: u64
     value: u32
+    maximum:f32 = 0.0
 }
 @derive(Copy)
 priv struct RemoteDrag { id: u64,event: ui.DragEvent }
@@ -64,13 +65,13 @@ priv fn remote_refresh(mut panel: RemotePanel,s: State) -> bool {
         panel.revision = s.revision
         for id in pinned_ids(s.patch) {
             let n = s.patch.nodes[id]
-            panel.knobs.push(RemoteKnob { id,name: panel_name(s.patch,id,1.0),kind: n.kind,value: n.value })
+            panel.knobs.push(RemoteKnob { id,name: panel_name(s.patch,id,1.0),kind: n.kind,value: knob_value(s,id),maximum:if n.kind==SWITCHER {scene_count(bank_at(s.patch,id)).to_f32()} else {0.0} })
         }
     } else {
         for i in 0..panel.knobs.len() {
             let id = panel.knobs[i].id
             if id >= s.patch.nodes.len() { continue }
-            let value = s.patch.nodes[id].value
+            let value = knob_value(s,id)
             if panel.knobs[i].value != value { panel.knobs[i].value = value; changed = true }
         }
     }
@@ -111,7 +112,7 @@ priv fn remote_button(mut v: ui.View<ViewerMsg>,key: str,caption: str,width: f32
 }
 priv fn remote_knob(mut v: ui.View<ViewerMsg>,knob: RemoteKnob,w: f32,active: bool) {
     let id = knob.id
-    let (lo,hi) = bounds(knob.kind)
+    let (lo,hi) = if knob.kind==SWITCHER { (1.0f32,knob.maximum) } else { bounds(knob.kind) }
     let amount = display(knob.kind,knob.value.to_u64())
     let font = ui.Font { size_pt: 12.0,face: ui.FACE_MEDIUM }
     let span = w-v.measure_text(amount,font)-12.0

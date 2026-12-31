@@ -2,6 +2,8 @@ namespace vessel
 
 @derive(std.Json)
 priv struct Record {
+    @std.Json(omit_empty: true) views: Option<Vec<SceneView>> = .None
+    @std.Json(omit_empty: true) scenes: Option<Vec<Option<u64>>> = .None
     @std.Json(omit_empty: true) asset: Option<u8> = .None
     @std.Json(omit_empty: true) path: Option<InkPath> = .None
     @std.Json(omit_empty: true) note: Option<Note> = .None
@@ -47,12 +49,13 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
         nodes.push(Record {
+            scenes:saved_scenes(p,i),views:saved_views(p,i)
             asset: if n.asset > 0 { .Some(n.asset) } else { .None }
             path: if n.kind == SVG_PATH { .Some(ink_path(p,i)) } else { .None }
             note: if n.kind == NOTE { .Some(note_at(p,i)) } else { .None }, id: i, kind: if n.kind == INSTANCE { "Instance on Points" } else { title(n.kind) }, x: n.x, y: n.y, value: n.value.to_u64(),
             group: if n.group != 0 { .Some(n.group) } else { .None }
             label: if n.kind == CONTROL && i < p.notes.len() && !p.notes[i].title.is_empty() { .Some(p.notes[i].title.clone()) } else { .None }
-            pinned: if n.kind == CONTROL || n.pinned { .Some(n.pinned) } else { .None }
+            pinned: if n.kind == CONTROL || n.kind == SWITCHER || n.pinned { .Some(n.pinned) } else { .None }
             preview: if n.preview == 480 { .None } else { .Some(n.preview) }
             settings: saved_settings(extra(p,i))
             hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
@@ -129,7 +132,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let preview = if r.preview is .Some(size) { size } else { 480 }
         let tint = if r.tint is .Some(t) { t } else { 0 }
         if preview < 288 || preview > 1080 || tint > 5 { return .None }
-        p.nodes[r.id] = Node { kind,asset:r.asset.unwrap_or(0),detail, preview, tint, group: if r.group is .Some(g) { g } else { 0 }, pinned: r.pinned.unwrap_or(kind == CONTROL), value: r.value.to_u32(), x: r.x, y: r.y }
+        p.nodes[r.id] = Node { kind,asset:r.asset.unwrap_or(0),detail, preview, tint, group: if r.group is .Some(g) { g } else { 0 }, pinned: r.pinned.unwrap_or(kind == CONTROL || kind == SWITCHER), value: r.value.to_u32(), x: r.x, y: r.y }
         if !valid_art_node(p,p.nodes[r.id]) { return .None }
         if r.path is .Some(path) {
             if kind != SVG_PATH || !valid_ink(path) { return .None }
@@ -149,6 +152,9 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let rotation = resolve(r.rotation)
         let selection = resolve(r.selection)
         if !mesh && (r.rotation.is_some() || r.selection.is_some()) { return .None }
+        if p.nodes[r.id].kind==SWITCHER && (src!=NONE || field!=NONE) { return .None }
+        if r.scenes is .Some(scenes) && !restore_scenes(mut p,r.id,scenes) { return .None }
+        if r.views is .Some(views) && !restore_views(mut p,r.id,views) { return .None }
         if r.camera is .Some(c) {
             if p.nodes[r.id].kind != CAMERA { return .None }
             for lane in CAMERA_ROWS {

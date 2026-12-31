@@ -87,26 +87,20 @@ test "all examples expose three or four named live controls while keeping every 
     assert total == 46
 }
 
-test "remixing an example never grants access and a labelled edit is one undoable copy" {
-    let s = State { patch: starter() }
-    let _ = on(mut s,.RemixExample("Alpenglow",1360.0,790.0),ui.Cmds.new<Msg>())
+test "copy prompt opens an editable example and a labelled edit is one undoable copy" {
+    let s = State { patch: starter(),mcp_mode:2,can_review:true }
+    let _ = on(mut s,.PromptExample("Alpenglow",1360.0,790.0),ui.Cmds.new<Msg>())
     let old = encode_patch(s.patch)
-    assert s.menu == 2 && s.prompt == .Remix && s.mcp_mode == 0
-    for host in [true,false] {
-        let .Some(text) = connection_prompt("/tmp/vessel",host,s.prompt) else { assert false; return }
-        assert text.contains("Remix the board") && text.contains("arrange=false") && text.contains("review=true")
-        assert text.contains("Keep stable") || text.contains("Preserve IDs")
-        assert text.contains("Before agent edit") && text.contains("pending edit")
-        assert !text.contains("--allow-patch")
-    }
+    assert s.menu == 0 && s.prompt == .Agent && s.copy_prompt != 0
+    let .Some(text) = connection_prompt("/tmp/vessel") else { assert false; return }
+    assert text.contains("arrange=false") && text.contains("Preserve IDs")
+    assert text.contains("Before agent edit") && text.contains("Revert")
     assert !guide_answer(r#"{"topic":"remix"}"#).failed
     let sun = for id in pinned_ids(s.patch) { if control_name(s.patch,id) == "Sun size" { break id } } else { NONE }
     assert sun != NONE && s.patch.groups[3].ports[1].node == sun
     let edit = """
     {"base_revision":1,"arrange":false,"ops":[{"op":"set_label","id":$sun,"label":"Moon size"},{"op":"set_param","id":$sun,"parameter":"value","value":74}]}
     """
-    assert mcp_apply(mut s,edit).failed && encode_patch(s.patch) == old
-    let _ = on(mut s,.Access(2),ui.Cmds.new<Msg>())
     assert !mcp_apply(mut s,edit).failed && s.revision == 2
     let .Some(p) = decode_patch(encode_patch(s.patch)) else { assert false; return }
     assert control_name(p,sun) == "Moon size" && p.nodes[sun].value == 74
@@ -116,5 +110,5 @@ test "remixing an example never grants access and a labelled edit is one undoabl
     let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
     assert encode_patch(s.patch) == old && s.revision == 3
     let _ = on(mut s,.New,ui.Cmds.new<Msg>())
-    assert s.prompt == .Build
+    assert s.prompt == .Agent
 }

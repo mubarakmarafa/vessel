@@ -1,0 +1,212 @@
+namespace vessel
+
+priv fn switch_fixture(count:u64) -> Patch {
+    let p=Patch { nodes:[
+        node(SWITCHER,400.0,20.0), Node {src:0,..node(OUTPUT,720.0,20.0)},
+        node(CONTROL,50.0,0.0)],active:1 }
+    for j in 0..count {
+        let src=put(mut p,Node {value:(105+j).to_u32(),..node(CAUSTICS,0.0,j.to_f32()*240.0)})
+        plug(mut p,src,0,scene_lane(j))
+    }
+    p
+}
+
+test "32 Switcher jacks, one spare and one-based addressing among connected scenes" {
+    let p=switch_fixture(32)
+    let n=p.nodes[0]
+    assert scene_rows(n)==32 && scene_count(bank_at(p,0))==32 && n.pinned
+    assert !inlet(SWITCHER,5) && !inlet(SWITCHER,34)
+    assert compatible(p,2,0,2) && !compatible(p,2,0,33)
+    assert !compatible(p,1,0,33) && !compatible(p,0,0,33)
+    let s=State {patch:p.clone()}
+    for i in 0..CHANNELS {
+        let lane=scene_lane(i)
+        assert lane!=2 && lane!=OUTLET && scene_index(lane)==i
+        assert wire_source(p,0,lane)==i+3
+        let at=input_at(s,0,lane)
+        let (id,k)=socket(s,at,true)
+        assert id==0 && k==lane && at.y<tall(n)+n.y
+    }
+    plug(mut p,NONE,0,scene_lane(3))
+    assert scene_rows(p.nodes[0])==32 && wire_source(p,0,scene_lane(4))==7
+    p.nodes[0].value=4
+    let scene=evaluate(p,0.0)
+    assert scene.warning.is_empty() && scene.count==1 && scene.caustics.is_some()
+    assert scene.routes.len()==2 && unpack(scene.routes[1])==7
+    assert encode_patch(s.patch)!=encode_patch(p)
+    let q=decode_patch(encode_patch(p)) ?? { assert false; return }
+    assert scene_count(bank_at(q,0))==31 && wire_source(q,0,33)==34
+    assert wire_source(q,0,scene_lane(3))==NONE && !depends_on(q,0,6)
+    assert depends_on(q,0,34) && q.nodes[0].format==32
+}
+
+test "a signal chooses the entire scene range and a disconnected source restores manual selection" {
+    let p=switch_fixture(12)
+    p.nodes[0].value=7
+    plug(mut p,2,0,2)
+    for i in [0u64,1,6,11] {
+        p.nodes[2].value=((i*100+11)/12).to_u32()
+        assert selected_scene(p,0,Signals {},CurveClock {})==i
+    }
+    p.nodes[2].value=100
+    assert selected_scene(p,0,Signals {},CurveClock {})==11
+    p.nodes[2]=node(AUDIO,0.0,0.0)
+    assert selected_scene(p,0,Signals {},CurveClock {})==6
+    assert selected_scene(p,0,Signals {listening:true,audio:0.0},CurveClock {})==0
+    assert selected_scene(p,0,Signals {listening:true,audio:0.5},CurveClock {})==6
+    assert selected_scene(p,0,Signals {listening:true,audio:1.0},CurveClock {})==11
+    plug(mut p,NONE,0,2)
+    assert selected_scene(p,0,Signals {},CurveClock {})==6
+}
+
+test "Step and Shuffle consume a rising edge once across fans and rearm with hysteresis" {
+    let p=switch_fixture(12)
+    let clock=CurveClock {}
+    p.nodes[2]=node(BEAT,0.0,0.0)
+    p.nodes[0].detail=1
+    plug(mut p,2,0,2)
+    let ns:u64=0
+    for v in [0.1f32,1.0,1.0,0.35,0.85,0.3] {
+        let live=Signals {listening:true,beat:v}
+        advance_curves(mut clock,p,ns,live)
+        let idx=selected_scene(p,0,live,clock)
+        assert idx==(if ns==0 {0u64} else {1u64})
+        assert selected_scene(p,0,live,clock)==idx
+        ns+=16666667
+    }
+    advance_curves(mut clock,p,ns,Signals {listening:true,beat:0.12})
+    advance_curves(mut clock,p,ns+1,Signals {listening:true,beat:0.74})
+    assert selected_scene(p,0,Signals {},clock)==2
+    advance_curves(mut clock,p,0,Signals {listening:true})
+    assert selected_scene(p,0,Signals {},clock)==0
+    p.nodes[0].detail=2
+    advance_curves(mut clock,p,ns,Signals {listening:true,beat:1.0})
+    let idx=selected_scene(p,0,Signals {},clock)
+    assert idx!=0
+    advance_curves(mut clock,p,ns+1,Signals {listening:true,beat:1.0})
+    assert selected_scene(p,0,Signals {},clock)==idx
+}
+
+test "Shuffle has no repeats within a round or at its boundary, including pairs" {
+    for size in [2u64,3,4,10,17,32] {
+        let last=NONE
+        for round in 0..45 {
+            let seen=std.Set.new<u64>()
+            for j in 0..size {
+                let next=step_scene(15,2,size-1,size,round*size+j)
+                assert next<size && next!=last && !seen.contains(next)
+                let _=seen.insert(next)
+                last=next
+            }
+        }
+    }
+    let p=switch_fixture(3)
+    p.nodes[0].detail=1
+    assert selected_scene(p,0,Signals {seconds:3.99},CurveClock {})==0
+    assert selected_scene(p,0,Signals {seconds:4.0},CurveClock {})==1
+    assert selected_scene(p,0,Signals {seconds:8.0},CurveClock {})==2
+}
+
+test "selector chains skip inactive warnings, preserve downstream FX and reject cyclic files" {
+    let p=switch_fixture(2)
+    let second=put(mut p,node(SWITCHER,0.0,0.0))
+    let bad=put(mut p,node(RENDER,0.0,0.0))
+    let fx=put(mut p,Node {src:second,..node(GLARE,0.0,0.0)})
+    plug(mut p,bad,second,1)
+    plug(mut p,0,second,33)
+    plug(mut p,fx,1,0)
+    assert !compatible(p,fx,0,33)
+    p.nodes[second].value=2
+    let s=evaluate(p,1.0)
+    assert s.count==1 && s.warning.is_empty() && s.routes.len()==4 && pass_count(s)==1
+    assert ordered(p).ids.len()==p.nodes.len()
+    let q=decode_patch(encode_patch(p)) ?? {assert false;return}
+    assert wire_source(q,second,33)==0
+    plug(mut p,fx,0,33)
+    assert decode_patch(encode_patch(p)).is_none()
+    assert evaluate(switch_fixture(0),0.0).count==0
+}
+
+test "Switchers survive duplication, cut wires, deletion, undo and node ID reuse" {
+    let s=State {patch:switch_fixture(12)}
+    let before=s.patch.nodes.len()
+    select_all(mut s.patch,true)
+    duplicate_nodes(mut s)
+    assert wire_source(s.patch,before,13)==before+14
+    assert wire_source(s.patch,0,13)==14
+    select_all(mut s.patch,false)
+    s.patch.nodes[14].selected=true
+    edit_selection(mut s,false)
+    assert wire_source(s.patch,0,13)==NONE && wire_source(s.patch,before,13)==before+14
+    assert scene_count(bank_at(s.patch,0))==11
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert wire_source(s.patch,0,13)==14
+    let _=on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert wire_source(s.patch,0,13)==NONE
+    select_all(mut s.patch,false)
+    s.patch.nodes[0].selected=true
+    edit_selection(mut s,false)
+    let fresh=put(mut s.patch,node(SWITCHER,0.0,0.0))
+    assert fresh==0 && scene_count(bank_at(s.patch,fresh))==0
+}
+
+test "gathering is one reversible fan-out, detached controls reach the last scene" {
+    let s=State {patch:switch_fixture(0),viewport:point(1300.0,740.0)}
+    for i in 0..10 {
+        let src=put(mut s.patch,node(CAUSTICS,0.0,0.0))
+        let _=put(mut s.patch,Node {src,..node(OUTPUT,100.0,0.0)})
+    }
+    let before=encode_patch(s.patch)
+    gather_outputs(mut s,0)
+    assert s.patch.active==1 && scene_count(bank_at(s.patch,0))==10 && s.undo.len()==1
+    assert s.patch.nodes[4].src==3 && s.patch.nodes[22].src==21
+    let panel=RemotePanel {}
+    assert remote_refresh(mut panel,s) && panel.knobs[0].maximum==10.0
+    panel.pending.push(perform_drag(.Start,0,107.0))
+    panel.pending.push(perform_drag(.End,0,107.0))
+    assert remote_apply(mut panel,mut s)
+    assert s.patch.nodes[0].value==10 && selected_scene(s.patch,0,s.live,s.curves)==9
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==before
+}
+
+test "Gather preserves each Output's pose across save, switch, fan-out, and replacing a lead" {
+    let p=switch_fixture(0)
+    for i in 0..2 {
+        let src=put(mut p,node(CAUSTICS,0.0,0.0))
+        let id=put(mut p,Node {src,..node(OUTPUT,100.0,0.0)})
+        set_extra(mut p,id,Settings {x:i.to_f32()+0.5,rx:-12.0,z:1.0})
+    }
+    let s=State {patch:move p,viewport:point(1260.0,720.0)}
+    gather_outputs(mut s,0)
+    let q=decode_patch(encode_patch(s.patch)) ?? {assert false;return}
+    assert q.poses.len()==2
+    q.nodes[0].value=2
+    let side=output_plan(q,4,Signals {},CurveClock {},true)
+    let .Some(a)=side.caustics else {assert false;return}
+    assert std.buf.get(a.data,1)==0.5
+    set_extra(mut q,1,Settings {x:0.25})
+    let .Some(b)=evaluate(q,0.0).caustics else {assert false;return}
+    assert std.buf.get(b.data,1)==1.75 && std.buf.get(b.data,3)==2.0
+    plug(mut q,3,0,1)
+    let .Some(c)=evaluate(q,0.0).caustics else {assert false;return}
+    assert q.poses.len()==2 && std.buf.get(c.data,1)==0.75
+    set_extra(mut q,4,Settings {x:4.5})
+    let r=decode_patch(encode_patch(q)) ?? {assert false;return}
+    assert switch_view(r,0,1,Settings {}).x==0.5
+    plug(mut q,NONE,0,1)
+    assert q.poses.len()==1
+    assert !restore_views(mut q,0,[SceneView {slot:0}])
+    assert !restore_views(mut q,0,[SceneView {slot:32}])
+    assert !restore_views(mut q,0,[SceneView {slot:1,x:1000.0}])
+}
+
+test "a late scene socket alone satisfies live agent diagnostics" {
+    let s=State {patch:switch_fixture(0)}
+    assert mcp_diagnostics(s).text.contains("Switcher needs")
+    let src=put(mut s.patch,node(CAUSTICS,10.0,10.0))
+    plug(mut s.patch,src,0,33)
+    assert !mcp_diagnostics(s).text.contains("Switcher needs")
+    assert !mcp_diagnostics(s).text.contains("Connect a texture")
+}

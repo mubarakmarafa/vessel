@@ -68,7 +68,8 @@ test "a working canvas stays in place and an unrelated draft cannot accept anoth
     let _ = on(mut s,.Draft(.Watch),ui.Cmds.new<Msg>())
     let _ = on(mut s,.Proposal(.Open),ui.Cmds.new<Msg>())
     assert watching(s) && s.menu == 0
-    let _ = on(mut s,.Access(0),ui.Cmds.new<Msg>())
+    s.mcp_mode = 0
+    assert expire_offer(mut s)
     assert !has_draft(s) && !offer_ready(s) && s.mcp_mode == 0
     assert encode_patch(s.patch) == original && s.revision == 0
     s.can_review = false
@@ -120,49 +121,45 @@ test "MCP can return a board PNG before any Output exists" {
     }
 }
 
-test "copying Build and Remix follows just the next draft, lets me return, and never grants access" {
-    for goal in [PromptGoal.Build,PromptGoal.Remix] {
-        let s = State { patch: iris(),can_review: true,prompt: goal,menu: 2 }
-        let start = encode_patch(s.patch)
-        let _ = on(mut s,.CopyPrompt(2),ui.Cmds.new<Msg>())
-        assert !s.draft.waiting && s.mcp_mode == 0
-        prompt_copied(mut s,false)
-        assert s.draft.waiting && s.mcp_mode == 0 && s.menu == 2 && !watching(s)
-        let _ = on(mut s,.Access(1),ui.Cmds.new<Msg>())
-        assert s.draft.waiting && s.menu == 0 && s.mcp_mode == 1
-        let draft = REVIEW_TORQUE.replace("true","false")
-        assert mcp_preview(mut s,draft).frame && watching(s) && !s.draft.waiting
-        assert encode_patch(s.patch) == start && s.undo.len() == 0
-        let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
-        assert !watching(s) && has_draft(s)
-        assert mcp_preview(mut s,draft).frame && !watching(s)
-        prompt_copied(mut s,true)
-        assert s.draft.waiting && !watching(s)
-        assert mcp_preview(mut s,REVIEW_TORQUE).frame && watching(s)
-        let _ = on(mut s,.Draft(.Back),ui.Cmds.new<Msg>())
-        assert has_draft(s) && !watching(s) && offer_ready(s) && encode_patch(s.patch) == start
-        let _ = on(mut s,.Draft(.Watch),ui.Cmds.new<Msg>())
-        assert watching(s) && s.revision == 0 && s.mcp_mode == 1
-    }
-}
-
-test "inspection, a cancelled wait and a revoked connection never pull the board into a preview" {
-    let s = State { patch: iris(),mcp_mode: 1,can_review: true,prompt: .Inspect }
-    prompt_copied(mut s,true)
-    assert !s.draft.waiting
-    assert mcp_preview(mut s,REVIEW_TORQUE).frame && !watching(s)
-    s.prompt = .Remix
+test "live editing follows the first preview even without a prompt copy, questions stay quiet" {
+    let s = State { patch: iris(),can_review: true,mcp_mode: 2 }
+    let start = encode_patch(s.patch)
+    assert !mcp_dispatch(mut s,McpRequest {name: "vessel_get_graph",arguments:"{}"}).failed
+    assert !watching(s) && !has_draft(s) && s.undo.is_empty()
+    let draft = REVIEW_TORQUE.replace("true","false")
+    assert mcp_preview(mut s,draft).frame && watching(s)
+    assert encode_patch(s.patch) == start && s.undo.len() == 0
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !watching(s) && has_draft(s)
+    assert mcp_preview(mut s,draft).frame && !watching(s)
+    let _ = on(mut s,.AskAgent,ui.Cmds.new<Msg>())
     prompt_copied(mut s,false)
-    assert s.draft.waiting
+    assert !watching(s) && s.menu == 0 && s.mcp_mode == 2
+    assert mcp_preview(mut s,draft).frame && watching(s)
     let _ = on(mut s,.Draft(.Back),ui.Cmds.new<Msg>())
-    assert mcp_preview(mut s,REVIEW_TORQUE).frame && !watching(s) && !s.draft.waiting
-    prompt_copied(mut s,false)
-    let _ = on(mut s,.Access(0),ui.Cmds.new<Msg>())
-    assert s.mcp_mode == 0 && !s.draft.waiting && !has_draft(s)
+    assert has_draft(s) && !watching(s) && encode_patch(s.patch) == start
+    let _ = on(mut s,.Draft(.Watch),ui.Cmds.new<Msg>())
+    assert watching(s) && s.revision == 0
 }
 
-test "accept only the rendered and submitted generation, then preserve one undo and Observe" {
-    let s = State { patch: spheres(),mcp_mode: 1,can_review: true,prompt: .Remix,menu: 2 }
+test "discarding a draft invalidates late writes without changing the project" {
+    let s = State { patch: spheres(),mcp_mode:2,can_review:true }
+    let start = encode_patch(s.patch)
+    let request = r#"{"base_revision":0,"ops":[{"op":"set_param","id":2,"value":68}]}"#
+    assert mcp_preview(mut s,request).frame && watching(s)
+    let first = s.draft.generation
+    assert mcp_preview(mut s,request.replace("68","65")).frame
+    let _ = on(mut s,.RevertAgent(0,first),ui.Cmds.new<Msg>())
+    assert watching(s) && s.revision == 0
+    let gen = s.draft.generation
+    let _ = on(mut s,.RevertAgent(0,gen),ui.Cmds.new<Msg>())
+    assert !watching(s) && !has_draft(s) && !dirty_project(s) && s.revision == 1 && s.undo.is_empty()
+    assert mcp_apply(mut s,request).text.contains("reverted")
+    assert encode_patch(s.patch) == start && !can_revert_agent(s)
+}
+
+test "accept only the rendered and submitted generation, then preserve one undo and live editing" {
+    let s = State { patch: spheres(),mcp_mode: 2,can_review: true,prompt: .Agent,menu: 0 }
     let start = encode_patch(s.patch)
     prompt_copied(mut s,true)
     let request = r#"{"base_revision":0,"review":true,"ops":[{"op":"set_param","id":2,"value":68}]}"#
@@ -179,7 +176,7 @@ test "accept only the rendered and submitted generation, then preserve one undo 
     let current = s.draft.generation
     let _ = on(mut s,.Draft(.Accept(0,current)),ui.Cmds.new<Msg>())
     assert s.patch.nodes[2].value == 62 && s.revision == 1 && s.undo.len() == 1
-    assert !has_draft(s) && !offer_ready(s) && !watching(s) && s.mcp_mode == 1
+    assert !has_draft(s) && !offer_ready(s) && !watching(s) && s.mcp_mode == 2
     let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
     assert encode_patch(s.patch) == start
 }

@@ -9,6 +9,7 @@ priv fn unpack(id: u16) -> u64 { if id == 0 { NONE } else { id.to_u64()-1 } }
 priv fn remap(id: u16, ids: Vec<u64>) -> u16 { if id == 0 { 0 } else { packed(ids[unpack(id)]) } }
 priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack(id)].selected { 0 } else { id } }
 priv fn inlet(k: u64, lane: u64) -> bool {
+    if k==SWITCHER { return lane<LANE_END && lane!=OUTLET }
     if k == TRIM || k == CAMERA { return lane <= 8 && lane != OUTLET }
     match lane {
         0 => has_input(k)
@@ -24,6 +25,7 @@ priv fn link(n: Node, lane: u64) -> u64 {
 priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() || !inlet(p.nodes[dst].kind,lane) { return false }
     if lane == 2 { return accepts_signal(p,src,dst) }
+    if p.nodes[dst].kind==SWITCHER { return accepts(p,src,dst,false) }
     if lane >= 3 {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind

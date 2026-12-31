@@ -1,0 +1,78 @@
+namespace vessel
+
+test "visible Output previews skip the active, disconnected, folded and offscreen cards" {
+    let s=State { patch:Patch { nodes:[
+        node(CAUSTICS,20.0,20.0),
+        Node { src:0,..node(OUTPUT,35.0,120.0) },
+        Node { src:0,..node(OUTPUT,600.0,120.0) },
+        Node { src:0,..node(OUTPUT,620.0,1500.0) },
+        node(OUTPUT,500.0,200.0)
+    ],active:1 },viewport:point(1300.0,780.0),scale:1.0,pan:point(0.0,0.0)}
+    let ids=visible_monitors(s)
+    assert ids.len()==1 && ids[0]==2
+    s.patch.active=2
+    assert visible_monitors(s)[0]==1
+    s.popped=true
+    assert visible_monitors(s)[0]==1
+    s.full=true
+    assert visible_monitors(s).is_empty()
+    s.full=false
+    s.patch.nodes[1]=Node {group:1,..s.patch.nodes[1]}
+    s.patch.groups.push(NodeGroup { id:1,name:"Hidden",collapsed:true,ports:[] })
+    sync_faces(mut s)
+    assert visible_monitors(s).is_empty()
+}
+
+test "background Outputs evaluate their own source and preserve primary camera and graph" {
+    let s=State { patch:spheres() }
+    let original=s.patch.active
+    let other=put(mut s.patch,Node {src:7,..node(OUTPUT,640.0,140.0)})
+    set_extra(mut s.patch,other,Settings { rx:60.0,ry:45.0 })
+    let before=encode_patch(s.patch)
+    let scene=monitor_plan(s,other)
+    assert scene.count>0 && scene.warning.is_empty() && s.patch.active==original
+    assert std.f32.abs(std.buf.get(scene.mesh.data,347)-60.0*RAD)<0.001
+    assert std.f32.abs(std.buf.get(scene.mesh.data,348)-45.0*RAD)<0.001
+    assert encode_patch(s.patch)==before && s.revision==0
+}
+
+test "monitor work stays bounded under load and cannot occupy gallery slots" {
+    assert monitor_batch(11.0,16700000)==1
+    assert monitor_batch(0.20,0)==6
+    assert monitor_batch(1.0,9000000)<monitor_batch(1.0,2000000)
+    assert monitor_slot(0).raw==ui.MAX_EXTERNAL
+    assert monitor_slot(MONITOR_LIMIT-1).raw>thumb_slot(preset_names().len()-1).raw
+    let s=State {patch:Patch {nodes:[node(CAUSTICS,0.0,0.0)]},viewport:point(1300.0,780.0)}
+    for i in 0..(MONITOR_LIMIT+5) {
+        s.patch.nodes.push(Node {src:0,..node(OUTPUT,i.to_f32(),0.0)})
+    }
+    assert visible_monitors(s).len()==MONITOR_LIMIT
+}
+
+@timeout(ms: 30000)
+test "a board program keeps AA and history, presentation restores a full size render" {
+    provide { Metal } {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let m=Monitors {}
+        defer close_monitors(move m)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        let plan=evaluate(switch_fixture(2),1.0)
+        let a=board_frame(mut m,mut gpu,plan,zero,zero,true,468,true)
+        assert a!=0 && gpu.previous.is_some() && gpu.shown_width==468
+        if m.program is .Some(aux) {
+            assert aux.grid.width==960 && aux.coverage.is_some()==gpu.coverage.is_some()
+            assert aux.previous.is_none() && aux.shown.is_none()
+        } else {assert false}
+        assert gpu.routes==plan.routes
+        let still=isolated_frame(mut gpu,zero,evaluate(pulse(),0.5),400)
+        if still is .Some(img) {Metal.release(img)}
+        assert gpu.routes==plan.routes
+        assert board_frame(mut m,mut gpu,plan,zero,zero,false,1450,true)!=0
+        assert m.program.is_none() && gpu.shown_width==1450 && gpu.routes==plan.routes
+        assert board_frame(mut m,mut gpu,plan,zero,zero,false,380,false)!=0 && m.program.is_none()
+    }
+}

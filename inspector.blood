@@ -42,6 +42,7 @@ priv fn xyz_row(mut v: ui.View<Msg>, key: str, t: Settings, rotate: bool, z: f32
 
 // The same labels and choices are published by vessel_describe_node.
 priv fn detail_name(k: u64) -> str {
+    if k==SWITCHER { return "Mode" }
     match k {
         110 => "Start"
         112 => "Turn axis"
@@ -58,6 +59,7 @@ priv fn detail_name(k: u64) -> str {
     }
 }
 priv fn detail_value(k: u64, d: u16) -> str {
+    if k==SWITCHER { return match d { 1 => "Step",2 => "Shuffle", _ => "Select" } }
     match k {
         110 => "$d%"
         112 => match d { 1 => "Pitch", 2 => "Roll", _ => "Yaw" }
@@ -475,29 +477,10 @@ priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 audio_panel(s,mut v)
             } else {
                 v.col("agent",ui.Box { w: .Fixed(320.0),pad:ui.Insets.all(6.0),gap: 6.0 }) { v =>
-                    let packaging = player_goal(s.prompt)
-                    if packaging {
-                        player_panel(s,w,h,mut v)
-                    } else {
-                        agent_access(s,mut v)
-                    }
-                    // Keep navigation at the same position in every prompt tab.
-                    v.rect("gap",ui.Box { h: .Fixed(5.0) })
+                    player_panel(s,w,h,mut v)
                     v.rect("line",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style {bg: .Some(rgb(72,72,74))}) })
-                    v.rect("gap2",ui.Box { h: .Fixed(5.0) })
-                    heading(mut v,"start",if packaging { "Ask your agent" } else { "Copy a prompt" },15.0)
-                    v.row("goal",ui.Box { gap: 4.0 }) { v =>
-                        button(mut v,"build","Build",72.0,.Purpose(.Build),s.prompt == .Build)
-                        button(mut v,"remix","Remix",74.0,.Purpose(.Remix),s.prompt == .Remix)
-                        button(mut v,"intro","Inspect",84.0,.Purpose(.Inspect),s.prompt == .Inspect)
-                        button(mut v,"app","App",66.0,.Purpose(.App),packaging)
-                    }
-                    label(mut v,"usage",if !packaging && s.draft.waiting && s.mcp_mode == 0 { "Copied. Choose Observe to watch the build." } else { match s.prompt {
-                        .Build => "Paste with an idea, image, video or link."
-                        .Remix => "Paste with what to keep and what to change."
-                        .Inspect => "Paste in your agent to connect and inspect."
-                        .App | .Wallpaper => "Custom icon and local signing. No access needed."
-                    } },muted(),12.5)
+                    heading(mut v,"start","Ask your agent",15.0)
+                    label(mut v,"usage","Custom icon and local signing.",muted(),12.5)
                     v.row("copy",ui.Box { gap: 4.0 }) { v =>
                         button(mut v,"claude","Copy for Claude Code",164.0,.CopyPrompt(1),true)
                         button(mut v,"codex","Copy for Codex",140.0,.CopyPrompt(2),true)
@@ -565,20 +548,4 @@ priv fn short_label(name: str, z: f32) -> str {
     if name == "Amplitude" { return "Amp" }
     if name == "Roughness" { return "Rough" }
     name.clone()
-}
-
-priv fn agent_access(s:State,mut v:ui.View<Msg>) {
-    heading(mut v,"title","Agent access",15.0)
-    label(mut v,"scope","All apps on this Mac account share access",muted(),12.5)
-    label(mut v,"duration","until you turn it off or quit Vessel.",muted(),12.5)
-    v.row("access",ui.Box { gap: 4.0 }) { v =>
-        button(mut v,"off","Off",76.0,.Access(0),s.mcp_mode == 0)
-        button(mut v,"read","Observe",112.0,.Access(1),s.mcp_mode == 1)
-        button(mut v,"write","Patch",112.0,.Access(2),s.mcp_mode == 2)
-    }
-    label(mut v,"help",match s.mcp_mode {
-        1 => "Read and propose. You accept each edit."
-        2 => "Agents can edit this board.  ⌘Z undoes a patch."
-        _ => "Choose Observe to let an agent see the board."
-    },ink(),12.0)
 }

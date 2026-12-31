@@ -1,18 +1,23 @@
 namespace vessel
 
 priv const MCP_INSTRUCTIONS: str = """
-Read vessel_get_graph for revision and permissions. Start with vessel_get_guide for the live library and how to assemble a patch. Use its remix, layout, colour, performance, illustrations, trim, volumes, beads or trails topics as needed. Confirm destination lanes and units with vessel_describe_node. Preserve existing work.
-Send an early vessel_preview_patch with view="board". Extend it with from_preview and new ops only at the same base_revision. Inspect the board and the artwork, including motion and quiet versus strong input. For local review when can_review, submit the chosen preview with review=true and wait for the user. Never repeat a locally accepted edit. Direct editing requires explicit user permission and can_patch. Commit the complete approved batch once with vessel_apply_patch. On conflict, read and preview again.
+Read vessel_get_graph for the current board and revision. Use vessel_get_guide for the library, layout, colour and performance advice. Check exact lanes and units with vessel_describe_node. Preserve existing work. Answer questions without editing.
+For a requested change, send an early vessel_preview_patch with view="board" so the user can watch. Extend it with from_preview, the same base_revision and only new ops. Inspect the board and artwork. If can_patch, commit the chosen preview once with vessel_apply_patch using base_revision and from_preview (the preview_id). The live editor applies changes directly and supports Revert. Only if the user requests a proposal, use review=true when can_review and wait. Never repeat an accepted edit. If reverted, stop. On other conflicts reread the graph and respect intervening changes.
 """
 priv fn mcp_patch_schema(preview: bool) -> str {
-    let required = if preview { r#"["base_revision"]"# } else { r#"["base_revision","ops"]"# }
+    let required = r#"["base_revision"]"#
     let option = if preview {
         """
         ${mcp_frame_properties()},
         "from_preview": {"type":"integer","minimum":1,"description":"Reuse a returned preview_id from this connection at the same base_revision. Omit ops to render it again, or append only new ops. Inherits arrange. Time, view, simulate, benchmark and review must be specified again."},
         "review": {"type":"boolean","default":false,"description":"Only when vessel_get_graph.can_review is true. Show the final candidate for local review in the live editor. Requires a user click to change the board."}
         """
-    } else { r#""dry_run": {"type": "boolean", "default": false}"# }
+    } else {
+        """
+        "from_preview": {"type":"integer","minimum":1,"description":"Commit exactly this client's saved preview_id at its base_revision. Omit ops and arrange."},
+        "dry_run": {"type":"boolean","default":false}
+        """
+    }
     """
 {
   "type": "object",
@@ -53,7 +58,7 @@ priv fn mcp_patch_schema(preview: bool) -> str {
               "name": {"type":"string"}, "collapsed": {"type":"boolean"},
               "ports": {"type":"array","maxItems":64,"description":"Ordered public sockets. Use lane 5 for output, 2 for controls, other input lanes as described. Omit to keep defaults. An empty label uses the member name.",
                 "items":{"type":"object","required":["node","lane","label"],"additionalProperties":false,"properties":{
-                  "node":{"type":"integer","minimum":0,"maximum":4095},"lane":{"type":"integer","minimum":0,"maximum":8},"label":{"type":"string"}
+                  "node":{"type":"integer","minimum":0,"maximum":4095},"lane":{"type":"integer","minimum":0,"maximum":33},"label":{"type":"string"}
                 }}
               }
             }
@@ -61,7 +66,7 @@ priv fn mcp_patch_schema(preview: bool) -> str {
           "id": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "Node ID. Choose an unused ID for add_node. For connect and disconnect use the destination ID."},
           "kind": {"type": "string", "description": "Exact node kind for add_node or preset name for preset."},
           "source": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "Source node ID for connect."},
-          "lane": {"type": "integer", "minimum": 0, "maximum": 8, "description": "Input index from vessel_describe_node. Defaults to 0."},
+          "lane": {"type": "integer", "minimum": 0, "maximum": 33, "description": "Input index from vessel_describe_node. Defaults to 0."},
           "x": {"type": "number", "description": "Canvas X for add_node or set_layout."},
           "y": {"type": "number", "description": "Canvas Y for add_node or set_layout."},
           "parameter": {"type": "string", "description": "For set_param or a single initial setting on add_node, defaults to value. See vessel_describe_node for additional keys."},
@@ -93,15 +98,15 @@ priv fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
     """
     mcp.Catalog.new(
         tools: [
-            mcp_tool("vessel_get_graph","Read graph, revision, can_review and can_patch permissions. IDs are stable integer slots.",empty)?,
+            mcp_tool("vessel_get_graph","Read the current graph, revision and editing capabilities. IDs are stable integer slots.",empty)?,
             mcp_tool("vessel_get_guide","Learn how to build a graph. Start returns the library by section. Remix edits an example in place, layout covers groups and controls, colour covers lighting, performance covers Metal timing, illustrations, trim, volumes, beads and trails return example ops for a blank board.",topic)?,
             mcp_tool("vessel_list_nodes","List kinds, outputs and numeric controls. Pass a section from vessel_get_guide to include usage tips for those nodes.",section)?,
             mcp_tool("vessel_describe_node","Inspect inputs, compatible source kinds, editable parameters and default values.",kind)?,
             mcp_tool("vessel_get_diagnostics","Check disconnected inputs, renderer limits, recent GPU times and editor submission rate for the active output.",empty)?,
             mcp_tool("vessel_get_controls","Read pinned controls and their current values.",empty)?,
             mcp_tool("vessel_list_presets","List built-in examples with creative descriptions, drivers and controls. Read-only. The preset operation replaces the entire graph.",empty)?,
-            mcp_tool("vessel_preview_patch","Validate edits on a copy and render its active Output as an 864 × 540 PNG or use view=board for the fitted canvas, visible coordinates and layout issues, even before wiring Output. Available in Observe. Does not change the graph, undo history or file. Send ops, or from_preview with a recent preview_id and optionally extra ops. Use the same base_revision. Last eight successful previews per session. Up to $MCP_OP_LIMIT operations total. With can_review, set review=true on your final preview to show it in Vessel. Use simulate to test input levels for one frame.",mcp_patch_schema(true))?,
-            mcp_tool("vessel_apply_patch","Validate or commit one atomic edit. Send full ops. Omit from_preview, time, simulate, view and review. Use dry_run for validation without a PNG. Only clear and preset replace the graph. Read vessel://docs/authoring for examples.",mcp_patch_schema(false),true)?,
+            mcp_tool("vessel_preview_patch","Validate edits on a copy and render its active Output as an 864 × 540 PNG or use view=board for the fitted canvas, visible coordinates and layout issues, even before wiring Output. Does not change the graph, undo history or file. Send ops, or from_preview with a recent preview_id and optionally extra ops. Use the same base_revision. Last eight successful previews per session. Up to $MCP_OP_LIMIT operations total. Vessel shows the work automatically. Use review=true only for a requested proposal. Use simulate to test input levels for one frame.",mcp_patch_schema(true))?,
+            mcp_tool("vessel_apply_patch","Validate or commit one atomic edit. Send base_revision and either from_preview to apply an exact preview or the full ops with optional arrange. Omit time, simulate, view and review. Use dry_run for validation without a PNG. Only clear and preset replace the graph. Read vessel://docs/authoring for examples.",mcp_patch_schema(false),true)?,
             mcp_tool("vessel_render_frame","Render a fresh PNG with Metal. Use view=board for the graph and its Output. Use simulate to test reactions without live input. Set benchmark=true for Metal statistics. Feedback and CPU/RAM history start empty. Does not advance the live preview.",frame)?
         ],
         resources: .Static([
@@ -119,6 +124,7 @@ priv fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
 }
 
 priv struct McpFile {
+    client: u64 = 0
     path: str = ""
     original: str = ""
     revision: u64 = 0
@@ -164,7 +170,7 @@ priv fn mcp_route(mut file: McpFile, call: McpRequest) -> McpAnswer needs { std.
         return mcp_catalog_call(call)
     }
     if file.path != "" { return mcp_file_call(mut file,call) }
-    mcp_forward(call)
+    mcp_forward(McpRequest { name: call.name.clone(),arguments: call.arguments.clone(), client: file.client })
 }
 
 priv fn mcp_result(move answer: McpAnswer) -> mcp.Tool.Result needs { Metal,ui.WindowHost,ui.MacUnsafeHost } {
@@ -219,7 +225,7 @@ priv fn mcp_resource(mut file: McpFile, uri: str) -> Option<mcp.Resource.Content
 }
 
 priv fn mcp_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, Metal,ui.WindowHost,ui.MacUnsafeHost } {
-    let file = McpFile {}
+    let file = McpFile { client: std.sys.Clock.now() }
     if std.sys.Env.arg(1) is .Some(flag) {
         if flag != "--file" || std.sys.Env.arg(2) is .None || std.sys.Env.arg(4) is .Some ||
             (std.sys.Env.arg(3) is .Some(access) && access != "--allow-patch") {
@@ -254,9 +260,9 @@ priv fn mcp_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sy
                 }
                 .GetPrompt(req) => {
                     let text = if req.name == "remix_this_graph" { REMIX_PROMPT } else if req.name == "build_a_graph" { BUILD_PROMPT } else if req.name == "build_from_reference" { reference_prompt() } else if req.name == "make_abstract_loop" {
-                        "Design an eight-second geometry loop using Scene Time. Read vessel_get_graph and inspect the available node kinds. Use vessel_preview_patch at 0, 2, 4 and 6 seconds. Inspect each PNG and refine the full batch before committing the approved ops with vessel_apply_patch, omitting time."
+                        "Design an eight-second geometry loop using Scene Time. Read vessel_get_graph and inspect the available node kinds. Use vessel_preview_patch at 0, 2, 4 and 6 seconds. Inspect each PNG and refine the full batch before applying the chosen result with vessel_apply_patch using from_preview."
                     } else {
-                        "Read vessel_get_graph and look at vessel_render_frame. Describe one focused change and compare the vessel_preview_patch PNG at the same time. If authorised, commit the approved ops once with vessel_apply_patch without time and inspect the result."
+                        "Read vessel_get_graph and look at vessel_render_frame. Describe one focused change and compare the vessel_preview_patch PNG at the same time. For a requested edit, commit the verified result once with vessel_apply_patch using from_preview and inspect the result."
                     }
                     let _ = session.reply_prompt(req.id,mcp.Prompt.Result { messages: [mcp.Prompt.Message { role: .User, content: .Text(text) }] })
                 }

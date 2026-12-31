@@ -1,7 +1,7 @@
 namespace vessel
 
-// The client can request many speculative pictures under Observe. Keep the
-// latest one in a private view, separate from the proposal that can be approved.
+// Show the agent's work on the board while the live version stays editable
+// via Escape. A separate frozen comparison is optional for older clients.
 // Both use the scrubbed inputs returned to that client, never the live GPU slot.
 // Pan, zoom and existing card coordinates ease to an updated layout.
 // Only the throwaway proof moves. Incoming operations keep their real IDs.
@@ -16,8 +16,8 @@ priv struct AgentDraft {
     layout: DraftLayout = DraftLayout {}
     panel: Review = Review {}
     build: Assembly = Assembly {}
-    // Armed only after a successful in-app copy. No clipboard monitoring.
-    waiting: bool = false
+    client: u64 = 0
+    continuation: bool = false
     open: bool = false
     hidden: bool = false
     submitted: bool = false
@@ -43,9 +43,12 @@ priv fn watching(s: State) -> bool {
     s.draft.open && has_draft(s) && !s.full && !s.palette && s.menu == 0 && s.io == 0 && s.action == .Idle
 }
 
-priv fn show_draft(mut s: State,move draft: Proposal,submitted: bool) {
-    let initial = s.draft.waiting || !has_draft(s)
-    let open = !s.full && (s.draft.open || s.draft.waiting || (initial && !s.draft.hidden && empty_patch(s.patch) && !s.controls))
+priv fn show_draft(mut s: State,move draft: Proposal,submitted: bool,client: u64 = 0) {
+    let initial = !has_draft(s) || s.draft.client != client
+    let hidden = !initial && s.draft.hidden
+    let open = !s.full && !hidden && (s.draft.open || s.mcp_mode == 2 || (empty_patch(s.patch) && !s.controls))
+    let continuation = continuing_agent(s,client)
+    if continuation { s.agent.age = 0.0 }
     let stage = State { patch: draft.data.patch.clone() }
     sync_faces(mut stage)
     let layout = DraftLayout {}
@@ -80,17 +83,18 @@ priv fn show_draft(mut s: State,move draft: Proposal,submitted: bool) {
     let panel = Review { offer: .Some(move draft),playing: !s.paused }
     let announce = initial || ready != s.draft.submitted || s.draft.since_update >= 6.0
     let attention = if s.reduced_motion { 6.0 } else if announce { 0.0 } else { s.draft.attention }
-    s.draft = AgentDraft { attention,since_update: 0.0,layout: move layout,panel: move panel,build: move build,open,hidden: s.draft.hidden,
+    s.draft = AgentDraft { attention,since_update: 0.0,layout: move layout,panel: move panel,build: move build,open,hidden,client,continuation,
         submitted: ready,generation: s.draft.generation+1 }
 }
 
 // Wall time keeps the cue alive on a paused board. New previews from one
 // stream extend the active colour without repeatedly firing the pulse.
 priv fn draft_clock(mut s: State,dt: f32) -> bool {
+    if s.agent.age < 90.0 { s.agent.age += dt }
     if s.draft.since_update >= 6.0 && s.draft.attention >= 6.0 { return false }
     s.draft.attention = clamp(s.draft.attention+dt,0.0,6.0)
     s.draft.since_update = clamp(s.draft.since_update+dt,0.0,6.0)
-    has_draft(s) && !s.draft.waiting && !watching(s) && !s.full
+    has_draft(s) && !watching(s) && !s.full
 }
 
 priv fn watch_pulse(age: f32) -> f32 {
@@ -102,7 +106,6 @@ priv fn watch_pulse(age: f32) -> f32 {
 priv fn draft_action(mut s: State,action: DraftAction) {
     if s.menu != 0 || s.action != .Idle || s.full { return }
     if action == .Back {
-        s.draft.waiting = false
         s.note = ""
         s.draft.open = false
         s.draft.hidden = true
@@ -113,10 +116,9 @@ priv fn draft_action(mut s: State,action: DraftAction) {
     if action is .Accept(revision,generation) {
         if revision != s.revision || generation != s.draft.generation || !can_accept_draft(s) { return }
         let .Some(accepted) = s.review.offer.take() else { return }
-        land_patch(mut s,move accepted.data,accepted.edit,true)
+        land_patch(mut s,move accepted.data,accepted.edit,true,s.draft.client)
         return
     }
-    s.draft.waiting = false
     let .Some(o) = s.draft.panel.offer else { return }
     let stage = State { patch: o.data.patch.clone() }
     sync_faces(mut stage)
@@ -160,11 +162,11 @@ priv fn draft_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     let preview = draft_state(s,w,h)
     let review = s.draft.submitted && offer_ready(s)
     let ready = can_accept_draft(s)
-    let title = if ready { "Draft ready" } else { "Agent draft" }
+    let title = if ready { "Draft ready" } else { "Agent working" }
     let status = if s.draft.panel.failed { "Output unavailable" }
         else if o.data.candidates == 0 { "Waiting for Output" }
         else if ready && o.simulated { "Test inputs" } else if ready { "Preview" }
-        else if review { "Finishing…" } else { "Preview only" }
+        else if review { "Finishing…" } else { "Preview" }
     let count = if o.data.nodes == 1 { "1 node" } else { "${o.data.nodes} nodes" }
     v.stack("agent-preview",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center }) { v =>
         v.key(.Escape,ui.Mods {},.Escape)
@@ -179,6 +181,9 @@ priv fn draft_screen(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
                 divider(mut v,"right")
                 button(mut v,"replay","Replay",70.0,.Draft(.Replay),false)
                 button(mut v,"back","Back to live   Esc",138.0,.Draft(.Back),false)
+                if !review {
+                    button(mut v,"revert","Revert",78.0,.RevertAgent(s.revision,s.draft.generation),false)
+                }
                 if review {
                     button(mut v,"review","Compare",84.0,.Proposal(.Open),false)
                     acceptance(s,o,ready,.Draft(.Accept(s.revision,s.draft.generation)),mut v)

@@ -2,16 +2,14 @@
 
 Vessel exposes its graph, node catalogue and Metal renderer over MCP on standard input and output. The server and the editor are the same Blood executable. No daemon or network listener is required.
 
-## Start with a reference
+## One prompt
 
-1. On a fresh board use **⌘N → Build with an agent**. For a starting point, hover over a tile in **Examples** and choose **Remix ↗** or highlight the tile and press **⌥Return**. For an open file press **⌘K**. Tab and Shift-Tab move between options. Return selects one.
-2. Choose **Observe**. Under **Copy a prompt**, choose **Build** for a new idea, **Remix** to edit the current board or **Inspect** for a walkthrough. Copy for Codex or Claude Code and paste in your host with a reference or a description. Opening the gallery or copying text never changes access.
-3. Review the setup command in the host. It uses an absolute path to the running executable. You may need to refresh the host after registering the server. Copying a prompt leaves your host settings alone.
-4. After you copy a Build or Remix prompt, **Waiting for agent** appears. The first draft opens automatically. Click **×** to cancel the wait. **Back to live** or **Esc** returns to your board and keeps you there through later previews. Use **Watch build** to return to the draft, or **View edit** when it is ready. **Replay** redraws the latest graph. Inspect and prompts copied outside Vessel do not arm this switch.
-5. Once the agent submits a complete proposal and it finishes drawing, choose **Accept edit** right there. A replacement is labelled **Replace board**. For a closer look choose **Compare**, then switch between **Current** and **Proposed** and between **Graph** and **Output**. You can also adjust the layout or discard it there.
-6. Acceptance takes one undo step. You can stay in **Observe** the whole time. Local edits invalidate the proposal. Turn MCP **Off** when finished.
+1. Open any board or start one with **⌘N**. Click **Copy prompt** or press **⌘K**. In Examples, **⌥Return** opens the selected example and copies the prompt together.
+2. Paste into your agent with your request. Attach a reference if helpful. Codex and Claude Code use the same prompt. It tells the host to reuse existing tools and gives the local executable path for a first connection. Some hosts require a refresh after registration.
+3. Ask a question for a walkthrough, or ask for a change. On the first changed preview, the board shows the agent working automatically. **Back to live** or **Esc** leaves the preview. **Watch agent** returns to it. Direct edits animate on the canvas too.
+4. **Revert** cancels a pending preview and rejects late writes based on the discarded revision. **Revert agent edit** restores the start of the latest uninterrupted run. **⌘Z** undoes one transaction. **⇧⌘Z** redoes it.
 
-In Preview 7 and later the editor keeps a checkpoint of an existing board when you accept an agent edit or a live Patch client commits one. Preview requests leave the project untouched. Press **⌘J → Versions → Before agent edit → Open as copy** to recover the earlier graph. For an independent starting point, duplicate the board *before* asking for edits. File-mode clients should work on an explicit copy. [Try a voice-driven remix with Codex](preview-7.md#voice-and-controls).
+The editor groups consecutive changes by the same local client. A new prompt copy, another client, a manual edit or 90 seconds of inactivity starts a new run. Revert stays available after inactivity. A later manual edit retires the shortcut so it cannot erase your work. Recover the earlier board with **⌘J → Versions → Before agent edit → Open as copy**. Previewing alone writes no project.
 
 ![A woven scene proposed by Claude Code in the native review window](review.png)
 
@@ -29,9 +27,9 @@ For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel
 
 Each successful, changed preview can reveal new nodes and draw their connections in dependency order. Vessel can only show operations the host has sent. To show a work in progress, send an initial branch with `view: "board"` even before wiring Output. Use the returned `preview_id` as `from_preview` and append the next branch. Changing just the time or test inputs keeps existing cards in place. A single complete batch also plays as a sequence.
 
-The moving draft is a separate view. **Accept edit** is available for a complete proposal submitted with `review: true`. A preview by itself never writes the document. Applying a fully assembled draft keeps its nodes in place. With direct Patch access the editor commits the entire batch at once, then animates the change. You can start editing immediately or undo the whole batch with ⌘Z.
+A preview leaves the live document untouched. The agent applies the chosen result directly when asked to make a change. A client may request an optional comparison using `review: true` for an explicit proposal. In that case use **Accept edit** or **Compare**. Never submit a second copy after acceptance.
 
-To give an agent a frozen snapshot for a standalone app or live wallpaper, see [Players](players.md). That handoff works with MCP access off.
+To give an agent a snapshot for a standalone app or live wallpaper, see [Players](players.md). That handoff uses a local copy.
 
 ## Manual setup
 
@@ -50,21 +48,17 @@ Build with `make app` or `blood build -o vessel`. For an MCP host with JSON sett
 
 For a host with separate configuration fields, set the command to the executable and pass `mcp` as the first argument. The server waits for an MCP handshake. There is no interactive terminal prompt.
 
-Try **Examples → Spectrum** with **Observe** enabled.
+Try **Examples → Spectrum**.
 
 > Inspect the active Vessel graph. Show me the existing frame at 2 seconds and preview a midnight blue and copper Colour Ramp at the same time. Compare the two PNGs. Leave the graph unchanged.
 
-To accept the change locally, ask the client to send its last preview with `review: true`. To authorize direct changes instead, choose **MCP read → Patch** and tell the agent to commit the approved operations once. Press **⌘Z** to undo and **⌘S** to save a file. **MCP edit → Off** closes access.
+To make a change, ask the agent to apply the preview. No editor setting is needed.
 
-### What access means
+### Local access
 
-| Mode | Access |
-| --- | --- |
-| Off (default) | No graph connection. Clients can still discover the built-in catalogue, authoring guide and prompts. |
-| Observe | Read the open graph, pinned controls and diagnostics, render frames, offer proposed edits for local review, preview them as PNGs and validate them with `dry_run`. |
-| Patch | Observe plus graph edits, including replacing the entire graph. |
+While the editor is open, processes running under **your macOS account** can read and change the current board, including embedded art, notes and unsaved work. The connection follows you between projects. A copied prompt helps configure the host. It is not a secret or authorization token. Use trusted local clients.
 
-Access applies to processes running as **your macOS user** while enabled. It covers all local clients for the opted-in editor, including when you open another graph. Use a trusted client. The app and server verify the peer's user ID over a mode-0600 Unix domain socket at `~/Library/Caches/vessel-mcp.sock`. Only one running editor can own it at once. The app starts with access off each time.
+The editor listens on a user-only Unix socket at `~/Library/Caches/vessel-mcp.sock` and checks peer identity. It opens no network port for MCP. Only one editor can own the socket. A second editor retries when the first quits. Quit the editor to close access. Standalone players have no live graph server.
 
 The server has no tool for running code, exporting files, selecting data feeds, configuring credentials or starting audio capture. Images, graph structure and driven values can reveal information about connected sources. The MCP host controls what it sends to a model. Live typing and agent activity are excluded from MCP images and driven values. A board image draws only the proposed or committed graph on a separate surface. It never captures a window or display. [Agent activity](agent-activity.md) uses its own opt-in listener.
 
@@ -81,7 +75,7 @@ cp examples/archive/Spheres.vessel /tmp/MyScene.vessel
 ./vessel mcp --file /tmp/MyScene.vessel --allow-patch
 ```
 
-In a host config, use `["mcp", "--file", "/tmp/MyScene.vessel", "--allow-patch"]` as the arguments. The file must exist, be a regular `.vessel` file and fit in 2 MiB. The server refuses a symlink as the final path component. Clients cannot choose a different path. File mode works independently of the app’s MCP menu. Committed edits replace the selected file atomically and have no editor undo history.
+In a host config, use `["mcp", "--file", "/tmp/MyScene.vessel", "--allow-patch"]` as the arguments. The file must exist, be a regular `.vessel` file and fit in 16 MiB. The server refuses a symlink as the final path component. Clients cannot choose a different path. File mode works independently of the app’s MCP menu. Committed edits replace the selected file atomically and have no editor undo history.
 
 The server rereads the file on each graph request and rechecks the contents under an advisory lock before saving. Revisions are local to a server session. Read a fresh revision whenever reconnecting. Keep a separate copy if another editor could write the file, since other applications may ignore advisory locks.
 
@@ -101,6 +95,10 @@ The server rereads the file on each graph request and rechecks the contents unde
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
 
 Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. Prompts include `build_from_reference`, `make_abstract_loop` and `remix_this_graph`.
+
+## Multiple Outputs
+
+Use `set_output` with an Output ID to choose the main view. Use `view:"board"` to inspect simultaneous previews. To route scenes to a single screen, [connect Switcher](outputs.md#author-with-an-agent) to the textures feeding those Outputs. Read `vessel_describe_node` for the complete lane list.
 
 ## Travel, lighting and local signals
 
@@ -238,7 +236,7 @@ Use `time` for animation seconds and `simulate.hour` for the clock. In [Alpenglo
 
 ### Direct editing
 
-To commit an authorised preview, send the original `base_revision`, the **complete flattened `ops`** and final `arrange` to **`vessel_apply_patch`** once. Omit `from_preview`, `time`, `view`, `review` and `simulate`. Never apply an edit again after the user has accepted it locally. For validation alone, pass `dry_run: true` to `vessel_apply_patch`. This returns a summary and works even when the graph has no renderable Output.
+To commit the saved result, send `{"base_revision":12,"from_preview":2}` to `vessel_apply_patch` in the same client. Replace both numbers with the returned IDs. Omit `ops` and `arrange`. Alternatively send the complete operations and layout choice with the current revision. Never include simulation or frame arguments. If the user reverted the work, stop. Do not replay the edit.
 
 Check the MCP result’s `isError` field and read its text before continuing. A failed operation rejects the whole batch. After a revision conflict, timeout or disconnection, read the graph again, reconcile the changes and preview the revised batch. A timed-out commit may already have landed.
 
@@ -282,4 +280,4 @@ To revise it, send `{"op":"set_note","id":0,"note":{"title":"Follow the kick","t
 - An entire stdio message or expanded preview can use up to 8 MiB. Each patch accepts 1–512 operations after expansion, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
 - Incomplete graphs are valid while editing. Use diagnostics to find missing inputs. A frame requires a renderable active Output and Metal on the Mac.
 - A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. Trim Curve has no past audio samples in a snapshot. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals unless you provide `simulate`.
-- Live readings can change between preview and commit. In **Observe**, a preview can use only readings already connected to the original active Output. Newly connected feeds use default values. In **Patch**, previews can sample the proposal’s connected sources. Previewing a wire never starts a feed.
+- Live readings can change between preview and commit. A preview can use connected, enabled sources. Adding a wire never starts a device. Private samples are filtered before they leave the editor.

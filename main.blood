@@ -1,9 +1,5 @@
 namespace vessel
 
-priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
-
-priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
-
 pub fn main() -> u8 {
     provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, Files, Documents, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
         let binary = runtime_path() ?? return 2
@@ -43,7 +39,7 @@ pub fn main() -> u8 {
         defer stop_audio(mut tap)
         let mic = Tap {}
         defer stop_audio(mut mic)
-        let app = State { can_review: true,patch: guided("Iris",iris()), icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
+        let app = State { mcp_mode: 2,can_review: true,patch: guided("Iris",iris()), icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
         app.reduced_motion = Gestures.reduced(Gestures.workspace(Gestures.workspaceClass()))
         projects_start(mut app)
         defer projects_finish(mut app)
@@ -63,6 +59,8 @@ pub fn main() -> u8 {
         defer close_gpu(move gpu)
         gpu.measured_ns = .Some(0)
         let art_preview:Option<ui.ImageId>=.None
+        let monitors = Monitors {}
+        defer close_monitors(move monitors)
         let gallery_cache = GalleryGPU {}
         defer close_gallery(move gallery_cache)
         let glints = Lighting {}
@@ -159,7 +157,8 @@ pub fn main() -> u8 {
                 let (media,_) = medium_counts(plan)
                 app.volume_layers = media
                 if app.warning != plan.warning { app.warning = plan.warning.clone() }
-                let tex = frame(mut gpu,plan,history,ram_history,app.dirty,display_width)
+                let small = !app.full && !app.popped && !on_canvas(app) && app.monitors.len()>0
+                let tex = board_frame(mut monitors,mut gpu,plan,history,ram_history,app.dirty,display_width,small)
                 // The gallery and review can use the same queue later in this tick.
                 if count > 0 && !app.paused && !app.before.is_some() { scene_ns = gpu.measured_ns.unwrap_or(0) }
                 app.dirty = false
@@ -170,6 +169,7 @@ pub fn main() -> u8 {
                 if tex == 0 || !sh.bind_external(SLOT,.MetalTexture,tex,true) { return 3 }
                 scene.invalidate()
             }
+            if monitor_tick(mut monitors,mut app,gpu,mut sh,now,scene_ns,history,ram_history) { scene.invalidate() }
             if blank && app.menu == 5 && !app.paused { scene.invalidate() }
             if preview_art(mut app,mut art_preview,mut sh) {scene.invalidate()}
             if app.menu == PROJECTS_MENU && project_preview(mut app.picker_projects,mut gallery_cache,mut gpu,mut sh) { scene.invalidate() }

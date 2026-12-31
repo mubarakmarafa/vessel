@@ -1,0 +1,166 @@
+namespace vessel
+
+// Numbered rows are stable physical sockets. The fader and incoming
+// control, by contrast, use the contiguous list of connected scenes.
+priv fn switch_modes_y(n:Node) -> f32 { BODY_START+SOCKET_ROW*scene_rows(n).to_f32()+ROW_SPACE }
+priv fn switch_y(index:u64) -> f32 { BODY_START+SOCKET_ROW*(index.to_f32()+0.5) }
+priv fn panel_bounds(p:Patch,id:u64) -> (f32,f32) {
+    let n=p.nodes[id]
+    if n.kind!=SWITCHER { return bounds(n.kind) }
+    knob_bounds(n,bank_at(p,id))
+}
+priv fn knob_bounds(n:Node,bank:SceneBank) -> (f32,f32) {
+    if n.kind!=SWITCHER { return bounds(n.kind) }
+    let count=scene_count(bank)
+    (1.0,if count<2 {1.0} else {count.to_f32()})
+}
+
+priv fn knob_value(s:State,id:u64) -> u32 {
+    let n=s.patch.nodes[id]
+    if n.kind!=SWITCHER { return n.value }
+    let index=selected_scene(s.patch,id,s.live,s.curves)
+    if index==NONE { 1 } else { scene_number(bank_at(s.patch,id),index).to_u32() }
+}
+
+priv fn scene_caption(p:Patch,src:u64,owner:u16,z:f32) -> str {
+    let at=src
+    let cap:u64=if z<0.72 {12} else {17}
+    for _ in 0..12 {
+        if at>=p.nodes.len() { break }
+        let n=p.nodes[at]
+        if n.group!=0 && n.group!=owner {
+            let index=group_index(p,n.group)
+            if index!=NONE { return short_title(group_name(p.groups[index]),cap) }
+        }
+        if n.kind==CAUSTICS || artwork_source(n.kind) || n.kind==PATH_LIGHTS || n.kind==SWITCHER ||
+            n.kind==COMPOSITE || n.kind==JOIN || primitive(n.kind) || point_kind(n.kind) || n.kind==VOLUME {
+            return short_title(title(n.kind),cap)
+        }
+        if n.kind==SCATTER { at=n.field } else { at=n.src }
+    }
+    short_title(title(p.nodes[src].kind),cap)
+}
+
+priv fn gather_count(p:Patch,id:u64) -> u64 {
+    let count:u64=0
+    for n in p.nodes {
+        if n.kind==OUTPUT && n.src!=NONE && n.src!=id { count+=1 }
+        if count>=CHANNELS { break }
+    }
+    count
+}
+
+// Fan out each existing Output's texture. Keep the user's Outputs (with
+// their own view settings) untouched. The whole action is one undo step.
+priv fn gather_outputs(mut s:State,id:u64) {
+    let router=s.patch.nodes[id]
+    let bank=SceneBank {}
+    let views:Vec<SceneView>=[]
+    if router.kind!=SWITCHER || router.format>0 { return }
+    let selected=NONE
+    let anchor=NONE
+    let count:u64=0
+    let edge=router.x
+    for i in 0..s.patch.nodes.len() {
+        if i!=id && visible_rect(s,i) is .Some(rect) && rect.x+rect.w+94.0>edge {
+            edge=rect.x+rect.w+94.0
+        }
+        let card=s.patch.nodes[i]
+        if card.kind!=OUTPUT || card.src==NONE { continue }
+        if card.src==id { selected=i; continue }
+        if count==CHANNELS || !compatible(s.patch,card.src,id,scene_lane(count)) { continue }
+        let v=extra(s.patch,i)
+        if v!=(Settings {}) { views.push(SceneView {slot:count,x:v.x,y:v.y,z:v.z,rx:v.rx,ry:v.ry}) }
+        bank.bank[count]=packed(card.src)
+        count+=1
+        if i==s.patch.active { router.value=count.to_u32() }
+        if anchor==NONE || card.y<s.patch.nodes[anchor].y { anchor=i }
+    }
+    if count==0 { s.note="Connect textures from other branches first."; return }
+    if selected==NONE && !room(mut s,1) { return }
+    if selected==NONE && router.group==0 {
+        router.x=edge
+        router.y=s.patch.nodes[anchor].y
+    }
+    if router.x+CARD+98.0>10000000.0 { s.note="Move Switcher closer to the board."; return }
+    checkpoint(mut s)
+    s.patch.nodes[id]=router
+    store_bank(mut s.patch,id,bank)
+    for v in views { s.patch.poses.insert(id*CHANNELS+v.slot,v) }
+    if selected==NONE {
+        selected=put(mut s.patch,Node {src:id,preview:620,..node(OUTPUT,router.x+CARD+98.0,router.y)})
+    }
+    s.patch.active=selected
+    sync_formats(mut s.patch)
+    fit(mut s,s.viewport.x,s.viewport.y)
+    trace(mut s,id,NONE)
+    s.note="$count scenes · Click a row to switch"
+}
+priv fn switch_down(mut s:State,id:u64,x:f32,y:f32) -> bool {
+    let n=s.patch.nodes[id]
+    if y>=CAP && y<BODY_START && x<CARD-65.0 && n.format==0 && gather_count(s.patch,id)>1 {
+        gather_outputs(mut s,id)
+        return true
+    }
+    if x<GUTTER || x>CARD-GUTTER { return false }
+    if row_hit(y,switch_modes_y(n)) {
+        let mode=clamp((x-GUTTER)*3.0/INNER,0.0,2.0).to_u16()
+        if n.detail!=mode {
+            let start=knob_value(s,id)
+            checkpoint(mut s)
+            s.patch.nodes[id]=Node {detail:mode,value:start,..n}
+            trace(mut s,id,NONE)
+        }
+        return true
+    }
+    if y<BODY_START || y>=BODY_START+scene_rows(n).to_f32()*SOCKET_ROW { return false }
+    let slot=((y-BODY_START)/SOCKET_ROW).to_u64()
+    if slot>=CHANNELS || bank_at(s.patch,id).bank[slot]==0 { return false }
+    if switch_input(s.patch,n,s.live).is_some() {
+        s.note="Scene driven by ${title(s.patch.nodes[n.signal].kind)} · Unplug signal for manual control"
+        return true
+    }
+    let value=scene_number(bank_at(s.patch,id),slot).to_u32()
+    if n.value!=value || n.detail!=0 {
+        checkpoint(mut s)
+        s.patch.nodes[id]=Node {value,detail:0,..n}
+        trace(mut s,id,scene_lane(slot))
+    }
+    true
+}
+
+priv fn switch_rows(s:State,id:u64,z:f32,mut v:ui.View<Msg>) {
+    let n=s.patch.nodes[id]
+    let bank=bank_at(s.patch,id)
+    let picked=selected_scene(s.patch,id,s.live,s.curves)
+    let where=world(s,s.pointer)
+    let text=clamp(type_scale(z),z,z*1.25)
+    for index in 0..scene_rows(n) {
+        let active=picked==index
+        let src=unpack(bank.bank[index])
+        let hot=where.x>=n.x+GUTTER && where.x<n.x+CARD-GUTTER && std.f32.abs(where.y-n.y-switch_y(index))<SOCKET_ROW*0.5 && !s.proof
+        let tint=if active { rgb(55,56,60) } else if src!=NONE && hot { rgb(44,45,48) } else { rgb(32,33,35) }
+        let color=if active { ink() } else if src!=NONE { rgb(191,192,197) } else { muted() }
+        v.row("scene$index",ui.Box { w:.Fixed(INNER*z),h:.Fixed(SOCKET_ROW*z),align:.Center,
+            gap:10.0*z,pad:ui.Insets.xy(8.0*z,0.0),style:v.style(ui.Style {bg:.Some(tint),clip_children:true}) }) { v =>
+            let number=if src==NONE { "+" } else { "${scene_number(bank,index)}" }
+            v.row("rank",ui.Box {w:.Fixed(20.0*z),justify:.Center,align:.Center}) { v =>
+                label(mut v,"index",number,if active {rgb(255,103,110)} else {muted()},11.0*text)
+            }
+            let name=if src==NONE { "Texture" } else { scene_caption(s.patch,src,n.group,z) }
+            label(mut v,"title",name,color,12.0*text)
+        }
+    }
+    v.rect("spacer",ui.Box { h:.Fixed(ROW_SPACE*z) })
+    v.row("mode",ui.Box {w:.Fixed(INNER*z),h:.Fixed(ROW_H*z),gap:2.0*z}) { v =>
+        for mode in 0..3 {
+            let selected=n.detail.to_u64()==mode
+            let fill=if selected {rgb(68,69,74)} else {rgb(20,20,22)}
+            v.row("mode$mode",ui.Box {w:.Fixed((INNER-4.0)*z/3.0),h:.Fixed(ROW_H*z),
+                align:.Center,justify:.Center,style:v.style(ui.Style {bg:.Some(fill)})}) { v =>
+                label(mut v,"mode",detail_value(SWITCHER,mode.to_u16()),if selected {ink()} else {muted()},11.5*clamp(text,z,1.08*z))
+            }
+        }
+    }
+    v.rect("space",ui.Box { h:.Fixed(ROW_SPACE*z) })
+}

@@ -205,7 +205,7 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
 
 priv fn watch_button(mut v: ui.View<Msg>,s: State) {
     let ready = s.draft.submitted && offer_ready(s)
-    let name = if ready { "View edit" } else { "Watch build" }
+    let name = if ready { "View edit" } else { "Watch agent" }
     let pulse = watch_pulse(s.draft.attention)
     let fade = if ready { 0.0 } else { ease((s.draft.since_update-3.0)/3.0) }
     let base = rgb(152,25,42).mix_srgb(rgb(83,29,38),fade)
@@ -261,20 +261,19 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 button(mut v,"examples","Examples  ▾",94.0,.Menu(1),s.menu == 1)
             }
             v.row("playback",group) { v =>
-                if s.draft.waiting && s.mcp_mode != 0 {
-                    button(mut v,"cancel-watch","Waiting for agent   ×",156.0,.Draft(.Back),false)
-                    divider(mut v,"watch-cut")
-                } else if has_draft(s) {
+                if has_draft(s) {
                     watch_button(mut v,s)
                     divider(mut v,"watch-cut")
+                } else if can_revert_agent(s) {
+                    button(mut v,"revert","Revert agent edit",134.0,.RevertAgent(s.revision,s.draft.generation),false)
+                    divider(mut v,"revert-cut")
+                } else if !empty_patch(s.patch) && w >= 880.0 {
+                    button(mut v,"copy","Copy prompt",108.0,.AskAgent,false)
+                    divider(mut v,"agent-cut")
                 }
                 if offer_ready(s) && (!s.draft.submitted || !has_draft(s)) {
                     button(mut v,"proposal","Compare",84.0,.Proposal(.Open),true)
                     divider(mut v,"proposal-cut")
-                }
-                if s.mcp_mode > 0 {
-                    button(mut v,"access",if s.mcp_mode == 1 { "MCP read" } else { "MCP edit" },84.0,.Menu(2),true)
-                    divider(mut v,"access-cut")
                 }
                 if s.activity.enabled || s.agent_demo {
                     button(mut v,"listen",if s.agent_demo { "Agent demo  ×" } else { "Agents on  ×" },112.0,.AgentMode(0),true)
@@ -376,7 +375,7 @@ priv fn project_menu(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     if s.patch.active != NONE { menu_item(mut v,"player","Make a player…","›",.Purpose(.App)) }
     rule(mut v,"first")
     menu_item(mut v,"agents","Agent activity","›",.Menu(9))
-    menu_item(mut v,"agent","Connect an agent","⌘K",.Menu(2))
+    menu_item(mut v,"agent","Copy agent prompt","⌘K",.AskAgent)
     menu_item(mut v,"pins","Pinned controls","⌘I",.Controls)
     menu_item(mut v,"trace","Trace graph","⌘T",.Trace)
     menu_item(mut v,"flow","Signal flow",if s.flow_on { "On" } else { "Off" },.Flow)

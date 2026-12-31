@@ -5,12 +5,11 @@ namespace vessel
 priv const DRAW_WIRE: f32 = 0.31
 priv const SHOW_CARD: f32 = 0.19
 
-@derive(Copy)
 priv struct Cue {
     show: f32 = -1.0
     light: f32 = -1.0
     lane: u64 = OUTLET
-    wires: [f32; 9] = [-1.0; 9]
+    wires: [f32; 34] = [-1.0; 34]
 }
 priv struct Assembly {
     cues: Vec<Cue> = []
@@ -60,12 +59,13 @@ priv fn assemble(before: Patch,s: State,prior: Assembly,delay: f32 = 0.0) -> Ass
         let id = cue_id(s,i)
         if !same_node(before,s.patch,i) { fresh[id] = true }
         else {
-            if i < prior.cues.len() { a.cues[i] = prior.cues[i] }
+            if i < prior.cues.len() { a.cues[i] = prior.cues[i].clone() }
             let old = before.nodes[i]
             // Layout, selection and rewritten coordinates do not light up a card.
             if (Node { x: old.x,y: old.y,selected: old.selected,..node_now }) != old || extra(s.patch,i) != extra(before,i) || trim_at(s.patch,i) != trim_at(before,i) || camera_at(s.patch,i) != camera_at(before,i) { touch[id] = true }
         }
-        for k in INPUT_LANES {
+        for k in 0..input_end(s.patch.nodes[i].kind) {
+            if k==OUTLET { continue }
             if new_wire(before,s,i,k) { incoming[id] = true }
         }
     }
@@ -94,7 +94,8 @@ priv fn assemble(before: Patch,s: State,prior: Assembly,delay: f32 = 0.0) -> Ass
     for i in 0..n {
         if s.patch.nodes[i].kind == NONE { continue }
         let id = cue_id(s,i)
-        for k in INPUT_LANES {
+        for k in 0..input_end(s.patch.nodes[i].kind) {
+            if k==OUTLET { continue }
             let from = wire_source(s.patch,i,k)
             if from == NONE || inside_group(s,from,i) { a.cues[i].wires[k] = -1.0; continue }
             if !new_wire(before,s,i,k) { continue }
@@ -119,7 +120,7 @@ priv fn card_alpha(s: State,id: u64) -> f32 {
     ease((s.build.clock-s.build.cues[i].show)/SHOW_CARD)
 }
 priv fn wire_start(s: State,id: u64,k: u64) -> f32 {
-    if id >= s.build.cues.len() || !assembling(s.build) { return -1.0 }
+    if k>=LANE_END || id >= s.build.cues.len() || !assembling(s.build) { return -1.0 }
     s.build.cues[id].wires[k]
 }
 priv fn wire_progress(s: State,id: u64,k: u64) -> f32 {

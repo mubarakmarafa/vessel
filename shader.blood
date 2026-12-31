@@ -886,6 +886,7 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
     ink=materialRamp(ink,id,sample.time,item.xyz,d,samples,ram,lattice);
     float strength=emissionAt(id,sample.time,item.xyz,d,samples,ram,lattice);
     float gain=(d[379]==3 ? 0. : 1.)+strength;
+    float pixelScale=params.operation;
     if(sample.shape==88 || cloud) {
         float temperature=fieldRandom(id,uint(d[6])+74u);
         if(d[356]==0 && params.tint>=0)
@@ -896,11 +897,18 @@ vertex Dot spiral(uint id [[vertex_id]], constant Params &params [[buffer(0)]],
         intensity*=.87+.13*sin(21.*k+sample.time*(.78+1.57*floor(k*5.)));
         float angular=cloud ? clamp(sqrt(perspective),.68,2.8) : perspective;
         float diameter=clamp((2.8+.41*m)*(1.+13.*giant)*params.size*d[346]*angular,2.,365.);
-        return {float4(p,0,1),diameter,ink*min(16.,intensity)*gain*fade,giant>.5 ? 1. : 0.};
+        float scaled=diameter*pixelScale, r=max(scaled,1.6);
+        return {float4(p,0,1),r,ink*min(16.,intensity)*gain*fade*(scaled*scaled/(r*r)),giant>.5 ? 1. : 0.};
     }
-    if (params.instanced == 0) return {float4(p,0,1), 2.0, gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink),-1.};
+    if (params.instanced == 0) return {float4(p,0,1), 2.0, pixelScale*pixelScale*gain*fade*(params.tint == 0 && d[356]==0 ? float3(.38,.63,.77) : ink),-1.};
     ink*=gain;
-    return {float4(p,0,1), min(480.,perspective * params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade)), ink * (.32 + .68*k)*fade,-1.};
+    float size=min(480.,perspective * params.size * d[346] * (1.8 + 2.9*k) * (.55+.45*fade));
+    if(pixelScale<1.) {
+        float scaled=size*pixelScale;
+        size=max(scaled,1.4);
+        ink*=scaled*scaled/(size*size);
+    }
+    return {float4(p,0,1), size, ink * (.32 + .68*k)*fade,-1.};
 }
 
 
@@ -1451,6 +1459,7 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
     }
     float2 extent = float2(src.get_width(),src.get_height())*.5;
     float2 q = p-extent;
+    float scale=extent.y/540.;
     float4 sample=src.sample(s,p);
     float3 light=sample.rgb;
     float coverage=sample.a;
@@ -1487,7 +1496,7 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
             float3 bloom=0;
             for(int i=0;i<12;i++) {
                 float angle=i*2.39996323;
-                float2 tap=float2(cos(angle),sin(angle))*(1.5+i);
+                float2 tap=float2(cos(angle),sin(angle))*(1.5+i)*scale;
                 bloom+=src.sample(s,p+tap).rgb+src.sample(s,p-tap).rgb;
             }
             light+=bloom*(.05*amount);
@@ -1518,7 +1527,7 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
             coverage=1;
             break;
         case 10:
-            sample=src.sample(s,p + q * dot(q,q) * 0.00000020 * amount);
+            sample=src.sample(s,p + q * dot(q,q) * 0.00000020 * amount/(scale*scale));
             light=sample.rgb;
             coverage=sample.a;
             break;
@@ -1534,7 +1543,7 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
         case 144: {
             // A linear sample at the weighted centre of two adjacent texels
             // reproduces both Gaussian taps. Three sigma is the support radius.
-            float radius=clamp(2*amount,0.0,80.0);
+            float radius=clamp(2*amount,0.0,80.0)*scale;
             if(radius==0) break;
             float2 axis=params.operation==44 ? float2(1,0) : float2(0,1);
             float exponent=-4.5/max(radius*radius,.36);
@@ -1568,7 +1577,7 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
             // Radial lens shift grows cubically, leaving the optical axis fixed.
             float inv=rsqrt(dot(extent,extent));
             float2 radial=q*inv;
-            float2 shift=radial*(dot(radial,radial)*min(2*amount,128.0));
+            float2 shift=scale*radial*(dot(radial,radial)*min(2*amount,128.0));
             light.r=src.sample(s,p+shift).r;
             light.b=src.sample(s,p-shift).b;
             break;

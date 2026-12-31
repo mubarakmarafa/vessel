@@ -45,11 +45,11 @@ The desktop renderer targets 30 fps on power, 15 on battery and 1 in Low Power M
 
 ## Give the player its own icon
 
-Choose **Make a player…** or **⌘K → App**, select the launch mode, then click **Copy for Codex** or **Copy for Claude Code**. The prompt points at a private, temporary snapshot of the board and a preview PNG on your Mac. Paste it into a local agent with a short art direction. For example,
+Choose **Make a player…**, select the launch mode, then click **Copy for Codex** or **Copy for Claude Code**. The prompt points at a private, temporary snapshot of the board and a preview PNG on your Mac. Paste it into a local agent with a short art direction. For example,
 
 > Call it Blue Hour. Use an indigo vinyl record with a warm crescent label for the icon. Keep it readable in the Dock.
 
-The agent can work with Vessel's agent access **Off**. It only needs the local snapshot and the executable. The prompt asks it to verify the signature, keep the icon source and delete its two temporary files when finished. If you discard the prompt, its snapshot can remain in the temporary directory. Treat the board and PNG as private and review your agent's access to local files.
+The agent only needs the local snapshot and the executable. The prompt asks it to verify the signature, keep the icon source and delete its two temporary files when finished. If you discard the prompt, its snapshot can remain in the temporary directory. Treat the board and PNG as private and review your agent's access to local files.
 
 <img src="quill-icon.png" width="190" alt="Mac player icon with cherry, coral and marigold paper coiled into a spiral">
 

@@ -4,11 +4,15 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 5.45 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 5.48 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 114 node types, fourteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 115 node types, fourteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 **Updating?** Save each open board to a new `.vessel` file before quitting. Use **⌘S** in older builds or **⇧⌘S** in Preview 10 and later. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-7.md#keep-your-board).
+
+**[Preview 12 · Signal Room](docs/preview-12.md)** · [Open the ten-scene board](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.12/Signal-Room.vessel). Click a row on **Switcher** to cut the big picture from paper curls to a cloud, a nebula or a pool of refracted light. Every small screen keeps playing. Press **F** to present the selected Output.
+
+[![Ten live previews feeding the Switcher, with Quill playing on the large Output.](docs/signal-room.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.12/Signal-Room.vessel)
 
 **[Preview 11](docs/preview-11.md)** · Open **Examples → Nebula Flight** and try **Audio → Test bands**. Bass speeds up the [camera](docs/camera.md). The nearest stars move past the gas as the camera glides between beats. Export a [live wallpaper](docs/players.md) and use the picture frame in the menu bar to switch on system audio.
 
@@ -100,6 +104,8 @@ Start a new board with **⌘N**. Press **Tab**, type **Cube** and press Return. 
 
 Drop a compatible unused node onto a cable. The two sockets light up and **Release to insert** confirms the connection. Vessel makes room and reconnects both ends in one undo step. Press Esc before releasing to cancel.
 
+To monitor several pictures, give each branch an **Output**. Click a preview to make it active. To switch one screen between them, add **Switcher** with **Tab** and click **Gather** on its empty card. Choose a row, **Step** in order or **Shuffle**. [How switching and preview rates work](docs/outputs.md).
+
 To give each layer its own effects, wire two **Render** nodes into **Composite**. Place Glare between one Render and Composite to light just that layer. Place Grain after Composite to finish the whole image.
 
 For a field of spheres, wire **Grid → Instance on Points → Render → Output**. Feed **Ico Sphere** into **Instance**, then connect **Bass** to **Scale**. Start **Test bands**, move the wire to **Midrange**, and try a different primitive. [Spheres](examples/archive/Spheres.vessel) adds a wave that changes the size at each point.
@@ -131,7 +137,7 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Frame the picture | ⇧F switches Fill and Fit while presenting. In a detached window use F or double-click |
 | Move Output into its own window | **Pop out** or ⇧⌘P. ⌘I keeps controls open. ⌥⌘P floats the window on top |
 | Return the picture to the board | Click **Bring back** or close the viewer with ⌘W |
-| Open agent access | ⌘K. Tab between options and press Return to select |
+| Copy a prompt for your agent | ⌘K |
 | Undo or redo | ⌘Z, ⇧⌘Z |
 | Browse projects and versions | ⌘J |
 | Open, Save, Save As | ⌘O, ⌘S, ⇧⌘S |
@@ -144,34 +150,32 @@ The first edit saves an example or imported board as a local project. Vessel res
 
 Autosave leaves portable files alone. The first **⌘S** asks for a name and location. Further saves update that file for this editing session. **⇧⌘S** chooses a new copy. If the file changed elsewhere, Vessel asks for a new destination. Open a `.vessel` file in Finder or press **⌘O** to edit a fresh working copy. The editable JSON includes the graph, layout, notes, camera, groups and pins. [Projects and recovery](docs/preview-7.md)
 
-## Remix a board with Claude Code or Codex
+## Work with Claude Code or Codex
 
-In **Examples**, hover over **Alpenglow** and click **Remix ↗**. Or open any project, press **⌘K** and choose **Remix**. Choose **Observe**, then copy the prompt for your host. Paste it with a direction like this one.
+Open a board or choose **Examples → Alpenglow**. Click **Copy prompt** or press **⌘K**. Paste it into your agent and tell it what you want.
 
-> Keep the mountains and their CPU motion. Hold Time of Day at midnight. Let the bass swell the moon and give me a Moon size slider. Show me the result for review.
+> Keep the mountains and their CPU motion. Hold Time of Day at midnight. Let the bass swell the moon and give me a Moon size slider.
 
 [Open the original night remix](docs/reference/Indigo-Pass.vessel) · [Follow the remix](docs/remix.md)
 
 The **[Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md)** teaches Claude Code and Codex how to read a reference, lay out a graph, test quiet and peak inputs, and check GPU timings before proposing an edit. It ships inside the Mac app. You can also [download the skill separately](https://github.com/mubarakmarafa/vessel/releases/latest/download/vessel-graphs.zip). The copied prompt works without a separate skill installation.
 
-To start from a picture, choose **Build** and attach the reference when you paste the prompt. Choose **Inspect** for a tour of an existing board.
+Attach a reference or ask how the current scene works. The first preview appears automatically. **Esc** returns to the live scene while the agent works. Requested changes land directly. Use **Revert agent edit** to roll back the run, **⌘Z** for a single step or **⌘J → Versions** for earlier work.
 
-Copying a Build or Remix prompt tells Vessel to follow the next agent preview. The watch button turns red when a draft arrives. **Back to live** or Esc returns to the original board. New previews keep arriving in the background. Choose **Watch build** or **View edit** to return.
-
-Choose **Accept edit** for the finished draft or **Compare** to switch between the two versions in the same viewer. If the proposal replaces the current board, Vessel says **Replace board**. One ⌘Z restores the whole board. Stay in **Observe** to approve each change. **Patch** also allows direct edits.
+The editor accepts local MCP connections while open. Other processes under your macOS account can read and edit the current board through the same socket. Device inputs still need your action. Standalone players have no editor connection.
 
 To make an existing scene respond to your voice, [give Codex this microphone and controls prompt](docs/preview-7.md#voice-and-controls).
 
-Ask the agent to benchmark complex drafts before you accept. It can compare the [Metal timing and live editor readings](docs/mcp.md#measure-a-draft-before-accepting-it), then check the picture at quiet and peak input.
+Ask the agent to benchmark complex drafts before applying them. It can compare the [Metal timing and live editor readings](docs/mcp.md#measure-a-draft-before-accepting-it), then check the picture at quiet and peak input.
 
 [Watch the native walkthrough](https://mubarakmarafa.github.io/vessel/launch.mp4) · [Set up MCP](docs/mcp.md) · [See the reference experiments](docs/reference/README.md) · [Connect agent activity as an input](docs/agent-activity.md)
 
 ## Under the hood
 
-- **114 node types** cover geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **115 node types** cover geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
-- Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
-- A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
+- Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
+- A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 
 ```sh
 make check                 # blood check, blood lint, blood test

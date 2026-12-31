@@ -29,8 +29,9 @@ priv struct McpOp {
 priv struct McpBatch {
     base_revision: u64
     dry_run: Option<bool>
+    @std.Json(omit_empty: true) from_preview: Option<u64> = .None
     arrange: Option<bool>
-    ops: Vec<McpOp>
+    ops: Vec<McpOp> = []
 }
 
 @derive(std.Json)
@@ -190,6 +191,7 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
                 if k == CAUSTICS || k == CURL_NOISE || k == VOLUME_NOISE { row.label = "${detail_name(k)} (%)" }
                 if k == EXPOSURE { row.label = "Gamma (100 = 1.0)" }
                 if k == ARC { row.label = "Sweep (degrees)" }
+                if k == SWITCHER { row.label = "0 Select, 1 Step, 2 Shuffle" }
                 if k == FLOW { row.label = "Speed (100 = 8 s)" }
                 if k == FOCUS { row.label = "Focus distance (450 = 4.5 units)" }
                 if k == CONTROL { row.label = "Rest level (% of peak with an input, including while the source is off)" }
@@ -438,11 +440,15 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
 // Preview, dry run and commit all prepare exactly the same graph. Neither the
 // staging code nor the preview renderer can mutate the editor's state.
 priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
+    if edit.from_preview.is_some() { return .Err("Reuse a preview through its original stdio client.") }
     if app.mcp_mode == 0 { return .Err("MCP access is off.") }
     if app.mcp_mode != 2 && !edit.dry_run.unwrap_or(false) {
-        return .Err("Observe only. Enable Patch in Vessel or start the file server with --allow-patch.")
+        return .Err("Read-only session. Use the open editor for live changes, or --allow-patch for an explicitly selected file.")
     }
     if edit.base_revision != app.revision {
+        if app.agent_reverted == .Some(edit.base_revision) {
+            return .Err("The user reverted this edit. Stop here. Do not retry or reapply it without a new request.")
+        }
         return .Err("Revision conflict. Current revision ${app.revision}, ${mcp_node_count(app.patch)} nodes. Read vessel_get_graph and rebase your edit.")
     }
     if edit.ops.len() == 0 || edit.ops.len() > MCP_OP_LIMIT { return .Err("Use 1 to $MCP_OP_LIMIT operations per patch.") }
@@ -490,7 +496,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     .Ok(McpPrepared { patch: move checked, nodes: count, candidates: plan.count, changed, fit: arrange_all || replaced, moved })
 }
 
-priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
+priv fn mcp_preview(mut app: State, text: str,client: u64 = 0) -> McpAnswer {
     let req = std.json.decode<McpPreview>(text) ?? return mcp_error("Expected base_revision, ops and optional time, simulate, view, benchmark, review or arrange.")
     if req.from_preview.is_some() { return mcp_error("Reuse a preview through its original stdio client.") }
     let review = req.review.unwrap_or(false)
@@ -510,22 +516,22 @@ priv fn mcp_preview(mut app: State, text: str) -> McpAnswer {
             let frame = std.json.decode<McpFrame>(reply.text) ?? return mcp_error("Cannot prepare the review frame.")
             let draft = Proposal { data: move staged, edit: move batch, time: frame.time, inputs: move frame.live, simulated: !req.simulate.is_empty() }
             if review { app.review = Review { offer: .Some(draft.clone()) } }
-            show_draft(mut app,move draft,review)
+            show_draft(mut app,move draft,review,client)
         }
     }
     move reply
 }
 
-// The editor can accept the frozen candidate with one explicit click. This
-// private step changes neither the access level nor any capture permissions.
-priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, reviewed: bool) {
-    // Keep an already assembled, reviewed board in place when accepting it.
-    // Direct patches and offers the user hasn't watched still get a reveal.
-    let watched = reviewed && app.draft.submitted && app.draft.panel.rendered && !assembling(app.draft.build)
+// An applied draft keeps the already animated nodes in place. Direct writes
+// assemble on the live canvas with the same undo and recovery guarantees.
+priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, reviewed: bool,client: u64 = 0) {
+    let watched = (app.draft.panel.rendered || assembling(app.draft.build)) &&
+        app.draft.panel.offer is .Some(o) && encode_patch(staged.patch) == encode_patch(o.data.patch) &&
+        ((reviewed && app.draft.submitted) || watching(app))
+    if watched { app.build = std.mem.replace(mut app.draft.build,Assembly {}) }
     app.review = Review {}
     app.draft = AgentDraft {}
-    before_agent(mut app)
-    checkpoint(mut app)
+    agent_checkpoint(mut app,client)
     if app.socket.enabled || app.keys.enabled || app.mouse.enabled || mic_selected(app) {
         for op in edit.ops {
             if op.op == "clear" || op.op == "preset" {
@@ -543,21 +549,20 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
     if staged.fit || (staged.moved && !on_board(app)) { fit(mut app,app.viewport.x,app.viewport.y) }
     stop_flow(mut app)
     let op = edit.ops[0]
-    if watched { app.build = Assembly {} }
-    else if app.can_review && !app.full {
+    if !watched && app.can_review && !app.full {
         let prior = std.mem.replace(mut app.build,Assembly {})
         let replace = op.op == "clear" || op.op == "preset"
         app.build = if replace { assemble(Patch {},app,Assembly {}) }
             else { assemble(app.undo[app.undo.len()-1].patch,app,prior) }
-    } else if !app.full && edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
+    } else if !watched && !app.full && edit.ops.len() == 1 && op.id is .Some(id) && id < app.patch.nodes.len() && app.patch.nodes[id].kind != NONE {
         trace(mut app,id,if op.op == "connect" { op.lane.unwrap_or(0) } else { NONE })
     }
     let changes = if edit.ops.len() == 1 { "1 operation" } else { "${edit.ops.len()} operations" }
-    let source = if reviewed { "Proposal accepted" } else { "Patched by MCP" }
+    let source = if reviewed { "Proposal accepted" } else { "Agent edit" }
     app.note = "$source  ·  $changes  ·  ⌘Z to undo"
 }
 
-priv fn mcp_apply(mut app: State, text: str) -> McpAnswer {
+priv fn mcp_apply(mut app: State, text: str,client: u64 = 0) -> McpAnswer {
     let edit = std.json.decode<McpBatch>(text) ?? return mcp_error("Expected base_revision, ops and optional dry_run or arrange.")
     let staged = match move mcp_prepare(app,edit) {
         .Err(reason) => return mcp_error(move reason)
@@ -567,7 +572,7 @@ priv fn mcp_apply(mut app: State, text: str) -> McpAnswer {
     let nodes = staged.nodes
     let candidates = staged.candidates
     if staged.changed && !edit.dry_run.unwrap_or(false) {
-        land_patch(mut app,move staged,edit,false)
+        land_patch(mut app,move staged,edit,false,client)
     }
     let change = McpChange { revision: app.revision, dry_run: edit.dry_run.unwrap_or(false), changes: edit.ops.len(),
         nodes, active, candidates }

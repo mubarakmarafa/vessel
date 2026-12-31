@@ -83,6 +83,14 @@ priv fn mcp_board_png(p: Patch,time: f32,live: Signals) -> Option<str> needs { M
         let tex = frame(mut gpu,plan,zero,zero,true,preview_pixels(s,2.0))
         if tex == 0 || !sh.bind_external(STUDY,.MetalTexture,tex,true) { return .None }
     }
+    // An agent inspecting a multi-Output board should see every visible
+    // picture at the requested time. Only the headless pass waits here.
+    let monitors=Monitors {}
+    defer close_monitors(move monitors)
+    for _ in 0..(MONITOR_LIMIT+1) {
+        let _ = monitor_tick(mut monitors,mut s,gpu,mut sh,0,0,zero,zero)
+        if monitors.pending is .Some(cb) { Metal.wait(cb) } else { break }
+    }
     let scene = ui.Scene.open<Msg>(64,w,h)
     defer scene.close()
     let kind = scene.step_host_with(s,mut sh,proof_canvas)

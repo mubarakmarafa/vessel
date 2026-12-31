@@ -32,6 +32,7 @@ priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
 priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -> Option<Obj> needs { Metal } {
     if plan.count == 0 || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
+    let routes=std.mem.replace(mut gpu.routes,[])
     let histories = std.mem.replace(mut gpu.trails,[])
     let shown = gpu.shown
     let last_width = gpu.shown_width
@@ -42,6 +43,7 @@ priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -
     if gpu.shown.is_some() && gpu.previous is .Some(source) { Metal.release(source) }
     release_layers(gpu.trails)
     gpu.trails = move histories
+    gpu.routes = move routes
     gpu.previous = saved
     gpu.shown = shown
     gpu.shown_width = last_width
@@ -196,9 +198,9 @@ priv fn gallery_step(box: GalleryBox,index: u64,count: u64,down: bool) -> u64 {
 priv fn gallery_help(width: f32,paused: bool) -> str {
     if width < 280.0 { return "↵  Open" }
     if width < 400.0 { return if paused { "Paused     ↵  Open" } else { "Simulated inputs     ↵  Open" } }
-    if paused { return "Paused     ↵  Open     ⌥↵  Remix     Esc  Close" }
-    if width < 650.0 { return "Simulated inputs     ↵  Open     ⌥↵  Remix" }
-    "Simulated inputs    ·    Hover to play     ↵  Open     ⌥↵  Remix with an agent     Esc  Close"
+    if paused { return "Paused     ↵  Open     ⌥↵  Open + copy prompt     Esc  Close" }
+    if width < 650.0 { return "Simulated inputs     ↵  Open     ⌥↵  Open + copy prompt" }
+    "Simulated inputs    ·    Hover to play     ↵  Open     ⌥↵  Open + copy prompt     Esc  Close"
 }
 
 priv fn gallery_bar(box: GalleryBox,scroll: f32,mut v: ui.View<Msg>) {
@@ -271,7 +273,7 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     v.key(.Down,ui.Mods {},.Browse(gallery_step(box,index,count,true)))
     if index < count {
         v.key(.Enter,ui.Mods {},.Example(names[index].clone(),w,h))
-        v.key(.Enter,ui.Mods { opt: true },.RemixExample(names[index].clone(),w,h))
+        v.key(.Enter,ui.Mods { opt: true },.PromptExample(names[index].clone(),w,h))
     }
     let pad = ui.Insets { left: box.x-16.0,top: box.y-60.0,right: 0.0,bottom: 0.0 }
     v.col("gallery",ui.Box { w: .Fixed(w),h: .Fixed(h),pad,style: v.style(ui.Style { bg: .Some(rgb(5,5,6).with_alpha(0.72)) }) }) { v =>
@@ -304,11 +306,11 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                                     } else { v.rect("placeholder",ui.Box { h: .Fixed(box.h) }) }
                                     v.row("caption",ui.Box { h: .Fixed(27.0),align: .Center,justify: .SpaceBetween,pad: ui.Insets.xy(8.0,0.0) }) { v =>
                                         heading(mut v,"name",name,12.0)
-                                        if active && box.w >= 145.0 {
-                                            let remix = v.style(ui.Style { bg: .Some(rgb(37,37,39)),hover_bg: .Some(rgb(16,16,17)),
+                                        if active && box.w >= 194.0 {
+                                            let copy = v.style(ui.Style { bg: .Some(rgb(37,37,39)),hover_bg: .Some(rgb(16,16,17)),
                                                 color: .Some(ink()),font: ui.Font { size_pt: 11.0,face: ui.FACE_MEDIUM,align: .Center } })
-                                            v.button_box("remix","Remix ↗",.Fixed(63.0),.Fixed(21.0),remix,.RemixExample(name.clone(),w,h))
-                                            v.describe_click_label("Remix $name with an agent")
+                                            v.button_box("prompt","Copy prompt",.Fixed(87.0),.Fixed(21.0),copy,.PromptExample(name.clone(),w,h))
+                                            v.describe_click_label("Open $name and copy the agent prompt")
                                         } else if box.w > 181.0 || (box.w > 145.0 && hint.len < 9) { label(mut v,"kind",hint,muted(),11.0) }
                                     }
                                 }

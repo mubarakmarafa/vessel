@@ -33,9 +33,9 @@ priv fn close_bloom(move bloom: Bloom) needs { Metal } {
     Metal.release(bloom.pipeline)
 }
 
-priv fn bloom_size(index: u64) -> Size3 {
+priv fn bloom_size(index: u64,grid: Size3 = GRID) -> Size3 {
     let scale: u64 = 2 << index
-    Size3 { width: (GRID.width+scale-1)/scale, height: (GRID.height+scale-1)/scale }
+    Size3 { width: (grid.width+scale-1)/scale, height: (grid.height+scale-1)/scale }
 }
 
 // Use two to seven octaves. Fade the coarsest in before introducing another
@@ -60,11 +60,11 @@ priv fn bloom_dispatch(cb: Obj, pipeline: Obj, fine: Obj, coarse: Obj, dst: Obj,
     Metal.end(c)
 }
 
-priv fn bloom_image(mut bloom: Bloom, device: Obj, cb: Obj, input: Obj, u: Uniforms) -> Option<Obj> needs { Metal } {
+priv fn bloom_image(mut bloom: Bloom, device: Obj, cb: Obj, input: Obj, u: Uniforms,grid: Size3 = GRID) -> Option<Obj> needs { Metal } {
     let radius = clamp(u.frequency,0.0,100.0)
     let count = bloom_levels(radius)
     while bloom.levels.len() < count {
-        let size = bloom_size(bloom.levels.len())
+        let size = bloom_size(bloom.levels.len(),grid)
         let .Some(down) = sized_texture(device,SHADER_READ | SHADER_WRITE,size) else { return .None }
         let .Some(up) = sized_texture(device,SHADER_READ | SHADER_WRITE,size) else { Metal.release(down); return .None }
         bloom.levels.push(BloomLevel { size,down,up })
