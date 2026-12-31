@@ -94,6 +94,11 @@ if (reel.canPlayType('video/mp4; codecs="avc1.640029"')) {
   })
   reel.addEventListener('loadeddata', decoded)
   reel.addEventListener('playing', decoded)
+  // Some window compositors keep decoding without reporting painted frames.
+  // Keep the scene label in sync even when frame callbacks are suspended.
+  reel.addEventListener('timeupdate', () => {
+    if (!reel.seeking && reel.readyState >= 2) showTime(reel.currentTime)
+  })
   reel.addEventListener('seeked', decoded)
   reel.addEventListener('pause', () => {
     if (!reel.paused) return
