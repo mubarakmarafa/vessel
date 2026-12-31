@@ -1,0 +1,107 @@
+namespace vessel
+
+// A straight line, but x is t³. Equal-parameter cuts would put the first
+// half of the travel in one eighth of the distance.
+priv fn uneven_test_path() -> InkPath {
+    InkPath { name:"Ease",ratio:1.0,points: [
+        point(0.10,0.50),point(0.10,0.50),point(0.10,0.50),point(0.90,0.50)] }
+}
+
+priv fn trim_test_board() -> Patch {
+    let p = Patch { active: 5,nodes: [
+        node(SVG_PATH,0.0,0.0),
+        Node { src:0,value:20,..node(TRIM,280.0,0.0) },
+        Node { src:1,value:20,detail:0,..node(RIBBON,560.0,0.0) },
+        Node { src:2,value:20,..node(SOLIDIFY,840.0,0.0) },
+        Node { src:3,..node(RENDER,1120.0,0.0) },
+        Node { src:4,..node(OUTPUT,1400.0,0.0) }
+    ] }
+    set_extra(mut p,5,Settings { ry: -0.53/RAD, rx: 0.46/RAD })
+    set_ink(mut p,0,uneven_test_path())
+    store_trim(mut p,1,Trim { speed: 20.0, loop_mode: 1,length: 20.0 })
+    move p
+}
+
+test "Trim Curve shares the distance map and seals each wrapped open piece" {
+    let p = trim_test_board()
+    let clock = CurveClock {}
+    advance_curves(mut clock,p,4500000000,Signals {})
+    assert clock.maps.len() == 1 && clock.maps[0].distance.len() == 2049
+    let distances = clock.maps[0].distance
+    assert near_cut(distances[1024]/distances[2048],0.125)
+    let data = std.buf.filled<f32>(TRIM_END,0.0)
+    let n = p.nodes[2]
+    assert trimmed_mesh(p,1,n,Signals {},clock,mut data) > 0
+    let total = solidify_mesh(n,0.2,mut data)
+    let width = std.buf.get(data,305).to_u64()
+    let a = std.buf.get(data,TRIM_SHAPE+7).to_u64()
+    let b = std.buf.get(data,TRIM_SHAPE+8).to_u64()
+    assert a > 1 && b > 1
+    assert std.buf.get(data,TRIM_SHAPE+9).to_u64() == 12*(a*width+a+width)
+    assert total == 12*((a+b)*(width+1)+2*width)
+    assert near_cut(std.buf.get(data,300),0.2)
+    p.nodes[0] = Node { detail:360,..node(ARC,0.0,0.0) }
+    advance_curves(mut clock,p,4500000000,Signals {},1)
+    assert trimmed_mesh(p,1,n,Signals {},clock,mut data) > 0
+    assert std.buf.get(data,TRIM_SHAPE+8) == 0.0 && std.buf.get(data,TRIM_SHAPE+5) == 0.0
+    trim_write(mut p,1,6,100.0)
+    assert trimmed_mesh(p,1,n,Signals {},clock,mut data) > 0
+    assert std.buf.get(data,TRIM_SHAPE+5) == 1.0
+    let closed = solidify_mesh(n,0.2,mut data)
+    assert closed == 12*std.buf.get(data,TRIM_SHAPE+7).to_u64()*(width+1)
+}
+
+@timeout(ms: 30000)
+test "Trim Curve renders constant physical travel, disjoint open wraps and solid caps on Metal" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let p = trim_test_board()
+        // Measure the centre plane without the perspective of the walls.
+        p.nodes[3].value = 0
+        let left: Vec<i64> = []
+        let right: Vec<i64> = []
+        for i in 0..8 {
+            if i == 6 { p.nodes[3].value = 20; set_extra(mut p,5,Settings { ry: 90.0-0.53/RAD,rx: 0.46/RAD }) }
+            if i == 7 {
+                p.nodes[2] = Node { src:1,value:12,detail:12,..node(CURVE_TUBE,0.0,0.0) }
+                p.nodes[4].src = 2
+            }
+            let t = if i < 5 { i.to_f32() } else { 4.5 }
+            let .Some(encoded) = mcp_image(p,t,Signals {}) else { assert false; return }
+            let bytes = std.enc.base64_decode_vec(encoded,.Standard)?
+            let img = image.png_decode(bytes.view_range(0,bytes.len()),image.Caps.default(),.Libpng)?
+            let w = img.w.to_u64()
+            let base = img.h.to_u64()/2*w
+            let a = w
+            let b: u64 = 0
+            let lit: u64 = 0
+            for x in 0..w {
+                if img.pixels[(base+x)*4+1] <= 12 { continue }
+                if x < a { a = x }
+                b = x
+                lit += 1
+            }
+            assert lit > 4
+            let middle = img.pixels[(base+w/2)*4+1] > 12
+            if i < 5 {
+                left.push(a.to_i64())
+                right.push(b.to_i64())
+                assert middle == (i == 2)
+            } else if i == 5 {
+                assert !middle && a.to_i64() <= left[0]+2 && b.to_i64() >= right[4]-2
+                assert 2*lit < b-a
+            } else { assert middle }
+        }
+        let step = left[1]-left[0]
+        assert step > 4
+        for i in 1..5 {
+            let dl = left[i]-left[i-1]-step
+            let dr = right[i]-right[i-1]-step
+            assert dl >= -2 && dl <= 2 && dr >= -2 && dr <= 2
+        }
+    }
+}

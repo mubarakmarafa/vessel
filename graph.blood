@@ -109,14 +109,18 @@ priv const CURSOR_X:u64=104
 priv const CURSOR_Y:u64=105
 priv const CURSOR_SPEED:u64=106
 priv const CURSOR_ACCEL:u64=107
-priv const KINDS: u64 = 108
+priv const CAUSTICS: u64 = 108
+priv const WEBSOCKET: u64 = 109
+priv const TRIM: u64 = 110
+priv const APPEARANCE: u64 = 111
+priv const KINDS: u64 = 112
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
 priv enum Port { Geometry, Field, Texture, Signal, Colour }
 
 priv fn output_type(id: u64) -> Port {
-    if artwork_source(id) || id == PATH_LIGHTS { return .Texture }
+    if artwork_source(id) || id == PATH_LIGHTS || id == CAUSTICS { return .Texture }
     if id == VOLUME_NOISE || id == CURL_NOISE { return .Field }
     if id == RAMP || id == SURFACE_TEXTURE { return .Colour }
     if source_kind(id) { return .Signal }
@@ -125,11 +129,11 @@ priv fn output_type(id: u64) -> Port {
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
-priv fn source_kind(k: u64) -> bool { cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn source_kind(k: u64) -> bool { k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
 priv fn effect(k: u64) -> bool { k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -153,6 +157,7 @@ priv struct Uniforms {
 priv struct Pass { kind: u64, value: f32, gamma: f32 = 0.0, motion: ArtMotion = ArtMotion {} }
 
 priv struct Plan {
+    caustics: Option<CausticLight> = .None
     art: Vec<ArtTile> = []
     medium: Option<Medium> = .None
     branches: Vec<Plan> = []
@@ -191,6 +196,7 @@ priv struct Node {
 }
 
 priv struct Patch {
+    trims: Vec<Trim> = []
     art: Vec<Artwork> = []
     inks: Vec<InkPath> = []
     groups: Vec<NodeGroup> = []
@@ -229,7 +235,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         53 => 45
         54 => 120
         55 => 28
-        56 | 57 | 60 | 62 | 63 | 104 | 105 | 106 | 107 => 100
+        56 | 57 | 60 | 62 | 63 | 104 | 105 | 106 | 107 | 110 => 100
         58 => 25
         59 => 390
         61 => 750
@@ -248,9 +254,10 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         81 => 2
         82 => 50
         84 => 25
-        85 => 1
+        85 | 109 => 1
         88 => 16
         90 => LOCAL_CLOCK
+        111 => 0
         93 => 22
         94 => 35
         95 => 24
@@ -259,6 +266,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         _ => 100
     }
     let n = Node { kind, x, y, value,pinned: kind == CONTROL }
+    if kind == CAUSTICS { return painted(Node { detail: 42,..n },HSV { hue: 0.52,saturation: 0.18,brightness: 1.0 }) }
     if kind == PATH_LIGHTS { return painted(n,HSV { hue: 0.093,saturation: 0.76,brightness: 1.0 }) }
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
     if kind == RAMP || kind == MATERIAL { return painted(n,colour_of(n)) }
@@ -299,8 +307,8 @@ priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
         if i == dst { return true }
         if i >= p.nodes.len() || seen[i] { continue }
         seen[i] = true
-        for lane in 0..5 {
-            let id = link(p.nodes[i],lane)
+        for lane in INPUT_LANES {
+            let id = wire_source(p,i,lane)
             if id != NONE { stack.push(id) }
         }
     }
@@ -314,6 +322,8 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
+    if to == TRIM { return if field { trim_input(from) } else { original_path(from) } }
+    if to == CAUSTICS { return if field { source_kind(from) } else { scalar(from) } }
     if to == PATH_LIGHTS { return if field { source_kind(from) } else { from == SVG_PATH } }
     if to == LAYER_TRANSFORM { return if field { source_kind(from) } else { output_type(from) == .Texture } }
     // A 3D coordinate warp, a density pattern and a scalar are distinct.
@@ -359,6 +369,7 @@ priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let to = p.nodes[dst].kind
     if !has_value(to) || to == ASPECT || source_kind(to) || depends_on(p,src,dst) { return false }
+    if to == TRIM { return trim_input(p.nodes[src].kind) }
     if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) && to < KINDS
 }
@@ -412,6 +423,10 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
 // the GPU, folded controls, the open card and MCP pin readings.
 priv fn control_value(p: Patch,id: u64,live: Signals) -> f32 {
     let n = p.nodes[id]
+    if n.kind == TRIM {
+        let sample = CurveSample { index: 0,phase: trim_at(p,id).phase*0.01,live: live.clone() }
+        return trim_parameter(p,id,2,sample).unwrap_or(0.0)*100.0
+    }
     if n.kind == TIME_OF_DAY && n.value == LOCAL_CLOCK { return (live.local_seconds/60).to_f32() }
     let value = driven(p,n,live)
     if n.kind != DISPLACE || n.signal == NONE { return value }
@@ -457,13 +472,13 @@ priv fn pass_count(plan: Plan) -> u64 {
     total
 }
 
-priv fn live_plan(p: Patch, time: f32, input: Signals) -> Plan {
+priv fn live_plan(p: Patch, time: f32, input: Signals,clock: CurveClock = CurveClock {}) -> Plan {
     let live = Signals { seconds: time, ..input.clone() }
     let budget = ImageBudget {}
-    texture_plan(p,p.active,live,.None,mut budget)
+    texture_plan(p,p.active,live,.None,mut budget,clock)
 }
 
-priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut budget: ImageBudget) -> Plan {
+priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut budget: ImageBudget,clock: CurveClock) -> Plan {
     let passes: Vec<Pass> = []
     let u = Uniforms { time: live.seconds, strands: 2.0, frequency: 3.0, amount: 0.0, size: 1.0,
                        exposure: 1.0, gain: 1.0, instanced: 0.0 }
@@ -473,6 +488,17 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
     while cursor != NONE {
         let n = p.nodes[cursor]
         let value = driven(p,n,live)
+        if n.kind == CAUSTICS {
+            for op in passes {
+                if op.kind == FOCUS && op.value > 0.0 {
+                    return Plan { count: 0,uniforms: u,warning: "Depth of Field needs a geometry Render branch." }
+                }
+            }
+            let .Some(light) = caustic_light(p,cursor,live) else {
+                return Plan { count: 0,uniforms: u,warning: "Limit the caustic height field to 32 instructions." }
+            }
+            return Plan { count: 1,caustics: .Some(move light),uniforms: u,passes: move passes }
+        }
         if art_leaf(p,cursor)!=NONE || (n.kind==COMPOSITE && art_leaf(p,n.field)!=NONE) {
             let tiles=art_stack(p,cursor,live)
             if tiles.len()>0 {
@@ -495,7 +521,7 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
         match n.kind {
             4 => {
                 u.exposure = value/100.0
-                let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active))
+                let scene = scene_plan(p,n.src,u,live,move passes,extra(p,cursor),extra(p,p.active),clock)
                 if scene.layers.len() == 0 {
                     budget.draws += 1
                     budget.vertices += (scene.count-if scene.medium.is_some() { 1 } else { 0 })*(if scene.mesh.vertices == 0 { 1 } else { scene.mesh.vertices })
@@ -524,9 +550,9 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                     }
                 }
                 let palette: Option<f32> = if graded { .Some(u.tint) } else { .None }
-                let back = texture_plan(p,n.src,live,palette,mut budget)
+                let back = texture_plan(p,n.src,live,palette,mut budget,clock)
                 if !back.warning.is_empty() { return move back }
-                let front = texture_plan(p,n.field,live,palette,mut budget)
+                let front = texture_plan(p,n.field,live,palette,mut budget,clock)
                 if !front.warning.is_empty() { return move front }
                 let count = back.count+front.count
                 let shadows = back.shadows || front.shadows

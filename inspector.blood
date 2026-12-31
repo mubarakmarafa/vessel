@@ -43,6 +43,8 @@ priv fn xyz_row(mut v: ui.View<Msg>, key: str, t: Settings, rotate: bool, z: f32
 // The same labels and choices are published by vessel_describe_node.
 priv fn detail_name(k: u64) -> str {
     match k {
+        110 => "Start"
+        108 => "Dispersion"
         99 => "Layer", 100 => "Sampling", 102 => "Motion", 103 => "Style"
         92 => "Profile", 93 => "Erosion", 94 => "Speed", 96 => "Anisotropy", 97 => "Backdrop", 98 => "Orders"
         86 => "Rest level", 16 => "Vertices Y", 17 => "Bevel", 18 => "Subdivisions", 23 => "Scale at −1", 27 => "Length", 28 => "Radius"
@@ -56,12 +58,13 @@ priv fn detail_name(k: u64) -> str {
 }
 priv fn detail_value(k: u64, d: u16) -> str {
     match k {
+        110 => "$d%"
         99 => if d==0 { "All artwork" } else { "Layer $d" }
         100 => if d==1 { "Pixel" } else { "Smooth" }
         102 => match d { 0=>"Manual",1=>"Slide X",2=>"Slide Y",3=>"Pulse",4=>"Rock",5=>"Drift",6=>"Breathe",7=>"Steam",8=>"Travel",9=>"Ripple",10=>"Platter",11=>"Pivot",_=>"Reveal" }
         103 => match d { 0=>"Lanterns",1=>"Dots",2=>"Stroke",_=>"Sparks" }
         92 => match d { 0 => "Cumulus", 1 => "Sphere", 2 => "Box", 3 => "Stratus", 4 => "Plume", _ => "Ring" }
-        93 | 94 => "$d%"
+        93 | 94 | 108 => "$d%"
         96 => hundredths((d.to_f32()-90.0)*0.01)
         97 => match d { 0 => "Clear", 1 => "Sky", _ => "Cirrus" }
         9 => if d == 0 { "Local" } else { "$d%" }
@@ -93,7 +96,7 @@ priv fn detail_value(k: u64, d: u16) -> str {
 
 priv fn secondary_row(mut v: ui.View<Msg>, n: Node, z: f32) {
     let (lo,hi) = detail_bounds(n.kind)
-    let level = (n.detail-lo).to_f32()/(hi-lo).to_f32()
+    let level = value_ratio(n.kind,n.detail.to_f32(),lo.to_f32(),hi.to_f32())
     let name = detail_name(n.kind)
     let value = detail_value(n.kind,n.detail)
     numeric_row(mut v,"detail",name,value,level,z,n.selected,false)
@@ -110,7 +113,7 @@ priv fn studio_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 heading(mut v,"name","Studio light",13.0)
                 label(mut v,"dismiss","×",muted(),17.0)
             }
-            for row in 0..4 {
+            for row in 0..5 {
                 let d = studio_dial(row)
                 dial_row(mut v,"setting$row",t,d,1.0,s.action == .Dial && s.dial == d)
             }
@@ -170,6 +173,7 @@ priv fn feed_row(mut v: ui.View<Msg>, s: State, k: u64, z: f32) {
         else if mic_selected(s) { "Turn mic off" }
         else if s.audio.source == .System { "Add mic…" }
         else { "Enable mic…" }
+    } else if k == WEBSOCKET { if s.socket.enabled { "Copy URL or stop…" } else { "Listen…" }
     } else if cursor_source(k) { if s.mouse.enabled {"Stop cursor"} else {"Use cursor…"}
     } else if k == TYPING { if s.keys.enabled { "Stop counting" } else { "Count typing…" } } else if active { "Disconnect" } else if k == DATA { "Choose JSON…" } else { "Link GitHub…" }
     v.row("source",ui.Box { h: .Fixed(SOURCE_H*z),align: .Center,justify: .Center,style: v.style(ui.Style { bg: .Some(rgb(58,58,60)) }) }) { v =>
@@ -210,12 +214,23 @@ priv fn source_readout(s: State, k: u64) -> str {
     source_status(s,k,reading(k,s.live))
 }
 priv fn node_readout(s: State, n: Node) -> str {
+    if n.kind == APPEARANCE {
+        let level = source_level(s.patch,n,s.live)
+        if level > 0.0 && level < 1.0 { return level_text(level) }
+        return if level == 1.0 { "Dark" } else { "Light" }
+    }
     if n.kind == TIME_OF_DAY {
         if s.proof { return if n.value == LOCAL_CLOCK { "Preview" } else { "Fixed" } }
         if n.value != LOCAL_CLOCK { return "↺  Go live" }
         return if s.paused { "Held" } else { "Local" }
     }
     if s.proof && source_active(s.patch,n,s.live) { return "Preview ${level_text(source_level(s.patch,n,s.live))}" }
+    if n.kind == WEBSOCKET {
+        if s.socket.rejected { return "Invalid" }
+        if socket_level(s.live.socket,n.value) >= 0.0 { return level_text(source_level(s.patch,n,s.live)) }
+        if s.socket.connected { return "Waiting" }
+        return if s.socket.enabled { "Listening" } else { "Off" }
+    }
     if agent_source(n.kind) { return activity_readout(s,n) }
     if n.kind == ENVELOPE { return "Trigger" }
     if n.kind == BEAT && s.live.bpm > 0.0 { return "${(s.live.bpm+0.5).to_u64()} BPM" }
@@ -418,11 +433,12 @@ priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     if s.menu == 1 { gallery(s,w,h,mut v); return }
     if s.menu == 9 { activity_panel(s,w,h,mut v); return }
     if s.menu == 8 { group_sheet(s,w,h,mut v); return }
-    let x = if s.menu == 7 || s.menu==CURSOR_MENU { (w-316.0)*0.5 } else if s.menu >= 4 { 18.0 } else { w-358.0 }
+    let x = if s.menu == SOCKET_MENU || s.menu == 7 || s.menu==CURSOR_MENU { (w-316.0)*0.5 } else if s.menu >= 4 { 18.0 } else { w-358.0 }
     let panel = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(80,80,84)), border_w: 1.0 })
     v.col("menu",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: x,top: 88.0,right: 0.0,bottom: 0.0 } }) { v =>
         v.col("choices",ui.Box { w: .Hug, h: .Hug,style: panel,pad: ui.Insets.all(10.0),gap: if s.menu == 4 && h < 704.0 { 2.0 } else { 4.0 } }) { v =>
-            if s.menu==CURSOR_MENU {
+            if s.menu == SOCKET_MENU { socket_panel(s,mut v) }
+            else if s.menu==CURSOR_MENU {
                 heading(mut v,"title","Use desktop cursor?",15.0)
                 label(mut v,"about","Follow the pointer across apps and displays.",ink(),13.0)
                 label(mut v,"privacy","No clicks, saved trail or live values sent to agents.",muted(),12.0)
@@ -457,32 +473,28 @@ priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 audio_panel(s,mut v)
             } else {
                 v.col("agent",ui.Box { w: .Fixed(320.0),pad:ui.Insets.all(6.0),gap: 6.0 }) { v =>
-                    heading(mut v,"title","Agent access",15.0)
-                    label(mut v,"scope","All apps on this Mac account share access",muted(),12.5)
-                    label(mut v,"duration","until you turn it off or quit Vessel.",muted(),12.5)
-                    v.row("access",ui.Box { gap: 4.0 }) { v =>
-                        button(mut v,"off","Off",76.0,.Access(0),s.mcp_mode == 0)
-                        button(mut v,"read","Observe",112.0,.Access(1),s.mcp_mode == 1)
-                        button(mut v,"write","Patch",112.0,.Access(2),s.mcp_mode == 2)
+                    let packaging = player_goal(s.prompt)
+                    if packaging {
+                        player_panel(s,w,h,mut v)
+                    } else {
+                        agent_access(s,mut v)
                     }
-                    label(mut v,"help",match s.mcp_mode {
-                        1 => "Read and propose. You accept each edit."
-                        2 => "Agents can edit this board.  ⌘Z undoes a patch."
-                        _ => "Choose Observe to let an agent see the board."
-                    },ink(),12.0)
+                    // Keep navigation at the same position in every prompt tab.
                     v.rect("gap",ui.Box { h: .Fixed(5.0) })
                     v.rect("line",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style {bg: .Some(rgb(72,72,74))}) })
                     v.rect("gap2",ui.Box { h: .Fixed(5.0) })
-                    heading(mut v,"start","Copy a prompt",15.0)
+                    heading(mut v,"start",if packaging { "Ask your agent" } else { "Copy a prompt" },15.0)
                     v.row("goal",ui.Box { gap: 4.0 }) { v =>
-                        button(mut v,"build","Build",96.0,.Purpose(.Build),s.prompt == .Build)
-                        button(mut v,"remix","Remix",100.0,.Purpose(.Remix),s.prompt == .Remix)
-                        button(mut v,"intro","Inspect",104.0,.Purpose(.Inspect),s.prompt == .Inspect)
+                        button(mut v,"build","Build",72.0,.Purpose(.Build),s.prompt == .Build)
+                        button(mut v,"remix","Remix",74.0,.Purpose(.Remix),s.prompt == .Remix)
+                        button(mut v,"intro","Inspect",84.0,.Purpose(.Inspect),s.prompt == .Inspect)
+                        button(mut v,"app","App",66.0,.Purpose(.App),packaging)
                     }
-                    label(mut v,"usage",if s.draft.waiting && s.mcp_mode == 0 { "Copied. Choose Observe to watch the build." } else { match s.prompt {
+                    label(mut v,"usage",if !packaging && s.draft.waiting && s.mcp_mode == 0 { "Copied. Choose Observe to watch the build." } else { match s.prompt {
                         .Build => "Paste with an idea, image, video or link."
                         .Remix => "Paste with what to keep and what to change."
                         .Inspect => "Paste in your agent to connect and inspect."
+                        .App | .Wallpaper => "Custom icon and local signing. No access needed."
                     } },muted(),12.5)
                     v.row("copy",ui.Box { gap: 4.0 }) { v =>
                         button(mut v,"claude","Copy for Claude Code",164.0,.CopyPrompt(1),true)
@@ -551,4 +563,20 @@ priv fn short_label(name: str, z: f32) -> str {
     if name == "Amplitude" { return "Amp" }
     if name == "Roughness" { return "Rough" }
     name.clone()
+}
+
+priv fn agent_access(s:State,mut v:ui.View<Msg>) {
+    heading(mut v,"title","Agent access",15.0)
+    label(mut v,"scope","All apps on this Mac account share access",muted(),12.5)
+    label(mut v,"duration","until you turn it off or quit Vessel.",muted(),12.5)
+    v.row("access",ui.Box { gap: 4.0 }) { v =>
+        button(mut v,"off","Off",76.0,.Access(0),s.mcp_mode == 0)
+        button(mut v,"read","Observe",112.0,.Access(1),s.mcp_mode == 1)
+        button(mut v,"write","Patch",112.0,.Access(2),s.mcp_mode == 2)
+    }
+    label(mut v,"help",match s.mcp_mode {
+        1 => "Read and propose. You accept each edit."
+        2 => "Agents can edit this board.  ⌘Z undoes a patch."
+        _ => "Choose Observe to let an agent see the board."
+    },ink(),12.0)
 }

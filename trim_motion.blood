@@ -1,0 +1,218 @@
+namespace vessel
+
+// One evaluation per curve. Index and Spectrum are in stable Trim node
+// order, not vertex order. The actual path is evaluated by Metal.
+priv fn trim_random(id: u32,seed: u32) -> f32 {
+    let v = id.wrapping_add(seed.wrapping_mul(0x9e3779b9u32)).wrapping_add(0x7f4a7c15u32)
+    v = (v ^ (v >> 16)).wrapping_mul(0x7feb352du32)
+    v = (v ^ (v >> 15)).wrapping_mul(0x846ca68bu32)
+    ((v >> 8) ^ (v >> 24)).to_f32()/16777216.0
+}
+
+priv struct CurveSample { index: u64, phase: f32, live: Signals }
+
+// Scalar fields operate at a single site on a unit circle, using the
+// unmodulated Phase as its angle. This also gives an explicit frequency
+// coordinate across a collection without walking any of its path vertices.
+priv fn trim_field(p: Patch,id: u64,ctx: CurveSample,mut left: u64) -> Option<f32> {
+    if id == NONE { return .Some(0.0) }
+    if id >= p.nodes.len() || left == 0 { return .None }
+    left -= 1
+    let n = p.nodes[id]
+    let live = ctx.live
+    if source_kind(n.kind) { return .Some(source_value(p,n,live)) }
+    if !trim_input(n.kind) { return .None }
+    let amount = driven(p,n,live)
+    let x = amount*0.01
+    let angle = 6.2831853*ctx.phase
+    if n.kind == CLOCK { return .Some(live.seconds*0.78539816*x) }
+    if n.kind == INDEX { return .Some(ctx.index.to_f32()*x) }
+    if n.kind == SPECTRUM {
+        if !live.listening { return .Some(0.0) }
+        let t = match n.detail {
+            1 => 0.5+0.5*std.f32.cos(angle)
+            2 => 0.5+0.5*std.f32.sin(angle)
+            3 => (ctx.index%12).to_f32()/11.0
+            _ => ctx.phase
+        }
+        let bin = clamp(t,0.0,1.0)*11.0
+        let a = bin.to_u64()
+        let b = if a < 11 { a+1 } else { a }
+        let u = spectrum_bin(live,a)
+        return .Some(x*(u+(spectrum_bin(live,b)-u)*(bin-a.to_f32())))
+    }
+    let .Some(v) = trim_field(p,n.src,ctx,mut left) else { return .None }
+    if n.kind == SINE {
+        let .Some(offset) = trim_field(p,n.field,ctx,mut left) else { return .None }
+        return .Some(std.f32.sin(v+offset)*x)
+    }
+    if n.kind == MAP_RANGE {
+        let start = n.detail.to_f32()*0.01
+        return .Some(start+(x-start)*clamp(0.5+0.5*v,0.0,1.0))
+    }
+    if n.kind == LESS { return .Some(if v < amount { 1.0 } else { 0.0 }) }
+    if n.kind == RANDOM_VALUE {
+        let key = if n.src == NONE { ctx.index.to_u32() } else { std.f32.floor(clamp(v,-1.0e9,1.0e9)).to_i32().to_u32() }
+        return .Some(x*trim_random(key,n.detail.to_u32()))
+    }
+    if n.kind == WAVE {
+        let coordinate = match n.detail {
+            0 => angle, 1 => 3.14159265*std.f32.cos(angle), 2 => 3.14159265*std.f32.sin(angle)
+            4 => 6.2831853, 5 => ctx.index.to_f32()*0.06283185, _ => 0.0
+        }
+        return .Some(std.f32.sin(coordinate*amount-v))
+    }
+    if n.kind == MATH {
+        let value = match n.detail {
+            0 => v+x, 1 => v*x, 2 => v-x, 3 => if x > 0.0 { v/x } else { 0.0 }
+            4 => if v == 0.0 { 0.0 } else { (if v < 0.0 { -1.0 } else { 1.0 })*std.f32.pow(clamp(std.f32.abs(v),0.0,100.0),x) }
+            5 => std.f32.abs(v)*x, _ => std.f32.cos(6.2831853*v)*x
+        }
+        return .Some(clamp(value,-100000.0,100000.0))
+    }
+    if n.kind == MIX_FIELDS {
+        let .Some(b) = trim_field(p,n.field,ctx,mut left) else { return .None }
+        let mix = match n.detail {
+            1 => v+b, 2 => v*b, 3 => if v < b { v } else { b }
+            4 => if v > b { v } else { b }, 5 => std.f32.abs(v-b), _ => b
+        }
+        return .Some(clamp(v+x*(mix-v),-100000.0,100000.0))
+    }
+    .None
+}
+
+priv fn trim_parameter(p: Patch,trim_id: u64,lane: u64,ctx: CurveSample) -> Option<f32> {
+    let n = p.nodes[trim_id]
+    let t = trim_at(p,trim_id)
+    let id = wire_source(p,trim_id,lane)
+    let dial = trim_read(n,t,lane)*0.01
+    if id == NONE { return .Some(dial) }
+    if id >= p.nodes.len() { return .None }
+    let src = p.nodes[id]
+    if src.kind == CLOCK {
+        let rate = driven(p,src,ctx.live)*0.01
+        if lane == 4 { return .Some(dial*rate) }
+        let clock_t = ctx.live.seconds*0.125*rate
+        if lane == 3 || lane == 7 { return .Some(clock_t) }
+        let clock_mode = t.loop_mode
+        let t = clock_t
+        let progress = if clock_mode == 1 { t-std.f32.floor(t) } else if clock_mode == 2 {
+            1.0-std.f32.abs(t-2.0*std.f32.floor(t*0.5)-1.0)
+        } else { clamp(t,0.0,1.0) }
+        return .Some(if lane == 8 { progress*0.5 } else { progress })
+    }
+    let budget: u64 = 32
+    let .Some(sample) = trim_field(p,id,ctx,mut budget) else { return .None }
+    if lane == 4 { return .Some(dial*clamp(sample,-1.0,1.0)) }
+    if lane == 3 { return .Some(clamp(sample,-1.0,1.0)) }
+    .Some(clamp(sample,0.0,1.0)*(if lane == 8 { 0.5 } else { 1.0 }))
+}
+
+@derive(Copy)
+priv struct Travel {
+    source: u64 = NONE
+    distance: f64 = 0.0
+    rate: f32 = 0.0
+    index: u64 = 0
+}
+
+priv struct CurveClock {
+    paths: Vec<Travel> = []
+    maps: Vec<ArcMap> = []
+    revision: u64 = NONE
+    last: u64 = 0
+}
+
+// Exact integral of an exponential speed response to the current sample.
+// Falling levels coast for 180 ms. No multiplication of the new level by
+// elapsed scene time. Equal wall intervals integrate equally at 30 or 120 Hz.
+priv fn propel(travel: Travel,target: f32,seconds: f32,smooth: bool) -> Travel {
+    if seconds <= 0.0 { return travel }
+    let tau: f32 = if std.f32.abs(target) > std.f32.abs(travel.rate) { 0.065 } else { 0.18 }
+    let mix = if smooth { 1.0-std.f32.exp(-seconds/tau) } else { 1.0 }
+    let rest = if smooth { (travel.rate-target)*tau*mix } else { 0.0 }
+    let distance = travel.distance+(seconds*target+rest).to_f64()
+    Travel { distance,rate: travel.rate+(target-travel.rate)*mix,..travel }
+}
+
+priv fn advance_curves(mut clock: CurveClock,p: Patch,ns: u64,live: Signals,revision: u64 = NONE) {
+    if clock.revision != revision { clock.maps.clear(); clock.revision = revision }
+    let reset = ns < clock.last
+    let delta = (if reset { 0 } else { ns-clock.last }).to_f32()*0.000000001
+    let index: u64 = 0
+    for id in 0..p.nodes.len() {
+        let n = p.nodes[id]
+        if n.kind != TRIM || n.src == NONE {
+            if id < clock.paths.len() { clock.paths[id].source = NONE }
+            continue
+        }
+        cache_curve(mut clock,p,n.src)
+        if clock.paths.len() <= id {
+            clock.paths.reserve(id+1-clock.paths.len())
+            while clock.paths.len() <= id { clock.paths.push(Travel {}) }
+        }
+        let t = trim_at(p,id)
+        let sample = CurveSample { index,phase: t.phase*0.01,live: live.clone() }
+        let rate = trim_parameter(p,id,4,sample).unwrap_or(0.0)
+        let old = clock.paths[id]
+        let source = trim_link(t,4)
+        let smooth = source < p.nodes.len() && p.nodes[source].kind != CLOCK
+        clock.paths[id] = if reset || old.source != n.src {
+            let distance = if smooth { 0.0 } else { ns.to_f64()*0.000000001*rate.to_f64() }
+            Travel { index,source: n.src,distance,rate }
+        } else { propel(Travel { index,..old },rate,delta,smooth) }
+        index += 1
+    }
+    if clock.paths.len() > p.nodes.len() { clock.paths.truncate(p.nodes.len()) }
+    clock.last = ns
+}
+
+@derive(Copy)
+priv struct Cut {
+    start: f32 = 0.0
+    span: f32 = 0.0
+    feather: f32 = 0.0
+}
+
+// Offset is in path space. Phase advances one complete playback cycle.
+// Wrap can cross an open gap. The mesh generator splits it into two solids.
+priv fn trim_cut(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Option<Cut> {
+    let n = p.nodes[id]
+    let t = trim_at(p,id)
+    let ticking = id < clock.paths.len() && clock.paths[id].source == n.src
+    let index: u64 = 0
+    if ticking { index = clock.paths[id].index }
+    else { for i in 0..id { if p.nodes[i].kind == TRIM && p.nodes[i].src != NONE { index += 1 } } }
+    let sample = CurveSample { index,phase: t.phase*0.01,live: live.clone() }
+    let .Some(start) = trim_parameter(p,id,1,sample) else { return .None }
+    let .Some(end) = trim_parameter(p,id,2,sample) else { return .None }
+    let .Some(offset) = trim_parameter(p,id,3,sample) else { return .None }
+    let .Some(speed) = trim_parameter(p,id,4,sample) else { return .None }
+    let .Some(length) = trim_parameter(p,id,6,sample) else { return .None }
+    let .Some(phase) = trim_parameter(p,id,7,sample) else { return .None }
+    let .Some(feather) = trim_parameter(p,id,8,sample) else { return .None }
+    // Frozen MCP samples and benchmark frames have no input history.
+    let distance = if ticking { clock.paths[id].distance } else { speed.to_f64()*live.seconds.to_f64() }
+    let fixed = t.length_source.is_some() || t.length > 0.0
+    let a = if fixed { end-length } else { start }
+    let mode = t.loop_mode
+    let span = if fixed { length } else if end < a && mode == 1 { end+1.0-a } else { end-a }
+    if span <= 0.000001 { return .Some(Cut {}) }
+    let pos = (a+offset).to_f64()+distance
+    if mode == 0 {
+        let first = clamp((pos+phase.to_f64()).to_f32(),0.0,1.0)
+        let last = clamp((pos+phase.to_f64()+span.to_f64()).to_f32(),0.0,1.0)
+        return .Some(Cut { start: first,span: last-first,feather })
+    }
+    if mode == 1 {
+        let t = pos+phase.to_f64()
+        let first = if span >= 1.0 && feather == 0.0 { 0.0 } else { (t-std.f64.floor(t)).to_f32() }
+        return .Some(Cut { start: first,span,feather })
+    }
+    if span >= 1.0 { return .Some(Cut { span: 1.0,feather }) }
+    let limit = (1.0-span).to_f64()
+    let period = 2.0*limit
+    let t = pos/period+phase.to_f64()
+    let first = limit-std.f64.abs((t-std.f64.floor(t))*period-limit)
+    .Some(Cut { start: first.to_f32(),span,feather })
+}

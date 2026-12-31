@@ -183,3 +183,23 @@ test "accept only the rendered and submitted generation, then preserve one undo 
     let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
     assert encode_patch(s.patch) == start
 }
+
+test "Watch build cues real work twice, handles bursts and honours reduced motion" {
+    let s = State { patch: iris(),can_review: true,mcp_mode: 1,paused: true }
+    assert !draft_clock(mut s,1.0)
+    let preview = REVIEW_TORQUE.replace("true","false")
+    assert mcp_preview(mut s,preview).frame && !watching(s)
+    assert watch_pulse(s.draft.attention) == 0.0 && draft_clock(mut s,0.22)
+    assert watch_pulse(s.draft.attention) == 1.0
+    assert mcp_preview(mut s,preview).frame && s.draft.attention == 0.22
+    assert draft_clock(mut s,0.95) && watch_pulse(s.draft.attention) > 0.6
+    assert draft_clock(mut s,1.8) && watch_pulse(s.draft.attention) == 0.0
+    assert mcp_preview(mut s,REVIEW_TORQUE).frame && s.draft.attention == 0.0
+    let _ = on(mut s,.Draft(.Watch),ui.Cmds.new<Msg>())
+    assert !draft_clock(mut s,0.2)
+    let _ = on(mut s,.Draft(.Back),ui.Cmds.new<Msg>())
+    assert watch_pulse(s.draft.attention) == 0.0 && offer_ready(s)
+    s.reduced_motion = true
+    assert mcp_preview(mut s,preview).frame && draft_clock(mut s,0.22)
+    assert watch_pulse(s.draft.attention) == 0.0 && !watching(s)
+}

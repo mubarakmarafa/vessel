@@ -13,8 +13,8 @@ priv struct Region {
 }
 
 // Render a separate snapshot so a preview request cannot advance live feedback.
-// Only this path transfers rendered pixels from Metal to the CPU.
-priv fn mcp_image(p: Patch, time: f32, live: Signals) -> Option<str> needs { Metal } {
+// A player handoff uses the same isolated surface as a file-mode MCP preview.
+priv fn snapshot_pixels(p: Patch, time: f32, live: Signals) -> Option<image.Image> needs { Metal } {
     let plan = live_plan(p,time,live)
     if plan.count == 0 { return .None }
     let pool = Metal.push()
@@ -45,7 +45,12 @@ priv fn mcp_image(p: Patch, time: f32, live: Signals) -> Option<str> needs { Met
     let length = size.width*size.height*4
     let pixels = std.Vec.filled<u8>(length,0)
     Metal.readback(dst,mut pixels.slice_mut(0,length),size.width*4,Region { width: size.width,height: size.height },0)
-    let bytes = image.png_encode(image.Image { w: size.width.to_u32(), h: size.height.to_u32(), pixels: move pixels }) ?? return .None
+    .Some(image.Image { w: size.width.to_u32(), h: size.height.to_u32(), pixels: move pixels })
+}
+
+priv fn mcp_image(p: Patch, time: f32, live: Signals) -> Option<str> needs { Metal } {
+    let .Some(img) = snapshot_pixels(p,time,live) else { return .None }
+    let bytes = image.png_encode(img) ?? return .None
     .Some(std.enc.base64_str(bytes.view_range(0,bytes.len()),.Standard))
 }
 

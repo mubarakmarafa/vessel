@@ -181,8 +181,8 @@ priv fn trace(mut s: State, root: u64, lane: u64) {
             j -= 1
             let i = order.ids[j]
             if times[i] < 0.0 { continue }
-            for k in 0..5 {
-                let src = link(s.patch.nodes[i],k)
+            for k in INPUT_LANES {
+                let src = wire_source(s.patch,i,k)
                 if src != NONE { times[src] = 0.0 }
             }
         }
@@ -190,8 +190,8 @@ priv fn trace(mut s: State, root: u64, lane: u64) {
     let end: f32 = 0.0
     for i in order.ids {
         if root == NONE && times[i] < 0.0 { continue }
-        for k in 0..5 {
-            let src = link(s.patch.nodes[i],k)
+        for k in INPUT_LANES {
+            let src = wire_source(s.patch,i,k)
             if src == NONE || times[src] < 0.0 { continue }
             // Merge only after the last incoming pulse arrives.
             let at = times[src]+if inside_group(s,src,i) { 0.0 } else { 0.34 }
@@ -212,9 +212,9 @@ priv fn arrival(s: State, i: u64) -> f32 {
     s.arrivals[i]
 }
 priv fn wire_age(s: State, i: u64, lane: u64) -> f32 {
-    if arrival(s,i) < 0.0 || inside_group(s,i,link(s.patch.nodes[i],lane)) { return -1.0 }
+    if arrival(s,i) < 0.0 || inside_group(s,i,wire_source(s.patch,i,lane)) { return -1.0 }
     if i == s.pulse_dst && lane == s.pulse_lane { return s.pulse_age }
-    let t = arrival(s,link(s.patch.nodes[i],lane))
+    let t = arrival(s,wire_source(s.patch,i,lane))
     if t < 0.0 { return -1.0 }
     s.pulse_age-t-0.10
 }

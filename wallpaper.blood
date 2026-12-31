@@ -1,0 +1,151 @@
+namespace vessel
+
+// Keep a single independent renderer and texture even when the user moves
+// the wallpaper to another display or returns to an ordinary player window.
+priv struct Wallpaper {
+    panel: Obj
+    menu: WallpaperMenu
+    screen: ScreenFrame
+    display: u64 = 0
+    check: u64 = 0
+    clock: WallClock = WallClock {}
+}
+
+@derive(Copy)
+priv struct WallClock {
+    interval:u64 = 33333334
+    next:u64 = 0
+    hidden: u64 = 0
+    sleeping: bool = false
+}
+
+priv fn wall_interval(low:bool,battery:bool) -> u64 {
+    if low { 1000000000 } else if battery { 66666667 } else { 33333334 }
+}
+
+priv fn open_wallpaper(mut host:Option<Viewer>,name:str) -> Option<Wallpaper> needs { WallHost,Gestures,Desktop,Metal,Documents,ui.WindowHost } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let screens = Desktop.screens(Desktop.screenClass())
+    if Gestures.count(screens) == 0 { return .None }
+    let screen = Desktop.frame(Gestures.item(screens,0))
+    if !valid_screen(screen) { return .None }
+    let w = screen.w.to_f32()
+    let h = screen.h.to_f32()
+    let title = "$name — Desktop"
+    let window = ui.Window.open(w,h,title,.Dark,.FloatingPanel { start_hidden:true,focus:.NoKey,ignores_mouse:true })
+    if !window.is_open() { return .None }
+    let .Some(panel) = output_window(title) else { window.close(); return .None }
+    if !prepare_desktop(panel,screen) { window.close(); return .None }
+    let .Some(menu) = wallpaper_menu(name) else { window.close(); return .None }
+    let _ = window.set_dock_icon_visible(false)
+    host = .Some(Viewer { window:move window,scene:ui.Scene.open<ViewerMsg>(8,w,h),state:ViewerState { backdrop:true } })
+    .Some(Wallpaper { panel,menu:move menu,screen })
+}
+
+priv fn valid_screen(f:ScreenFrame) -> bool {
+    f.w >= 1.0 && f.h >= 1.0 && f.w <= 65536.0 && f.h <= 65536.0 &&
+        std.f64.abs(f.x) <= 1048576.0 && std.f64.abs(f.y) <= 1048576.0
+}
+
+priv fn same_screen(a: ScreenFrame,b: ScreenFrame) -> bool {
+    a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
+}
+
+priv fn refresh_wallpaper(mut wall:Wallpaper,mut view:Viewer,now:u64,next:bool) needs { WallHost,Gestures,Desktop,Metal } {
+    if !next && now < wall.check { return }
+    wall.check = now+1000000000
+    let screens = Desktop.screens(Desktop.screenClass())
+    let count = Gestures.count(screens)
+    WallHost.enable(wall.menu.display,count > 1)
+    wall.clock.interval = wall_interval(WallHost.low(WallHost.info(WallHost.infoClass())),battery_power())
+    if count == 0 { return }
+    if next { wall.display = (wall.display+1)%count }
+    if wall.display >= count { wall.display = 0 }
+    let screen = Desktop.frame(Gestures.item(screens,wall.display))
+    if !valid_screen(screen) { return }
+    if !same_screen(wall.screen,screen) || !same_screen(Desktop.frame(wall.panel),screen) {
+        WallHost.cover(wall.panel,screen,true)
+        wall.screen = screen
+        view.refresh = 3
+    }
+}
+
+@derive(Copy,Eq)
+priv enum WallStep { Wait, Frame, Sleep, Window, Quit }
+
+priv fn wall_step(mut w:WallClock,now:u64,paused:bool,visible:bool,redraw:bool) -> WallStep {
+    if !visible && w.hidden == 0 { w.hidden = now }
+    if visible { w.hidden = 0 }
+    // Let a passing full-screen window settle before disconnecting devices.
+    if !redraw && (paused || !visible) {
+        if paused || now >= w.hidden+1500000000 {
+            w.sleeping = true
+            return .Sleep
+        }
+        return .Wait
+    }
+    if !redraw && now < w.next { return .Wait }
+    let due = w.next+w.interval
+    w.next = if due > now && !redraw { due } else { now+w.interval }
+    .Frame
+}
+
+priv fn wall_delay(w:WallClock,now:u64) -> u64 {
+    if w.sleeping { return 200 }
+    if w.hidden != 0 { return 80 }
+    let delay = if w.next > now { (w.next-now+999999)/1000000 } else { 0u64 }
+    if delay > 200 {200} else {delay}
+}
+
+priv fn wait_wallpaper(mut w:Wallpaper,mut v:Viewer,mut app:State,mut events:[ui.engine.HostEvent]) -> WallStep needs {
+    ui.WindowHost,WallHost,Metal,Desktop,Gestures,Documents,std.sys.Clock } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let start = std.perf.now_ns()
+    let delay = wall_delay(w.clock,start)
+    let alive = v.window.poll_inputs_with(delay,mut events,mut v.scene,mut v.state,ui.OutlineText {},show_viewer,viewer_on)
+    let action = wallpaper_action(w.menu)
+    if action == 4 || !alive || v.state.close { return .Quit }
+    if action == 3 { return .Window }
+    if action == 1 { app.paused = !app.paused }
+    if action == 1 || w.check == 0 { WallHost.title(w.menu.pause,wall_text(if app.paused {"Resume"} else {"Pause"})) }
+    let now = std.perf.now_ns()
+    refresh_wallpaper(mut w,mut v,now,action == 2)
+    let visible = (WallHost.occlusion(w.panel) & 2) != 0
+    let redraw = v.image == 0 || v.refresh > 0 || app.dirty
+    let result = wall_step(mut w.clock,now,app.paused,visible,redraw)
+    // A display link or event can wake pkg/ui sooner than requested.
+    if (result == .Wait || result == .Sleep) && now-start < 1000000 { std.sys.Clock.sleep(std.time.millis(2)) }
+    result
+}
+
+priv fn present_wallpaper(mut v:Viewer,gpu:Renderer,ratio:f32) -> bool needs { ui.WindowHost,ui.MacUnsafeHost } {
+    let .Some(tex) = displayed_image(gpu) else { return false }
+    let first = v.image == 0
+    if v.image != tex.raw {
+        if !v.window.bind_external(SLOT,.MetalTexture,tex.raw,true) { return false }
+        v.image = tex.raw
+    }
+    v.state.ratio = ratio
+    v.scene.invalidate()
+    let frame = v.scene.step_host_with(v.state,mut v.window,show_viewer)
+    let sent = v.window.present(mut v.scene,frame,false)
+    if first {
+        v.window.set_visible(true)
+        v.refresh = 3
+    } else if v.refresh > 0 && sent > 0 { v.refresh -= 1 }
+    true
+}
+
+priv fn idle_wallpaper(mut s:State,mut tap:Tap,mut mic:Tap) needs { Sound } {
+    if tap.cell != 0 {
+        stop_audio(mut tap)
+        s.audio.phase = .Start
+    }
+    if mic.cell != 0 {
+        stop_audio(mut mic)
+        if s.audio.source == .Microphone { s.audio.phase = .Start }
+        if s.mic.source == .Microphone { s.mic.phase = .Start }
+    }
+}

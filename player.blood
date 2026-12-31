@@ -1,0 +1,184 @@
+namespace vessel
+
+// The player's only document is the board sealed into its own bundle.
+// No editor, autosave, recent projects or MCP server is started.
+@derive(Copy,Eq)
+priv enum PlayerInput { System, Test, Mic, Cursor, Typing, Socket, Data, GitHub, Agents, Demo }
+@derive(Copy,Eq)
+priv struct PlayerStatus {
+    source: AudioSource = .Off
+    system: Capture = .Start
+    mic: bool = false
+    microphone: Capture = .Start
+    typing: bool = false
+    mouse: bool = false
+    socket: bool = false
+    connected: bool = false
+    data: bool = false
+    github: bool = false
+    agents: bool = false
+    demo: bool = false
+}
+
+priv fn player_sources(p: Patch) -> Vec<PlayerInput> {
+    let inputs: Vec<PlayerInput> = []
+    let audio = false
+    let agents = false
+    let github = false
+    let data = false
+    for n in p.nodes {
+        if audio_source(n.kind) || n.kind == SPECTRUM { audio = true }
+        if agent_source(n.kind) { agents = true }
+        if n.kind == GITHUB { github = true }
+        if n.kind == DATA { data = true }
+    }
+    if audio { inputs.push(.System); inputs.push(.Test) }
+    if mic_node(p,true) { inputs.push(.Mic) }
+    if has_cursor(p) { inputs.push(.Cursor) }
+    if has_typing(p) { inputs.push(.Typing) }
+    if has_socket(p) { inputs.push(.Socket) }
+    if data { inputs.push(.Data) }
+    if github { inputs.push(.GitHub) }
+    if agents { inputs.push(.Agents); inputs.push(.Demo) }
+    move inputs
+}
+priv fn player_status(s: State) -> PlayerStatus {
+    PlayerStatus { source:s.audio.source,system:s.audio.phase,mic:mic_selected(s),
+        microphone:if s.audio.source == .Microphone { s.audio.phase } else { s.mic.phase },
+        typing:s.keys.enabled,mouse:s.mouse.enabled,socket:s.socket.enabled,connected:s.socket.connected,
+        data:s.live.has_data,github:s.live.has_github,agents:s.activity.enabled,demo:s.agent_demo }
+}
+
+priv fn input_label(id: PlayerInput,t: PlayerStatus) -> str {
+    match id {
+        .System => if t.source != .System { "Enable system audio" } else if t.system == .Failed { "Retry system audio" }
+            else if t.system == .Silent { "Silent · Stop audio" } else { "Stop system audio" }
+        .Test => if t.source == .Test { "Stop test bands" } else { "Play test bands" }
+        .Mic => if !t.mic { "Enable microphone" } else if t.microphone == .Failed { "Retry microphone" }
+            else if t.microphone == .Silent { "Silent · Stop mic" } else { "Stop microphone" }
+        .Cursor => if t.mouse { "Stop cursor" } else { "Enable cursor" }
+        .Typing => if t.typing { "Stop typing rate" } else { "Enable typing rate" }
+        .Socket => if !t.socket { "Listen & copy local URL" } else if t.connected { "Connected · Stop" } else { "Listening · Stop" }
+        .Data => if t.data { "Disconnect JSON" } else { "Choose JSON file…" }
+        .GitHub => if t.github { "Disconnect GitHub" } else { "GitHub activity…" }
+        .Agents => if t.agents { "Stop agent activity" } else { "Listen for agents" }
+        .Demo => if t.demo { "Stop demo" } else { "Play agent demo" }
+    }
+}
+
+priv fn player_switch(mut s: State,id: PlayerInput) {
+    if !player_sources(s.patch).contains(id) { return }
+    match id {
+        .System => choose_audio(mut s,if s.audio.source == .System && s.audio.phase != .Failed { .Off } else { .System })
+        .Test => choose_audio(mut s,if s.audio.source == .Test { .Off } else { .Test })
+        .Mic => toggle_mic(mut s)
+        .Cursor => choose_cursor(mut s,!s.mouse.enabled)
+        .Typing => choose_typing(mut s,!s.keys.enabled)
+        .Socket => choose_socket(mut s,!s.socket.enabled)
+        .Data => s.io = 3
+        .GitHub => s.io = 4
+        .Agents => choose_activity(mut s,if s.activity.enabled { 0 } else { 2 })
+        .Demo => choose_activity(mut s,if s.agent_demo { 0 } else { 1 })
+    }
+    s.dirty = true
+}
+
+priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,ui.WindowHost,ui.MacUnsafeHost,Gestures,Desktop,
+    Sound,TypingHost,DataHost,Metrics,Microphone,std.Unsafe,std.sys.Fs,std.sys.Net,std.sys.Random,
+    std.sys.Clock,std.sys.Env,std.sys.Unix,std.os.Libc } {
+    let path = "${binary[0..binary.len-PLAYER_BINARY.len]}/Contents/Resources"
+    let .Some(board) = read_project("$path/Board.vessel") else { return 2 }
+    let .Some(name) = project_read("$path/Title.txt",192) else { return 2 }
+    if name.is_empty() || project_title(name) != name || !playable(board) {return 2}
+    let s = State { patch:move board,popped:true,dirty:true }
+    let .Some(gpu) = open_gpu() else { return 3 }
+    defer close_gpu(move gpu)
+    let viewer: Option<Viewer> = .None
+    defer close_viewer(mut viewer)
+    let wallpaper:Option<Wallpaper> = .None
+    defer { if wallpaper is .Some(w) { end_wallpaper_menu(w.menu) } }
+    let desktop = project_read("$path/Presentation",32) == .Some("wallpaper")
+    let metrics = sampler()
+    let history = std.buf.filled<f32>(1024,0.0)
+    let ram = std.buf.filled<f32>(1024,0.0)
+    let ev = std.buf.filled<ui.engine.HostEvent>(64,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let tap = Tap {}
+    let mic = Tap {}
+    defer stop_audio(mut tap)
+    defer stop_audio(mut mic)
+    let socket = SocketListener {}
+    defer socket_close(move socket)
+    let activity = McpBridge {}
+    defer mcp_close(move activity)
+    let feeds = Feeds {}
+    defer stop_feeds(mut feeds)
+    let last = std.perf.now_ns()
+    while s.popped {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if desktop && wallpaper.is_none() {
+            close_viewer(mut viewer)
+            wallpaper = open_wallpaper(mut viewer,name)
+            desktop = wallpaper.is_some()
+            s.dirty = true
+            last = std.perf.now_ns()
+        }
+        if wallpaper.take() is .Some(w) {
+            let .Some(v) = viewer.take() else { end_wallpaper_menu(w.menu); return 3 }
+            let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,64)
+            let step = wait_wallpaper(mut w,mut v,mut s,mut events)
+            if step == .Window || step == .Quit {
+                end_wallpaper_menu(w.menu)
+                if step == .Window { let _ = v.window.set_dock_icon_visible(true) }
+                release_viewer(move v)
+                if step == .Quit { return 0 }
+                desktop = false
+                last = std.perf.now_ns()
+                s.dirty = true
+                continue
+            }
+            if step == .Sleep {
+                idle_wallpaper(mut s,mut tap,mut mic)
+                last = std.perf.now_ns()
+            }
+            if step == .Frame && w.clock.sleeping {
+                last = std.perf.now_ns()
+                w.clock.sleeping = false
+            }
+            wallpaper = .Some(move w)
+            viewer = .Some(move v)
+            if step != .Frame { continue }
+        }
+        if s.io == 3 || s.io == 4 { feed_dialog(mut feeds,mut s); last = std.perf.now_ns() }
+        let now = std.perf.now_ns()
+        if now-last > 1000000000 { last = now }
+        let dt = (now-last).to_f32()*0.000000001
+        if viewer is .Some(out) { let _ = socket_tick(mut socket,mut s,out.window,now) }
+        feed_tick(mut feeds,mut s,now,dt)
+        typing_tick(mut s,dt)
+        cursor_tick(mut s,dt)
+        let _ = sample_agents(mut s,mut activity,now,dt)
+        mic_tick(mut mic,mut s,now,dt)
+        audio_tick(mut tap,mut s,now,dt)
+        tick_scene(mut s,mut metrics,mut history,mut ram,now,last,dt)
+        last = now
+        if !s.paused || s.dirty {
+            advance_curves(mut s.curves,s.patch,s.elapsed,s.live,s.revision)
+            let plan = live_plan(s.patch,s.live.seconds,s.live,s.curves)
+            let width = if viewer is .Some(v) { v.window.pixel_size().w.to_u64() } else { 0u64 }
+            if frame(mut gpu,plan,history,ram,s.dirty,width) == 0 { return 3 }
+            s.dirty = false
+        }
+        if desktop {
+            let .Some(v) = viewer.take() else { return 3 }
+            let ok = present_wallpaper(mut v,gpu,picture_ratio(s.patch))
+            viewer = .Some(move v)
+            if !ok { return 3 }
+        } else {
+            let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,64)
+            let _ = sync_viewer(mut viewer,mut s,gpu,mut events,name)
+            if viewer is .Some(v) && v.state.wallpaper { desktop = true }
+        }
+    }
+    if s.note == "Could not open the Output window" || s.note == "Could not present the Output window" { 3 } else { 0 }
+}

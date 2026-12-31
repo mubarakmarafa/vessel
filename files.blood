@@ -21,6 +21,7 @@ priv struct Record {
     @std.Json(omit_empty: true) hsv: Option<HSV>
     @std.Json(omit_empty: true) tint: Option<u8>
     @std.Json(omit_empty: true) detail: Option<u16>
+    @std.Json(omit_empty: true) trim: Option<Trim> = .None
     @std.Json(omit_empty: true) rotation: Option<u64>
     @std.Json(omit_empty: true) selection: Option<u64>
     @std.Json(omit_empty: true) instance: Option<u64>
@@ -56,6 +57,7 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
             hsv: if n.hue == 0 { .None } else { .Some(colour_of(n)) }
             tint: if n.tint == 0 { .None } else { .Some(n.tint) }
             detail: if (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != CONTROL && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH && n.kind != VOLUME_NOISE && n.kind != CURL_NOISE && n.kind != VOLUME_MATERIAL) { .None } else { .Some(n.detail) }
+            trim: if n.kind == TRIM { .Some(trim_at(p,i)) } else { .None }
             rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
             mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
             instance: if n.kind == SCATTER { optional_id(n.field) } else { .None }
@@ -144,6 +146,16 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let signal = if mesh { resolve(r.scale) } else { resolve(r.signal) }
         let rotation = resolve(r.rotation)
         let selection = resolve(r.selection)
+        if !mesh && (r.rotation.is_some() || r.selection.is_some()) { return .None }
+        if r.trim is .Some(t) {
+            if p.nodes[r.id].kind != TRIM || t.loop_mode > 2 { return .None }
+            let n = p.nodes[r.id]
+            for lane in TRIM_EXTRA {
+                let from = trim_link(t,lane)
+                if !trim_valid(lane,trim_read(n,t,lane)) || (from != NONE && !compatible(p,from,r.id,lane)) { return .None }
+            }
+            store_trim(mut p,r.id,t)
+        }
         if rotation != NONE && !compatible(p,rotation,r.id,3) { return .None }
         if selection != NONE && !compatible(p,selection,r.id,4) { return .None }
         if src != NONE && !accepts(p,src,r.id,false) { return .None }
@@ -178,6 +190,15 @@ priv extern service Files {
     @objc_class("NSDateFormatter") fn formatClass() -> Obj
     @objc("dateWithTimeIntervalSince1970:") fn at(cls: Obj, seconds: f64) -> Obj
     @objc("localizedStringFromDate:dateStyle:timeStyle:") fn localized(cls: Obj, date: Obj, dateStyle: u64, timeStyle: u64) -> Obj
+    @objc_class("UTType") fn typeClass() -> Obj
+    @objc("typeWithFilenameExtension:") fn fileType(cls: Obj, ext: Obj) -> Option<Obj>
+    @objc_class("NSArray") fn arrayClass() -> Obj
+    @objc("arrayWithObject:") fn array(cls: Obj, item: Obj) -> Obj
+    @objc("setAllowedContentTypes:") fn types(panel: Obj, types: Obj)
+    @objc("setAllowsOtherFileTypes:") fn otherTypes(panel: Obj, allow: bool)
+    @objc("setMessage:") fn message(panel: Obj, value: Obj)
+    @objc_class("NSURL") fn urlClass() -> Obj
+    @objc("fileURLWithPath:") fn localURL(cls: Obj, path: Obj) -> Obj
     @objc_class("NSSavePanel") fn saveClass() -> Obj
     @objc_class("NSOpenPanel") fn openClass() -> Obj
     @objc("savePanel") fn save(cls: Obj) -> Obj
@@ -198,7 +219,17 @@ priv fn project_path(url: Obj) -> Option<str> needs { Files, DataHost } {
     data_string(bytes,4096)
 }
 
-priv fn save_to_url(mut s: State, url: Obj, path: str, selection: bool) needs { Files, Metal, std.sys.Fs } {
+priv const SAVE_AS: u64 = 15
+
+priv fn file_url(path: str) -> Option<Obj> needs { Files,Metal } {
+    if !path.starts_with("/") || path.len > 4096 { return .None }
+    provide { std.mem.Arena } {
+        let cpath = std.ffi.CStr.from_str(path) ?? return .None
+        .Some(Files.localURL(Files.urlClass(),Metal.string(Metal.stringClass(),cpath)))
+    }
+}
+
+priv fn save_to_url(mut s: State, url: Obj, path: str, selection: bool, named: bool = true) needs { Files, Metal, std.sys.Fs } {
     if s.projects.root != "" && path.starts_with("${s.projects.root}/Projects/") {
         s.note = "Choose a location outside the project library"
         return
@@ -214,14 +245,54 @@ priv fn save_to_url(mut s: State, url: Obj, path: str, selection: bool) needs { 
     if Files.length(text) == 0 || !Files.write(text,url,true,4,0) { s.note = "Could not write patch"; return }
     // Exporting a part of the board must not switch projects or change Recents.
     if selection { s.note = "Selection saved"; return }
-    s.note = "Patch saved"
-    if s.projects.root != "" {
-        let id = s.projects.current
-        if s.projects.sessions[id].key == "" { s.projects.sessions[id].title = file_title(path) }
-        s.projects.force = true
-        s.projects.due = 0
+    s.projects.destination = .Some(SavedFile { path: path.clone(),text: move json })
+    let id = s.projects.current
+    let title = file_title(path)
+    let exists = s.projects.sessions[id].key != ""
+    if named && !exists { s.projects.sessions[id].title = title.clone() }
+    s.note = "Saved  ·  ${project_name(path)}"
+    if s.projects.root == "" { s.note.push("  ·  Autosave unavailable"); return }
+    s.projects.force = true
+    s.projects.due = 0
+    if !projects_flush(mut s) {
+        s.note = "File saved  ·  Autosave pending"
+    } else if named && exists && s.projects.sessions[id].title != title {
+        // Preserve the entire version history even if autosave ran before
+        // the first explicit save. Never rename a stale session's original.
+        if !rename_project(s.projects.root,mut s.projects.sessions[id],title) {
+            s.note.push("  ·  Could not rename the local project")
+        }
     }
     if !remember_project(mut s.projects,path) { s.note.push("  ·  Could not update recent files") }
+}
+
+// Coordinate with the file-mode agent, which uses the same advisory lock.
+// A missing, replaced or modified file goes back through Save As.
+priv fn save_current(mut s: State) -> bool needs { Files,Metal,std.sys.Fs } {
+    let .Some(last) = s.projects.destination else { return false }
+    let path = last.path.clone()
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd,.ExclusiveNonBlocking) ?? return false
+    let .Some(current) = project_read(path,PROJECT_LIMIT) else { return false }
+    if current != last.text { return false }
+    let .Some(url) = file_url(path) else { return false }
+    save_to_url(mut s,url,path,false,false)
+    true
+}
+
+priv fn save_panel(panel: Obj,base: str,conflict: bool) needs { Files,Metal } {
+    let strings = Metal.stringClass()
+    if Files.fileType(Files.typeClass(),Metal.string(strings,c"vessel")) is .Some(kind) {
+        Files.types(panel,Files.array(Files.arrayClass(),kind))
+        Files.otherTypes(panel,false)
+    }
+    if conflict { Files.message(panel,Metal.string(strings,c"The file changed or is unavailable. Save a new copy to keep both versions.")) }
+    let stem = base.replace("/","-").replace(":","-")
+    let name = if conflict { "$stem copy.vessel" } else if stem.ends_with(".vessel") { stem.clone() } else { "$stem.vessel" }
+    provide { std.mem.Arena } {
+        Files.name(panel,Metal.string(strings,std.ffi.CStr.from_str(name) ?? c"Patch.vessel"))
+    }
 }
 
 priv fn insert_project(mut s: State, path: str) needs { std.sys.Fs } {
@@ -234,23 +305,28 @@ priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
     s.io = 0
     if action == PROJECTS_FILE { project_dialog(mut s); return }
     if action == 5 || (action >= 10 && action < 15) { reopen_project(mut s,action); return }
-    if action != 1 && action != 2 && action != 6 && action != 7 && action != ART_FILE { return }
+    if action != 1 && action != SAVE_AS && action != 2 && action != 6 && action != 7 && action != ART_FILE { return }
     if action == 6 && selection_box(s.patch).count == 0 { s.note = "Select nodes first."; return }
     let pool = Metal.push()
     defer Metal.pop(pool)
-    let save = action == 1 || action == 6
+    let conflict = action == 1 && s.projects.destination.is_some()
+    if conflict && save_current(mut s) { return }
+    let save = action == 1 || action == SAVE_AS || action == 6
     let panel = if save { Files.save(Files.saveClass()) } else { Files.open(Files.openClass()) }
     if save {
-        let base = working_project(s.projects).title.replace("/","-").replace(":","-")
-        let name = if action == 6 { "Selection.vessel" } else { "$base.vessel" }
-        provide { std.mem.Arena } {
-            Files.name(panel,Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(name) ?? c"Patch.vessel"))
-        }
+        save_panel(panel,if action == 6 { "Selection" } else { working_project(s.projects).title },conflict)
     }
     if Files.run(panel) != 1 { return }
     let .Some(url) = Files.url(panel) else { return }
     let .Some(path) = project_path(url) else { s.note = "Choose a local project file"; return }
-    if save { save_to_url(mut s,url,path,action == 6) }
+    if save {
+        if !path.ends_with(".vessel") {
+            let dest = "$path.vessel"
+            if (try std.sys.Fs.lstat(dest)) is .Ok { s.note = "File exists  ·  Choose its .vessel name to replace it"; return }
+            let .Some(fixed) = file_url(dest) else { s.note = "Choose a local file name"; return }
+            save_to_url(mut s,fixed,dest,action == 6)
+        } else { save_to_url(mut s,url,path,action == 6) }
+    }
     else if action == ART_FILE {import_art(mut s,path,s.art_pad.id)}
     else if illustration_path(path) {import_art(mut s,path,NONE)}
     else if action == 7 { insert_project(mut s,path) }
@@ -275,6 +351,7 @@ priv struct SavedSettings {
     @std.Json(omit_empty: true) metallic: Option<f32> = .None
     @std.Json(omit_empty: true) light: Option<f32> = .None
     @std.Json(omit_empty: true) shadow: Option<f32> = .None
+    @std.Json(omit_empty: true) softness: Option<f32> = .None
     @std.Json(omit_empty: true) haze: Option<f32> = .None
     @std.Json(omit_empty: true) scattering: Option<f32> = .None
     @std.Json(omit_empty: true) seed: Option<f32> = .None
@@ -299,6 +376,7 @@ priv fn saved_settings(t: Settings) -> Option<SavedSettings> {
     if t.metallic != d.metallic { out.metallic = .Some(t.metallic) }
     if t.light != d.light { out.light = .Some(t.light) }
     if t.shadow != d.shadow { out.shadow = .Some(t.shadow) }
+    if t.softness != d.softness { out.softness = .Some(t.softness) }
     if t.haze != d.haze { out.haze = .Some(t.haze) }
     if t.scattering != d.scattering { out.scattering = .Some(t.scattering) }
     if t.seed != d.seed { out.seed = .Some(t.seed) }
@@ -322,6 +400,7 @@ priv fn restored_settings(input: SavedSettings) -> Settings {
         metallic: input.metallic.unwrap_or(d.metallic)
         light: input.light.unwrap_or(d.light)
         shadow: input.shadow.unwrap_or(d.shadow)
+        softness: input.softness.unwrap_or(d.softness)
         haze: input.haze.unwrap_or(d.haze)
         scattering: input.scattering.unwrap_or(d.scattering)
         seed: input.seed.unwrap_or(d.seed)

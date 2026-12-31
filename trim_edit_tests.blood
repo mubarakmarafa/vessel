@@ -1,0 +1,90 @@
+namespace vessel
+
+test "Trim Curve can be authored, grouped and pinned in one MCP revision" {
+    assert mcp_unit(TRIM) == "percent of arc length"
+    let s = State { patch:trim_test_board(),mcp_mode:2 }
+    let original = encode_patch(s.patch)
+    let query = r#"{"base_revision":0,"ops":[
+        {"op":"add_node","kind":"Control","id":6,"label":"Travel","value":46},
+        {"op":"add_node","kind":"Frequency Band","id":7},
+        {"op":"connect","source":7,"id":6},
+        {"op":"connect","source":6,"id":1,"lane":4},
+        {"op":"connect","source":7,"id":1,"lane":6},
+        {"op":"set_param","id":1,"parameter":"speed","value":-17.25},
+        {"op":"set_param","id":1,"parameter":"feather","value":4.2},
+        {"op":"set_param","id":1,"parameter":"phase","value":28},
+        {"op":"set_param","id":1,"parameter":"offset","value":-62.2},
+        {"op":"set_param","id":1,"parameter":"start","value":19},
+        {"op":"set_param","id":1,"parameter":"end","value":94},
+        {"op":"set_param","id":1,"parameter":"pinned","enabled":true},
+        {"op":"set_group","group":{"id":1,"members":[0,1,2,3],"name":"Scroll","collapsed":true,
+            "ports":[{"node":1,"lane":4,"label":"Pace"},{"node":1,"lane":6,"label":"Reach"},{"node":1,"lane":8,"label":"Taper"},{"node":3,"lane":5,"label":"Paper"}]}}
+    ]}"#
+    for bad in [query.replace("-17.25","-401"),query.replace("94","94.5"),query.replace("\"lane\":4","\"lane\":5")] {
+        assert mcp_apply(mut s,bad).failed && encode_patch(s.patch) == original
+    }
+    let result = mcp_apply(mut s,query)
+    assert !result.failed && s.revision == 1
+    let n = s.patch.nodes[1]
+    assert n.pinned && n.detail == 19 && n.value == 94 && n.selection == 0 && n.rotation == 0
+    let t = trim_at(s.patch,1)
+    assert t.speed == -17.25 && t.phase == 28.0 && t.feather == 4.2 && t.offset == -62.2
+    assert wire_source(s.patch,1,4) == 6 && wire_source(s.patch,1,6) == 7
+    assert valid_groups(s.patch) && s.patch.groups[0].collapsed && s.patch.groups[0].ports.len() == 4
+    let doc = mcp_describe(TRIM,true)
+    assert doc.inputs is .Some(inputs) && inputs.len() == 8
+    let snapshot = mcp_graph(s)
+    assert snapshot.wires.len() == 8
+    let saved = encode_patch(s.patch)
+    let .Some(reopened) = decode_patch(saved) else { assert false; return }
+    assert t == trim_at(reopened,1) && saved == encode_patch(reopened)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == saved
+}
+
+test "Trim Curve extension lanes survive clipboard remapping, deletion and slot reuse" {
+    let s = State { patch: trim_test_board() }
+    for k in [CLOCK,CONTROL,SPECTRUM,MICROPHONE,BAND] { s.patch.nodes.push(node(k,0.0,0.0)) }
+    for i in 0..TRIM_EXTRA.len() { plug(mut s.patch,6+i,1,TRIM_EXTRA[i]) }
+    select_all(mut s.patch,true)
+    duplicate_nodes(mut s)
+    assert s.patch.nodes.len() == 22
+    for i in 0..TRIM_EXTRA.len() { assert wire_source(s.patch,12,TRIM_EXTRA[i]) == 17+i }
+    let .Some(copy) = decode_patch(encode_patch(selected_patch(s.patch))) else { assert false;return }
+    assert trim_at(copy,1) == trim_at(s.patch,1) && valid_ink(ink_path(copy,0))
+    select_all(mut s.patch,false)
+    s.patch.nodes[7].selected = true
+    edit_selection(mut s,false)
+    assert wire_source(s.patch,1,4) == NONE && wire_source(s.patch,12,4) == 18
+    let id = put(mut s.patch,node(TRIM,100.0,200.0))
+    assert id == 7 && trim_at(s.patch,id) == (Trim {})
+    assert wire_source(s.patch,1,4) == NONE
+}
+
+test "Trim Curve sliders, exact entry and loop picker each make one undo step" {
+    let s = State { patch:trim_test_board() }
+    for lane in TRIM_LANES {
+        let p = input_at(s,1,lane)
+        let (i,j) = socket(s,p,true)
+        assert i == 1 && j == lane && trim_hit(p.y) == lane
+    }
+    let p = point(350.0,trim_row(4)+ROW_H*0.5)
+    let _ = start(mut s,p,false,1)
+    assert s.action == .Scrub && s.pin == 1 && s.lane == 4
+    motion(mut s,point(p.x-90.0,p.y),true)
+    assert trim_at(s.patch,1).speed == -16.0 && s.undo.len() == 1
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert trim_at(s.patch,1).speed == 20.0
+    let _ = start(mut s,p,false,2)
+    assert s.menu == VALUE_MENU && s.amount.trim_lane == 4
+    let .Some(speed) = typed_trim(4,"−7,25%/s") else { assert false;return }
+    finish_trim(mut s,speed)
+    assert trim_at(s.patch,1).speed == -7.25 && s.menu == 0
+    let _ = start(mut s,point(350.0,trim_row(9)+ROW_H*0.5),false,1)
+    assert s.menu == VALUE_MENU && s.amount.trim_lane == 9
+    finish_trim(mut s,2.0)
+    assert trim_at(s.patch,1).loop_mode == 2 && s.undo.len() == 2
+    assert typed_trim(8,"50.1%").is_none() && typed_trim(6,"-1").is_none()
+}

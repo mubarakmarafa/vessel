@@ -9,7 +9,9 @@ priv struct Signals {
     // boundary, rounding a phase back to minutes can show the previous one.
     // Files and synthetic frames default to 17:00, independent of play time.
     local_seconds: u32 = 61200
+    appearance: f32 = 0.0
     mouse: CursorLevels = CursorLevels {}
+    socket: SocketLevels = SocketLevels {}
     typing: f32 = 0.0
     key_age: f32 = 100.0
     typing_ready: bool = false
@@ -48,7 +50,7 @@ priv fn signal_available(k: u64, live: Signals) -> bool {
     // An absent agent is an idle agent. In particular, a count threshold
     // must stay at zero instead of falling back to its unwired default.
     if agent_source(k) { return true }
-    if k == TIME_OF_DAY || k == LFO || k == ENVELOPE { return true }
+    if k == APPEARANCE || k == TIME_OF_DAY || k == LFO || k == ENVELOPE { return true }
     if k == DATA { return live.data_ready }
     if k == GITHUB { return live.github_ready }
     k == CPU || k == RAM || k == CONTROL
@@ -56,6 +58,7 @@ priv fn signal_available(k: u64, live: Signals) -> bool {
 
 priv fn reactive_reading(k: u64, live: Signals) -> f32 {
     if k == CONTROL { return 1.0 }
+    if k == APPEARANCE { return live.appearance }
     if k == TIME_OF_DAY { return live.local_seconds.to_f32()/86400.0 }
     if k == CPU { return live.cpu }
     if k == RAM { return live.ram }
@@ -76,6 +79,13 @@ priv fn reactive_reading(k: u64, live: Signals) -> f32 {
 }
 
 priv extern service Metrics {
+    @objc_class("NSApplication") fn appClass() -> Obj
+    @objc("sharedApplication") fn app(cls:Obj) -> Obj
+    @objc("effectiveAppearance") fn appearance(app:Obj) -> Obj
+    @objc("bestMatchFromAppearancesWithNames:") fn best(appearance:Obj,list:Obj) -> Option<Obj>
+    @objc_class("NSMutableArray") fn arrayClass() -> Obj
+    @objc("addObject:") fn add(list:Obj,value:Obj)
+    @objc("isEqualToString:") fn same(a:Obj,b:Obj) -> bool
     @objc_class("NSCalendar") fn calendarClass() -> Obj
     @objc("autoupdatingCurrentCalendar") fn calendar(cls: Obj) -> Obj
     @objc_class("NSDate") fn dateClass() -> Obj
@@ -98,6 +108,24 @@ priv fn clock_label(minute: u64) -> str {
     let hours = if h < 10 { "0$h" } else { "$h" }
     let minutes = if m < 10 { "0$m" } else { "$m" }
     "$hours:$minutes"
+}
+
+// The editor window intentionally stays dark. Query NSApplication instead,
+// so Auto and the system's high-contrast variants follow the user's Mac.
+priv fn appearance_level(appearance:Obj) -> f32 needs { Metrics,Metal } {
+    let dark = Metal.string(Metal.stringClass(),c"NSAppearanceNameDarkAqua")
+    let list = Metal.newObject(Metrics.arrayClass())
+    defer Metal.release(list)
+    Metrics.add(list,Metal.string(Metal.stringClass(),c"NSAppearanceNameAqua"))
+    Metrics.add(list,dark)
+    if Metrics.best(appearance,list) is .Some(name) && Metrics.same(name,dark) { return 1.0 }
+    0.0
+}
+
+priv fn mac_appearance() -> f32 needs { Metrics,Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    appearance_level(Metrics.appearance(Metrics.app(Metrics.appClass())))
 }
 
 priv fn local_clock() -> u32 needs { Metrics, Metal } {
@@ -135,6 +163,8 @@ priv fn smooth(value: f32, target: f32, dt: f32, seconds: f32) -> f32 {
 priv fn sample(mut m: Sampler, mut live: Signals, now: u64, dt: f32) needs { Metrics, Metal } {
     if m.last == 0 || now - m.last >= 250000000 {
         live.local_seconds = local_clock()
+        m.target.appearance = mac_appearance()
+        if m.last == 0 { live.appearance = m.target.appearance }
         let count: u32 = 4
         let data = std.buf.slice_mut<u32>(mut m.data,0,128)
         if Metrics.stats(m.host,3,mut data,mut count) == 0 {
@@ -155,6 +185,8 @@ priv fn sample(mut m: Sampler, mut live: Signals, now: u64, dt: f32) needs { Met
         }
         m.last = now
     }
+    live.appearance = smooth(live.appearance,m.target.appearance,dt,0.12)
+    if std.f32.abs(live.appearance-m.target.appearance) < 0.001 { live.appearance = m.target.appearance }
     live.cpu = smooth(live.cpu,m.target.cpu,dt,0.18)
     live.ram = smooth(live.ram,m.target.ram,dt,0.35)
 }
@@ -173,3 +205,15 @@ priv fn record_metric(mut history: buf<f32>, value: f32) {
 
 priv fn record_cpu(mut history: buf<f32>, value: f32) { record_metric(mut history,value) }
 priv fn record_ram(mut history: buf<f32>, value: f32) { record_metric(mut history,value) }
+
+// Use the same frame clock and metric history in the editor and the player.
+priv fn tick_scene(mut app: State,mut metrics: Sampler,mut history: buf<f32>,mut ram_history: buf<f32>,now: u64,last: u64,dt: f32) needs { Metrics,Metal } {
+    if !app.paused {
+        let sample_time = metrics.last
+        sample(mut metrics,mut app.live,now,dt)
+        if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu); record_ram(mut ram_history,metrics.target.ram) }
+        advance(mut app,now-last)
+    }
+    if app.audio.source == .Test { test_bands_response(mut app.live,app.elapsed.to_f32()*0.000000001,app.audio.attack_ms,app.audio.release_ms) }
+    app.live.seconds = app.elapsed.to_f32()*0.000000001
+}

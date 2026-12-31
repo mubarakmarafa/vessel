@@ -21,7 +21,7 @@ priv const SOURCE_H: f32 = 32.0
 priv const COLOR_STOP: f32 = 26.0
 priv const RAMP_X: f32 = GUTTER+COLOR_STOP+6.0
 priv const RAMP_W: f32 = CARD-2.0*RAMP_X
-priv const LIGHT_H: f32 = 40.0+4.0*STRIDE+GUTTER-ROW_SPACE
+priv const LIGHT_H: f32 = 40.0+5.0*STRIDE+GUTTER-ROW_SPACE
 priv const FOOT: f32 = 32.0
 priv const MAIN_H: f32 = BODY_START+ROW_H+GUTTER
 
@@ -131,6 +131,10 @@ priv fn title(id: u64) -> str {
         105 => "Cursor Y"
         106 => "Cursor Speed"
         107 => "Cursor Acceleration"
+        109 => "WebSocket"
+        110 => "Trim Curve"
+        111 => "Appearance"
+        108 => "Caustics"
         76 => "Agent Work"
         77 => "Tool Calls"
         78 => "Output Tokens"
@@ -148,6 +152,7 @@ priv fn title(id: u64) -> str {
 
 priv fn parameter(id: u64) -> str {
     if artwork_source(id) { return "Opacity" }
+    if id == TRIM { return "End" }
     if id == SVG_PATH { return "Points" }
     if id == LAYER_TRANSFORM { return "Amount" }
     if id == PATH_LIGHTS { return "Light" }
@@ -201,6 +206,9 @@ priv fn parameter(id: u64) -> str {
         96 => "Extinction"
         97 => "Intensity"
         98 => "Bounce"
+        108 => "Ripples"
+        109 => "Channel"
+        111 => "Mode"
         k if source_kind(k) => "Sensitivity"
         16 => "Vertices X"
         17 => "Size"
@@ -231,6 +239,7 @@ priv fn parameter(id: u64) -> str {
 
 priv fn bounds(id: u64) -> (f32, f32) {
     if artwork_source(id) || id == LAYER_TRANSFORM { return (0.0,100.0) }
+    if id == TRIM { return (0.0,100.0) }
     if id == SVG_PATH { return (2.0,512.0) }
     if id == PATH_LIGHTS { return (0.0,300.0) }
     match id {
@@ -281,21 +290,24 @@ priv fn bounds(id: u64) -> (f32, f32) {
         90 => (0.0,1440.0)
         92 | 96 | 97 => (0.0,500.0)
         93 => (1.0,140.0)
-        94 | 95 | 98 => (0.0,150.0)
+        94 | 95 | 98 | 108 => (0.0,150.0)
         2 => (0.0, 200.0)
         3 => (20.0, 400.0)
         4 => (0.0, 200.0)
         12 => (0.0, 95.0)
+        109 => (1.0,8.0)
+        111 => (0.0,2.0)
         k if source_kind(k) => (0.0, 500.0)
         _ => (0.0, 250.0)
     }
 }
 
 priv fn display(id: u64, value: u64) -> str {
+    if id == APPEARANCE { return match value { 1 => "Light", 2 => "Dark", _ => "Follow Mac" } }
     if id == ASPECT { return format_name(value) }
     if id == TIME_OF_DAY { return clock_label(value) }
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
-    if curve_path(id) || id == WAVE || id == SUBDIVIDE { return "$value" }
+    if id == WEBSOCKET || original_path(id) || id == WAVE || id == SUBDIVIDE { return "$value" }
     if id == SMOOTH_UNION || curve_sweep(id) || id == SOLIDIFY || id == PROXIMITY || id == MATH || id == VECTOR { return hundredths(value.to_f32()*0.01) }
     if id == TWIST || id == ROTATE || id == KALEIDOSCOPE { return "$value°" }
     if id == TRAIL { return "${hundredths(value.to_f32()*0.01)} s" }
@@ -316,8 +328,8 @@ priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Det
 priv fn body(k: u64) -> Body {
     match k {
         5 => .Viewer
-        86 | 90 => .Plain
-        92 | 96 | 97 | 102 | 103 => .Deform
+        86 | 90 | 111 => .Plain
+        92 | 96 | 97 | 102 | 103 | 108 => .Deform
         93 | 94 | 98 => .Detail
         95 => .Secondary
         16 | 17 | 18 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 45 => .Detail
@@ -331,7 +343,7 @@ priv fn body(k: u64) -> Body {
         35 => .Join
         36 => .Surface
         37 => .Ramp
-        42 | 43 | 63 | 76 | 77 | 78 | 79 | 91 | 104 | 105 | 106 | 107 => .Feed
+        42 | 43 | 63 | 76 | 77 | 78 | 79 | 91 | 104 | 105 | 106 | 107 | 109 => .Feed
         id if source_kind(id) => .Meter
         _ => .Plain
     }
@@ -341,6 +353,7 @@ priv fn node_body(n: Node) -> Body {
 }
 priv fn tall(n: Node) -> f32 {
     if n.kind == NOTE { return NOTE_H }
+    if n.kind == TRIM { return trim_row(2)+ROW_H+GUTTER }
     match node_body(n) {
         .Viewer => if n.preview == 0 { BODY_START+4.0 } else { BODY_START+card_picture(n)+FOOT }
         .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER
@@ -355,8 +368,8 @@ priv fn tall(n: Node) -> f32 {
         .Deform => {
             if n.kind == LAYER_TRANSFORM {return SECOND_START+ROW_H+GUTTER+STRIDE*4.0}
             if n.kind == PATH_LIGHTS {return SECOND_START+ROW_H+GUTTER+STRIDE*2.0}
-            if n.kind == VOLUME_MATERIAL || n.kind == VOLUME_LIGHT {
-                return SECOND_START+ROW_H+GUTTER+STRIDE*if n.kind == VOLUME_LIGHT { 5.0 } else { 4.0 }
+            if medium_rows(n.kind) > 0 {
+                return SECOND_START+ROW_H+GUTTER+STRIDE*(2.0+medium_rows(n.kind).to_f32())
             }
             let extra_axis = n.kind == PROXIMITY || (n.kind == DISPLACE && n.signal != NONE)
             SECOND_START+ROW_H+GUTTER+if extra_axis { STRIDE*2.0 } else { STRIDE }
@@ -366,6 +379,7 @@ priv fn tall(n: Node) -> f32 {
 }
 
 priv fn port_y(n: Node, lane: u64) -> f32 {
+    if n.kind == TRIM && lane > 0 && lane != OUTLET { return trim_row(lane)+ROW_H*0.5 }
     match lane {
         0 => JACK
         1 => BODY_START+SOCKET_ROW*0.5
@@ -378,7 +392,7 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 priv fn row_hit(y: f32, top: f32) -> bool { y >= top && y < top+ROW_H }
 priv fn chip_y(k: u64) -> f32 {
     if body(k) == .Colour { JACK }
-    else if k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == PATH_LIGHTS { SECOND_START+STRIDE+ROW_H*0.5 }
+    else if medium_rows(k) > 0 || k == PATH_LIGHTS { SECOND_START+STRIDE+ROW_H*0.5 }
     else if k == MATERIAL { SECOND_START+ROW_H*0.5 }
     else { BODY_START+ROW_H*0.5 }
 }
@@ -408,6 +422,7 @@ priv struct State {
     can_review: bool = false
     review: Review = Review {}
     draft: AgentDraft = AgentDraft {}
+    reduced_motion: bool = false
     pad: NotePad = NotePad {}
     proof: bool = false
     revision: u64 = 0
@@ -418,6 +433,7 @@ priv struct State {
     viewport: Point = Point { x: 1220.0, y: 564.0 }
     io: u64 = 0
     mouse: CursorMeter = CursorMeter {}
+    socket: SocketAccess = SocketAccess {}
     keys: TypingMeter = TypingMeter {}
     activity: Activity = Activity {}
     agent_demo: bool = false
@@ -440,6 +456,8 @@ priv struct State {
     pending: u64 = NONE
     upstream: bool = false
     precision: f32 = 1.0
+    travel: f32 = 0.0
+    amount: ValueEdit = ValueEdit {}
     patch: Patch = starter()
     undo: Vec<HistoryStep> = []
     redo: Vec<HistoryStep> = []
@@ -453,10 +471,13 @@ priv struct State {
     pan: Point = Point { x: 0.0, y: 0.0 }
     scale: f32 = 1.0
     fitted: bool = false
+    focused_section: u16 = 0
+    just_folded: bool = false
     pin: u64 = NONE
     dirty: bool = true
     paused: bool = false
     elapsed: u64 = 0
+    curves: CurveClock = CurveClock {}
     looping: bool = false
     seek_base: u64 = 0
     period: u64 = 8
@@ -484,9 +505,10 @@ priv struct State {
 }
 
 priv enum Msg {
+    Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
-    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
+    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), Access(u8), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), RemixExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -508,12 +530,14 @@ priv fn resize_board(mut s: State, w: f32, h: f32) -> bool {
     if w <= 0.0 || h <= 0.0 || (w == s.viewport.x && h == s.viewport.y) { return false }
     s.viewport = point(w,h)
     if s.fitted && !s.full && s.action == .Idle { fit(mut s,w,h) }
+    if s.menu == 1 { reveal_example(mut s.gallery,gallery_box(w,h,preset_names().len()),s.gallery.cursor) }
     true
 }
 
 priv fn fit(mut s: State, w: f32, h: f32) {
     s.viewport = point(w,h)
     s.fitted = true
+    s.focused_section = 0
     let l: f32 = 1.0e20
     let t: f32 = 1.0e20
     let r: f32 = -1.0e20
@@ -556,7 +580,9 @@ priv fn fit_selection(mut s: State,w: f32,h: f32) {
 
 priv fn refit_history(mut s: State) {
     sync_faces(mut s)
-    if s.fitted && !on_board(s) { fit(mut s,s.viewport.x,s.viewport.y) }
+    if s.focused_section != 0 && (group_index(s.patch,s.focused_section) == NONE || folded_group(s.patch,s.focused_section)) {
+        fit(mut s,s.viewport.x,s.viewport.y)
+    } else if s.fitted && !on_board(s) { fit(mut s,s.viewport.x,s.viewport.y) }
 }
 
 priv fn select_all(mut p: Patch, selected: bool) {
@@ -578,7 +604,7 @@ priv fn checkpoint(mut s: State) {
 }
 priv fn put(mut p: Patch, n: Node) -> u64 {
     for i in 0..p.nodes.len() {
-        if p.nodes[i].kind == NONE { p.nodes[i] = n; set_extra(mut p,i,Settings {}); clear_ink(mut p,i); return i }
+        if p.nodes[i].kind == NONE { p.nodes[i] = n; set_extra(mut p,i,Settings {}); store_trim(mut p,i,Trim {}); clear_ink(mut p,i); return i }
     }
     p.nodes.push(n)
     p.nodes.len() - 1
@@ -632,8 +658,9 @@ priv fn edit_selection(mut s: State, duplicate: bool,compact_assets:bool = true)
     if s.patch.active != NONE && old[s.patch.active].selected { s.patch.active = NONE }
     for i in 0..old.len() {
         let n = old[i]
-        if n.selected { clear_ink(mut s.patch,i); if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
+        if n.selected { store_trim(mut s.patch,i,Trim {}); clear_ink(mut s.patch,i); if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
         if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
+        if n.kind == TRIM { store_trim(mut s.patch,i,trim_surviving(trim_at(s.patch,i),old)) }
         s.patch.nodes[i] = Node {
             rotation: surviving(n.rotation,old)
             selection: surviving(n.selection,old)
@@ -681,7 +708,7 @@ priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
         let i = s.patch.nodes.len()-1-j
         let k = s.patch.nodes[i].kind
         if k == NONE || (!input && k == OUTPUT) { continue }
-        for slot in 0..5 {
+        for slot in INPUT_LANES {
             if !input && slot != 0 { break }
             if input && !inlet(k,slot) { continue }
             if !socket_shown(s,i,if input { slot } else { OUTLET }) { continue }
@@ -710,10 +737,16 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
     stop_flow(mut s)
     s.splice = .None
     s.origin = p
+    s.travel = 0.0
     s.pointer = p
     s.note = ""
     s.action = .Idle
     s.zoom_id = NONE
+    // Toggling a frame moves the board under the pointer. Consume the
+    // second click of the same gesture before it reaches the new target.
+    let folded_first = s.just_folded
+    s.just_folded = false
+    if clicks > 1 && folded_first { return false }
     if s.menu != 0 { s.menu = 0; return false }
     let open_studio = s.studio
     if s.studio != NONE && studio_down(mut s,p,clicks) { return false }
@@ -791,6 +824,10 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         }
         let x = pos.x-n.x
         let y = pos.y-n.y
+        if n.kind == TRIM && trim_hit(y) != NONE {
+            begin_trim(mut s,id,trim_hit(y),clicks,p)
+            return false
+        }
         if artwork_source(n.kind) || n.kind==SVG_PATH {
             if row_hit(y,BODY_START) {s.art_pad=ArtPad {id};s.io=ART_FILE;return false}
             if row_hit(y,BODY_START+STRIDE) {show_art(mut s,id);return false}
@@ -818,6 +855,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 if opening { s.menu = 3; s.controls = false }
                 return false
             }
+            if n.kind == WEBSOCKET { s.menu = SOCKET_MENU; return false }
             if cursor_source(n.kind) {
                 if s.mouse.enabled {choose_cursor(mut s,false)} else {s.menu=CURSOR_MENU}
                 return false
@@ -882,6 +920,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         s.action = if has_value(n.kind) && row_hit(y,tall(n)-GUTTER-ROW_H) { .Scrub } else { .Move }
         if (node_body(n) == .Detail && row_hit(y,BODY_START)) || (body(n.kind) == .Deform && row_hit(y,SECOND_START)) { s.action = .Detail }
         s.before = .Some(s.patch.clone())
+        if clicks >= 2 && (s.action == .Scrub || s.action == .Detail) { open_value(mut s,id,s.action == .Detail,p) }
     }
     false
 }
@@ -896,7 +935,7 @@ priv fn magnet(s: State) -> (u64,u64) {
     for i in 0..s.patch.nodes.len() {
         let n = s.patch.nodes[i]
         if n.kind == NONE { continue }
-        for j in 0..5 {
+        for j in INPUT_LANES {
             if reverse && j != 0 { break }
             if !reverse && !inlet(n.kind,j) { continue }
             if !socket_shown(s,i,if reverse { OUTLET } else { j }) || inside_group(s,s.pin,i) { continue }
@@ -922,7 +961,7 @@ priv fn connect(mut s: State) {
     if !compatible(s.patch,src,dst,lane) {
         let (same, _) = socket(s, s.pointer, reverse)
         if other == NONE && same == NONE && hit(s,s.pointer) == NONE &&
-            (!reverse || link(s.patch.nodes[s.pin],lane) == NONE) {
+            (!reverse || wire_source(s.patch,s.pin,lane) == NONE) {
             palette(mut s,s.pin,reverse)
             return
         }
@@ -941,6 +980,11 @@ priv fn attach(mut s: State, src: u64, dst: u64, lane: u64) {
 }
 priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64) {
     let n = p.nodes[dst]
+    if n.kind == TRIM && lane >= 3 {
+        let next = trim_connected(trim_at(p,dst),lane,src)
+        store_trim(mut p,dst,next)
+        return
+    }
     p.nodes[dst] = match lane {
         0 => Node { src, ..n }
         1 => Node { field: src, ..n }
@@ -955,6 +999,14 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     if s.action == .Lasso { trace_lasso(mut s,end); return }
     if s.action == .FromInput || s.action == .FromOutput {
         pull_tip(mut s.cables,s.revision,s.action == .FromInput,delta.x/s.scale,delta.y/s.scale)
+    }
+    // Discrete modes keep the same drag gesture as other value rows.
+    // A tap opens the named choices without moving the value or dirtying the board.
+    if end && s.action == .Scrub && s.before is .Some(old) && s.pin < old.nodes.len() &&
+        edit_choices(old.nodes[s.pin].kind,false) && old.nodes[s.pin] == s.patch.nodes[s.pin] &&
+        std.f32.abs(pos.x-s.origin.x) < 3.0 && std.f32.abs(pos.y-s.origin.y) < 3.0 {
+        open_value(mut s,s.pin,false,pos)
+        return
     }
     // A click on the middle swatch edits its colour. Dragging from the
     // swatch still scrubs the midpoint like the rest of the gradient.
@@ -971,7 +1023,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         }
         s.middle_stop = false
     }
-    let dx = (pos.x - s.origin.x)/s.scale * (if s.action == .Scrub || s.action == .Detail { s.precision } else { 1.0 })
+    if s.action == .Scrub || s.action == .Dial || s.action == .Detail { s.travel += delta.x*s.precision }
+    let dx = (pos.x - s.origin.x)/s.scale
     let dy = (pos.y - s.origin.y)/s.scale
     let picking = s.action == .Hue || s.action == .Shade
     if picking { pick(mut s,pos) } else if s.action == .Pan {
@@ -1000,8 +1053,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             s.dirty = true
         } else if s.action == .Dial {
             let t = extra(old,s.pin)
-            let shift = (if s.studio == NONE { dx } else { pos.x-s.origin.x })*s.precision
-            let settings=dial_move(t,s.dial,shift)
+            let settings=dial_move(t,s.dial,s.travel)
             if old.nodes[s.pin].kind==LAYER_TRANSFORM {settings.z=clamp(settings.z,-4.0,4.0)}
             set_extra(mut s.patch,s.pin,settings)
             s.dirty = true
@@ -1019,8 +1071,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         } else if s.action == .Detail {
             let n = old.nodes[s.pin]
             let (lo,hi) = detail_bounds(n.kind)
-            let step = if hi == 9999 { 0.25 } else { (hi-lo).to_f32()/200.0 }
-            let detail = if n.kind == BAND { frequency_scrub(n.detail.to_f32(),dx) } else { clamp(n.detail.to_f32()+dx*step,lo.to_f32(),hi.to_f32()) }
+            let step = if hi == 9999 { 0.25 } else { clamp((hi-lo).to_f32()/300.0,0.04,100.0) }
+            let detail = if n.kind == BAND { frequency_scrub(n.detail.to_f32(),s.travel*0.67) } else { clamp(n.detail.to_f32()+s.travel*step,lo.to_f32(),hi.to_f32()) }
             s.patch.nodes[s.pin] = Node { detail: (detail+0.5).to_u16(), ..n }
             s.dirty = true
         } else if s.action == .Resize {
@@ -1029,22 +1081,25 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             let slope = 1.0/format_ratio(n.format.to_u16())
             let size = clamp(n.preview.to_f32() + (dx + slope*dy)/(1.0+slope*slope), 288.0, 1080.0)
             s.patch.nodes[s.pin] = Node { preview: (size+0.5).to_u16(), ..n }
+        } else if s.action == .Scrub && old.nodes[s.pin].kind == TRIM {
+            let origin = trim_read(old.nodes[s.pin],trim_at(old,s.pin),s.lane)
+            trim_drag(mut s,origin)
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
             let (lo, hi) = bounds(n.kind)
             let ramp_bar = !folded(s,s.pin) && n.kind == RAMP && row_hit(world(s,s.origin).y-n.y,BODY_START)
-            let step = if ramp_bar { 100.0/RAMP_W } else { (hi-lo)/200.0 }
-            let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),dx) }
-                else if n.kind == TIME_OF_DAY && dx != 0.0 {
+            let step = if ramp_bar { 100.0/(s.scale*RAMP_W) } else { clamp((hi-lo)/300.0,0.04,100.0) }
+            let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),s.travel*0.67) }
+                else if n.kind == TIME_OF_DAY && s.travel != 0.0 {
                     let from = control_value(old,s.pin,s.live)
-                    clamp(from+dx*step,0.0,1439.0)
-                } else { clamp(n.value.to_f32() + dx*step, lo, hi) }
+                    clamp(from+s.travel*(1440.0/200.0),0.0,1439.0)
+                } else { clamp(n.value.to_f32() + s.travel*step, lo, hi) }
             s.patch.nodes[s.pin] = Node { value: (val+0.5).to_u32(), ..n }
             s.dirty = true
         }
     } else if end && (s.action == .FromInput || s.action == .FromOutput) { connect(mut s) }
     if end {
-        if s.before is .Some(old) && (if s.action != .Move { old.nodes[s.pin] != s.patch.nodes[s.pin] || extra(old,s.pin) != extra(s.patch,s.pin) } else { dx != 0.0 || dy != 0.0 }) {
+        if s.before is .Some(old) && (if s.action != .Move { old.nodes[s.pin] != s.patch.nodes[s.pin] || extra(old,s.pin) != extra(s.patch,s.pin) || trim_at(old,s.pin) != trim_at(s.patch,s.pin) } else { dx != 0.0 || dy != 0.0 }) {
             let target = drop_frame(s)
             if s.action == .Move && s.splice is .Some(lead) { insert_lead(mut s,lead) }
             if target != 0 { add_members(mut s.patch,target) }
@@ -1083,6 +1138,10 @@ priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
 }
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.menu == VALUE_MENU {
+        value_input(mut s,move msg)
+        return move cmds
+    }
     if s.menu==ART_MENU {
         match move msg {
             .Escape=>art_action(mut s,.Cancel)
@@ -1158,14 +1217,15 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .Access || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
         s.pending = NONE
     }
     match move msg {
-        .Project(_) | .Art(_) => ()
+        .Amount(.Open(id)) => open_value(mut s,id,false,s.pointer)
+        .Amount(_) | .Project(_) | .Art(_) => ()
         .OpenArt(id) => if id!=NONE && selected_art(s)==id {show_art(mut s,id)}
         .Lasso => s.lasso_on = !s.lasso_on
         .CanvasOutput => toggle_canvas_output(mut s)
@@ -1173,12 +1233,16 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .FloatViewer => if s.popped { s.above = !s.above }
         .Write(edit) => write_note(mut s,move edit)
         .Flow => s.flow_on = !s.flow_on
-        .Browse(id) => { if s.menu == 1 && id < preset_names().len() { s.gallery.cursor = id } }
+        .GalleryHover(id) => if s.menu == 1 && id < preset_names().len() { s.gallery.cursor = id }
+        .Browse(id) => if s.menu == 1 && id < preset_names().len() {
+            reveal_example(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,preset_names().len()),id)
+        }
+        .GalleryDrag(ev) => if s.menu == 1 { drag_gallery(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,preset_names().len()),ev) }
         .Menu(id) => {
             s.menu = if s.menu == id { 0 } else { id }
             if s.menu != 0 { s.controls = false }
             if s.menu == PROJECTS_MENU { project_command(mut s,.Show(.Boards)) }
-            if s.menu == 1 { s.gallery.playing = NONE; s.gallery.cursor = 0 }
+            if s.menu == 1 { s.gallery.playing = NONE; s.gallery.cursor = 0; s.gallery.scroll = 0.0 }
         }
         .CopyPrompt(host) => s.copy_prompt = host
         .Purpose(goal) => { s.prompt = goal; s.controls = false; s.menu = 2 }
@@ -1240,9 +1304,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 }
                 if s.action == .Slider && s.pin == id {
                     let n = s.patch.nodes[id]
-                    let (lo,hi) = bounds(n.kind)
-                    let fraction = clamp((ev.x - ev.rect.x - 7.0)/(ev.rect.w - 14.0),0.0,1.0)
-                    let value = (lo + fraction*(hi-lo) + 0.5).to_u32()
+                    let .Some(initial) = s.before else { return move cmds }
+                    let value = track_value(initial.nodes[id],ev)
                     s.patch.nodes[id] = Node { value, ..n }
                     s.dirty = true
                     if ev.kind is .End {
@@ -1264,16 +1327,26 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if !(ev.kind is .Move) { s.build = Assembly {} }
             match ev.kind {
                 .Down { clicks, .. } => {
-                    s.precision = if ev.mods.opt { 0.1 } else if ev.mods.cmd { 3.0 } else { 1.0 }
+                    s.precision = drag_gain(ev.mods)
                     s.pointer = p
                     if s.palette { s.palette = false; s.pending = NONE }
                     else if start(mut s,p,ev.mods.shift,clicks,ev.mods.opt && !ev.mods.cmd && !ev.mods.ctrl) { toggle_stage(mut s) }
                 }
-                .Move => { if !s.palette && s.menu != 1 { motion(mut s,p,false) } }
+                .Move => {
+                    s.precision = drag_gain(ev.mods)
+                    if !s.palette && s.menu != 1 { motion(mut s,p,false) }
+                }
                 .Up => motion(mut s, p, true)
                 .Cancel => cancel(mut s)
                 .Wheel { dx, dy, precise } => {
                     s.picker = NONE
+                    if s.menu == 1 {
+                        let count = preset_names().len()
+                        let box = gallery_box(w,h,count)
+                        s.gallery.scroll = clamp(s.gallery.scroll+dy,0.0,box.limit)
+                        let hovered = gallery_at(box,point(p.x+ev.rect.x,p.y+ev.rect.y),count,s.gallery.scroll)
+                        if hovered != NONE { s.gallery.cursor = hovered }
+                    }
                     if s.action == .Idle && !s.palette && s.menu == 0 {
                         if ev.mods.cmd || ev.mods.ctrl || !precise {
                             if !camera_zoom(mut s,p,-dy*0.009) { zoom(mut s, 1.0 - dy*0.006, p) }
@@ -1306,6 +1379,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
         .Toggle => s.paused = !s.paused
         .CursorAccess(allow) => choose_cursor(mut s,allow)
+        .SocketAccess(allow) => choose_socket(mut s,allow)
+        .CopySocket => { s.socket.copy_url = s.socket.enabled; s.menu = 0 }
         .StopTyping => choose_typing(mut s,false)
         .AgentMode(mode) => choose_activity(mut s,mode)
         .Response(control,ev) => {
@@ -1360,6 +1435,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !agent_open && s.menu == 2 {
         let key = if s.mcp_mode == 2 { "write" } else if s.mcp_mode == 1 { "read" } else { "off" }
         cmds.focus(ui.key("root").child("menu").child("choices").child("agent").child("access").child(key))
+    }
+    if s.menu == VALUE_MENU {
+        cmds.focus(ui.key("amount").child("place").child("panel").child("entry").child("value"))
     }
     if s.menu == NOTE_MENU { cmds.focus(ui.key("write").child("shade").child("note").child("title")) }
     if revision != s.revision { s.review = Review {}; s.draft = AgentDraft {}; s.build = Assembly {} }

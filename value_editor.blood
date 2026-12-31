@@ -1,0 +1,239 @@
+namespace vessel
+
+// These controls use screen points. Only handles on a drawing (a ramp stop,
+// the Output frame, a node) travel in the coordinate system of the board.
+priv const VALUE_MENU: u8 = 15
+priv enum ValueAction { Open(u64), Text(str), Choose(u64), Apply }
+priv struct ValueEdit {
+    id: u64 = NONE
+    detail: bool = false
+    trim_lane: u64 = NONE
+    text: str = ""
+    at: Point = Point { x: 0.0,y: 0.0 }
+}
+
+priv fn editable_value(s: State,id: u64) -> f32 {
+    if (s.action == .Scrub || s.action == .Slider) && s.pin == id && s.patch.nodes[id].kind != TIME_OF_DAY {
+        return s.patch.nodes[id].value.to_f32()
+    }
+    control_value(s.patch,id,s.live)
+}
+
+priv fn scrub_tip(s: State) -> str {
+    if s.action == .Scrub || s.action == .Detail || s.action == .Dial {
+        let n = s.patch.nodes[s.pin]
+        if n.kind == TRIM { return "${trim_name(s.lane)}    ${trim_text(s.lane,trim_read(n,trim_at(s.patch,s.pin),s.lane))}     ·     ⌥ Fine     ·     Esc cancel" }
+        let name = if s.action == .Dial { dial_label(s.dial) } else if s.action == .Detail { detail_name(n.kind) }
+            else if n.kind == CONTROL { control_name(s.patch,s.pin) } else { parameter(n.kind) }
+        let amount = if s.action == .Dial { dial_text(extra(s.patch,s.pin),s.dial) }
+            else if s.action == .Detail { detail_value(n.kind,n.detail) } else { display(n.kind,n.value.to_u64()) }
+        let speed = if s.precision < 1.0 { "Fine" } else if s.precision > 1.0 { "Fast" } else { "⌥ Fine" }
+        return "$name    $amount     ·     $speed     ·     Esc cancel"
+    }
+    if s.menu != 0 || s.action != .Idle || s.picker != NONE || s.studio != NONE || s.palette || s.proof { return "" }
+    let id = hit(s,s.pointer)
+    if id == NONE { return "" }
+    let n = board_node(s,id)
+    if folded(s,id) {
+        let f = s.faces[id]
+        let dy = world(s,s.pointer).y-f.y-GROUP_BODY
+        if dy < 0.0 { return "" }
+        let row = (dy/GROUP_ROW).to_u64()
+        let g = s.patch.groups[f.index]
+        if row >= g.ports.len() || g.ports[row].lane != 2 { return "" }
+    } else {
+        let y = world(s,s.pointer).y-n.y
+        if n.kind == TRIM {
+            return match trim_hit(y) {
+                4 => "Signed speed in % per second    ·    A signal changes speed with momentum"
+                6 => "Length follows End    ·    Zero with no wire frees Start"
+                9 => "Choose Clamp, Wrap or Ping-pong"
+                lane if lane == NONE => ""
+                _ => "Drag to adjust    ·    ⌥ Fine    ·    Double-click to edit"
+            }
+        }
+        if !has_value(n.kind) || !row_hit(y,tall(n)-GUTTER-ROW_H) &&
+            !(node_body(n) == .Detail && row_hit(y,BODY_START)) && !(body(n.kind) == .Deform && row_hit(y,SECOND_START)) { return "" }
+        if n.kind == TIME_OF_DAY { return "Drag to preview    ·    Double-click for local time" }
+    }
+    "Drag to adjust    ·    ⌥ Fine    ·    Double-click to edit"
+}
+
+priv fn drag_gain(mods: ui.Mods) -> f32 {
+    if mods.opt { 0.1 } else if mods.cmd { 3.0 } else { 1.0 }
+}
+
+priv fn value_ratio(k: u64,value: f32,lo: f32,hi: f32) -> f32 {
+    if hi <= lo { return 0.0 }
+    let x = clamp(value,lo,hi)
+    if k == BAND { std.f32.log2(x/lo)/std.f32.log2(hi/lo) } else { (x-lo)/(hi-lo) }
+}
+
+// Preserve the grab offset inside the thumb. Clicking the open track still
+// jumps to that position, including the first and last stops.
+priv fn track_value(n: Node,ev: ui.DragEvent) -> u32 {
+    let (lo,hi) = bounds(n.kind)
+    let width = ev.rect.w-14.0
+    if width <= 0.0 || hi <= lo { return n.value }
+    let start = ev.rect.x+7.0
+    let thumb = start+width*value_ratio(n.kind,n.value.to_f32(),lo,hi)
+    let offset = ev.start_x-thumb
+    let x = ev.x-if std.f32.abs(offset) <= 6.0 { offset } else { 0.0 }
+    let f = clamp((x-start)/width,0.0,1.0)
+    let value = if n.kind == BAND { lo*std.f32.exp2(f*std.f32.log2(hi/lo)) } else { lo+f*(hi-lo) }
+    (value+0.5).to_u32()
+}
+
+priv fn edit_choices(k: u64,detail: bool) -> bool {
+    if !detail { return k == ASPECT || k == APPEARANCE }
+    match k {
+        52 | 53 | 54 | 56 | 57 | 58 | 62 | 64 | 65 | 66 | 68 | 75 | 82 | 83 | 84 | 89 | 92 | 97 | 100 | 102 | 103 => true
+        _ => false
+    }
+}
+
+priv fn value_limits(k: u64,detail: bool) -> (u64,u64) {
+    if detail {
+        let (lo,hi) = detail_bounds(k)
+        return (lo.to_u64(),hi.to_u64())
+    }
+    let (lo,hi) = bounds(k)
+    (lo.to_u64(),hi.to_u64())
+}
+
+priv fn value_caption(k: u64,detail: bool,value: u64) -> str {
+    if detail { detail_value(k,value.to_u16()) } else { display(k,value) }
+}
+
+// Enter the number printed on the card, including negative exposure and
+// fractional Hz. Reject an unrepresentable value instead of silently rounding.
+priv fn typed_value(k: u64,detail: bool,input: str) -> Option<u64> {
+    if input.len > 64 || edit_choices(k,detail) || k == TIME_OF_DAY { return .None }
+    let text = input.trim().replace("−","-").replace(",",".")
+    let sample = value_caption(k,detail,1)
+    for unit in ["%","Hz","°","EV","px","ms","s"] {
+        if sample.ends_with(unit) && text.ends_with(unit) {
+            text = text[0..text.len-unit.len].trim().clone()
+            break
+        }
+    }
+    let x = std.num.parse_f32(text) ?? return .None
+    if !std.f32.is_finite(x) { return .None }
+    let raw = if detail {
+        match k {
+            45 | 71 => x*100.0, 48 => x*10.0, 96 => x*100.0+90.0
+            _ => x
+        }
+    } else if k == EXPOSURE { x*100.0+400.0 }
+    else if point_kind(k) { x/500.0 }
+    else if k == SMOOTH_UNION || curve_sweep(k) || k == SOLIDIFY || k == PROXIMITY || k == MATH || k == VECTOR || k == TRAIL || k == LFO { x*100.0 }
+    else if k == VOLUME_NOISE || k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI { x*10.0 }
+    else { x }
+    let (lo,hi) = value_limits(k,detail)
+    let rounded = std.f32.round(raw)
+    if rounded < lo.to_f32() || rounded > hi.to_f32() || std.f32.abs(raw-rounded)>0.0001 { return .None }
+    .Some(rounded.to_u64())
+}
+
+priv fn open_value(mut s: State,id: u64,detail: bool,at: Point) {
+    if id >= s.patch.nodes.len() { return }
+    let k = s.patch.nodes[id].kind
+    let (lo,hi) = value_limits(k,detail)
+    if !has_value(k) || hi <= lo || k == TIME_OF_DAY { return }
+    s.before = .None
+    s.action = .Idle
+    s.amount = ValueEdit { id,detail,at }
+    s.menu = VALUE_MENU
+}
+
+priv fn finish_value(mut s: State,value: u64) {
+    let id = s.amount.id
+    let n = s.patch.nodes[id]
+    let detail = s.amount.detail
+    let (lo,hi) = value_limits(n.kind,detail)
+    if value < lo || value > hi { return }
+    s.menu = 0
+    s.amount = ValueEdit {}
+    let old = if detail { n.detail.to_u64() } else { n.value.to_u64() }
+    if value == old { return }
+    checkpoint(mut s)
+    if detail { s.patch.nodes[id].detail = value.to_u16() }
+    else { s.patch.nodes[id].value = value.to_u32() }
+    s.dirty = true
+    sync_faces(mut s)
+    trace(mut s,id,NONE)
+    s.review = Review {}
+    s.draft = AgentDraft {}
+    s.build = Assembly {}
+}
+
+priv fn value_input(mut s: State,move msg: Msg) {
+    if s.amount.id >= s.patch.nodes.len() { s.menu = 0; return }
+    match move msg {
+        .Escape => { s.menu = 0; s.amount = ValueEdit {} }
+        .Amount(.Text(text)) => s.amount.text = move text
+        .Amount(.Apply) => {
+            if s.amount.text.trim().is_empty() { s.menu = 0; s.amount = ValueEdit {}; return }
+            let k = s.patch.nodes[s.amount.id].kind
+            if s.amount.trim_lane != NONE {
+                if typed_trim(s.amount.trim_lane,s.amount.text) is .Some(value) { finish_trim(mut s,value) }
+                return
+            }
+            if typed_value(k,s.amount.detail,s.amount.text) is .Some(value) { finish_value(mut s,value) }
+        }
+        .Amount(.Choose(value)) => if s.amount.trim_lane == 9 { finish_trim(mut s,value.to_f32()) } else { finish_value(mut s,value) }
+        _ => ()
+    }
+}
+
+priv fn value_window(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
+    let edit = s.amount
+    let n = s.patch.nodes[edit.id]
+    let k = n.kind
+    let trim = edit.trim_lane != NONE
+    let loop_mode = edit.trim_lane == 9
+    let (lo,hi) = if loop_mode { (0u64,2u64) } else { value_limits(k,edit.detail) }
+    let choices = loop_mode || edit_choices(k,edit.detail)
+    let value = if loop_mode { trim_at(s.patch,edit.id).loop_mode.to_u64() } else if edit.detail { n.detail.to_u64() } else { n.value.to_u64() }
+    let current = if trim { trim_text(edit.trim_lane,trim_read(n,trim_at(s.patch,edit.id),edit.trim_lane)) } else { value_caption(k,edit.detail,value) }
+    let name = if trim { trim_name(edit.trim_lane) } else if edit.detail { detail_name(k) } else if k == CONTROL { control_name(s.patch,edit.id) } else { parameter(k) }
+    let width: f32 = if choices { 198.0 } else { 284.0 }
+    let height: f32 = if choices { 51.0+32.0*(hi-lo+1).to_f32() } else { 127.0 }
+    let x = clamp(edit.at.x-width*0.5,8.0,w-width-8.0)
+    let y = clamp(edit.at.y-54.0,8.0,h-height-8.0)
+    let frame = v.style(ui.Style { bg: .Some(rgb(32,32,34)),border: .Some(rgb(90,90,93)),border_w: 1.0 })
+    v.stack("amount",ui.Box { w: .Fill,h: .Fill }) { v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Enter,ui.Mods {},.Amount(.Apply))
+        canvas(s,w,h,mut v)
+        v.rect("shade",ui.Box { w: .Fill,h: .Fill,style: v.style(ui.Style { bg: .Some(rgb(0,0,0).with_alpha(0.35)) }) })
+        v.on_click(.Escape)
+        v.col("place",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets { left: x,top: y } }) { v =>
+            v.col("panel",ui.Box { w: .Fixed(width),h: .Hug,pad: ui.Insets.all(12.0),gap: 2.0,style: frame }) { v =>
+                v.row("top",ui.Box { h: .Fixed(23.0),align: .Center,justify: .SpaceBetween }) { v =>
+                    heading(mut v,"title",name,13.0)
+                    if !choices { label(mut v,"now",current,muted(),12.0) }
+                }
+                if choices {
+                    for j in lo..(hi+1) {
+                        button(mut v,"pick$j",if loop_mode { trim_text(9,j.to_f32()) } else { value_caption(k,edit.detail,j) },width-24.0,.Amount(.Choose(j)),j==value)
+                    }
+                } else {
+                    let valid = edit.text.trim().is_empty() || (if trim { typed_trim(edit.trim_lane,edit.text).is_some() } else { typed_value(k,edit.detail,edit.text).is_some() })
+                    v.row("entry",ui.Box { h: .Fixed(46.0),align: .Center,gap: 8.0 }) { v =>
+                        v.field("value",current,edit.text,ui.FieldSpec { w: .Fill,h: .Fixed(32.0) },|move q| .Amount(.Text(move q)))
+                        button(mut v,"apply","Set",56.0,.Amount(.Apply),valid)
+                    }
+                    let hint = if point_kind(k) && !edit.detail { "  ·  Steps of 500" } else if !edit.detail && n.signal != NONE { "  ·  Before input" } else { "" }
+                    let limits = if trim {
+                        let (low,high) = trim_limits(edit.trim_lane)
+                        "${trim_text(edit.trim_lane,low)} – ${trim_text(edit.trim_lane,high)}"
+                    } else { "${value_caption(k,edit.detail,lo)} – ${value_caption(k,edit.detail,hi)}$hint" }
+                    v.row("bottom",ui.Box { h: .Fixed(20.0),align: .Center }) { v =>
+                        label(mut v,"range",limits,if valid { muted() } else { rgb(255,142,142) },12.0)
+                    }
+                }
+            }
+        }
+    }
+}

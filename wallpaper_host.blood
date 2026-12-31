@@ -1,0 +1,149 @@
+namespace vessel
+
+// A live desktop is a non-activating panel underneath Finder's icons.
+// It never writes the user's picture, screen saver, Spaces or login items.
+priv extern service WallHost {
+    fn level(key:i32) -> i32 = "CGWindowLevelForKey"
+    @objc("setAnimationBehavior:") fn animation(w:Obj,mode:i64)
+    @objc("setLevel:") fn place(w:Obj,level:i64)
+    @objc("level") fn layer(w:Obj) -> i64
+    @objc("setFrame:display:") fn cover(w:Obj,move f:ScreenFrame,show:bool)
+    @objc("setFloatingPanel:") fn floating(w:Obj,value:bool)
+    @objc("setHasShadow:") fn shadow(w:Obj,value:bool)
+    @objc("setCanHide:") fn hiding(w:Obj,value:bool)
+    @objc("setExcludedFromWindowsMenu:") fn exclude(w:Obj,value:bool)
+    @objc("setCollectionBehavior:") fn spaces(w:Obj,flags:u64)
+    @objc("occlusionState") fn occlusion(w:Obj) -> u64
+    @objc("ignoresMouseEvents") fn transparent(w:Obj) -> bool
+    @objc("canBecomeKeyWindow") fn keyable(w:Obj) -> bool
+    @objc_class("NSProcessInfo") fn infoClass() -> Obj
+    @objc("processInfo") fn info(cls:Obj) -> Obj
+    @objc("isLowPowerModeEnabled") fn low(info:Obj) -> bool
+    fn supply() -> u64 = "IOPSCopyPowerSourcesInfo"
+    fn source(info:u64) -> u64 = "IOPSGetProvidingPowerSourceType"
+    fn release(info:u64) = "CFRelease"
+
+    @objc_class("NSStatusBar") fn statusClass() -> Obj
+    @objc("systemStatusBar") fn status(cls:Obj) -> Obj
+    @objc("statusItemWithLength:") fn make(bar:Obj,length:f64) -> Option<Obj>
+    @objc("removeStatusItem:") fn remove(bar:Obj,item:Obj)
+    @objc("button") fn button(item:Obj) -> Option<Obj>
+    @objc("setToolTip:") fn tip(button:Obj,title:Obj)
+    @objc("setTitle:") fn title(item:Obj,text:Obj)
+    @objc_class("NSImage") fn imageClass() -> Obj
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(cls:Obj,name:Obj,description:Obj) -> Option<Obj>
+    @objc("setImage:") fn image(button:Obj,icon:Obj)
+    @objc_class("NSMenu") fn menuClass() -> Obj
+    @objc("setMenu:") fn menu(item:Obj,menu:Obj)
+    @objc("setAutoenablesItems:") fn automatic(menu:Obj,enabled:bool)
+    @objc("addItemWithTitle:action:keyEquivalent:") fn item(menu:Obj,title:Obj,selector:u64,key:Obj) -> Obj
+    @objc("setTag:") fn identify(item:Obj,tag:i64)
+    @objc("tag") fn tag(item:Obj) -> i64
+    @objc("setEnabled:") fn enable(item:Obj,on:bool)
+    @objc("delegate") fn delegate(app:Obj) -> Option<Obj>
+    @objc("setTarget:") fn target(item:Obj,obj:Obj)
+    @c_symbol("vessel_wall_action") fn action() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>
+    fn install(cls:u64,sel:u64,imp:std.ffi.CFn<fn(u64,u64,u64) -> ()>,types:std.ffi.CStr) -> u8 = "class_addMethod"
+}
+
+// AppKit calls this on the main thread during poll_inputs_with. Consume the
+// action after polling so we never close a window from inside its own event.
+@c_fn("vessel_wall_action")
+pub fn wall_action(delegate:u64,sel:u64,sender:u64) {
+    provide { Documents } { Documents.associate(delegate,sel,sender,1) }
+}
+
+priv struct WallpaperMenu {
+    status:Obj
+    pause:Obj
+    display:Obj
+    delegate:Obj
+    selector:u64
+}
+
+priv fn wall_text(label:str) -> Obj needs { Metal } {
+    provide { std.mem.Arena } {
+        Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(label) ?? c"")
+    }
+}
+
+priv fn wall_entry(menu:Obj,delegate:Obj,sel:u64,name:str,id:i64) -> Obj needs { WallHost,Metal } {
+    let item = WallHost.item(menu,wall_text(name),sel,wall_text(""))
+    WallHost.target(item,delegate)
+    WallHost.identify(item,id)
+    WallHost.enable(item,id != 0)
+    item
+}
+
+priv fn wallpaper_menu(name:str) -> Option<WallpaperMenu> needs { WallHost,Gestures,Documents,Metal } {
+    let .Some(delegate) = WallHost.delegate(Gestures.app(Gestures.appClass())) else { return .None }
+    let cls = Documents.find(c"UiAppDelegate")
+    let sel = Documents.selector(c"vesselWallpaperItem:")
+    if cls == 0 || sel == 0 { return .None }
+    // The selector remains installed on subsequent switches to the desktop.
+    let _ = WallHost.install(cls,sel,WallHost.action(),c"v@:@")
+    Documents.associate(delegate.raw,sel,0,1)
+    let bar = WallHost.status(WallHost.statusClass())
+    let .Some(item) = WallHost.make(bar,-2.0) else { return .None }
+    let .Some(button) = WallHost.button(item) else { WallHost.remove(bar,item); return .None }
+    let title = wall_text("$name · Live wallpaper")
+    if WallHost.symbol(WallHost.imageClass(),wall_text("photo.artframe"),title) is .Some(icon) {
+        WallHost.image(button,icon)
+    } else { WallHost.title(button,wall_text("◈")) }
+    WallHost.tip(button,title)
+    let menu = Metal.newObject(WallHost.menuClass())
+    defer Metal.release(menu)
+    WallHost.automatic(menu,false)
+    let _ = wall_entry(menu,delegate,sel,name,0)
+    let pause = wall_entry(menu,delegate,sel,"Pause",1)
+    let display = wall_entry(menu,delegate,sel,"Move to Next Display",2)
+    let _ = wall_entry(menu,delegate,sel,"Return to Window",3)
+    let _ = wall_entry(menu,delegate,sel,"Quit $name",4)
+    WallHost.menu(item,menu)
+    .Some(WallpaperMenu { status:Metal.retain(item),pause,display,delegate,selector:sel })
+}
+
+priv fn wallpaper_action(menu:WallpaperMenu) -> i64 needs { WallHost,Documents } {
+    let raw = Documents.pending(menu.delegate.raw,menu.selector)
+    if raw == 0 { return 0 }
+    let tag = WallHost.tag(Obj { raw })
+    Documents.associate(menu.delegate.raw,menu.selector,0,1)
+    tag
+}
+
+priv fn end_wallpaper_menu(menu:WallpaperMenu) needs { WallHost,Documents,Metal } {
+    Documents.associate(menu.delegate.raw,menu.selector,0,1)
+    WallHost.remove(WallHost.status(WallHost.statusClass()),menu.status)
+    Metal.release(menu.status)
+}
+
+priv fn battery_power() -> bool needs { WallHost,Metal,Gestures } {
+    let info = WallHost.supply()
+    if info == 0 { return true }
+    defer WallHost.release(info)
+    let source = WallHost.source(info)
+    source == 0 || !Gestures.same(Obj { raw:source },wall_text("AC Power"))
+}
+
+priv fn desktop_layer() -> Option<i64> needs { WallHost } {
+    // kCGDesktopWindowLevelKey, kCGDesktopIconWindowLevelKey.
+    let background = WallHost.level(2).to_i64()
+    let icons = WallHost.level(18).to_i64()
+    if background+1 >= icons || icons >= 0 { return .None }
+    .Some(background+1)
+}
+
+priv fn prepare_desktop(win:Obj,screen:ScreenFrame) -> bool needs { WallHost } {
+    let .Some(layer) = desktop_layer() else { return false }
+    if !WallHost.transparent(win) || WallHost.keyable(win) { return false }
+    WallHost.floating(win,false)
+    WallHost.shadow(win,false)
+    WallHost.hiding(win,false)
+    WallHost.exclude(win,true)
+    WallHost.animation(win,2)
+    WallHost.place(win,layer)
+    // CanJoinAllSpaces, Stationary, IgnoresCycle, FullScreenNone.
+    WallHost.spaces(win,1+16+64+512)
+    WallHost.cover(win,screen,false)
+    WallHost.layer(win) == layer
+}

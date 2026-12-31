@@ -1,0 +1,50 @@
+namespace vessel
+
+test "Caustics accepts spatial height and independent signal inputs without requiring a mesh" {
+    let p = Patch { active: 4, nodes: [
+        node(VORONOI,0.0,0.0),node(CURSOR_X,0.0,0.0),node(CAUSTICS,0.0,0.0),
+        Node { src: 2,..node(GLARE,0.0,0.0) },Node { src: 3,..node(OUTPUT,0.0,0.0) }
+    ] }
+    assert accepts(p,0,2,false) && !accepts(p,1,2,false)
+    assert accepts(p,1,2,true) && !accepts(p,0,2,true)
+    assert accepts_signal(p,1,2) && accepts(p,2,3,false)
+    assert output_type(CAUSTICS) == .Texture
+    p.nodes[2].field = 1
+    let .Some(off) = caustic_light(p,2,Signals {}) else { assert false; return }
+    assert std.buf.get(off.data,10) == 0.5 && std.buf.get(off.data,11) == 0.0
+    p.nodes[2].src = 0
+    let .Some(on) = caustic_light(p,2,Signals { mouse: CursorLevels { ready: true,x: 0.25 } }) else { assert false; return }
+    assert std.buf.get(on.data,10) == 0.25 && std.buf.get(on.data,11) == 1.0
+    set_extra(mut p,2,Settings { scattering: 0.56 })
+    let .Some(roundtrip) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert extra(roundtrip,2).scattering == 0.56 && evaluate(roundtrip,0.1).caustics.is_some()
+    assert !valid_extra(CAUSTICS,Settings { scattering: -0.1 })
+    p.nodes[3] = Node { src: 2,value: 4,..node(FOCUS,0.0,0.0) }
+    assert evaluate(p,1.0).warning.contains("Depth of Field")
+}
+
+@timeout(ms: 30000)
+test "Lightwell refracts the same field at fixed time and responds to cursor, fog and bass" {
+    provide { Metal,std.sys.Host } {
+        let text = std.sys.Fs.read_text("examples/Lightwell.vessel") ?? ""
+        let .Some(p) = decode_patch(text) else { assert false; return }
+        assert board_report(p).issues.is_empty()
+        assert mcp_diagnostics(State { patch: p.clone() }).text.contains("\"missing\":[]")
+        let device = Metal.device()
+        if device.raw == 0 { return }
+        Metal.release(device)
+        let .Some(base) = mcp_image(p,0.4,Signals {}) else { assert false; return }
+        assert mcp_image(p,0.4,Signals {}) == .Some(base.clone())
+        let .Some(next) = mcp_image(p,2.0,Signals {}) else { assert false; return }
+        let .Some(lean) = mcp_image(p,0.4,Signals { mouse: CursorLevels { ready: true,x: 0.93 } }) else { assert false; return }
+        let .Some(bass) = mcp_image(p,0.4,Signals { listening: true,bass: 1.0 }) else { assert false; return }
+        assert next != base && lean != base && bass != base
+        set_extra(mut p,3,Settings { scattering: 0.0 })
+        let .Some(dry) = mcp_image(p,0.4,Signals {}) else { assert false; return }
+        assert dry != base
+        let id = put(mut p,node(WAVE,0.0,0.0))
+        p.nodes[3].src = id
+        let .Some(wave) = mcp_image(p,0.4,Signals {}) else { assert false; return }
+        assert wave != dry
+    }
+}

@@ -376,3 +376,30 @@ test "arranging Alpenglow keeps the open Sun frame clear and is stable on a seco
     let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
     assert encode_patch(s.patch) == before
 }
+
+test "entering a large fitted group exposes the first editable row and folding restores the overview" {
+    let s = State { patch:quill() }
+    fit(mut s,1360.0,790.0)
+    let original = s.scale
+    let origin = s.pan
+    let id = for g in s.patch.groups { if g.name == "Marigold" { break g.id } } else { 0u16 }
+    assert id != 0
+    toggle_group(mut s,id)
+    assert s.focused_section == id && !s.fitted && s.scale >= 0.57
+    let count: u64 = 0
+    for n in s.patch.nodes {
+        if n.group != id { continue }
+        let a = screen(s,n.x,n.y)
+        let b = screen(s,n.x+wide(n),n.y+tall(n))
+        assert a.x > 20.0 && a.y > 80.0 && b.x < 1340.0 && b.y < 720.0
+        count += 1
+        if count == 5 { break }
+    }
+    assert count == 5
+    let arrow = point(58.0,110.0)
+    let _ = start(mut s,arrow,false,1)
+    let _ = start(mut s,arrow,false,2)
+    assert !s.palette && folded_group(s.patch,id)
+    assert s.fitted && on_board(s) && s.focused_section == 0
+    assert std.f32.abs(s.scale-original)<0.001 && std.f32.abs(origin.x-s.pan.x)<0.001 && std.f32.abs(origin.y-s.pan.y)<0.001
+}

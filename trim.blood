@@ -1,0 +1,131 @@
+namespace vessel
+
+// Five was already the public group outlet in .vessel files. Keep it
+// reserved everywhere, including the wire indices in an agent replay.
+priv const INPUT_LANES: [u64;8] = [0,1,2,3,4,6,7,8]
+priv const TRIM_LANES: [u64;7] = [3,4,7,8,6,1,2]
+priv const TRIM_EXTRA: [u64;5] = [3,4,6,7,8]
+
+// Start (detail) and End (value) use the standard integer percentage rows.
+// The remaining controls keep sub-percent precision and signed speed.
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Trim {
+    offset: f32 = 0.0
+    speed: f32 = 0.0
+    length: f32 = 0.0
+    phase: f32 = 0.0
+    feather: f32 = 0.0
+    loop_mode: u8 = 0
+    @std.Json(omit_empty: true) offset_source: Option<u16> = .None
+    @std.Json(omit_empty: true) speed_source: Option<u16> = .None
+    @std.Json(omit_empty: true) length_source: Option<u16> = .None
+    @std.Json(omit_empty: true) phase_source: Option<u16> = .None
+    @std.Json(omit_empty: true) feather_source: Option<u16> = .None
+}
+
+priv fn trim_at(p: Patch,id: u64) -> Trim {
+    if id < p.trims.len() { p.trims[id] } else { Trim {} }
+}
+
+priv fn store_trim(mut p: Patch,id: u64,t: Trim) {
+    if id >= p.nodes.len() || id >= 4096 { return }
+    if id >= p.trims.len() {
+        if t == (Trim {}) { return }
+        p.trims.reserve(id+1-p.trims.len())
+        while p.trims.len() <= id { p.trims.push(Trim {}) }
+    }
+    p.trims[id] = t
+}
+
+priv fn wire_source(p: Patch,id: u64,lane: u64) -> u64 {
+    let n = p.nodes[id]
+    if lane >= 3 && n.kind == TRIM { return trim_link(trim_at(p,id),lane) }
+    link(n,lane)
+}
+
+priv fn trim_link(t: Trim,lane: u64) -> u64 {
+    let id: Option<u16> = match lane {
+        3 => t.offset_source, 4 => t.speed_source, 6 => t.length_source
+        7 => t.phase_source, 8 => t.feather_source, _ => .None
+    }
+    if id is .Some(i) { i.to_u64() } else { NONE }
+}
+
+priv fn trim_connected(t: Trim,lane: u64,src: u64) -> Trim {
+    let wire: Option<u16> = if src == NONE { .None } else { .Some(src.to_u16()) }
+    match lane {
+        3 => Trim { offset_source: wire,..t }
+        4 => Trim { speed_source: wire,..t }
+        6 => Trim { length_source: wire,..t }
+        7 => Trim { phase_source: wire,..t }
+        8 => Trim { feather_source: wire,..t }
+        _ => t
+    }
+}
+
+priv fn trim_surviving(t: Trim,nodes: Vec<Node>) -> Trim {
+    let next = t
+    for lane in TRIM_EXTRA {
+        let src = trim_link(t,lane)
+        if src != NONE && nodes[src].selected { next = trim_connected(next,lane,NONE) }
+    }
+    next
+}
+priv fn trim_remap(t: Trim,ids: Vec<u64>) -> Trim {
+    let next = t
+    for lane in TRIM_EXTRA { next = trim_connected(next,lane,mapped_socket(ids,trim_link(t,lane))) }
+    next
+}
+
+priv fn trim_name(lane: u64) -> str {
+    match lane {
+        0 => "Curve", 1 => "Start", 2 => "End", 3 => "Offset", 4 => "Speed"
+        6 => "Length", 7 => "Phase", 8 => "Feather", _ => "Loop"
+    }
+}
+
+priv fn trim_lane(name: str) -> u64 {
+    match name {
+        "start" | "detail" => 1, "end" | "value" => 2, "offset" => 3, "speed" => 4
+        "length" => 6, "phase" => 7, "feather" => 8, "loop_mode" => 9, _ => NONE
+    }
+}
+
+priv fn trim_limits(lane: u64) -> (f32,f32) {
+    match lane {
+        3 => (-100.0,100.0), 4 => (-400.0,400.0), 8 => (0.0,50.0)
+        9 => (0.0,2.0), _ => (0.0,100.0)
+    }
+}
+priv fn trim_read(n: Node,t: Trim,lane: u64) -> f32 {
+    match lane {
+        1 => n.detail.to_f32(), 2 => n.value.to_f32(), 3 => t.offset
+        4 => t.speed, 6 => t.length, 7 => t.phase
+        8 => t.feather, _ => t.loop_mode.to_f32()
+    }
+}
+priv fn trim_valid(lane: u64,v: f32) -> bool {
+    let (lo,hi) = trim_limits(lane)
+    v >= lo && v <= hi && ((lane != 1 && lane != 2 && lane != 9) || std.f32.floor(v) == v)
+}
+priv fn trim_write(mut p: Patch,id: u64,lane: u64,v: f32) {
+    let t = trim_at(p,id)
+    match lane {
+        1 => p.nodes[id].detail = v.to_u16()
+        2 => p.nodes[id].value = v.to_u32()
+        3 => t.offset = v
+        4 => t.speed = v
+        6 => t.length = v
+        7 => t.phase = v
+        8 => t.feather = v
+        9 => t.loop_mode = v.to_u8()
+        _ => ()
+    }
+    store_trim(mut p,id,t)
+}
+
+priv fn trim_input(k: u64) -> bool {
+    source_kind(k) || k == CLOCK || k == SPECTRUM || k == INDEX || k == SINE ||
+        k == MAP_RANGE || k == MATH || k == MIX_FIELDS || k == LESS || k == RANDOM_VALUE || k == WAVE
+}

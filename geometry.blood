@@ -9,22 +9,25 @@ priv fn unpack(id: u16) -> u64 { if id == 0 { NONE } else { id.to_u64()-1 } }
 priv fn remap(id: u16, ids: Vec<u64>) -> u16 { if id == 0 { 0 } else { packed(ids[unpack(id)]) } }
 priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack(id)].selected { 0 } else { id } }
 priv fn inlet(k: u64, lane: u64) -> bool {
+    if k == TRIM { return lane <= 8 && lane != OUTLET }
     match lane {
         0 => has_input(k)
-        1 => k == PATH_LIGHTS || k == LAYER_TRANSFORM || volume_shape(k) || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
+        1 => k == CAUSTICS || k == PATH_LIGHTS || k == LAYER_TRANSFORM || volume_shape(k) || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
         2 => has_value(k) && k != ASPECT && !source_kind(k)
-        _ => k == SCATTER
+        3 | 4 => k == SCATTER
+        _ => false
     }
 }
 priv fn link(n: Node, lane: u64) -> u64 {
-    match lane { 0 => n.src, 1 => n.field, 2 => n.signal, 3 => unpack(n.rotation), _ => unpack(n.selection) }
+    match lane { 0 => n.src, 1 => n.field, 2 => n.signal, 3 => unpack(n.rotation), 4 => unpack(n.selection), _ => NONE }
 }
 priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
-    if src >= p.nodes.len() || dst >= p.nodes.len() || lane >= 5 || !inlet(p.nodes[dst].kind,lane) { return false }
+    if src >= p.nodes.len() || dst >= p.nodes.len() || !inlet(p.nodes[dst].kind,lane) { return false }
     if lane == 2 { return accepts_signal(p,src,dst) }
     if lane >= 3 {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind
+        if p.nodes[dst].kind == TRIM { return trim_input(k) }
         return p.nodes[dst].kind == SCATTER && (if lane == 4 { k == LESS } else { scalar(k) || source_kind(k) })
     }
     accepts(p,src,dst,lane == 1)

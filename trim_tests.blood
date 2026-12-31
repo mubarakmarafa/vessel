@@ -1,0 +1,82 @@
+namespace vessel
+
+priv fn sample_cut(n: Node,seconds: f32,t: Trim = Trim { speed: 20.0 }) -> Cut {
+    let p = Patch { nodes:[node(ARC,0.0,0.0),Node { src: 0,..n }] }
+    store_trim(mut p,1,t)
+    trim_cut(p,1,Signals { seconds },CurveClock {}).unwrap_or(Cut {})
+}
+
+priv fn near_cut(value: f32,target: f32) -> bool { std.f32.abs(value-target)<0.00001 }
+
+test "Trim Curve clips, wraps, reverses and reflects a travelling segment" {
+    let n = Node { value: 50,detail: 20,..node(TRIM,280.0,0.0) }
+    let early = sample_cut(n,0.5)
+    let late = sample_cut(n,3.0)
+    assert near_cut(early.start,0.30) && near_cut(early.span,0.30)
+    assert near_cut(late.start,0.80) && near_cut(late.span,0.20)
+    assert sample_cut(n,4.5).span == 0.0
+    let looped = Trim { loop_mode: 1,length: 34.0,phase: 10.0,speed: -32.0 }
+    let back = sample_cut(n,1.0,looped)
+    assert near_cut(back.start,0.94) && near_cut(back.span,0.34)
+    let crossed = sample_cut(Node { detail: 92,value: 10,..n },0.0,Trim { loop_mode: 1 })
+    assert near_cut(crossed.start,0.92) && near_cut(crossed.span,0.18)
+    let ping = Trim { loop_mode: 2,speed: 20.0 }
+    assert near_cut(sample_cut(n,2.5,ping).start,0.7)
+    assert near_cut(sample_cut(n,3.5,ping).start,0.5)
+    assert near_cut(sample_cut(n,3.5,ping).span,0.3)
+    assert sample_cut(Node { value: 10,..n },0.0).span == 0.0
+    assert near_cut(sample_cut(node(TRIM,0.0,0.0),2.0,Trim {}).span,1.0)
+}
+
+test "Trim Curve integrates momentum and holds phase through silence, pause and changing speed" {
+    let p = Patch { nodes: [node(HELIX,0.0,0.0),node(MICROPHONE,0.0,330.0),
+        Node { src: 0,value: 40,..node(TRIM,240.0,0.0) }] }
+    store_trim(mut p,2,Trim { speed: 50.0,length: 40.0,loop_mode: 1,speed_source: .Some(1) })
+    p.nodes[1].value = 100
+    let c = CurveClock {}
+    let silence = Signals { mic_ready: true }
+    let peak = Signals { mic_ready: true,microphone: 1.0 }
+    advance_curves(mut c,p,200000000000,silence)
+    assert c.paths[2].distance == 0.0
+    advance_curves(mut c,p,200010000000,peak)
+    let kick = c.paths[2].distance
+    assert kick > 0.0 && kick < 0.005
+    advance_curves(mut c,p,200500000000,peak)
+    let loud = c.paths[2].distance
+    advance_curves(mut c,p,200500000000,silence)
+    assert c.paths[2].distance == loud && loud > 0.20 && loud < 0.25
+    advance_curves(mut c,p,200600000000,silence)
+    let tail = c.paths[2].distance
+    assert tail > loud && tail-loud < 0.05
+    advance_curves(mut c,p,204000000000,silence)
+    assert c.paths[2].distance > tail && c.paths[2].distance < 0.36 && c.paths[2].rate < 0.0001
+    trim_write(mut p,2,4,-50.0)
+    let prev = c.paths[2].distance
+    advance_curves(mut c,p,204050000000,peak)
+    assert c.paths[2].distance < prev && prev-c.paths[2].distance < 0.025
+    advance_curves(mut c,p,0,silence)
+    assert c.paths[2].distance == 0.0
+    let slow = Travel {}
+    let fast = Travel {}
+    for _ in 0..30 { slow = propel(slow,0.9,1.0/30.0,true) }
+    for _ in 0..120 { fast = propel(fast,0.9,1.0/120.0,true) }
+    assert std.f64.abs(slow.distance-fast.distance) < 0.00001
+}
+
+test "Trim Curve samples independent head, tail and frequency controls per path" {
+    let p = Patch { nodes: [node(ARC,0.0,0.0),node(CLOCK,0.0,0.0),
+        Node { value: 25,..node(CONTROL,0.0,0.0) },Node { value: 100,detail: 3,..node(SPECTRUM,0.0,0.0) },
+        Node { src: 0,field: 2,signal: 1,..node(TRIM,0.0,0.0) },node(BAND,0.0,0.0)] }
+    p.nodes[1].value = 100
+    assert compatible(p,1,4,2) && compatible(p,3,4,4) && compatible(p,5,4,6)
+    let .Some(at) = trim_cut(p,4,Signals { seconds: 4.0 },CurveClock {}) else {assert false;return}
+    assert near_cut(at.start,0.25) && near_cut(at.span,0.25)
+    p.nodes[4] = Node { field: NONE,signal: NONE,..p.nodes[4] }
+    p.nodes.push(p.nodes[4])
+    for id in [4u64,6] { store_trim(mut p,id,Trim { length_source: .Some(3) }) }
+    let live = Signals { listening: true,spectrum: Spectrum { hz30: 255,hz56: 51 } }
+    let .Some(a) = trim_cut(p,4,live,CurveClock {}) else {assert false;return}
+    let .Some(b) = trim_cut(p,6,live,CurveClock {}) else {assert false;return}
+    assert near_cut(a.span,1.0) && near_cut(b.span,0.2)
+    assert trim_cut(p,6,Signals {},CurveClock {}).unwrap_or(Cut { span: 1.0 }).span == 0.0
+}

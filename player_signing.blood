@@ -1,0 +1,61 @@
+namespace vessel
+
+// Keep signing a local CLI operation. List public certificate fingerprints
+// only. No Keychain secrets, certificate files or profile imports are needed.
+priv fn signing_id(id: str) -> bool {
+    if id.len != 40 { return false }
+    for i in 0..id.len {
+        let c = std.text.ascii_lower(id.byte(i))
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn development_ids(list: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for line in list.split("\n") {
+        let parts = line.trim().split(" ")
+        if parts.len() < 4 || !parts[0].ends_with(")") || !signing_id(parts[1]) { continue }
+        if parts[2] != "\"Apple" || parts[3] != "Development:" { continue }
+        let id = std.text.ascii_upper_str(parts[1])
+        if !ids.contains(id) { ids.push(move id) }
+    }
+    move ids
+}
+
+priv fn player_identities() -> Option<Vec<str>> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/security")
+    for arg in ["find-identity","-v","-p","codesigning"] { std.sys.arg(mut cmd,arg) }
+    let result = std.sys.Process.run(cmd) ?? return .None
+    .Some(development_ids(result.stdout))
+}
+
+priv fn choose_identity(ids: Vec<str>,request: str) -> Option<str> {
+    if request == "development" && ids.len() == 1 { return .Some(ids[0].clone()) }
+    let id = std.text.ascii_upper_str(request)
+    if ids.contains(id) { return .Some(move id) }
+    .None
+}
+
+priv fn player_sign(stage: str,identity: str,mic: bool) -> bool needs { std.sys.Process,std.sys.Fs } {
+    let cmd = std.sys.command("/usr/bin/codesign")
+    for arg in ["--force","--options","runtime","--timestamp=none","--sign",identity.clone()] { std.sys.arg(mut cmd,arg) }
+    if mic {
+        let file = "$stage/Contents/Resources/Audio.plist"
+        let plist = r#"<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>"#
+        std.sys.write_text(file,plist) ?? return false
+        std.sys.arg(mut cmd,"--entitlements")
+        std.sys.arg(mut cmd,file)
+    }
+    std.sys.arg(mut cmd,stage)
+    let _ = std.sys.Process.run(cmd) ?? return false
+    let verify = std.sys.command("/usr/bin/codesign")
+    for arg in ["--verify","--strict"] { std.sys.arg(mut verify,arg) }
+    if identity != "-" {
+        std.sys.arg(mut verify,"--test-requirement")
+        std.sys.arg(mut verify,"=certificate leaf = H\"$identity\"")
+    }
+    std.sys.arg(mut verify,stage)
+    let _ = std.sys.Process.run(verify) ?? return false
+    true
+}

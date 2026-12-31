@@ -5,10 +5,14 @@ priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, Files, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, Files, Documents, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
+        let binary = runtime_path() ?? return 2
+        if binary.ends_with(PLAYER_BINARY) { return play_wrapped(binary) }
+        if std.sys.Env.arg(0) is .Some(command) && command == "wrap" { return wrap_cli(binary) }
         if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio() }
         if std.sys.Env.arg(0) is .Some(command) && command == "benchmark" { return benchmark() }
         if std.sys.Env.arg(0) is .Some(command) && command == "activity" { return activity_cli() }
+        let documents = register_documents()
         let sh = ui.Window.open(1360.0, 790.0, "Vessel", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
@@ -29,6 +33,8 @@ pub fn main() -> u8 {
         let ram_history = std.buf.filled<f32>(1024,0.0)
         let bridge = McpBridge {}
         defer mcp_close(move bridge)
+        let sockets = SocketListener {}
+        defer socket_close(move sockets)
         let activity_bridge = McpBridge {}
         defer mcp_close(move activity_bridge)
         let feeds = Feeds {}
@@ -38,6 +44,7 @@ pub fn main() -> u8 {
         let mic = Tap {}
         defer stop_audio(mut mic)
         let app = State { can_review: true,patch: guided("Iris",iris()), icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
+        app.reduced_motion = Gestures.reduced(Gestures.workspace(Gestures.workspaceClass()))
         projects_start(mut app)
         defer projects_finish(mut app)
         if std.sys.Env.arg(0) is .Some(path) && path.ends_with(".vessel") {
@@ -68,7 +75,7 @@ pub fn main() -> u8 {
         let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
-            if !sh.poll_inputs_with(if bridge.peer.is_some() { 2 } else if app.cables.active || app.menu == 1 { 12 } else if app.paused && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            if !sh.poll_inputs_with(if bridge.peer.is_some() { 2 } else if app.cables.active || app.menu == 1 { 12 } else if app.paused && app.draft.attention >= 2.3 && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             let vp = scene.vp()
             if resize_board(mut app,vp.w,vp.h) { scene.invalidate() }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
@@ -97,7 +104,9 @@ pub fn main() -> u8 {
             if app.io != 0 {
                 if app.keys.enabled { app.keys.previous = .None }
                 app.mouse.previous=.None
-                if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) } else { file_dialog(mut app) }
+                if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) }
+                else if app.io == SAVE_PLAYER { player_dialog(mut app,binary) }
+                else { file_dialog(mut app) }
                 scene.invalidate()
                 last = std.perf.now_ns()
                 app.recent.last = 0
@@ -107,8 +116,10 @@ pub fn main() -> u8 {
             }
             let now = std.perf.now_ns()
             let dt = (now-last).to_f32()*0.000000001
+            if finder_tick(mut app,documents) { scene.invalidate() }
             if projects_tick(mut app,now) { scene.invalidate() }
             app.zoom_time += dt
+            if socket_tick(mut sockets,mut app,sh,now) { scene.invalidate() }
             feed_tick(mut feeds,mut app,now,dt)
             typing_tick(mut app,dt)
             cursor_tick(mut app,dt)
@@ -119,18 +130,12 @@ pub fn main() -> u8 {
             audio_tick(mut tap,mut app,now,dt)
             if !app.full && (phase != app.audio.phase || mic_phase != app.mic.phase ||
                 ((app.audio.phase == .Live || app.mic.phase == .Live) && (app.paused || empty_patch(app.patch)))) { scene.invalidate() }
-            if !app.paused {
-                let sample_time = metrics.last
-                sample(mut metrics,mut app.live,now,dt)
-                if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu); record_ram(mut ram_history,metrics.target.ram) }
-                advance(mut app,now-last)
-            }
-            if app.audio.source == .Test { test_bands_response(mut app.live,app.elapsed.to_f32()*0.000000001,app.audio.attack_ms,app.audio.release_ms) }
-            app.live.seconds = app.elapsed.to_f32()*0.000000001
+            tick_scene(mut app,mut metrics,mut history,mut ram_history,now,last,dt)
             if app.pulse_age < app.pulse_end {
                 app.pulse_age += dt
                 scene.invalidate()
             }
+            if draft_clock(mut app,dt) { scene.invalidate() }
             if step_cables(mut app.cables,app.revision,dt) { scene.invalidate() }
             if step_assembly(mut app.build,dt) { scene.invalidate() }
             flow_tick(mut app,dt)
@@ -147,7 +152,8 @@ pub fn main() -> u8 {
                     start = now
                     app.rate = "Measuring…"
                 }
-                let plan = live_plan(app.patch, app.elapsed.to_f32() * 0.000000001,app.live)
+                advance_curves(mut app.curves,app.patch,app.elapsed,app.live,app.revision)
+                let plan = live_plan(app.patch,app.live.seconds,app.live,app.curves)
                 count = plan.count
                 app.sites = count
                 let (media,_) = medium_counts(plan)

@@ -1,0 +1,279 @@
+namespace vessel
+
+// Only normalized samples cross into the evaluator. The port, one-session
+// route and file descriptors live outside the document and MCP state.
+priv const SOCKET_MENU: u8 = 16
+priv const SOCKET_LIMIT: u64 = 512
+
+@derive(Copy, Eq, std.Json)
+priv struct SocketLevels {
+    ch1: f32 = -1.0
+    ch2: f32 = -1.0
+    ch3: f32 = -1.0
+    ch4: f32 = -1.0
+    ch5: f32 = -1.0
+    ch6: f32 = -1.0
+    ch7: f32 = -1.0
+    ch8: f32 = -1.0
+}
+
+@derive(Copy)
+priv struct SocketAccess {
+    enabled: bool = false
+    copy_url: bool = false
+    connected: bool = false
+    rejected: bool = false
+}
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SocketMessage {
+    channel: u32 = 1
+    value: f32
+}
+
+priv fn has_socket(p: Patch) -> bool {
+    for n in p.nodes { if n.kind == WEBSOCKET { return true } }
+    false
+}
+
+priv fn choose_socket(mut s: State,enabled: bool) {
+    s.menu = 0
+    let start = enabled && has_socket(s.patch)
+    s.socket = SocketAccess { enabled: start,copy_url: start }
+    s.live.socket = SocketLevels {}
+    if !start { s.note = "WebSocket off" }
+}
+
+// A live zero is distinct from a channel that has never received a value.
+priv fn socket_level(frame: SocketLevels,channel: u32) -> f32 {
+    match channel {
+        1 => frame.ch1, 2 => frame.ch2, 3 => frame.ch3, 4 => frame.ch4
+        5 => frame.ch5, 6 => frame.ch6, 7 => frame.ch7, 8 => frame.ch8
+        _ => -1.0
+    }
+}
+
+priv fn socket_set(mut frame: SocketLevels,channel: u32,value: f32) -> bool {
+    if channel < 1 || channel > 8 || !(value >= 0.0 && value <= 1.0) { return false }
+    match channel {
+        1 => frame.ch1 = value, 2 => frame.ch2 = value
+        3 => frame.ch3 = value, 4 => frame.ch4 = value
+        5 => frame.ch5 = value, 6 => frame.ch6 = value
+        7 => frame.ch7 = value, _ => frame.ch8 = value
+    }
+    true
+}
+
+priv fn socket_message(mut frame: SocketLevels,input: [u8]) -> bool {
+    if input.len == 0 || input.len > SOCKET_LIMIT { return false }
+    if (try std.json.decode_bytes<f32>(input)) is .Ok(value) { return socket_set(mut frame,1,value) }
+    let msg = std.json.decode_bytes<SocketMessage>(input) ?? return false
+    socket_set(mut frame,msg.channel,msg.value)
+}
+
+priv struct SocketStream {
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    started: u64 = 0
+    upgraded: bool = false
+    closing: bool = false
+    fragment: bool = false
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
+    levels: SocketLevels = SocketLevels {}
+    rejected: bool = false
+}
+
+priv linear struct SocketListener {
+    listener: Option<std.os.Fd> = .None
+    client: Option<std.os.Fd> = .None
+    host: str = ""
+    route: str = ""
+    stream: SocketStream = SocketStream {}
+}
+
+priv fn socket_close(move socket: SocketListener) needs { std.sys.Net } {
+    // Best-effort "going away" for an orderly Stop. Never block window
+    // closing on a stalled sender or splice a close frame into a partial reply.
+    if socket.stream.upgraded && !socket.stream.closing && socket.stream.tx.len() == 0 && socket.client is .Some(fd) {
+        socket_end(mut socket.stream,1001)
+        let _ = std.sys.Net.send_from(fd,socket.stream.tx,0) ?? 0
+    }
+    let SocketListener { listener, client, host: _, route: _, stream: _ } = move socket
+    mcp_drop_fd(move client)
+    mcp_drop_fd(move listener)
+}
+
+priv fn socket_listen(mut socket: SocketListener) -> bool needs { std.sys.Net, std.sys.Random } {
+    let id = std.Uuid.v4() ?? return false
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST,0)
+    let listener = std.sys.Net.listen(addr,std.sys.ListenOptions { backlog: 2 }) ?? return false
+    let port = std.sys.Net.local_port(listener) ?? 0
+    if port == 0 || (try std.sys.Net.set_nonblocking(listener,true)) is .Err {
+        std.sys.Net.close_quiet(move listener)
+        return false
+    }
+    socket.host = "127.0.0.1:$port"
+    socket.route = "/vessel/${id.text()}"
+    mcp_drop_fd(std.mem.replace(mut socket.listener,.Some(move listener)))
+    true
+}
+
+priv fn socket_header(bytes: [u8],head: http.RequestHead,name: str) -> str {
+    let span = http.header(bytes,head,name) ?? return ""
+    let at = span.off.to_u64()
+    http.text(bytes,at,at+span.len.to_u64()) ?? ""
+}
+
+priv fn socket_handshake(mut stream: SocketStream,host: str,route: str) -> bool {
+    let scan: u64 = 0
+    let end = http.scan_head(stream.rx.view_of(),mut scan) ?? return stream.rx.len() < 4096
+    if end > 4096 || end > stream.rx.len() { return false }
+    let bytes = stream.rx.view_of()
+    let head = http.parse_head(bytes,end) ?? return false
+    if head.method != .Get || head.chunked || head.content_length != 0 || !head.is_upgrade() { return false }
+    if http.target(bytes,head) != route || socket_header(bytes,head,"Host") != host { return false }
+    if std.text.ascii_lower_str(head.upgrade_protocol(bytes).unwrap_or("")) != "websocket" ||
+        socket_header(bytes,head,"Sec-WebSocket-Version") != "13" { return false }
+    let accept = http.websocket_accept_key(socket_header(bytes,head,"Sec-WebSocket-Key"))
+    if accept == "" { return false }
+    stream.rx.consume(end)
+    stream.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+    stream.upgraded = true
+    true
+}
+
+priv fn socket_end(mut stream: SocketStream,code: u16) {
+    let bytes: [u8;2] = [(code >> 8).to_u8(),(code & 255).to_u8()]
+    http.ws_encode_frame_into(mut stream.tx,true,8,bytes,.None)
+    stream.closing = true
+}
+
+priv fn socket_frame(mut stream: SocketStream,frame: http.WsFrame) {
+    let payload = frame.payload.view_of()
+    if !frame.masked { socket_end(mut stream,1002); return }
+    if frame.opcode == 9 { http.ws_encode_frame_into(mut stream.tx,true,10,payload,.None); return }
+    if frame.opcode == 10 { return }
+    if frame.opcode == 8 {
+        http.ws_encode_frame_into(mut stream.tx,true,8,payload,.None)
+        stream.closing = true
+        return
+    }
+    if frame.opcode == 2 { socket_end(mut stream,1003); return }
+    if frame.opcode != (if stream.fragment { 0 } else { 1 }) { socket_end(mut stream,1002); return }
+    if stream.text.len()+payload.len > SOCKET_LIMIT { socket_end(mut stream,1009); return }
+    stream.text.push_bytes(payload)
+    stream.fragment = !frame.fin
+    if !frame.fin { return }
+    if !std.bytes.is_valid_utf8(stream.text.view_of()) { socket_end(mut stream,1007); return }
+    stream.rejected = !socket_message(mut stream.levels,stream.text.view_of())
+    stream.text.clear()
+}
+
+// Limit each display tick to a single bounded read, 64 frames and a single
+// nonblocking write. A slow client cannot grow the reply queue indefinitely.
+priv fn socket_frames(mut stream: SocketStream) {
+    for _ in 0..64 {
+        if stream.closing || stream.tx.len() >= 2048 || stream.rx.len() == 0 { break }
+        match move http.ws_decode_frame(stream.rx.view_of(),SOCKET_LIMIT) {
+            .Incomplete => break
+            .Malformed => { socket_end(mut stream,1002); break }
+            .TooLarge { .. } => { socket_end(mut stream,1009); break }
+            .Frame { frame,consumed } => {
+                stream.rx.consume(consumed)
+                socket_frame(mut stream,frame)
+            }
+        }
+    }
+}
+
+priv fn socket_pump(fd: std.os.Fd,mut stream: SocketStream,host: str,route: str,now: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    if !stream.upgraded && now-stream.started > 4000000000 { return false }
+    if stream.tx.len() == 0 {
+        if stream.rx.len() < 8192 {
+            match try std.sys.Net.recv_upto(fd,mut stream.rx,8192-stream.rx.len()) {
+                .Ok(n) => if n == 0 { return false }
+                .Err(e) => if !(e.kind is .WouldBlock) { return false }
+            }
+        }
+        if !stream.upgraded && !socket_handshake(mut stream,host,route) { return false }
+        if stream.upgraded { socket_frames(mut stream) }
+    }
+    if stream.tx.len() > 0 {
+        stream.sent += std.sys.Net.send_from(fd,stream.tx,stream.sent)?
+        if stream.sent == stream.tx.len() {
+            stream.tx.clear()
+            stream.sent = 0
+            if stream.closing { return false }
+        }
+    }
+    true
+}
+
+priv fn socket_tick(mut socket: SocketListener,mut s: State,sh: ui.Window,now: u64) -> bool needs { std.sys.Net, std.sys.Random, ui.WindowHost } {
+    if s.socket.enabled && !has_socket(s.patch) { choose_socket(mut s,false) }
+    if !s.socket.enabled {
+        if socket.listener.is_none() { return false }
+        socket_close(std.mem.replace(mut socket,SocketListener {}))
+        return true
+    }
+    if socket.listener.is_none() && !socket_listen(mut socket) {
+        choose_socket(mut s,false)
+        s.note = "Could not start a local WebSocket"
+        return true
+    }
+    let changed = s.socket.copy_url
+    if s.socket.copy_url {
+        s.socket.copy_url = false
+        s.note = if sh.clipboard_write("ws://${socket.host}${socket.route}") { "WebSocket URL copied  ·  Send 0 to 1" } else { "Could not copy the WebSocket URL" }
+    }
+    if socket.client.is_none() && socket.listener is .Some(listener) {
+        let client = std.sys.Net.accept_nonblocking(listener) ?? return changed
+        if (try std.sys.Net.set_nonblocking(client,true)) is .Err {
+            std.sys.Net.close_quiet(move client)
+            return changed
+        }
+        mcp_drop_fd(std.mem.replace(mut socket.client,.Some(move client)))
+        socket.stream = SocketStream { started: now }
+    }
+    if socket.client is .Some(fd) {
+        let keep = match try socket_pump(fd,mut socket.stream,socket.host,socket.route,now) {
+            .Ok(value) => value
+            .Err(e) => e.kind is .WouldBlock
+        }
+        if !keep {
+            mcp_drop_fd(socket.client.take())
+            socket.stream = SocketStream {}
+        }
+        let active = socket.stream.upgraded && !socket.stream.closing
+        changed = changed || active != s.socket.connected || s.socket.rejected != socket.stream.rejected
+        s.socket.connected = active
+        s.socket.rejected = socket.stream.rejected
+        if !active || !s.paused {
+            changed = changed || s.live.socket != socket.stream.levels
+            s.live.socket = socket.stream.levels
+        }
+    }
+    changed
+}
+
+priv fn socket_panel(s: State,mut v: ui.View<Msg>) {
+    let active = s.socket.enabled
+    heading(mut v,"title",if !active { "Listen on this Mac?" } else if s.socket.connected { "Sender connected" } else { "Waiting for a sender" },15.0)
+    label(mut v,"about","One local sender can drive eight channels.",ink(),12.5)
+    label(mut v,"scope","Keep this session’s URL private. It expires",muted(),12.5)
+    label(mut v,"until","when you stop or switch boards.",muted(),12.5)
+    v.rect("line",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style { bg: .Some(rgb(60,60,62)) }) })
+    label(mut v,"number","Send 0 to 1 as text for channel 1, or send",ink(),12.5)
+    label(mut v,"json",r#"{"channel": 2, "value": 0.72}"#,ink(),13.0)
+    v.row("actions",ui.Box { gap: 6.0 }) { v =>
+        if active {
+            button(mut v,"stop","Stop",110.0,.SocketAccess(false),false)
+            button(mut v,"copy","Copy URL",180.0,.CopySocket,true)
+        } else {
+            button(mut v,"cancel","Cancel",110.0,.Menu(SOCKET_MENU),false)
+            button(mut v,"allow","Start & copy URL",180.0,.SocketAccess(true),true)
+        }
+    }
+}

@@ -1,0 +1,95 @@
+namespace vessel
+
+priv fn trim_row(lane: u64) -> f32 {
+    let row: u64 = match lane { 3 => 1, 4 => 2, 7 => 3, 8 => 4, 6 => 5, 1 => 6, 2 => 7, _ => 0 }
+    BODY_START+STRIDE*row.to_f32()
+}
+
+priv fn trim_hit(y: f32) -> u64 {
+    for lane in TRIM_LANES { if row_hit(y,trim_row(lane)) { return lane } }
+    if row_hit(y,trim_row(9)) { return 9 }
+    NONE
+}
+
+priv fn trim_text(lane: u64,v: f32) -> str {
+    if lane == 9 { return match v.to_u64() { 1 => "Wrap", 2 => "Ping-pong", _ => "Clamp" } }
+    let amount = if std.f32.round(v) == v { "${v.to_i64()}" } else { hundredths(v) }
+    if lane == 4 { "$amount%/s" } else { "$amount%" }
+}
+
+priv fn trim_numeric(mut v: ui.View<Msg>,n: Node,t: Trim,lane: u64,label: str,z: f32,selected: bool,width: f32) {
+    let (lo,hi) = trim_limits(lane)
+    let value = trim_read(n,t,lane)
+    let linked = (if lane >= 3 { trim_link(t,lane) } else { link(n,lane) }) != NONE
+    let fixed = lane == 1 && (t.length > 0.0 || t.length_source.is_some())
+    let text = if fixed { "Follows end" } else if lane == 6 && value == 0.0 && !linked { "Free" } else { trim_text(lane,value) }
+    numeric_row(mut v,"trim$lane",label,text,if fixed { 0.0 } else { (value-lo)/(hi-lo) },z,selected,linked,width)
+}
+
+priv fn trim_rows(mut v: ui.View<Msg>,n: Node,t: Trim,z: f32) {
+    v.row("loop",ui.Box { h: .Fixed(ROW_H*z),align: .Center,justify: .SpaceBetween,pad: ui.Insets.xy(10.0*z,0.0),
+        style: v.style(ui.Style { bg: .Some(rgb(48,48,51)) }) }) { v =>
+        label(mut v,"name","Loop",muted(),12.0*type_scale(z))
+        label(mut v,"mode","${trim_text(9,t.loop_mode.to_f32())}  ▾",ink(),12.0*type_scale(z))
+    }
+    for lane in TRIM_LANES {
+        v.rect("gap$lane",ui.Box { h: .Fixed(ROW_SPACE*z) })
+        trim_numeric(mut v,n,t,lane,trim_name(lane),z,n.selected,INNER)
+    }
+}
+
+priv fn begin_trim(mut s: State,id: u64,lane: u64,clicks: u32,at: Point) {
+    let t = trim_at(s.patch,id)
+    if lane == 1 && (t.length > 0.0 || t.length_source.is_some()) {
+        s.note = "Set Length to zero and disconnect its input to edit Start"
+        s.action = .Idle
+        return
+    }
+    if lane == 9 || clicks >= 2 {
+        s.amount = ValueEdit { id,trim_lane: lane,at }
+        s.menu = VALUE_MENU
+        s.before = .None
+        s.action = .Idle
+        return
+    }
+    s.pin = id
+    s.action = .Scrub
+    s.lane = lane
+    s.before = .Some(s.patch.clone())
+}
+
+priv fn trim_drag(mut s: State,origin: f32) {
+    let (lo,hi) = trim_limits(s.lane)
+    let step = if s.lane == 4 { 0.40 } else { (hi-lo)/300.0 }
+    s.travel = clamp(s.travel,(lo-origin)/step,(hi-origin)/step)
+    let v = clamp(origin+s.travel*step,lo,hi)
+    let coarse = if s.lane == 1 || s.lane == 2 { 1.0 } else if s.precision < 1.0 { 100.0 } else { 10.0 }
+    trim_write(mut s.patch,s.pin,s.lane,std.f32.round(v*coarse)/coarse)
+    s.dirty = true
+}
+
+priv fn typed_trim(lane: u64,input: str) -> Option<f32> {
+    if input.len > 64 { return .None }
+    let text = input.trim().replace("−","-").replace(",",".")
+    let suffix = if lane == 4 && text.ends_with("%/s") { 3 } else if text.ends_with("%") { 1 } else { 0 }
+    let number = text[0..text.len-suffix].trim()
+    let v = std.num.parse_f32(number) ?? return .None
+    if !trim_valid(lane,v) { return .None }
+    .Some(v)
+}
+
+priv fn finish_trim(mut s: State,v: f32) {
+    let id = s.amount.id
+    let lane = s.amount.trim_lane
+    if !trim_valid(lane,v) { return }
+    s.menu = 0
+    s.amount = ValueEdit {}
+    if trim_read(s.patch.nodes[id],trim_at(s.patch,id),lane) == v { return }
+    checkpoint(mut s)
+    trim_write(mut s.patch,id,lane,v)
+    s.dirty = true
+    trace(mut s,id,NONE)
+    s.review = Review {}
+    s.draft = AgentDraft {}
+    s.build = Assembly {}
+}

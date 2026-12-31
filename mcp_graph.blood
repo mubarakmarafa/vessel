@@ -104,6 +104,9 @@ priv fn mcp_output(k: u64) -> Option<str> {
 }
 
 priv fn mcp_unit(k: u64) -> str {
+    if k == TRIM { return "percent of arc length" }
+    if k == WEBSOCKET { return "channel number" }
+    if k == APPEARANCE { return "0=Follow Mac, 1=Light, 2=Dark" }
     if k == TIME_OF_DAY { return "minutes after midnight, 1440 = live" }
     if k == ASPECT { return "0=16:10, 1=16:9, 2=21:9, 3=4:3, 4=1:1, 5=4:5, 6=9:16" }
     if point_kind(k) { return "500 points per step" }
@@ -128,7 +131,7 @@ priv fn node_usage(k: u64) -> str {
         1 => "A noise field for Set Position on point clouds. For a mesh or a material, use Noise Texture instead."
         2 => "Move an animated point source through Noise. Connect the Noise field to lane 1 and a live signal to lane 2 for the amount."
         3 => "Billboard dots with additive light. Size sets diameter. Feed points into Instance on Points for true 3D solids."
-        4 => "Geometry to texture. Studio light and shadow are direct controls. Connect Texture to Output or to a chain of effects."
+        4 => "Geometry to texture. Studio light, shadow strength and softness (0–1) are direct controls. Softness broadens the light source and softens distant shadows. Connect Texture to Output or to a chain of effects."
         5 => "The active viewer. rx and ry orbit in degrees, x and y pan, z is log2 zoom. For a head-on view use rx 26, ry -30 (a standalone Grid scatter uses rx 25, ry 7)."
         6 => "Smoothed CPU load across all cores. Sensitivity 100 passes a normalized level."
         7 => "Memory use on this Mac. Connect this signal to a numeric input or use RAM History for a spatial field."
@@ -188,6 +191,10 @@ priv fn node_usage(k: u64) -> str {
         104 => "Desktop pointer left to right across displays (0–1). User opt-in. Preview with simulate.cursor_x. Live readings stay local."
         105 => "Desktop pointer top to bottom across displays (0–1). User opt-in. Preview with simulate.cursor_y. Live readings stay local."
         106 => "Pointer speed (0–1). Sustain motion while moving across apps. User opt-in. Preview with simulate.cursor_speed."
+        110 => "Cut an editable path by distance. Connect one SVG Path, Spline, Helix or Arc to Curve, then connect Trim to Ribbon → Solidify, Curve Tube, Flow on Curve or Render. Start and End are independent percentages. Length > 0 follows End with a fixed tail. Use Wrap for travel, Clamp for reveals or Ping-pong to reverse. Speed is signed percent of a path per second. Speed input modulates the accumulated rate, never the distance already travelled. Use a Control with Rest for cruise between notes. Other signals set the fraction directly. Scene Time advances one path per eight seconds at 100%. Spectrum samples one bin per path (Index) or its initial Phase. Use length 0 without a wire to edit Start."
+        111 => "Follow macOS Light Mode (signal 0) or Dark Mode (signal 1). Mode 0 follows the Mac, 1 previews light, 2 previews dark. Connect to Composite opacity to blend a night layer over a day layer. Simulate with appearance 0 or 1."
+        109 => "Receive a number in 0–1 from a local WebSocket sender. Value selects channel 1–8. The user starts listening and copies a session URL in Vessel. Send a number for channel 1 or JSON with channel and value. Preview with simulate.socket_1 through socket_8."
+        108 => "Refract light through a moving surface onto a plane. Texture goes straight to Output or Composite. Optional scalar field on Height replaces the water. Aim takes a signal (0 left, 0.5 centre, 1 right). Ripples scales the surface slope, detail controls dispersion, scattering controls the visible shafts. Orbit Output to look down on the light."
         107 => "Pointer acceleration magnitude (0–1). Flicks, stops and reversals cause a short pulse. User opt-in. Preview with simulate.cursor_acceleration."
         63 => "Local macOS typing intensity. Session opt-in only. Snapshots and agent controls omit typing activity."
         64 => "Soft 0–1 falloff. Optional Target follows the pivot of Transform Geometry, including nested transforms. XYZ offsets the centre. Disc XY ignores height. Radius is value/100. Grid sites use fitted world units here (height 1.72 for a square grid). Phase in radians moves an orbit, sweeping plane, ring or figure eight. Centre measures distance to the origin."
@@ -247,7 +254,7 @@ priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
     if !help.is_empty() { result.usage = .Some(move help) }
     let inputs: Vec<McpInlet> = []
     let pair = Patch { nodes: [node(NONE,0.0,0.0),n] }
-    for lane in 0..5 {
+    for lane in INPUT_LANES {
         if !inlet(k,lane) { continue }
         let accepts: Vec<str> = []
         for src in 0..KINDS {
@@ -299,7 +306,7 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == VOLUME || n.kind == CURL_NOISE || n.kind == VOLUME_NOISE || n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == CAUSTICS || n.kind == VOLUME || n.kind == CURL_NOISE || n.kind == VOLUME_NOISE || n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
@@ -322,8 +329,8 @@ priv fn mcp_graph(app: State) -> McpGraph {
         // Legacy files used "Instance on Points" for point sprites. On the wire
         // every kind matches the catalogue, so it can be fed back to add_node.
         result.graph.nodes[i].kind = title(n.kind)
-        for lane in 0..5 {
-            let source = link(n,lane)
+        for lane in INPUT_LANES {
+            let source = wire_source(app.patch,id,lane)
             if source != NONE { result.wires.push(McpWire { source,id,lane }) }
         }
         if colour_control(n.kind) {
@@ -351,12 +358,13 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
         let n = p.nodes[id]
         // Keep cursor motion, typing, mic levels and mic-derived bands out of the
         // companion process, including the beat age used by Envelope.
-        if cursor_source(n.kind) || n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
+        if n.kind == WEBSOCKET || cursor_source(n.kind) || n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
         if (n.kind == SPECTRUM || n.kind == BAND) && live.listening { out.spectrum = live.spectrum; out.listening = true }
         if source_kind(n.kind) && signal_available(n.kind,live) {
             if n.kind == BEAT { out.beat = live.beat; out.bpm = live.bpm; out.beat_age = live.beat_age }
             if n.kind == GITHUB { out.github_age = live.github_age }
             if n.kind == TIME_OF_DAY && n.value == LOCAL_CLOCK { out.local_seconds = live.local_seconds }
+            if n.kind == APPEARANCE && n.value == 0 { out.appearance = live.appearance }
             if n.kind == CPU { out.cpu = live.cpu }
             if n.kind == RAM { out.ram = live.ram }
             if n.kind == AUDIO { out.audio = live.audio }
@@ -367,8 +375,8 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
             if n.kind == DATA { out.data = live.data; out.data_ready = true }
             if n.kind == GITHUB { out.github = live.github; out.github_ready = true }
         }
-        for lane in 0..5 {
-            let source = link(n,lane)
+        for lane in INPUT_LANES {
+            let source = wire_source(p,id,lane)
             if source != NONE { stack.push(source) }
         }
     }
@@ -377,7 +385,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
-    let live = Signals { mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
+    let live = Signals { socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live }
     if live.mic_bands { clear_audio(mut live) }
     live.mic_ready = false
     live.microphone = 0.0
@@ -445,6 +453,8 @@ priv fn example_idea(name: str) -> str {
     match name {
         "Vellum" => "Layers of folded paper, sunset colours and soft cast shadows."
         "After Hours" => "An evening listening room, built from editable SVG layers. A record turns as a train crosses the city. Bass and treble move the needles and warm the lamps."
+        "Lightwell" => "Caustics refracts light through moving water. Cursor X aims the beams and bass breaks up the surface."
+        "Quill" => "Twenty-two paper strips travel along fixed Bézier spirals. Three frequency bands drive the speed of different curls. A fourth changes their visible length."
         "Cumulus" => "Wind rolls through a backlit cloud. Microphone stirs the edges. The Sun dial moves and brightens the light."
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."
         "Alpenglow" => "Sun, moon and stars follow local Time of Day. Scrub the hour to preview the light. CPU activity lifts the ridges."

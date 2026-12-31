@@ -16,6 +16,7 @@ priv struct Settings {
     rest: f32 = 0.0
     light: f32 = 1.0
     shadow: f32 = 0.0
+    softness: f32 = 0.0
     scattering: f32 = 0.98
     emission: f32 = 0.0
     haze: f32 = 0.0
@@ -51,6 +52,7 @@ priv fn valid_extra(k: u64, t: Settings) -> bool {
     if k == VOLUME_NOISE {
         return t == Settings { seed: t.seed } && t.seed >= 0.0 && t.seed <= 9999.0 && std.f32.floor(t.seed) == t.seed
     }
+    if k == CAUSTICS { return t == Settings { scattering: t.scattering } && t.scattering >= 0.0 && t.scattering <= 1.0 }
     if k == VOLUME_MATERIAL {
         return t == Settings { scattering: t.scattering,emission: t.emission } &&
             t.scattering >= 0.0 && t.scattering <= 1.0 && t.emission >= 0.0 && t.emission <= 4.0
@@ -64,8 +66,8 @@ priv fn valid_extra(k: u64, t: Settings) -> bool {
             t.z >= -4.0 && t.z <= 4.0 && t.rz >= -360.0 && t.rz <= 360.0 && t.spin >= -8.0 && t.spin <= 8.0
     }
     if k == RENDER {
-        return t == Settings { rx: t.rx, ry: t.ry, light: t.light, shadow: t.shadow } &&
-            t.light >= 0.0 && t.light <= 4.0 && t.shadow >= 0.0 && t.shadow <= 1.0
+        return t == Settings { rx: t.rx, ry: t.ry, light: t.light, shadow: t.shadow, softness: t.softness } &&
+            t.light >= 0.0 && t.light <= 4.0 && t.shadow >= 0.0 && t.shadow <= 1.0 && t.softness >= 0.0 && t.softness <= 1.0
     }
     if !(t.x >= -10.0 && t.x <= 10.0 && t.y >= -10.0 && t.y <= 10.0) { return false }
     if k == PROXIMITY {
@@ -80,7 +82,7 @@ priv fn valid_extra(k: u64, t: Settings) -> bool {
 
 priv fn detail_bounds(k: u64) -> (u16,u16) {
     match k {
-        9 | 86 => (0,100)
+        9 | 86 | 108 | 110 => (0,100)
         16 => (2,128)
         17 => (0,25)
         18 => (1,5)
@@ -125,5 +127,5 @@ priv fn detail_bounds(k: u64) -> (u16,u16) {
     }
 }
 
-priv fn colour_control(k: u64) -> bool { k == PATH_LIGHTS || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == COLOUR || k == MATERIAL || k == RAMP || k == BACKDROP }
+priv fn colour_control(k: u64) -> bool { k == CAUSTICS || k == PATH_LIGHTS || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == COLOUR || k == MATERIAL || k == RAMP || k == BACKDROP }
 priv fn has_value(k: u64) -> bool { k != OUTPUT && k != JOIN && k != NOTE && k != NONE }

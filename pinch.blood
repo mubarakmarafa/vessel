@@ -18,6 +18,9 @@ priv extern service Gestures {
     @objc("mouseLocationOutsideOfEventStream") fn cursor(win: Obj) -> WindowPoint
     @objc("convertPointToScreen:") fn screen(win: Obj,local: WindowPoint) -> WindowPoint
     @objc("windowNumberAtPoint:belowWindowWithWindowNumber:") fn top(cls: Obj,p: WindowPoint,below: i64) -> i64
+    @objc_class("NSWorkspace") fn workspaceClass() -> Obj
+    @objc("sharedWorkspace") fn workspace(cls: Obj) -> Obj
+    @objc("accessibilityDisplayShouldReduceMotion") fn reduced(workspace: Obj) -> bool
     @objc_class("NSApplication") fn appClass() -> Obj
     @objc("sharedApplication") fn app(cls: Obj) -> Obj
     @objc("keyWindow") fn window(app: Obj) -> Option<Obj>
@@ -38,9 +41,11 @@ priv fn pinch_position(number:i64,h:f32,fallback:Point) -> Point needs {Gestures
 }
 
 // The key window may still be the editor, especially for a floating Output.
-priv fn output_window() -> Option<Obj> needs {Gestures,Metal} {
+priv fn output_window(name: str = "Vessel — Output") -> Option<Obj> needs {Gestures,Metal} {
     let list=Gestures.windows(Gestures.app(Gestures.appClass()))
-    let title=Metal.string(Metal.stringClass(),c"Vessel — Output")
+    let title=provide { std.mem.Arena } {
+        Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(name) ?? return .None)
+    }
     for i in 0..Gestures.count(list) {
         let win=Gestures.item(list,i)
         if Gestures.same(Gestures.title(win),title) {return .Some(win)}

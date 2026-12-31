@@ -1,0 +1,47 @@
+namespace vessel
+
+test "Appearance follows the Mac as an unscaled signal with local light and dark previews" {
+    let s = State { patch: Patch { nodes: [
+        node(APPEARANCE,90.0,110.0),
+        Node { src:0, value:96, detail:12, ..node(CONTROL,420.0,110.0) }
+    ] } }
+    let first = s.patch.nodes[0]
+    assert mcp_unit(APPEARANCE) == "0=Follow Mac, 1=Light, 2=Dark"
+    assert first.value == 0 && output_type(first.kind) == .Signal
+    assert matches(State { query:"dark mode" })[0] == APPEARANCE
+    assert matches(State { query:"device appearance" })[0] == APPEARANCE
+    assert accepts(s.patch,0,1,false)
+    let light = Signals {}
+    let dark = Signals { appearance:1.0 }
+    assert source_value(s.patch,first,light) == 0.0
+    assert source_value(s.patch,first,dark) == 1.0
+    assert source_value(s.patch,first,Signals { appearance:0.37 }) == 0.37
+    assert std.f32.abs(source_value(s.patch,s.patch.nodes[1],light)-0.1152)<0.001
+    assert std.f32.abs(source_value(s.patch,s.patch.nodes[1],dark)-0.96)<0.001
+    let at = point(first.x+65.0,first.y+tall(first)-GUTTER-ROW_H/2.0)
+    let _ = start(mut s,at,false,1)
+    assert s.action == .Scrub
+    motion(mut s,at,true)
+    assert s.menu == VALUE_MENU && s.undo.is_empty()
+    finish_value(mut s,2)
+    assert s.undo.len() == 1
+    let .Some(copy) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+    assert source_value(copy,copy.nodes[0],light) == 1.0
+    assert source_value(copy,Node { value:1,..first },dark) == 0.0
+}
+
+test "An agent can preview both appearances without revealing unconnected readings" {
+    let p = after_hours()
+    p.nodes[0] = node(APPEARANCE,40.0,116.0)
+    let .Ok(day) = mcp_simulated(p,r#"{"appearance":0}"#) else { assert false; return }
+    let .Ok(night) = mcp_simulated(p,r#"{"appearance":1}"#) else { assert false; return }
+    assert source_value(p,p.nodes[3],day) == 0.0 && source_value(p,p.nodes[3],night) == 1.0
+    assert mcp_signals(p,night).appearance == 1.0
+    assert mcp_signals(starter(),night).appearance == 0.0
+    for input in [r#"{"appearance":false}"#,r#"{"appearance":-1}"#,r#"{"appearance":1.01}"#] {
+        assert mcp_simulated(p,input) is .Err(_)
+    }
+    p.nodes[0] = Node { value:1,..p.nodes[0] }
+    assert mcp_signals(p,night).appearance == 0.0
+    assert source_value(p,p.nodes[3],night) == 0.0
+}

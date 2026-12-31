@@ -200,7 +200,34 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
     if v.is_hovered(edit.child("delete")) { return tool_name(.Trash) }
     if v.is_hovered(play.child("play")) { return tool_name(if s.paused { .Play } else { .Pause }) }
     if v.is_hovered(play.child("screen")) { return tool_name(.Present) }
-    ""
+    scrub_tip(s)
+}
+
+priv fn watch_button(mut v: ui.View<Msg>,s: State) {
+    let ready = s.draft.submitted && offer_ready(s)
+    let name = if ready { "View edit" } else { "Watch build" }
+    let pulse = watch_pulse(s.draft.attention)
+    let fade = if ready { 0.0 } else { ease((s.draft.since_update-3.0)/3.0) }
+    let base = rgb(152,25,42).mix_srgb(rgb(83,29,38),fade)
+    let style = v.style(ui.Style { bg: .Some(base.mix_srgb(rgb(209,36,55),pulse)),
+        hover_bg: .Some(rgb(181,29,48)),pressed_bg: .Some(rgb(119,20,34)),
+        border: .Some(rgb(212,55,71).mix_srgb(rgb(255,138,142),pulse)),border_w: 1.0 })
+    v.row("watch",ui.Box { w: .Fixed(122.0),h: .Fixed(32.0),gap: 6.0,align: .Center,justify: .Center,style }) { v =>
+        v.on_click(.Draft(.Watch))
+        v.describe_click_label(name)
+        v.canvas("beat",ui.Size { w: 16.0,h: 16.0 }) { mut c,_ =>
+            let center = ui.canvas.Pt.new(8.0,8.0)
+            if ready {
+                let pen = ui.canvas.StrokeStyle { width: 1.9,ink: ink() }
+                stroke(mut c,pen,2.5,8.0,6.4,11.7)
+                stroke(mut c,pen,6.4,11.7,13.5,4.6)
+            } else {
+                c.ring(center,1.8+pulse*0.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 3.6+pulse*0.8,ink: ink() })
+                if pulse > 0.0 { c.ring(center,4.0+3.0*pulse,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 1.0,ink: ink().with_alpha(0.68*pulse) }) }
+            }
+        }
+        heading(mut v,"name",name,13.0)
+    }
 }
 
 priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
@@ -238,8 +265,7 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                     button(mut v,"cancel-watch","Waiting for agent   ×",156.0,.Draft(.Back),false)
                     divider(mut v,"watch-cut")
                 } else if has_draft(s) {
-                    let ready = s.draft.submitted && offer_ready(s)
-                    button(mut v,"watch",if ready { "View edit" } else { "Watch build" },98.0,.Draft(.Watch),ready)
+                    watch_button(mut v,s)
                     divider(mut v,"watch-cut")
                 }
                 if offer_ready(s) && (!s.draft.submitted || !has_draft(s)) {
@@ -253,6 +279,10 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 if s.activity.enabled || s.agent_demo {
                     button(mut v,"listen",if s.agent_demo { "Agent demo  ×" } else { "Agents on  ×" },112.0,.AgentMode(0),true)
                     divider(mut v,"activity-cut")
+                }
+                if s.socket.enabled {
+                    button(mut v,"socket",if s.socket.connected { "Socket live" } else { "Listening…" },92.0,.Menu(SOCKET_MENU),true)
+                    divider(mut v,"socket-cut")
                 }
                 if s.mouse.enabled {
                     button(mut v,"cursor","Cursor on  ×",104.0,.CursorAccess(false),true)
@@ -319,7 +349,7 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
 
 priv fn menu_item(mut v: ui.View<Msg>, key: str, name: str, hint: str, move msg: Msg) {
     let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)), hover_bg: .Some(rgb(54,54,56)), pressed_bg: .Some(rgb(70,70,72)) })
-    v.row(key,ui.Box { w: .Fixed(228.0),h: .Fixed(clamp((v.height()-218.0)/16.0,21.0,30.0)),align: .Center,justify: .SpaceBetween,style,pad: ui.Insets.xy(9.0,0.0) }) { v =>
+    v.row(key,ui.Box { w: .Fixed(228.0),h: .Fixed(clamp((v.height()-(if v.height()<704.0 { 216.0 } else { 258.0 }))/18.0,17.0,30.0)),align: .Center,justify: .SpaceBetween,style,pad: ui.Insets.xy(9.0,0.0) }) { v =>
         v.on_click(move msg)
         v.describe_click_label(name)
         label(mut v,"label",name,ink(),13.0)
@@ -336,12 +366,14 @@ priv fn project_menu(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     menu_item(mut v,"new","New","⌘N",.New)
     menu_item(mut v,"open","Open…","⌘O",.File(2,w,h))
     if s.projects.recent.len() > 0 || !s.projects.recovery.is_empty() { menu_item(mut v,"recent","Recent projects","›",.Menu(6)) }
-    menu_item(mut v,"save","Save a copy…","⌘S",.File(1,w,h))
+    menu_item(mut v,"save",if s.projects.destination.is_some() { "Save" } else { "Save…" },"⌘S",.File(1,w,h))
+    if s.projects.destination.is_some() { menu_item(mut v,"saveAs","Save As…","⇧⌘S",.File(SAVE_AS,w,h)) }
     if selection_box(s.patch).count != 0 {
         menu_item(mut v,"fragment","Save selection as…","⌥⌘S",.File(6,w,h))
     }
     menu_item(mut v,"artwork","Import artwork…","SVG · PNG",.File(ART_FILE,w,h))
     menu_item(mut v,"insert","Insert patch…","⌥⌘O",.File(7,w,h))
+    if s.patch.active != NONE { menu_item(mut v,"player","Make a player…","›",.Purpose(.App)) }
     rule(mut v,"first")
     menu_item(mut v,"agents","Agent activity","›",.Menu(9))
     menu_item(mut v,"agent","Connect an agent","⌘K",.Menu(2))

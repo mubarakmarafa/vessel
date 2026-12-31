@@ -71,9 +71,8 @@ priv fn diamond(mut c: ui.canvas.Ctx, p: Point, color: ui.Color, filled: bool, z
 
 priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: ui.canvas.Ctx) {
     for i in first..last {
-        let n = s.patch.nodes[i]
-        for lane in 0..5 {
-            let src = link(n,lane)
+        for lane in INPUT_LANES {
+            let src = wire_source(s.patch,i,lane)
             if src == NONE || inside_group(s,src,i) || (s.action == .FromInput && s.pin == i && s.lane == lane) { continue }
             let progress = wire_progress(s,i,lane)
             if progress <= 0.0 { continue }
@@ -113,9 +112,9 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx, front: bool
             if f.inputs > 0 { jack(mut c,face_bus(s,f,true),muted(),true,z) }
             if f.outputs > 0 { jack(mut c,face_bus(s,f,false),ink(),true,z) }
         }
-        for lane in 0..6 {
+        for lane in 0..9 {
             if !socket_shown(s,i,lane) { continue }
-            let input = lane != 5
+            let input = lane != OUTLET
             if input && !inlet(n.kind,lane) || !input && n.kind == OUTPUT { continue }
             let p = if input { input_at(s,i,lane) } else { jack_at(s,i,false,false) }
             let dragging = if input { s.action == .FromOutput } else { s.action == .FromInput }
@@ -130,14 +129,14 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx, front: bool
             }
             let age = if input { wire_age(s,i,lane)-0.24 } else { s.pulse_age-arrival(s,i)-0.10 }
             let lit = age >= 0.0 && age < 0.31
-            let pulse = stream_at(s,if input { link(n,lane) } else { i })
+            let pulse = stream_at(s,if input { wire_source(s.patch,i,lane) } else { i })
             let pass = pulse.age-CROSS-(if input { TRAVEL } else { 0.0 })
             let catch = ease((pass+0.09)/0.09)*(1.0-ease(pass/0.25))
             let color = if lit { blood_red() } else if dragging && !ok { rgb(77,77,78) } else { ink().mix_srgb(blood_red(),catch*std.f32.sqrt(pulse.peak)) }
             let field = if input {
-                (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP) && lane == 0)
+                (n.kind == TRIM && lane > 0) || (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP || n.kind == CAUSTICS) && lane == 0)
             } else { output_type(n.kind) == .Field }
-            let filled = !input || (link(n,lane) != NONE && wire_progress(s,i,lane) >= 1.0)
+            let filled = !input || (wire_source(s.patch,i,lane) != NONE && wire_progress(s,i,lane) >= 1.0)
             if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
             let arrival_here = s.pulse_dst == i && s.pulse_lane == lane
             let continuation = s.second_splash is .Some(cut) && cut.dst == i && cut.lane == lane
@@ -320,6 +319,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             }
                         }
                     }
+                } else if k == TRIM {
+                    trim_rows(mut v,n,trim_at(s.patch,i),z)
                 } else if artwork_source(k) || k == SVG_PATH {
                     artwork_rows(s.patch,i,z,hovered == i,mut v)
                 } else if part == .Detail {
@@ -377,10 +378,10 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     }
                     v.rect("fieldGap",ui.Box { h: .Fixed(6.0*z) })
                 }
-                if has_value(k) {
+                if has_value(k) && k != TRIM {
                     let (lo,hi) = bounds(k)
-                    let value = control_value(s.patch,i,s.live)
-                    numeric_row(mut v,"parameter",parameter(k),display(k,(value+0.5).to_u64()),clamp((value-lo)/(hi-lo),0.0,1.0),z,n.selected,n.signal != NONE)
+                    let value = editable_value(s,i)
+                    numeric_row(mut v,"parameter",parameter(k),display(k,(value+0.5).to_u64()),value_ratio(k,value,lo,hi),z,n.selected,n.signal != NONE)
                 }
             }
         }
@@ -473,6 +474,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let height = v.height()
     let h = height
+    if s.menu == VALUE_MENU { value_window(s,w,h,mut v); return }
     if s.menu==ART_MENU {art_sheet(s,w,h,mut v);return}
     if s.menu == PROJECTS_MENU { projects_screen(s,w,h,mut v); return }
     if s.menu == NOTE_MENU { note_sheet(s,w,h,mut v); return }
@@ -512,6 +514,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 v.key(.Char { ch: 106 },ui.Mods { cmd: true },.Menu(PROJECTS_MENU))
                 v.key(.Char { ch: 115 },ui.Mods { cmd: true },.File(1,w,h))
+                v.key(.Char { ch: 115 },ui.Mods { cmd: true,shift: true },.File(SAVE_AS,w,h))
                 v.key(.Char { ch: 111 },ui.Mods { cmd: true },.File(2,w,h))
                 v.key(.Char { ch: 115 },ui.Mods { cmd: true, opt: true },.File(6,w,h))
                 v.key(.Char { ch: 111 },ui.Mods { cmd: true, opt: true },.File(7,w,h))

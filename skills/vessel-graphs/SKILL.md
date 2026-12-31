@@ -25,7 +25,7 @@ Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and 
 
 ## Design with the installed library
 
-Call `vessel_get_guide` for the installed shelves. Ask for `topic` **illustrations**, **volumes**, **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
+Call `vessel_get_guide` for the installed shelves. Ask for `topic` **trim**, **illustrations**, **volumes**, **beads** or **trails** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
@@ -54,6 +54,24 @@ Trace the existing Output before adding a branch. On a duplicate of Cumulus, ins
 - Run Curl Noise → Volume Noise → Volume → Volume Material → Multiple Scattering → Volumetric Light → Render → Output. Pick a silhouette and camera first. Use Volume lane 0 for the pattern, 1 for a density mask and 2 for peak density. Keep a little wind at rest. Break up the contour with erosion before adding more light.
 - Use the light's sky mode for a standalone scene or Clear for Composite. With a straight camera (Output rx=26.356, ry=-30.367), light angles near zero give backlight. Move the sun toward a thin edge. Check that the core still casts a shadow before adding a little haze or Glare.
 - Merge up to four transformed densities with Smooth Union before the material. Use a second Render for another material or light. Each active medium adds a density and lighting pass. Check `benchmark.volumes` and the GPU timings for each draft. For voice, compare identical times with `simulate.microphone` at 0 and 1, then inspect motion in the editor. Single stills have independent history.
+
+## Motion along a path
+
+Use `vessel_get_guide` with `topic="trim"` for a working graph. Wire SVG Path, Spline, Helix or Arc → Trim Curve → Ribbon → Solidify → Set Material → Render → Output. The eight inputs are Curve 0, Start 1, End 2, Offset 3, Speed 4, Length 6, Phase 7 and Feather 8. Leave lane 5 for group outputs. Use one Trim per independently moving path. Keep the path still.
+
+- For a reveal, set `speed=0` and `length=0`. Drive End, then Start for the erasure. For travel, try `end=70`, `length=38`, `speed=14`, `loop_mode=1` (wrap). Clamp is 0 and ping-pong is 2. Stagger Phase per strip. Ranges are in percent, Speed in percent per second.
+- Feed Frequency Band → Control → Speed. The signed speed setting sets the maximum, so give it a nonzero value. Set the Control rest above zero for drift between notes. Live speed accumulates and coasts. A snapshot assumes a constant input from zero to the requested time. Check several times, a seam crossing, the silent state and a loud moment. Use the live editor to judge momentum.
+- For moving pools of light use Caustics → Glare → Output. Caustics is a texture source. Drive Ripples with a signal and Aim with Cursor X. Keep a quiet patch legible before pushing highlights.
+
+## Follow the Mac or another app
+
+Appearance in mode `value=0` follows macOS. The signal is 0 in Light Mode, 1 in Dark Mode. Try it on Composite opacity or a Nightfall control. Preview `simulate.appearance` at 0 and 1 without changing the user's settings. Forced `value=1` holds light and `value=2` holds dark.
+
+WebSocket channel `value=1..8` takes normalized local data. Audition `simulate.socket_1` through `simulate.socket_8` at 0 and 1 and explain **Start & copy URL**. The user enables listening and gives the fresh URL to a trusted local sender. Keep that URL and actual feed values out of prompts and boards.
+
+## Make a standalone player on request
+
+For an open board, **Make a player…** saves the visualization for this Mac. If the user supplied a player prompt, use its private snapshot and executable. This works with agent access off. Keep the original board untouched. Use the supplied icon or create a square 512–4096 px PNG under 16 MiB. Use `--icon frame` for an Output still. Run `wrap --identities` and sign locally with `--sign development` if there is one Apple Development certificate. Ask which fingerprint if ambiguous. Explain an ad hoc fallback. Use a new destination and verify `codesign --verify --strict`. Add `--wallpaper` only if requested. Never auto-start it, install a login item or publish the bundle without permission.
 
 ## Make the board usable
 

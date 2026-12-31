@@ -1,0 +1,138 @@
+namespace vessel
+
+// One collimated light through a height field. The receiver and fog integrate
+// the same refracted paths at different sampling rates. There is no feedback
+// buffer or camera-dependent random seed.
+priv const LIGHT_FLOATS: u64 = 372
+priv const LIGHT_FIELD: u64 = 32
+priv const WATER: Size3 = Size3 { width: 256,height: 256 }
+priv const SHAFTS: Size3 = Size3 { width: GRID.width/3,height: GRID.height/3 }
+priv const LIGHT_SIDE: u64 = 152
+priv const SHAFT_SIDE: u64 = 64
+
+priv struct CausticLight { data: buf<f32> }
+priv fn caustic_light(p: Patch,id: u64,live: Signals) -> Option<CausticLight> {
+    let n = p.nodes[id]
+    let view = extra(p,p.active)
+    let aim = clamp(medium_input(p,n.field,live,0.5),0.0,1.0)
+    let data = std.buf.filled<f32>(LIGHT_FLOATS,0.0)
+    let values = [live.seconds,view.x,view.y,std.f32.exp2(view.z),view.rx*RAD+0.48,view.ry*RAD+0.26,
+        driven(p,n,live)*0.01,n.detail.to_f32()*0.01,render_colour(n),extra(p,id).scattering,aim]
+    for j in 0..values.len() { std.buf.set(mut data,j,values[j]) }
+    if n.src != NONE {
+        let count: u64 = 0
+        if !write_field(p,n.src,live,live.seconds,mut data,LIGHT_FIELD,mut count,0) { return .None }
+        std.buf.set(mut data,11,count.to_f32())
+        if live.listening {
+            for j in 0..SPECTRUM_BINS { std.buf.set(mut data,360+j,spectrum_bin(live,j)) }
+        }
+    }
+    .Some(CausticLight { data: move data })
+}
+
+priv struct CausticGPU {
+    surface: Obj, receiver: Obj, beams: Obj, resolve: Obj
+    normals: Obj, fog: Obj, facets: Obj
+}
+
+priv fn caustic_pass(device: Obj,lib: Obj,vs: std.ffi.CStr,fs: std.ffi.CStr) -> Option<Obj> needs { Metal } {
+    let strings = Metal.stringClass()
+    let .Some(v) = Metal.function(lib,Metal.string(strings,vs)) else { return .None }
+    defer Metal.release(v)
+    let .Some(f) = Metal.function(lib,Metal.string(strings,fs)) else { return .None }
+    defer Metal.release(f)
+    let desc = Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc,v)
+    Metal.fragment(desc,f)
+    let color = Metal.item(Metal.colors(desc),0)
+    Metal.format(color,RGBA16_FLOAT)
+    Metal.blend(color,true)
+    Metal.destination(color,1)
+    Metal.alphaDestination(color,1)
+    let error: u64 = 0
+    let result = Metal.renderPipeline(device,desc,mut error)
+    if result.is_none() && error != 0 { Metal.report(error) }
+    result
+}
+
+priv fn open_caustics(device: Obj,lib: Obj) -> Option<CausticGPU> needs { Metal } {
+    let .Some(surface) = compute_pipeline(device,lib,c"causticSurface") else { return .None }
+    defer Metal.release(surface)
+    let .Some(receiver) = caustic_pass(device,lib,c"causticHit",c"causticFootprint") else { return .None }
+    defer Metal.release(receiver)
+    let .Some(beams) = caustic_pass(device,lib,c"causticShaft",c"causticScatter") else { return .None }
+    defer Metal.release(beams)
+    let .Some(resolve) = compute_pipeline(device,lib,c"causticResolve") else { return .None }
+    defer Metal.release(resolve)
+    let .Some(normals) = sized_texture(device,SHADER_READ | SHADER_WRITE,WATER) else { return .None }
+    defer Metal.release(normals)
+    let .Some(fog) = sized_texture(device,SHADER_READ | RENDER_TARGET,SHAFTS) else { return .None }
+    let indices = std.Vec.with_capacity<u16>((LIGHT_SIDE-1)*(LIGHT_SIDE-1)*6)
+    for y in 0..(LIGHT_SIDE-1) {
+        for x in 0..(LIGHT_SIDE-1) {
+            let a = x+y*LIGHT_SIDE
+            for j in [0u64,1,3,0,3,2] {
+                indices.push((a+j%2+LIGHT_SIDE*(j/2)).to_u16())
+            }
+        }
+    }
+    defer Metal.release(fog)
+    let .Some(facets) = Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0) else { return .None }
+    .Some(CausticGPU {
+        surface: Metal.retain(surface),receiver: Metal.retain(receiver),beams: Metal.retain(beams),
+        resolve: Metal.retain(resolve),normals: Metal.retain(normals),fog: Metal.retain(fog),facets
+    })
+}
+
+priv fn close_caustics(g: CausticGPU) needs { Metal } {
+    Metal.release(g.surface)
+    Metal.release(g.receiver)
+    Metal.release(g.beams)
+    Metal.release(g.resolve)
+    Metal.release(g.normals)
+    Metal.release(g.fog)
+    Metal.release(g.facets)
+}
+
+priv fn encode_caustics(mut gpu: Renderer,cb: Obj,light: CausticLight,history: buf<f32>,ram: buf<f32>,dst: Obj) -> bool needs { Metal } {
+    if gpu.caustics.is_none() { gpu.caustics = open_caustics(gpu.device,gpu.library) }
+    let .Some(g) = gpu.caustics else { return false }
+    let group = Size3 { width: 16,height: 16 }
+    let data = std.buf.slice<f32>(light.data,0,LIGHT_FLOATS)
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,g.surface)
+    Metal.computeValues(c,data,LIGHT_FLOATS*4,0)
+    Metal.computeValues(c,std.buf.slice<f32>(history,0,1024),4096,1)
+    Metal.computeValues(c,std.buf.slice<f32>(ram,0,1024),4096,2)
+    Metal.bind(c,gpu.lattice,0)
+    Metal.bind(c,g.normals,1)
+    Metal.dispatch(c,WATER,group)
+    Metal.end(c)
+    // Borrow the regular geometry target for the receiver. It is never
+    // sampled by a sibling until this branch has written its own result.
+    for j in 0..2 {
+        let pass = Metal.pass(Metal.passClass())
+        let color = Metal.item(Metal.colors(pass),0)
+        Metal.target(color,if j == 0 { gpu.field } else { g.fog })
+        Metal.clear(color,ClearColor {})
+        Metal.load(color,2)
+        Metal.store(color,1)
+        let r = Metal.render(cb,pass)
+        Metal.setRender(r,if j == 0 { g.receiver } else { g.beams })
+        Metal.vertexTexture(r,g.normals,0)
+        Metal.values(r,data,LIGHT_FLOATS*4,0)
+        if j == 0 { Metal.indexed(r,3,(LIGHT_SIDE-1)*(LIGHT_SIDE-1)*6,0,g.facets,0,3) }
+        else if std.buf.get(light.data,9) > 0.0 { Metal.draw(r,3,0,6,SHAFT_SIDE*SHAFT_SIDE) }
+        Metal.end(r)
+    }
+    let resolve = Metal.compute(cb)
+    Metal.setCompute(resolve,g.resolve)
+    Metal.computeValues(resolve,data,LIGHT_FLOATS*4,0)
+    Metal.bind(resolve,gpu.field,0)
+    Metal.bind(resolve,g.fog,1)
+    Metal.bind(resolve,dst,2)
+    Metal.dispatch(resolve,GRID,group)
+    Metal.end(resolve)
+    true
+}

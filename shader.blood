@@ -354,8 +354,11 @@ PathFrame pathFrame(int kind,float t,float shape,constant float* data,uint offse
     float3 side=float3(-velocity.y,velocity.x,0);
     return {position,velocity,acceleration,normalize(side),unitSlope(side,float3(-acceleration.y,0,0))};
 }
+${trim_shader()}
 float3 pathVertex(uint v,constant float* d,thread float3& normal) {
     uint segments=uint(d[11]);
+    CutPiece piece=pieceOfPath(v,segments,d);
+    float taper=1.,fadeSlope=0.;
     if(d[0]==51) {
         uint sides=uint(d[304]);
         uint body=segments*sides*6;
@@ -365,19 +368,21 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
         uint q=order[v%6];
         uint row=cap ? (end ? segments : 0) : v/6/sides+(q&1);
         uint column=cap ? (v-body)/3%sides+uint((v%3==2)==end) : v/6%sides+(q>>1);
-        PathFrame f=pathFrame(int(d[302]),float(row)/float(segments),d[2],d,${INK_SHAPE});
+        float t=float(row)/float(segments);
+        PathFrame f=sweepFrame(d,piece,t,taper,fadeSlope);
         float3 tangent=normalize(f.velocity);
         float2 radial=ringPoint(column,sides);
         float3 rim=radial.x*f.side+radial.y*cross(tangent,f.side);
-        normal=cap ? (end ? tangent : -tangent) : rim;
-        return cap && v%3==0 ? f.point : f.point+d[303]*rim;
+        normal=cap ? (end ? tangent : -tangent) :
+            normalize(rim-tangent*d[303]*fadeSlope/max(length(f.velocity),1.e-6));
+        return cap && v%3==0 ? f.point : f.point+d[303]*taper*rim;
     }
     constexpr uint order[6]={0,1,3,0,3,2};
     uint q=order[v%6], strips=uint(d[305]);
     float t=float(v/6/strips+(q&1))/float(segments);
-    PathFrame f=pathFrame(int(d[302]),t,d[2],d,${INK_SHAPE});
+    PathFrame f=sweepFrame(d,piece,t,taper,fadeSlope);
     float3 tangent=normalize(f.velocity);
-    float offset=(float(v/6%strips+(q>>1))/float(strips)-.5)*d[303];
+    float offset=taper*(float(v/6%strips+(q>>1))/float(strips)-.5)*d[303];
     if(d[0]==48 || d[0]==49 || d[0]==70 || d[0]==101) {
         // Keep the fine path preview legible edge-on. A real Ribbon follows
         // its own twist and is independent of the viewing direction.
@@ -410,7 +415,9 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal) {
 // tessellation, then come the rails and (on open paths) the two end caps.
 float3 solidVertex(uint v,constant float* d,thread float3& normal) {
     constexpr uint order[6]={0,1,3,0,3,2};
-    uint spans=uint(d[11]), strips=uint(d[305]), cells=spans*strips;
+    uint spans=uint(d[11]), strips=uint(d[305]);
+    CutPiece piece=pieceOfPath(v,spans,d);
+    uint cells=spans*strips;
     uint face=v/6, edge=v%6;
     bool skin=face<2*cells;
     bool rail=!skin && face<2*(cells+spans);
@@ -432,7 +439,8 @@ float3 solidVertex(uint v,constant float* d,thread float3& normal) {
     }
     // Sweep a centred rectangle in the moving path frame. Differentiating
     // both axes preserves the highlights as the ribbon bends and twists.
-    PathFrame f=pathFrame(int(d[302]),t,d[2],d,${INK_SHAPE});
+    float taper=1.,fadeSlope=0.;
+    PathFrame f=sweepFrame(d,piece,t,taper,fadeSlope);
     float3 tangent=normalize(f.velocity);
     float3 up=cross(tangent,f.side);
     float3 upSlope=cross(unitSlope(f.velocity,f.acceleration),f.side)+cross(tangent,f.sideSlope);
@@ -442,7 +450,8 @@ float3 solidVertex(uint v,constant float* d,thread float3& normal) {
     float3 acrossSlope=c*f.sideSlope+s*upSlope+d[304]*depth;
     float3 depthSlope=c*upSlope-s*f.sideSlope-d[304]*across;
     w*=d[303];
-    float3 along=f.velocity+w*acrossSlope+h*depthSlope;
+    float3 along=f.velocity+w*(taper*acrossSlope+fadeSlope*across)+h*depthSlope;
+    w*=taper;
     float3 n=skin ? cross(along,across) : rail ? cross(depth,along) : tangent;
     normal=side*(dot(n,n)>1.e-12 ? normalize(n) : (skin ? depth : across));
     return f.point+w*across+h*depth;
@@ -498,7 +507,8 @@ float4 curveParticle(uint id,Params u,constant float* d,thread float &life) {
     float progress=u.time*(d[6]*.00125);
     float phase=fieldRandom(id,19);
     float t=fract(phase+progress+.027*sin(18.8495559*phase));
-    PathFrame f=pathFrame(int(d[5]),t,d[307],d,${INK_SITES});
+    float taper=1.;
+    PathFrame f=siteFrame(int(d[5]),t,d[307],d,taper);
     float3 tangent=normalize(f.velocity);
     float turn=6.2831853*(fieldRandom(id,29)+progress);
     float lane=6.2831853*fieldRandom(id%7,3);
@@ -511,7 +521,8 @@ float4 curveParticle(uint id,Params u,constant float* d,thread float &life) {
     crossSection+=scatter*float2(cos(turn),sin(turn))*(.82+.38*cos(curl));
     crossSection+=u.amount*.42*float2(noise,sin(turn+curl));
     bool closed=(d[5]==70 && d[307]==360) || (d[5]==101 && d[${INK_SITES}]>0.);
-    life=closed ? 1. : smoothstep(0.,.055,min(t,1.-t));
+    if(d[5]==$TRIM) closed=d[$TRIM_SITES+5]>0.;
+    life=taper*(closed ? 1. : smoothstep(0.,.055,min(t,1.-t)));
     float3 delta=(f.side*crossSection.x+cross(tangent,f.side)*crossSection.y);
     return float4(f.point+radius*delta,fieldRandom(id,31));
 }
@@ -875,7 +886,7 @@ struct Surface {
     float smoothness [[flat]];
     float3 key [[flat]];
     float4 finish [[flat]]; // roughness, metalness, key power and shadow strength
-    float3 shadow;
+    float4 shadow;
     float2 emission;
     float3 pattern [[sample_perspective]];
     float2 siteTime [[flat]];
@@ -915,12 +926,13 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         float life=1;
         center=curveParticle(id,u,d,life).xyz;
         spacing=life*.38/sqrt(d[7]);
-    } else if(source==48 || source==49 || source==70 || source==101) {
+    } else if(source==48 || source==49 || source==70 || source==101 || source==$TRIM) {
         float spans=source==101 && d[${INK_SITES}]==0. ? max(1.,d[5]-1.) : d[5];
-        PathFrame f=pathFrame(source,float(id)/spans,d[6],d,${INK_SITES});
+        float taper=1.;
+        PathFrame f=siteFrame(source,float(id)/spans,d[6],d,taper);
         center=f.point;
         siteNormal=f.side;
-        spacing=min(.14,.45*length(f.velocity)/d[5]);
+        spacing=taper*min(.14,.45*length(f.velocity)/d[5]);
         fit=1.15;
     } else if(source>=0) {
         center=pointPosition(id,u,uint(d[6])).xyz;
@@ -953,7 +965,8 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     if(d[$PAINT+1]==1) pattern+=11.*float3(fieldRandom(id,1783),fieldRandom(id,1999),fieldRandom(id,9011));
     if(d[$PAINT+1]==2) pattern=p;
     if(d[$PAINT]>0) pattern*=d[$PAINT];
-    bool gridView = source==16 && d[353]==0;
+    bool gridView = source==16 && d[353]<=0;
+    float softness=d[353]<=0 ? -d[353] : d[353]-1.;
     float yaw=gridView ? -.12 : .53;
     float pitch=gridView ? -.43 : -.46;
     yaw+=d[348];
@@ -978,13 +991,13 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     float2 clip=4.5*p.xy*float2(.625,1)*d[346]+w*float2(d[344],d[345]);
     if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
-            float4(d[354],d[355],d[349],d[350]),shadow,
-            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice),d[379]),pattern,float2(float(id),u.time),pattern};
+            float4(d[354],d[355],d[349],d[350]),float4(shadow,softness),
+            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal};
 }
 
 // Integrate a smooth, separable footprint. The hardware performs each
 // adjacent pair of depth comparisons in one bilinear lookup.
-float visibility(float3 light,float strength,depth2d<float> shadowMap) {
+float visibility(float3 light,float strength,depth2d<float> shadowMap,float softness,float2 pixel) {
     if(strength<=0) return 1;
     constexpr sampler depthSampler(coord::normalized,filter::linear,address::clamp_to_edge,compare_func::less_equal);
     float size=float(shadowMap.get_width());
@@ -996,6 +1009,37 @@ float visibility(float3 light,float strength,depth2d<float> shadowMap) {
     float2 dz=abs(plane.z)>1.e-8 ? clamp(-plane.xy/plane.z,-.0025,.0025) : float2(0);
     if(any(abs(light.xy)>=1) || light.z<=0 || light.z>=1) return 1;
     float depth=light.z-max(.000045,.000019+.9*(abs(dz.x)+abs(dz.y)));
+    if(softness>0.) {
+        // Search near the receiver for blockers. Project their separation
+        // back into shadow texels to vary the penumbra with the real gap.
+        constexpr sampler point(coord::normalized,filter::nearest,address::clamp_to_edge);
+        float scale=12.*size/5.;
+        float search=softness*size*.019;
+        float blocker=0,weight=0;
+        float a=6.2831853*fract(52.982*fract(dot(floor(pixel),float2(.06711056,.00583715))));
+        float2 axis=float2(cos(a),sin(a));
+        float2 dir=axis;
+        for(uint i=0;i<12;++i) {
+            float2 d=dir*(search*(float(i)/12.));
+            float h=shadowMap.sample(point,uv+d/size);
+            float gap=depth+dot(d,dz)-h;
+            float hit=step(.00025,gap);
+            blocker+=hit*max(0.,depth-h);
+            weight+=hit;
+            dir=float2(-.73736888*dir.x-.67549029*dir.y,.67549029*dir.x-.73736888*dir.y);
+        }
+        float radius=clamp(scale*softness*.32*blocker/max(weight,1.),2.5,max(2.5,search*.76));
+        // A fixed rotation per pixel breaks up sparse PCF bands. Seed it
+        // in screen space so a still board stays perfectly still.
+        dir=float2(-axis.y,axis.x);
+        float lit=0;
+        for(uint i=0;i<32;++i) {
+            float2 d=dir*(sqrt((float(i)+.5)/32.)*radius);
+            lit+=shadowMap.sample_compare(depthSampler,uv+d/size,depth+dot(d,dz));
+            dir=float2(-.73736888*dir.x-.67549029*dir.y,.67549029*dir.x-.73736888*dir.y);
+        }
+        return mix(1.,lit/32.,strength);
+    }
     float2 f=fract(c.xy-.5);
     // The separable [1 3 7 12 15 16 15 12 7 3 1] kernel folds into 6 pairs per axis.
     float2 w[6]={4.-3.*f,19.-9.*f,31.-4.*f,27.+4.*f,10.+9.*f,1.+3.*f};
@@ -1042,10 +1086,19 @@ float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height) {
     float cosine=saturate(dot(n,key));
     float rough=clamp(s.finish.x,.02,1.0);
     float metal=s.finish.y;
-    float power=s.finish.z*visibility(s.shadow,s.finish.w,shadowMap);
+    float soft=s.shadow.w;
+    float power=s.finish.z*visibility(s.shadow.xyz,s.finish.w,shadowMap,soft,s.pos.xy);
     float rim=pow(1-saturate(dot(n,eye)),3.0);
     float spec=pow(saturate(dot(n,normalize(key+eye))),clamp(4.6/(rough*rough),4.6,512.0));
     float3 matte=s.albedo*(.08+1.5*cosine*power)+float3(.42,.64,.96)*rim+(3.2-3.1*rough)*spec*power;
+    if(soft>0.) {
+        // A broader emitter wraps around curved walls. Fill keeps the
+        // pigment in occluded areas while avoiding the hard studio rim.
+        float wrap=saturate((dot(n,key)+.48)/1.48);
+        float fill=.28+.14*n.y;
+        float3 diffuse=s.albedo*(fill+1.18*wrap*power)+float3(.12,.2,.32)*rim;
+        matte=mix(matte,diffuse,soft*rough);
+    }
     float3 polished=studio(reflect(-eye,n),rough)*mix(s.albedo,float3(1),rim)*(.16+.84*power);
     polished+=spec*power*s.albedo*3;
     uint mode=uint(s.emission.y+.5);
@@ -1095,6 +1148,13 @@ float3 contourLight(float3 low,float time,float3 site,uint id,constant float* d,
 
 // Keep the ordinary material pipeline free of per-pixel field evaluation.
 fragment float4 surface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]]) {
+    return litSurface(s,shadowMap,false,0);
+}
+// Diffuse materials with very broad highlights can share shading across
+// covered samples of one primitive. Evaluate the normal inside its coverage,
+// retaining full MSAA on silhouettes, narrow walls and intersections.
+fragment float4 matteSurface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]]) {
+    s.normal=s.centroid;
     return litSurface(s,shadowMap,false,0);
 }
 // Scatter integrates its thin emissive edge with screen-space derivatives.
@@ -1476,5 +1536,6 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
 }
 ${volume_shader()}
 ${illustration_shader()}
+${caustics_shader()}
 """
 }

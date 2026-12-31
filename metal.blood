@@ -109,6 +109,7 @@ priv const RENDER_TARGET: u64 = 4
 
 priv linear struct Renderer {
     library: Obj
+    caustics: Option<CausticGPU> = .None
     art: Illustrator = Illustrator {}
     media: Option<MediumGPU> = .None
     device: Obj
@@ -267,6 +268,8 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
         return .None
     }
     defer Metal.release(textured)
+    let .Some(matte) = Metal.function(lib,Metal.string(strings,c"matteSurface")) else { return .None }
+    defer Metal.release(matte)
     let .Some(gas) = Metal.function(lib,Metal.string(strings,c"scattered")) else { return .None }
     defer Metal.release(gas)
     Metal.fragment(desc,gas)
@@ -332,7 +335,7 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     let .Some(bloom) = open_bloom(device,lib) else { close_focus(move focus); return .None }
     .Some(Renderer {
         library: Metal.retain(lib),
-        coverage: open_coverage(device,desc,v,f,mv,mf,paint,gas,preferred),
+        coverage: open_coverage(device,desc,v,f,mv,mf,paint,gas,matte,preferred),
         bevel: Metal.retain(bevel), lattice: Metal.retain(lattice),
         bloom: move bloom, focus: move focus,
         shadow_pipe: Metal.retain(shadow_pipe), shadow_map: Metal.retain(shadow_map),
@@ -345,7 +348,8 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { library, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { library, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
     if media is .Some(resources) { close_medium(resources) }
     Metal.release(library)
@@ -384,11 +388,16 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     if !shadow && mesh.vertices > 0 {
         let gas = mapped && std.buf.get(mesh.data,379) == 4.0 && std.buf.get(mesh.data,PAINT) > 0.0 && std.buf.get(mesh.data,356) > 0.0
         if gpu.coverage is .Some(aa) {
-            Metal.setRender(r,if gas { aa.scatter } else if mapped { aa.textured } else { aa.solids })
+            let diffuse = std.buf.get(mesh.data,354) >= 0.88 && std.buf.get(mesh.data,355) <= 0.03
+            Metal.setRender(r,if gas { aa.scatter } else if mapped { aa.textured } else if diffuse { aa.matte } else { aa.solids })
         } else { Metal.setRender(r,if gas { gpu.scatter } else if mapped { gpu.textured } else { gpu.solids }) }
     }
     let floats = draw_size(std.buf.get(mesh.data,374).to_u64())+if mapped { height*3 } else { 0 }
     if std.buf.len(mesh.data) == INK_END {floats=INK_END}
+    if std.buf.len(mesh.data) == TRIM_END {
+        let sites = std.buf.get(mesh.data,4) == TRIM.to_f32()+1.0 || std.buf.get(mesh.data,5) == TRIM.to_f32()
+        floats = if sites { TRIM_END } else if std.buf.get(mesh.data,302) == TRIM.to_f32() { TRIM_SITES } else { INK_END }
+    }
     let data = std.buf.slice<f32>(mesh.data,0,floats)
     if floats*4 <= 4096 {
         Metal.values(r,data,floats*4,1)
@@ -514,7 +523,10 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
     // A disabled pass may skip its write, so it still needs a final copy.
     let direct = path != 1 && uniforms.exposure == 1.0 && uniforms.gain == 1.0 &&
                  (total == 0 || (plan.passes[0].kind != FOCUS && plan.passes[0].kind != FLUTED))
-    if plan.art.len()>0 {
+    if plan.caustics is .Some(light) {
+        input = if direct && total == 0 { image } else { gpu.pong }
+        if !encode_caustics(mut gpu,cb,light,history,ram,input) { return false }
+    } else if plan.art.len()>0 {
         if direct && total==0 {input=image}
         if !encode_art(mut gpu,cb,plan.art,.None,input,uniforms.time) {return false}
     } else if plan.branches.len() == 2 {

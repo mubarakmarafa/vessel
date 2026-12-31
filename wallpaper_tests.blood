@@ -1,0 +1,53 @@
+namespace vessel
+
+test "wallpapers pace by power state and never catch up missed frames" {
+    assert wall_interval(false,false) == 33333334
+    assert wall_interval(false,true) == 66666667
+    assert wall_interval(true,true) == 1000000000 && wall_interval(true,false) == 1000000000
+    let w = WallClock {}
+    assert wall_step(mut w,100,false,true,false) == .Frame
+    assert wall_delay(w,101) == 34
+    assert wall_step(mut w,102,false,true,false) == .Wait
+    assert wall_step(mut w,200000000,false,true,false) == .Frame
+    assert w.next == 233333334
+    w.interval = wall_interval(true,false)
+    assert wall_step(mut w,220000000,false,true,true) == .Frame
+    assert wall_delay(w,220000001) == 200
+    assert wall_step(mut w,1219999999,false,true,false) == .Wait
+}
+
+test "wallpapers stop drawing under cover, release devices, and resume without bursts" {
+    let w = WallClock {}
+    assert wall_step(mut w,10,false,false,true) == .Frame
+    assert wall_step(mut w,50000000,false,false,false) == .Wait
+    assert wall_delay(w,50000000) == 80 && !w.sleeping
+    assert wall_step(mut w,100000000,false,true,false) == .Frame
+    assert w.hidden == 0
+    assert wall_step(mut w,200000000,false,false,false) == .Wait
+    assert wall_step(mut w,1700000000,false,false,false) == .Sleep
+    assert w.sleeping && wall_delay(w,1800000000) == 200
+    assert wall_step(mut w,2000000000,false,true,false) == .Frame
+    w.sleeping = false
+    assert wall_step(mut w,2000000001,true,true,false) == .Sleep && w.sleeping
+    assert !valid_screen(ScreenFrame {x:0.0,y:0.0,w:0.0,h:1.0})
+    assert valid_screen(ScreenFrame {x: -1920.0,y:200.0,w:1920.0,h:1080.0})
+}
+
+test "standalone export and agent prompts keep wallpaper an explicit launch choice" {
+    assert player_suggestion("Blue Hour.vessel") == "Blue Hour.app"
+    assert player_suggestion("Loops/Lightwell") == "Loops-Lightwell.app"
+    assert player_suggestion("Vessel") == "My Player.app"
+    let normal = player_manifest("Title","unique",true)
+    let desktop = player_manifest("Title","unique",true,true)
+    assert !normal.contains("LSUIElement") && desktop.contains("<key>LSUIElement</key><true/>")
+    let .Some(opts) = wrap_options(["--wallpaper","--sign","development","--icon","frame"]) else { assert false; return }
+    assert opts.wallpaper && opts.identity == "development" && opts.icon == "frame"
+    assert wrap_options(["--wallpaper","--wallpaper"]) is .None
+    let text = player_prompt("/Applications/Vessel.app/Contents/MacOS/vessel","/tmp/Test",true)
+    assert text.contains("--sign development --wallpaper") && text.contains("leave it closed")
+    assert !player_prompt("/tmp/vessel","/tmp/Test").contains("--sign development --wallpaper")
+    assert connection_prompt("/tmp/vessel",true,.Wallpaper) is .None
+    let s = State { prompt:.Wallpaper,can_review:true }
+    prompt_copied(mut s,true)
+    assert !s.draft.waiting && s.mcp_mode == 0 && s.revision == State {}.revision
+}

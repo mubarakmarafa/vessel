@@ -1,0 +1,59 @@
+namespace vessel
+
+// Blood 0.0.26 installs UiAppDelegate during Window.open. Add the optional
+// document callback before AppKit finishes launching. class_addMethod leaves
+// an existing implementation in place. All callbacks run on the main thread.
+priv extern service Documents {
+    fn rename_exclusive(src: std.ffi.CStr,dst: std.ffi.CStr,flags: u32) -> i32 = "renamex_np"
+    fn find(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    @c_symbol("vessel_open_file") fn callback() -> std.ffi.CFn<fn(u64,u64,u64,u64) -> u8>
+    fn install(cls: u64,sel: u64,imp: std.ffi.CFn<fn(u64,u64,u64,u64) -> u8>,types: std.ffi.CStr) -> u8 = "class_addMethod"
+    fn associate(cls: u64,key: u64,value: u64,policy: u64) = "objc_setAssociatedObject"
+    fn pending(cls: u64,key: u64) -> u64 = "objc_getAssociatedObject"
+    @objc_class("NSMutableArray") fn queueClass() -> Obj
+    @objc("addObject:") fn enqueue(list: Obj,path: Obj)
+    @objc("removeObjectAtIndex:") fn remove(list: Obj,index: u64)
+}
+
+priv fn register_documents() -> Option<Obj> needs { Documents,Metal } {
+    let cls = Documents.find(c"UiAppDelegate")
+    let sel = Documents.selector(c"application:openFile:")
+    if cls == 0 || Documents.install(cls,sel,Documents.callback(),c"B@:@@") == 0 { return .None }
+    let queue = Metal.newObject(Documents.queueClass())
+    Documents.associate(cls,sel,queue.raw,1)
+    Metal.release(queue)
+    .Some(queue)
+}
+
+@c_fn("vessel_open_file")
+pub fn finder_open(_delegate: u64,selector: u64,_app: u64,path: u64) -> u8 {
+    provide { Documents,Gestures,DataHost,Files } {
+        let queue = Obj { raw: Documents.pending(Documents.find(c"UiAppDelegate"),selector) }
+        if queue.raw == 0 || path == 0 || Gestures.count(queue) >= 16 { return 0 }
+        let name = Obj { raw: path }
+        let .Some(bytes) = DataHost.utf8(name,4) else { return 0 }
+        let .Some(file) = data_string(bytes,4096) else { return 0 }
+        if !file.starts_with("/") || !file.ends_with(".vessel") { return 0 }
+        Documents.enqueue(queue,name)
+        1
+    }
+}
+
+// The callback may arrive in the middle of a drag, modal sheet or agent
+// review. Only switch a stable editor, after saving any local changes.
+priv fn finder_tick(mut s: State,queue: Option<Obj>) -> bool needs { Documents,Gestures,DataHost,Files,std.sys.Fs } {
+    let .Some(list) = queue else { return false }
+    if Gestures.count(list) == 0 || s.action != .Idle || s.menu != 0 || s.palette || watching(s) || offer_ready(s) { return false }
+    let .Some(bytes) = DataHost.utf8(Gestures.item(list,0),4) else { Documents.remove(list,0); return false }
+    let path = data_string(bytes,4096) ?? ""
+    Documents.remove(list,0)
+    if dirty_project(s) && (s.projects.root == "" || !projects_flush(mut s)) {
+        s.note = "Save this board before opening another."
+        return true
+    }
+    let before = s.revision
+    open_project(mut s,path)
+    if before != s.revision && s.full { toggle_stage(mut s) }
+    true
+}

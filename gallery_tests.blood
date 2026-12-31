@@ -22,7 +22,7 @@ test "each example and the picker fit a compact window even after a resize" {
     let names = preset_names()
     let box = gallery_box(960.0,540.0,names.len())
     assert box.x >= 16.0 && box.y >= 60.0 && box.w >= 100.0
-    assert box.y+(box.h+37.0)*box.rows.to_f32()+6.0 <= 540.0
+    assert box.y+box.visible+16.0 <= 540.0 && box.limit > 0.0
     assert box.x+(box.w+10.0)*GALLERY_COLS.to_f32()+6.0 <= 960.0
     for name in names {
         let .Some(p) = preset(name) else { assert false; return }
@@ -80,8 +80,8 @@ test "folded example cables clear other cards and their sockets" {
         let s = State { patch: move p, pointer: point(-1000.0,-1000.0) }
         fit(mut s,1360.0,790.0)
         for dst in 0..s.patch.nodes.len() {
-            for lane in 0..5 {
-                let src = link(s.patch.nodes[dst],lane)
+            for lane in INPUT_LANES {
+                let src = wire_source(s.patch,dst,lane)
                 if src == NONE || inside_group(s,src,dst) { continue }
                 let path = pieces(route(s,src,dst,lane))
                 checked += 1
@@ -115,8 +115,8 @@ test "a 128 by 128 grid remains instanced and respects the shared vertex budget"
 
 test "the featured boards keep captions clear of every other card" {
     let names = preset_names()
-    assert names.len() == 11 && names.contains("After Hours") && names[0] == "Vellum" && names.contains("Alpenglow")
-    assert gallery_box(1360.0,790.0,names.len()).rows == 3 && GALLERY_COLS == 4
+    assert names.len() == 13 && names.contains("Lightwell") && names.contains("Quill") && names.contains("After Hours") && names[0] == "Vellum" && names.contains("Alpenglow")
+    assert gallery_box(1360.0,790.0,names.len()).rows == 4 && GALLERY_COLS == 4
     let seen = std.Set.new<str>()
     for name in names {
         assert !seen.contains(name) && all_presets().contains(name)
@@ -151,7 +151,11 @@ test "preview signals move the featured examples without enabling real inputs" {
         for t in [0.18f32,0.26,0.48,1.57,2.96,4.23,5.51] {
             let time = gallery_time(name)+t
             let sample = gallery_sample(name,time)
-            for n in s.patch.nodes {
+            for i in 0..s.patch.nodes.len() {
+                let n = s.patch.nodes[i]
+                if n.kind == TRIM && trim_cut(s.patch,i,sample,CurveClock {}) is .Some(a) &&
+                    trim_cut(s.patch,i,Signals { seconds:time },CurveClock {}) is .Some(b) &&
+                    (a.start != b.start || a.span != b.span) { responds = true }
                 if n.signal != NONE && driven(s.patch,n,sample) != driven(s.patch,n,s.live) { responds = true }
                 if agent_source(n.kind) && agent_sample(sample.agents,n).level > 0.0 { responds = true }
             }
@@ -166,15 +170,20 @@ test "preview signals move the featured examples without enabling real inputs" {
 
 test "gallery input and keyboard remix agree on the same tile without changing access" {
     let names = preset_names()
-    for v in [point(960.0,540.0),point(1360.0,790.0),point(2560.0,1300.0)] {
+    for v in [point(360.0,520.0),point(592.0,370.0),point(802.0,550.0),point(960.0,540.0),point(1360.0,790.0),point(2560.0,1300.0)] {
         let box = gallery_box(v.x,v.y,names.len())
         for i in 0..names.len() {
-            let x = box.x+(i%GALLERY_COLS).to_f32()*(box.w+10.0)
-            let y = box.y+(i/GALLERY_COLS).to_f32()*(box.h+37.0)
-            assert gallery_at(box,point(x+10.0,y+10.0),names.len()) == i
-            assert gallery_at(box,point(x+box.w-14.0,y+box.h+12.0),names.len()) == i
-            assert gallery_at(box,point(x+box.w+4.0,y+5.0),names.len()) == NONE
-            assert gallery_at(box,point(x+5.0,y+box.h+32.0),names.len()) == NONE
+            let next = gallery_step(box,i,names.len(),true)
+            assert next < names.len() && gallery_step(box,next,names.len(),false) == i
+            let x = box.x+(i%box.columns).to_f32()*(box.w+10.0)
+            let g = Gallery {}
+            reveal_example(mut g,box,i)
+            let y = box.y+(i/box.columns).to_f32()*(box.h+37.0)-g.scroll
+            assert y >= box.y && y+box.h+27.0 <= box.y+box.visible
+            assert gallery_at(box,point(x+10.0,y+10.0),names.len(),g.scroll) == i
+            assert gallery_at(box,point(x+box.w-14.0,y+box.h+12.0),names.len(),g.scroll) == i
+            assert gallery_at(box,point(x+box.w+4.0,y+5.0),names.len(),g.scroll) == NONE
+            assert gallery_at(box,point(x+5.0,y+box.h+32.0),names.len(),g.scroll) == NONE
         }
     }
     let scene = ui.Scene.open<Msg>(128,1360.0,790.0)
@@ -201,4 +210,32 @@ test "the example catalogue describes every board and its actual pinned controls
         let .Some(p) = preset(name) else { assert false; return }
         for id in pinned_ids(p) { assert result.text.contains(control_name(p,id)) }
     }
+}
+
+test "Examples scrolls over tiles without moving the board and opens the final thumbnail" {
+    let scene = ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let s = State { patch:starter(),paused:true }
+    fit(mut s,960.0,540.0)
+    let origin = s.pan
+    let _ = on(mut s,.Menu(1),ui.Cmds.new<Msg>())
+    let names = preset_names()
+    let box = gallery_box(960.0,540.0,names.len())
+    let x = box.x+55.0
+    let y = box.y+40.0
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Wheel { x,y,dy:38.0 },draw,on)
+    assert s.gallery.scroll == 38.0
+    assert s.menu == 1 && s.pan.x == origin.x && s.pan.y == origin.y && s.revision == 0
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Wheel { x,y,dy:900.0 },draw,on)
+    assert s.gallery.scroll == box.limit && s.gallery.cursor == gallery_at(box,point(x,y),names.len(),box.limit)
+    let bottom = box.y+box.visible-78.0
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Down { x,y:bottom },draw,on)
+    scene.input_with(mut s,.Up { x,y:bottom },draw,on)
+    assert s.menu == 0 && s.revision == 1 && s.undo.len() == 1
+    let .Some(last) = preset(names[names.len()-1]) else { assert false;return }
+    assert encode_patch(s.patch) == encode_patch(last)
 }

@@ -1,0 +1,102 @@
+namespace vessel
+
+priv fn handshake_example(mut stream: SocketStream,host: str,route: str,key: str) {
+    stream.rx.push_str("GET $route HTTP/1.1\r\nHost: $host\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n")
+}
+
+priv fn client_message(mut stream: SocketStream,text: str,op: u8 = 1,fin: bool = true) {
+    let msg = std.bytes.Bytes.new()
+    msg.push_str(text)
+    http.ws_encode_frame_into(mut stream.rx,fin,op,msg.view_of(),.Some([13,47,99,11]))
+}
+
+test "WebSocket checks the local Host and per-session path before a signal" {
+    assert mcp_unit(WEBSOCKET) == "channel number"
+    let host = "127.0.0.1:51113"
+    let route = "/vessel/this-session"
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+    let s = SocketStream {}
+    handshake_example(mut s,host,route,key)
+    assert socket_handshake(mut s,host,route) && !s.upgraded
+    s.rx.push_str("\r\n")
+    client_message(mut s,"0.25")
+    assert !socket_handshake(mut s,"example.net",route)
+    assert !socket_handshake(mut s,host,"/vessel/other")
+    assert socket_handshake(mut s,host,route) && s.upgraded
+    assert (s.tx.to_str() ?? "").contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    socket_frames(mut s)
+    assert s.levels.ch1 == 0.25 && s.rx.len() == 0
+    let bad = SocketStream {}
+    handshake_example(mut bad,host,route,"invalid")
+    bad.rx.push_str("\r\n")
+    assert !socket_handshake(mut bad,host,route)
+}
+
+test "WebSocket handles fragmented text, ping and multiple channels without accepting bad values" {
+    let s = SocketStream {}
+    client_message(mut s,r#"{"channel": 8,"#,1,false)
+    client_message(mut s,"ping",9)
+    client_message(mut s,r#""value": 0.0}"#,0)
+    client_message(mut s,"0.72")
+    socket_frames(mut s)
+    assert s.levels.ch8 == 0.0 && s.levels.ch1 == 0.72 && s.levels.ch2 == -1.0
+    assert s.tx.len() == 6 && s.tx.byte(0) == 138 && !s.rejected
+    let saved = s.levels
+    for bad in ["-0.01","1.1","1e999","hello","true","[]",r#"{"value":1,"channel":9}"#,r#"{"value":0,"channel":0}"#,r#"{"value":0,"op":"clear"}"#] {
+        client_message(mut s,bad)
+        socket_frames(mut s)
+        assert s.rejected && s.levels == saved && !s.closing
+    }
+    client_message(mut s,r#"{"value": 1}"#)
+    socket_frames(mut s)
+    assert !s.rejected && s.levels.ch1 == 1.0
+    client_message(mut s,"",8)
+    socket_frames(mut s)
+    assert s.closing
+}
+
+test "WebSocket limits bytes and frames per tick and rejects unmasked and binary messages" {
+    let s = SocketStream {}
+    for _ in 0..64 { client_message(mut s,"0.1") }
+    client_message(mut s,"0.8")
+    socket_frames(mut s)
+    assert s.levels.ch1 == 0.1 && s.rx.len() != 0
+    socket_frames(mut s)
+    assert s.levels.ch1 == 0.8 && s.rx.len() == 0
+    http.ws_encode_frame_into(mut s.rx,true,1,[49u8],.None)
+    socket_frames(mut s)
+    assert s.closing && s.levels.ch1 == 0.8
+    let binary = SocketStream {}
+    client_message(mut binary,"1",2)
+    socket_frames(mut binary)
+    assert binary.closing && binary.levels.ch1 < 0.0
+    let large = SocketStream {}
+    let text = ""
+    for _ in 0..300 { text.push("1") }
+    client_message(mut large,text,1,false)
+    client_message(mut large,text,0)
+    socket_frames(mut large)
+    assert large.closing && large.levels.ch1 < 0.0
+}
+
+test "WebSocket routes a valid zero independently of a silent channel and excludes live readings from agent requests" {
+    let p = Patch { active: 3,nodes: [node(WEBSOCKET,0.0,0.0),Node { value: 2,..node(WEBSOCKET,0.0,240.0) },
+        Node { signal: 0,field: 1,..node(CAUSTICS,300.0,0.0) },Node { src: 2,..node(OUTPUT,620.0,0.0) }] }
+    let s = State { patch: p.clone() }
+    assert !s.socket.enabled && !source_active(s.patch,p.nodes[0],s.live)
+    assert accepts_signal(p,0,2) && output_type(WEBSOCKET) == .Signal
+    assert node_readout(s,p.nodes[0]) == "Off" && display(WEBSOCKET,2) == "2"
+    assert !encode_patch(p).contains("ws://")
+    let .Some(reopened) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert reopened.nodes[1].value == 2 && mcp_kind("WebSocket") == WEBSOCKET
+    assert mcp_simulated(p,r#"{"socket_9":0.5}"#) is .Err
+    let .Ok(live) = mcp_simulated(p,r#"{"socket_1":0,"socket_2":0.72}"#) else { assert false; return }
+    assert source_active(p,p.nodes[0],live) && source_value(p,p.nodes[0],live) == 0.0
+    assert source_value(p,p.nodes[1],live) == 0.72 && mcp_signals(p,live).socket == (SocketLevels {})
+    choose_socket(mut s,true)
+    assert s.socket.enabled && s.socket.copy_url
+    s.live = live
+    assert node_readout(s,p.nodes[1]) == "72%"
+    projects_baseline(mut s)
+    assert !s.socket.enabled && s.live.socket == (SocketLevels {})
+}

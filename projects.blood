@@ -5,7 +5,11 @@ namespace vessel
 priv struct HistoryStep { patch: Patch, session: u64 = 0 }
 priv struct PendingProject { session: u64, patch: Patch, agent: bool }
 
+// This destination comes from an explicit Save panel in this session. It
+// is never recovered from a .vessel file, a history entry or a Recent path.
+priv struct SavedFile { path: str, text: str }
 priv struct Projects {
+    destination: Option<SavedFile> = .None
     root: str = ""
     recent: Vec<str> = []
     recovery: str = ""
@@ -185,6 +189,9 @@ priv fn before_agent(mut s: State) {
 
 priv fn switch_project(mut s: State, previous: Patch, session: u64) {
     if s.projects.force || s.revision > s.projects.saved+1 { pending_project(mut s.projects,previous,false) }
+    s.projects.destination = .None
+    s.curves = CurveClock {}
+    s.focused_section = 0
     s.projects.current = session
     s.projects.saved = s.revision
     s.projects.due = 0
@@ -193,6 +200,7 @@ priv fn switch_project(mut s: State, previous: Patch, session: u64) {
     s.prompt = if empty_patch(s.patch) { .Build } else { .Remix }
     if s.keys.enabled { choose_typing(mut s,false) }
     if s.mouse.enabled {choose_cursor(mut s,false)}
+    if s.socket.enabled {choose_socket(mut s,false)}
     stop_mic(mut s)
 }
 
@@ -310,6 +318,10 @@ priv fn install_project(mut s: State, move p: Patch, move doc: LocalProject = Lo
     s.controls = false
     stop_flow(mut s)
     fit(mut s,s.viewport.x,s.viewport.y)
+    s.review = Review {}
+    s.draft = AgentDraft {}
+    s.build = Assembly {}
+    sync_faces(mut s)
     s.note = "Patch opened"
 }
 

@@ -8,10 +8,13 @@ priv fn thumb_slot(i: u64) -> ui.ExternalSlot { ui.ExternalSlot { raw: 4+i.to_u3
 priv struct Gallery {
     ready: Vec<bool> = []
     cursor: u64 = 0
+    scroll: f32 = 0.0
+    drag_start: f32 = 0.0
     playing: u64 = NONE
 }
 priv struct GalleryGPU {
     active_patch: Option<Patch> = .None
+    curves: CurveClock = CurveClock {}
     tiles: Vec<Obj> = []
     preview: Option<Obj> = .None
     pointer: Option<Point> = .None
@@ -56,6 +59,11 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
         let day = 17.0/24.0 + elapsed/32.0
         live.local_seconds = ((day-std.f32.floor(day))*86400.0).to_u32()
         live.cpu = 0.25+0.54*ease(0.5-0.5*std.f32.cos(elapsed*1.8))
+    } else if name == "Lightwell" {
+        live.mouse = CursorLevels { ready:true,x:0.5+0.34*std.f32.sin(elapsed*0.9) }
+        test_bands(mut live,elapsed)
+    } else if name == "Quill" {
+        test_bands(mut live,6.0+elapsed)
     } else if name == "Cumulus" {
         live.mic_ready = true
         live.microphone = 0.44*ease(0.5-0.5*std.f32.cos(2.6*elapsed))
@@ -87,6 +95,8 @@ priv fn gallery_time(name: str) -> f32 {
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
         "After Hours" => 3.4
         "Cumulus" => 2.5
+        "Quill" => 0.0
+        "Lightwell" => 0.4
         "Iris" => 1.7, "Beacon" => 5.8, "Nebula" => 1.7, "Porcelain" => 0.0, "Ripple" => 2.0
         "Prism" => 1.7, "Chime" => 1.7, "Topograph" => 1.7, "Orrery" => 0.875
         "Eclipse" => 1.4, "Keystroke" => 2.3, "Spectrum" => 0.9, "Relay" => 3.25
@@ -118,12 +128,15 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     if g.playing != g.cursor || cache.active_patch.is_none() {
         cache.start = now
         cache.active_patch = preset(names[g.cursor])
+        cache.curves = CurveClock {}
     } else if now-cache.last < 30000000 { return false }
     cache.last = now
     let name=names[g.cursor]
     let time = (now-cache.start).to_f32()*0.000000001+gallery_time(name)
     let .Some(active) = cache.active_patch else {return false}
-    let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(active,time,gallery_sample(name,time)),width) else { return false }
+    let sample = gallery_sample(name,time)
+    advance_curves(mut cache.curves,active,now-cache.start,sample)
+    let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(active,time,sample,cache.curves),width) else { return false }
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
     if cache.preview is .Some(old) { Metal.release(old) }
     cache.preview = .Some(img)
@@ -134,28 +147,81 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
 priv const GALLERY_COLS: u64 = 4
 
 @derive(Copy)
-priv struct GalleryBox { x: f32, y: f32, w: f32, h: f32, rows: u64 }
+priv struct GalleryBox { x: f32, y: f32, w: f32, h: f32, columns: u64, rows: u64, visible: f32, limit: f32 }
+
 priv fn gallery_box(w: f32, h: f32, count: u64) -> GalleryBox {
-    let rows = (count+GALLERY_COLS-1)/GALLERY_COLS
-    let columns = GALLERY_COLS.to_f32()
-    let gaps = 10.0*(columns-1.0)
-    let height = std.f32.floor(clamp((h-98.0)/rows.to_f32()-37.0,60.0,clamp((w-72.0-gaps)/(1.6*columns),60.0,224.0)))
-    let width = std.f32.floor(height*1.6)
-    let x = (w-columns*width-gaps)*0.5
-    let y = (h-rows.to_f32()*(height+37.0)+54.0)*0.5
-    GalleryBox { x,y,w: width,h: height,rows }
+    // Keep the cards large enough to read when the editor shares a screen.
+    let columns = clamp((w-78.0)/204.0,1.0,GALLERY_COLS.to_f32()).to_u64()
+    let rows = (count+columns-1)/columns
+    let gaps = 10.0*(columns.to_f32()-1.0)
+    let width = std.f32.floor(clamp((w-88.0-gaps)/columns.to_f32(),144.0,clamp((h-142.0)*1.6,144.0,350.0)))
+    let height = std.f32.floor(width/1.6)
+    let total = rows.to_f32()*(height+37.0)-10.0
+    let visible = clamp(h-114.0,100.0,total)
+    let x = (w-columns.to_f32()*width-gaps-16.0)*0.5
+    let y = (h-visible+44.0)*0.5
+    GalleryBox { x,y,w:width,h:height,columns,rows,visible,limit:total-visible }
 }
 
-priv fn gallery_at(box: GalleryBox,p: Point,count: u64) -> u64 {
+priv fn gallery_at(box: GalleryBox,p: Point,count: u64,scroll: f32 = 0.0) -> u64 {
     let x = p.x-box.x
-    let y = p.y-box.y
-    if x < 0.0 || y < 0.0 { return NONE }
+    if x < 0.0 || p.y < box.y || p.y >= box.y+box.visible { return NONE }
+    let y = p.y-box.y+clamp(scroll,0.0,box.limit)
     let col = (x/(box.w+10.0)).to_u64()
     let row = (y/(box.h+37.0)).to_u64()
-    if col >= GALLERY_COLS || row >= box.rows { return NONE }
+    if col >= box.columns || row >= box.rows { return NONE }
     if x-col.to_f32()*(box.w+10.0) >= box.w || y-row.to_f32()*(box.h+37.0) >= box.h+27.0 { return NONE }
-    let i = row*GALLERY_COLS+col
+    let i = row*box.columns+col
     if i < count { i } else { NONE }
+}
+
+// Keyboard navigation reveals the entire row. Pointer hover must never
+// pull a partially visible row out from under a scrolling trackpad.
+priv fn reveal_example(mut g: Gallery,box: GalleryBox,id: u64) {
+    g.cursor = id
+    let top = (id/box.columns).to_f32()*(box.h+37.0)
+    let bottom = top+box.h+27.0
+    g.scroll = clamp(clamp(g.scroll,bottom-box.visible,top),0.0,box.limit)
+}
+priv fn gallery_step(box: GalleryBox,index: u64,count: u64,down: bool) -> u64 {
+    let column = index%box.columns
+    if down {
+        if index+box.columns < count { return index+box.columns }
+        return column
+    }
+    if index >= box.columns { return index-box.columns }
+    column+((count-1-column)/box.columns)*box.columns
+}
+
+priv fn gallery_help(width: f32,paused: bool) -> str {
+    if width < 280.0 { return "↵  Open" }
+    if width < 400.0 { return if paused { "Paused     ↵  Open" } else { "Simulated inputs     ↵  Open" } }
+    if paused { return "Paused     ↵  Open     ⌥↵  Remix     Esc  Close" }
+    if width < 650.0 { return "Simulated inputs     ↵  Open     ⌥↵  Remix" }
+    "Simulated inputs    ·    Hover to play     ↵  Open     ⌥↵  Remix with an agent     Esc  Close"
+}
+
+priv fn gallery_bar(box: GalleryBox,scroll: f32,mut v: ui.View<Msg>) {
+    let h = box.visible
+    let size = h*h/(h+box.limit)
+    let pos = (h-size)*scroll/box.limit
+    v.col("scrollbar",ui.Box { w:.Fixed(10.0),h:.Fixed(h),align:.Center }) { v =>
+        v.rect("gap",ui.Box { h:.Fixed(pos) })
+        v.rect("thumb",ui.Box { w:.Fixed(4.0),h:.Fixed(size),style:v.style(ui.Style {bg:.Some(rgb(91,91,96))}) })
+    }
+    v.on_drag(|ev| .Some(.GalleryDrag(ev)))
+}
+priv fn drag_gallery(mut g: Gallery,box: GalleryBox,ev: ui.DragEvent) {
+    if box.limit <= 0.0 { return }
+    let content = box.limit+box.visible
+    let ratio = content/box.visible
+    let pointer = (ev.start_y-ev.rect.y)*ratio
+    if ev.kind is .Start {
+        g.drag_start = if pointer < g.scroll || pointer > g.scroll+box.visible {
+            pointer-box.visible*0.5
+        } else { g.scroll }
+    }
+    g.scroll = clamp(g.drag_start+ev.dy*ratio,0.0,box.limit)
 }
 
 // On a stationary, paused board the host can coalesce mouse moves. Read
@@ -168,7 +234,7 @@ priv fn browse_gallery(mut g: Gallery,mut cache: GalleryGPU,number: i64,vp: Poin
     if cache.pointer is .Some(old) && old.x == p.x && old.y == p.y { return false }
     cache.pointer = .Some(p)
     let count = preset_names().len()
-    let i = gallery_at(gallery_box(vp.x,vp.y,count),p,count)
+    let i = gallery_at(gallery_box(vp.x,vp.y,count),p,count,g.scroll)
     if i == NONE || g.cursor == i || Gestures.top(Gestures.windowClass(),Gestures.screen(win,at),0) != number { return false }
     g.cursor = i
     true
@@ -181,6 +247,8 @@ priv fn example_hint(name: str) -> str {
         "Cardinal" => "Tool calls"
         "After Hours" => "SVG + audio"
         "Cumulus" => "Microphone"
+        "Quill" => "Frequency bands"
+        "Lightwell" => "Cursor + bass"
         "Iris" => "Spectrum"
         "Nebula" => "Treble"
         "Topograph" => "Agents + bass"
@@ -194,11 +262,13 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let names = preset_names()
     let count = names.len()
     let box = gallery_box(w,h,count)
+    let scroll = clamp(s.gallery.scroll,0.0,box.limit)
+    let grid = (box.w+10.0)*box.columns.to_f32()-10.0
     let index = s.gallery.cursor
     v.key(.Left,ui.Mods {},.Browse((index+count-1)%count))
     v.key(.Right,ui.Mods {},.Browse((index+1)%count))
-    v.key(.Up,ui.Mods {},.Browse((index+count-GALLERY_COLS)%count))
-    v.key(.Down,ui.Mods {},.Browse((index+GALLERY_COLS)%count))
+    v.key(.Up,ui.Mods {},.Browse(gallery_step(box,index,count,false)))
+    v.key(.Down,ui.Mods {},.Browse(gallery_step(box,index,count,true)))
     if index < count {
         v.key(.Enter,ui.Mods {},.Example(names[index].clone(),w,h))
         v.key(.Enter,ui.Mods { opt: true },.RemixExample(names[index].clone(),w,h))
@@ -207,45 +277,55 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     v.col("gallery",ui.Box { w: .Fixed(w),h: .Fixed(h),pad,style: v.style(ui.Style { bg: .Some(rgb(5,5,6).with_alpha(0.72)) }) }) { v =>
         let panel = v.style(ui.Style { bg: .Some(rgb(28,28,29)), border_w: 1.0,border: .Some(rgb(76,76,80)) })
         v.col("panel",ui.Box { w: .Hug,h: .Hug,style: panel,pad: ui.Insets.all(16.0),gap: 10.0 }) { v =>
-            v.row("top",ui.Box { w: .Fixed((box.w+10.0)*GALLERY_COLS.to_f32()-10.0),h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
+            v.row("top",ui.Box { w: .Fixed(grid),h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
                 heading(mut v,"title","Examples",16.0)
-                label(mut v,"tip",if s.paused { "Paused     ↵  Open     ⌥↵  Remix     Esc  Close" } else { if box.w < 158.0 { "Simulated inputs     ↵  Open     ⌥↵  Remix" } else { "Simulated inputs    ·    Hover to play     ↵  Open     ⌥↵  Remix with an agent     Esc  Close" } },muted(),12.0)
+                label(mut v,"tip",gallery_help(grid,s.paused),muted(),12.0)
             }
-            for row in 0..box.rows {
-                v.row("row$row",ui.Box { gap: 10.0 }) { v =>
-                    for column in 0..GALLERY_COLS {
-                        let i = row*GALLERY_COLS+column
-                        if i >= count { continue }
-                        let name = names[i]
-                        let hint = example_hint(name)
-                        let active = index == i
-                        let style = v.style(ui.Style { bg: .Some(if active { rgb(67,67,69) } else { rgb(38,38,40) }),
-                            pressed_bg: .Some(rgb(79,79,80)) })
-                        v.col("example$i",ui.Box { w: .Fixed(box.w),h: .Fixed(box.h+27.0),style }) { v =>
-                            v.on_click(.Example(name.clone(),w,h))
-                            v.describe_click_label("Open $name · $hint")
-                            if active && s.gallery.playing == i {
-                                v.image("playing",ui.Size { w: box.w,h: box.h },ui.ImageId.external(STUDY))
-                            } else if i < s.gallery.ready.len() && s.gallery.ready[i] {
-                                v.image("photo",ui.Size { w: box.w,h: box.h },ui.ImageId.external(thumb_slot(i)))
-                            } else { v.rect("placeholder",ui.Box { h: .Fixed(box.h) }) }
-                            v.row("caption",ui.Box { h: .Fixed(27.0),align: .Center,justify: .SpaceBetween,pad: ui.Insets.xy(8.0,0.0) }) { v =>
-                                heading(mut v,"name",name,12.0)
-                                if active && box.w >= 145.0 {
-                                    let remix = v.style(ui.Style { bg: .Some(rgb(37,37,39)),hover_bg: .Some(rgb(16,16,17)),
-                                        color: .Some(ink()),font: ui.Font { size_pt: 11.0,face: ui.FACE_MEDIUM,align: .Center } })
-                                    v.button_box("remix","Remix ↗",.Fixed(63.0),.Fixed(21.0),remix,.RemixExample(name.clone(),w,h))
-                                    v.describe_click_label("Remix $name with an agent")
-                                } else if box.w > 181.0 || (box.w > 145.0 && hint.len < 9) { label(mut v,"kind",hint,muted(),11.0) }
+            v.row("grid",ui.Box { gap:6.0 }) { v =>
+                let at = ui.ListAt { first:0,end:box.rows,count:box.rows,anchor:0,top:-scroll,sticky:.None }
+                v.list("rows",ui.Box { w:.Fixed(grid),h:.Fixed(box.visible) },at) { v =>
+                    for row in 0..box.rows {
+                        v.row("row$row",ui.Box { h:.Fixed(box.h+37.0),gap:10.0 }) { v =>
+                            for column in 0..box.columns {
+                                let i = row*box.columns+column
+                                if i >= count { continue }
+                                let name = names[i]
+                                let hint = example_hint(name)
+                                let active = index == i
+                                let style = v.style(ui.Style { bg: .Some(if active { rgb(67,67,69) } else { rgb(38,38,40) }),
+                                    pressed_bg: .Some(rgb(79,79,80)) })
+                                v.col("example$i",ui.Box { w: .Fixed(box.w),h: .Fixed(box.h+27.0),style }) { v =>
+                                    v.on_click(.Example(name.clone(),w,h))
+                                    v.describe_click_label("Open $name · $hint")
+                                    if active && s.gallery.playing == i {
+                                        v.image("playing",ui.Size { w: box.w,h: box.h },ui.ImageId.external(STUDY))
+                                    } else if i < s.gallery.ready.len() && s.gallery.ready[i] {
+                                        v.image("photo",ui.Size { w: box.w,h: box.h },ui.ImageId.external(thumb_slot(i)))
+                                    } else { v.rect("placeholder",ui.Box { h: .Fixed(box.h) }) }
+                                    v.row("caption",ui.Box { h: .Fixed(27.0),align: .Center,justify: .SpaceBetween,pad: ui.Insets.xy(8.0,0.0) }) { v =>
+                                        heading(mut v,"name",name,12.0)
+                                        if active && box.w >= 145.0 {
+                                            let remix = v.style(ui.Style { bg: .Some(rgb(37,37,39)),hover_bg: .Some(rgb(16,16,17)),
+                                                color: .Some(ink()),font: ui.Font { size_pt: 11.0,face: ui.FACE_MEDIUM,align: .Center } })
+                                            v.button_box("remix","Remix ↗",.Fixed(63.0),.Fixed(21.0),remix,.RemixExample(name.clone(),w,h))
+                                            v.describe_click_label("Remix $name with an agent")
+                                        } else if box.w > 181.0 || (box.w > 145.0 && hint.len < 9) { label(mut v,"kind",hint,muted(),11.0) }
+                                    }
+                                }
+                                if !active {
+                                    v.on_input_masked(ui.InputMask.of(.Move),|move ev| {
+                                        if ev.kind is .Move { .Send(.GalleryHover(i)) } else { .Pass }
+                                    })
+                                }
                             }
-                        }
-                        if !active {
-                            v.on_input_masked(ui.InputMask.of(.Move),|move ev| {
-                                if ev.kind is .Move { .Send(.Browse(i)) } else { .Pass }
-                            })
                         }
                     }
                 }
+                v.on_input_masked(ui.InputMask.of(.Wheel),|move ev| {
+                    if ev.kind is .Wheel { return .Send(.Pointer(move ev,w,h)) }
+                    .Pass
+                })
+                if box.limit > 0.0 { gallery_bar(box,scroll,mut v) }
             }
         }
     }

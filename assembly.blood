@@ -10,7 +10,7 @@ priv struct Cue {
     show: f32 = -1.0
     light: f32 = -1.0
     lane: u64 = OUTLET
-    wires: [f32; 5] = [-1.0; 5]
+    wires: [f32; 9] = [-1.0; 9]
 }
 priv struct Assembly {
     cues: Vec<Cue> = []
@@ -33,9 +33,9 @@ priv fn same_node(before: Patch,p: Patch,id: u64) -> bool {
     id < before.nodes.len() && before.nodes[id].kind == p.nodes[id].kind && before.nodes[id].group == p.nodes[id].group
 }
 priv fn new_wire(before: Patch,s: State,id: u64,lane: u64) -> bool {
-    let from = link(s.patch.nodes[id],lane)
+    let from = wire_source(s.patch,id,lane)
     from != NONE && !inside_group(s,from,id) &&
-        (!same_node(before,s.patch,id) || !same_node(before,s.patch,from) || link(before.nodes[id],lane) != from)
+        (!same_node(before,s.patch,id) || !same_node(before,s.patch,from) || wire_source(before,id,lane) != from)
 }
 
 // A collapsed group enters just once. Topological order reads from sources
@@ -63,9 +63,9 @@ priv fn assemble(before: Patch,s: State,prior: Assembly,delay: f32 = 0.0) -> Ass
             if i < prior.cues.len() { a.cues[i] = prior.cues[i] }
             let old = before.nodes[i]
             // Layout, selection and rewritten coordinates do not light up a card.
-            if (Node { x: old.x,y: old.y,selected: old.selected,..node_now }) != old || extra(s.patch,i) != extra(before,i) { touch[id] = true }
+            if (Node { x: old.x,y: old.y,selected: old.selected,..node_now }) != old || extra(s.patch,i) != extra(before,i) || trim_at(s.patch,i) != trim_at(before,i) { touch[id] = true }
         }
-        for k in 0..5 {
+        for k in INPUT_LANES {
             if new_wire(before,s,i,k) { incoming[id] = true }
         }
     }
@@ -94,8 +94,8 @@ priv fn assemble(before: Patch,s: State,prior: Assembly,delay: f32 = 0.0) -> Ass
     for i in 0..n {
         if s.patch.nodes[i].kind == NONE { continue }
         let id = cue_id(s,i)
-        for k in 0..5 {
-            let from = link(s.patch.nodes[i],k)
+        for k in INPUT_LANES {
+            let from = wire_source(s.patch,i,k)
             if from == NONE || inside_group(s,from,i) { a.cues[i].wires[k] = -1.0; continue }
             if !new_wire(before,s,i,k) { continue }
             let src = cue_id(s,from)

@@ -1,0 +1,153 @@
+namespace vessel
+
+priv fn caustics_shader() -> str {
+    """
+// Water, a dark receiving plane and a uniform scattering medium. All
+// positions are in the same world units. Orthographic projection lets us
+// integrate each projected Gaussian beam without taking steps in depth.
+constant float causticFloor = -.48;
+constant float causticHeight = 1.97;
+constant float2 aperture = float2(1.18,.80);
+constant float2 pool = float2(2.24,1.40);
+
+float causticWave(float2 p,float time) {
+    p*=1.34;
+    float4 a=p.x*float4(2.9,-4.6,7.8,-5.6)+p.y*float4(4.1,-.7,-3.9,9.6);
+    float4 b=p.x*float4(9.4,-15.3,2.7,18.4)+p.y*float4(9.8,2.1,-17.2,-12.6);
+    return dot(sin(a+time*float4(.76,1.08,-1.4,-.92)),float4(.021,.021,.010,.0063))
+          +dot(sin(b+time*float4(.94,-1.46,1.8,-2.0)),float4(.0047,.0023,.0019,.0011));
+}
+
+float waveHeight(float2 p,uint id,constant float *d,constant float *samples,
+                 constant float *ram,texture3d<half> lattice) {
+    if(d[11]==0.) return causticWave(p,d[0]);
+    float h=fieldValueAt($LIGHT_FIELD,uint(d[11]),id,d[0],float3(p,0),d,samples,ram,lattice);
+    return .038*clamp(h,-2.,2.);
+}
+
+kernel void causticSurface(texture3d<half> lattice [[texture(0)]],texture2d<half,access::write> dst [[texture(1)]],
+        constant float *d [[buffer(0)]],constant float *samples [[buffer(1)]],constant float *ram [[buffer(2)]],
+        uint2 q [[thread_position_in_grid]]) {
+    uint id=q.x+q.y*dst.get_width();
+    float2 p=aperture*((float2(q)+.5)*2./float2(dst.get_width(),dst.get_height())-1.);
+    float2 e=float2(.012,0);
+    float hx=waveHeight(p+e,id,d,samples,ram,lattice)-waveHeight(p-e,id,d,samples,ram,lattice);
+    float hz=waveHeight(p+e.yx,id,d,samples,ram,lattice)-waveHeight(p-e.yx,id,d,samples,ram,lattice);
+    float2 slope=float2(hx,hz)*d[6]/(2.*e.x);
+    slope*=rsqrt(1.+dot(slope,slope)*1.1);
+    dst.write(half4(half2(slope),0,1),q);
+}
+
+float2 causticOrigin(float2 q,constant float *d) {
+    return q*aperture-float2((.30+1.12*(d[10]-.5))*.85,.04);
+}
+float2 causticLanding(float2 q,float channel,texture2d<half> wave,constant float *d) {
+    constexpr sampler interp(coord::normalized,address::clamp_to_edge,filter::linear);
+    float2 slope=float2(wave.sample(interp,.5+.5*q,level(0)).rg);
+    float3 normal=normalize(float3(-slope.x,1.,-slope.y));
+    float bend=channel*d[7];
+    float3 incident=normalize(float3(.30+1.12*(d[10]-.5)+bend*.014,-1.,.04));
+    float3 ray=refract(incident,normal,1./(1.333+bend*.024));
+    return causticOrigin(q,d)+causticHeight*ray.xz/max(.52,-ray.y);
+}
+float3 causticEnergy(float2 q,constant float *d) {
+    float shape=1.-smoothstep(.46,1.,length(q));
+    float3 wavelengths=q.x+float3(.54,.04,-.46);
+    float3 spectral=exp(-9.*d[7]*wavelengths*wavelengths);
+    // Narrow gaps across the aperture cast thin sheets of light in
+    // the mist. Their edges follow the same waves as the broad beam.
+    float s=q.x+.27*q.y;
+    float4 slits=(s+float4(.46,.18,-.17,-.39))*float4(30.,60.,40.,18.);
+    float power=.55+dot(exp(-slits*slits),float4(.9,1.4,1.2,.66));
+    return customColor(d[8])*spectral*(shape*power);
+}
+
+// Rasterise the wavefront, including back-facing folds. A compressed
+// footprint concentrates its original power into less area. Interpolate
+// the signed area before division and bound the singularity at a focus.
+struct PoolHit { float4 pos [[position]]; float area; half3 power; };
+vertex PoolHit causticHit(uint id [[vertex_id]],uint band [[instance_id]],
+        texture2d<half> wave [[texture(0)]],constant float *d [[buffer(0)]]) {
+    uint side=$LIGHT_SIDE;
+    float2 q=float2(id%side,id/side)*(2./float(side-1))-1.;
+    float channel=float(band)-1.;
+    float2 hit=causticLanding(q,channel,wave,d);
+    float2 dx=float2(.01,0),dy=dx.yx;
+    float2 du=causticLanding(q+dx,channel,wave,d)-causticLanding(q-dx,channel,wave,d);
+    float2 dv=causticLanding(q+dy,channel,wave,d)-causticLanding(q-dy,channel,wave,d);
+    float area=(du.x*dv.y-du.y*dv.x)/(.0004*aperture.x*aperture.y);
+    float3 mask=float3(band==0,band==1,band==2);
+    return {float4(hit/pool*float2(1,-1),0,1),area,half3(mask*causticEnergy(q,d))};
+}
+fragment half4 causticFootprint(PoolHit v [[stage_in]]) {
+    return half4(v.power*half(rsqrt(.0016+v.area*v.area)),0);
+}
+float2 causticProject(float3 p,constant float *d) {
+    p.xz=turn(p.xz,d[5]);
+    p.yz=turn(p.yz,d[4]);
+    return p.xy*d[3]+float2(d[1]*1.6,d[2]);
+}
+
+struct BeamQuad {
+    float4 pos [[position]];
+    float2 offset;
+    float length [[flat]];
+    half3 power [[flat]];
+};
+vertex BeamQuad causticShaft(uint vertexId [[vertex_id]],uint id [[instance_id]],
+        texture2d<half> wave [[texture(0)]],constant float *d [[buffer(0)]]) {
+    uint side=$SHAFT_SIDE, count=side*side;
+    float2 q=(float2(id%side,id/side)+.5)*(2./float(side))-1.;
+    float2 start=causticOrigin(q,d),end=causticLanding(q,0.,wave,d);
+    float3 from=float3(start.x,causticFloor+causticHeight,start.y);
+    float3 to=float3(end.x,causticFloor,end.y);
+    float2 a=causticProject(from,d),b=causticProject(to,d);
+    float2 dir=b-a;
+    float span=length(dir);
+    float2 unit=span<1.e-6 ? float2(1.,0.) : dir/span;
+    float2 corner=float2(vertexId==1 || vertexId==3 || vertexId==4,vertexId==2 || vertexId==4 || vertexId==5);
+    float width=max(.006,d[3]*.022);
+    float2 xy=float2(mix(-3.4,span/width+3.4,corner.x),mix(-3.4,3.4,corner.y));
+    float2 screen=a+width*(unit*xy.x+float2(-unit.y,unit.x)*xy.y);
+    float area=4.*aperture.x*aperture.y/float(count);
+    float power=.129*d[9]*area*length(to-from)*d[3]*d[3]/(2.506628*width*width);
+    return {float4(screen*float2(.625,1.),0,1),xy,span/width,half3(causticEnergy(q,d)*power)};
+}
+// Finite segment integral. Near end-on, use the Gaussian limit instead
+// of dividing a vanishing CDF difference by the projected length.
+float beamCDF(float x) {
+    float z=clamp(x,-4.,4.);
+    return 1./(1.+exp(-z*(1.5976+.07056*z*z)));
+}
+fragment half4 causticScatter(BeamQuad b [[stage_in]]) {
+    float2 p=b.offset;
+    float integrated=b.length<.01 ? .39894228*exp(-.5*p.x*p.x) :
+        (beamCDF(p.x)-beamCDF(p.x-b.length))/b.length;
+    return half4(b.power*half(exp(-.5*p.y*p.y)*integrated),0);
+}
+
+kernel void causticResolve(texture2d<half> map [[texture(0)]],texture2d<half> beams [[texture(1)]],
+        texture2d<half,access::write> dst [[texture(2)]],constant float *d [[buffer(0)]],
+        uint2 pixel [[thread_position_in_grid]]) {
+    constexpr sampler interp(coord::normalized,address::clamp_to_zero,filter::linear);
+    float2 uv=(float2(pixel)+.5)/float2(dst.get_width(),dst.get_height());
+    float2 xy=(float2(2.*uv.x-1.,1.-2.*uv.y)-float2(d[1],d[2]))*float2(1.6,1.)/d[3];
+    float pitch=sin(d[4]);
+    float z=(causticFloor*cos(d[4])-xy.y)/copysign(max(abs(pitch),.0001),pitch);
+    float2 xz=turn(float2(xy.x,z),-d[5]);
+    float2 pos=xz/pool;
+    float fade=1.-smoothstep(.92,1.,max(abs(pos.x),abs(pos.y)));
+    // A small reconstruction filter smooths the sub-pixel folded edges
+    // before the observer looks across them from a grazing angle.
+    float2 delta=float2(.72/map.get_width(),.72/map.get_height());
+    float2 st=.5+.5*pos;
+    half3 spots=map.sample(interp,st+delta).rgb+map.sample(interp,st-delta).rgb;
+    delta.x=-delta.x;
+    spots+=map.sample(interp,st+delta).rgb+map.sample(interp,st-delta).rgb;
+    float3 light=float3(spots)*fade*.083*smoothstep(0.,.025,abs(pitch));
+    light+=float3(beams.sample(interp,uv).rgb);
+    float alpha=1.-exp(-max(light.x,max(light.y,light.z)));
+    dst.write(half4(half3(light),half(alpha)),pixel);
+}
+"""
+}

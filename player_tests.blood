@@ -1,0 +1,125 @@
+namespace vessel
+
+test "player packaging validates names, escapes XML and rejects unconnected boards" {
+    assert player_name("/tmp/Dawn & dusk.app") == .Some("Dawn & dusk")
+    for path in ["", ".app","/tmp/Vessel", "/tmp/../.hidden.app","New.app/","Bad:name.app"," New.app","Two\nlines.app"] {
+        assert player_name(path).is_none()
+    }
+    let xml = player_manifest("Été & <fog>","test",true)
+    assert xml.contains("Été &amp; &lt;fog&gt;") && xml.contains("AppIcon")
+    assert xml.contains("VesselPlayer") && !xml.contains("CFBundleDocumentTypes")
+    assert !playable(Patch {})
+    assert !playable(Patch { active:0,nodes:[node(OUTPUT,0.0,0.0)] })
+    for name in preset_names() {
+        let .Some(p) = preset(name) else { assert false; return }
+        assert playable(p)
+    }
+}
+
+test "player publication never replaces an existing directory or file" {
+    provide { std.sys.Host,Documents } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let stage = dir.join("staging.app")?
+        let first = dir.join("Old.app")?
+        let conflict = dir.join("Existing.app")?
+        let dest = dir.join("Nuée & sun.app")?
+        std.sys.Fs.create_dir_mode(stage,0o700)?
+        std.sys.Fs.create_dir_mode(first,0o700)?
+        std.sys.write_text(conflict,"Keep")?
+        std.sys.write_text("$stage/label","Local")?
+        assert !player_publish(stage,first) && !player_publish(stage,conflict)
+        assert std.sys.Fs.read_text(conflict)? == "Keep"
+        assert player_publish(stage,dest)
+        assert std.sys.Fs.read_text("$dest/label")? == "Local"
+        assert !std.sys.Fs.exists(stage)?
+    }
+}
+
+test "player switches only opt into inputs actually present and do not mutate the source" {
+    let s = State { patch:quill(),popped:true }
+    let saved = encode_patch(s.patch)
+    let inputs = player_sources(s.patch)
+    assert inputs.len() == 3 && inputs.contains(.System) && inputs.contains(.Test) && inputs.contains(.Mic)
+    assert player_status(s) == PlayerStatus {}
+    for id in [PlayerInput.Socket,.Agents,.Typing,.Cursor,.GitHub,.Data] { player_switch(mut s,id) }
+    assert player_status(s) == PlayerStatus {} && s.io == 0
+    player_switch(mut s,.Test)
+    assert s.audio.source == .Test && !mic_selected(s) && s.dirty
+    player_switch(mut s,.Test)
+    assert s.audio.source == .Off
+    player_switch(mut s,.Mic)
+    assert mic_selected(s)
+    player_switch(mut s,.Mic)
+    assert !mic_selected(s)
+    let panel = RemotePanel { player:true,sources:inputs }
+    assert remote_refresh(mut panel,s)
+    assert remote_box(panel,960.0,600.0).count == 4
+    panel.inputs = true
+    assert remote_box(panel,960.0,600.0).count == 3
+    let small = remote_box(panel,320.0,192.0)
+    assert small.pages == 2 && small.y+small.h <= 192.0
+    assert s.revision == 0 && encode_patch(s.patch) == saved && s.undo.is_empty()
+}
+
+test "player signing uses an exact Apple Development identity and never falls back silently" {
+    let alpha = "0123456789ABCDEF0123456789ABCDEF01234567"
+    let beta = "43210123456789ABCDEF0123456789ABCDEF0123"
+    let ids = development_ids("""
+  1) $alpha "Apple Development: Example User (TEST)"
+  2) $beta "Developer ID Application: Example User (TEST)"
+  3) $alpha "Apple Development: Example User (TEST)"
+  4) 123 "Apple Development: Truncated"
+    4 valid identities found
+""")
+    assert ids.len() == 1
+    assert choose_identity(ids,"development") == .Some(alpha.clone())
+    assert choose_identity(ids,beta).is_none()
+    assert choose_identity([], "development").is_none()
+    let many: Vec<str> = [alpha.clone(),beta.clone()]
+    assert choose_identity(many,"development").is_none()
+    assert choose_identity(many,std.text.ascii_lower_str(beta)) == .Some(beta.clone())
+    assert choose_identity(many,"").is_none()
+    assert !signing_id("0123456789ABCDEF0123456789ABCDEF0123456Z")
+    assert wrap_options(["--icon"]).is_none()
+    assert wrap_options(["--icon","--sign"]).is_none()
+    assert wrap_options(["--icon","a.png","--icon","b.png"]).is_none()
+    assert wrap_options(["--sign","development","--sign","adhoc"]).is_none()
+    assert wrap_options(["--sign","Apple Development"]).is_none()
+    let .Some(opts) = wrap_options(["--sign",alpha.clone(),"--icon","A lighthouse.png"]) else { assert false; return }
+    assert opts.identity == alpha && opts.icon == "A lighthouse.png"
+}
+
+test "app prompt passes a frozen local copy, with no mutation or MCP access" {
+    provide { std.sys.Host,Metal } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Moby's art")?
+        std.sys.Fs.create_dir_mode(root,0o700)?
+        let s = State { patch:lightwell(),mcp_mode:0,can_review:true,prompt:.App,revision:3 }
+        let before = encode_patch(s.patch)
+        assert player_snapshot(Patch {},root).is_none()
+        let .Some(snapshot) = player_snapshot(s.patch,root) else { assert false; return }
+        assert std.sys.Fs.lstat(snapshot)?.mode == 0o40700
+        assert std.sys.Fs.read_text("$snapshot/Board.vessel")? == before
+        let data = std.sys.Fs.read_regular_bounded_nofollow("$snapshot/Preview.png",16777216)?
+        let img = image.inspect(data.view_of(),image.Caps.default())?
+        assert img.format is .Png && img.w > 400 && img.h > 200
+        let text = player_prompt("/Applications/Vessel.app/Contents/MacOS/vessel",snapshot)
+        assert text.contains("wrap --identities") && text.contains("--sign development") && text.contains("codesign --verify --strict")
+        assert text.contains("Moby'\"'\"'s art") && !text.contains("mcp add") && !text.contains("ws://")
+        prompt_copied(mut s,false)
+        assert !s.draft.waiting && s.mcp_mode == 0 && s.revision == 3 && s.undo.is_empty()
+        assert encode_patch(s.patch) == before && s.projects.destination.is_none()
+    }
+}
+
+test "agent art produces a square badge with clear corners and a full-bleed center" {
+    let white = image.Image { w:16,h:16,pixels:std.Vec.filled<u8>(16*16*4,255) }
+    let .Some(badge) = app_badge(white) else { assert false; return }
+    assert badge.w == 1024 && badge.h == 1024
+    for i in [0u64,100,923,1023] { assert badge.pixels[(1024*i+i)*4+3] == 0 }
+    assert badge.pixels[(1024*512+512)*4+3] == 255
+    assert badge.pixels[(1024*512+101)*4+3] == 255
+    assert badge.pixels[(1024*512+99)*4+3] == 0
+}

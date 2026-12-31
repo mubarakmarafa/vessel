@@ -1,0 +1,54 @@
+namespace vessel
+
+priv const SAVE_PLAYER:u64 = 16
+
+priv fn player_goal(goal: PromptGoal) -> bool {
+    goal == .App || goal == .Wallpaper
+}
+
+priv fn player_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
+    let wall = s.prompt == .Wallpaper
+    heading(mut v,"title","Standalone player",15.0)
+    v.row("mode",ui.Box { gap:4.0 }) { v =>
+        button(mut v,"window","Window",152.0,.Purpose(.App),!wall)
+        button(mut v,"wallpaper","Live wallpaper",152.0,.Purpose(.Wallpaper),wall)
+    }
+    label(mut v,"scope",if wall { "Behind desktop icons. Quit from the menu bar." } else { "A separate window with your pinned controls." },ink(),12.5)
+    label(mut v,"duration","For this Mac, with an icon from the Output.",muted(),12.5)
+    button(mut v,"make",if wall { "Save Wallpaper App…" } else { "Save Player App…" },308.0,.File(SAVE_PLAYER,w,h),true)
+}
+
+priv fn player_suggestion(raw:str) -> str {
+    let stem = raw.replace("/","-").replace(":","-").trim()
+    let name = if stem.ends_with(".vessel") { stem[0..stem.len-7].clone() } else { stem.clone() }
+    let leaf = if name.ends_with(".app") { name.clone() } else { "$name.app" }
+    if player_name(leaf).is_some() && leaf != "Vessel.app" { leaf.clone() } else { "My Player.app" }
+}
+
+priv fn save_player(mut s:State,binary:str,path:str) needs { std.sys.Fs,std.sys.Process,std.sys.Random,Documents,Metal } {
+    let dest = if path.ends_with(".app") { path.clone() } else { "$path.app" }
+    let wall = s.prompt == .Wallpaper
+    let issue = write_player(binary,s.patch,dest,WrapOptions {wallpaper:wall})
+    if !issue.is_empty() { s.note = issue.clone(); return }
+    s.note = if wall { "Wallpaper saved  ·  Open it to start" } else { "Player saved  ·  Open it to play" }
+}
+
+// This is an app export. It never changes the project's Save destination
+// or identity, and never launches a player, captures input or changes a Space.
+priv fn player_dialog(mut s:State,binary:str) needs { Files,DataHost,Metal,Documents,std.sys.Fs,std.sys.Process,std.sys.Random } {
+    s.io = 0
+    if !playable(s.patch) { s.note = "Connect a working scene to Output first"; return }
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let panel = Files.save(Files.saveClass())
+    if Files.fileType(Files.typeClass(),Metal.string(Metal.stringClass(),c"app")) is .Some(kind) {
+        Files.types(panel,Files.array(Files.arrayClass(),kind))
+        Files.otherTypes(panel,false)
+    }
+    Files.message(panel,wall_text("Save a separate app for this Mac. Choose a new name to keep existing apps intact."))
+    Files.name(panel,wall_text(player_suggestion(working_project(s.projects).title)))
+    if Files.run(panel) != 1 { return }
+    let .Some(url) = Files.url(panel) else { return }
+    let .Some(path) = project_path(url) else { s.note = "Choose a local folder"; return }
+    save_player(mut s,binary,path)
+}

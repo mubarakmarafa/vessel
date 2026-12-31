@@ -4,13 +4,21 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Download Vessel for Mac · 5.13 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
+**[Download Vessel for Mac · 5.43 MB](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 108 node types, eleven editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 112 node types, thirteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
-**Updating?** Press **⌘S** to save each open board to a new `.vessel` file before quitting. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-7.md#keep-your-board).
+**Updating?** Save each open board to a new `.vessel` file before quitting. Use **⌘S** in older builds or **⇧⌘S** in Preview 10. Keep a backup outside the app. Press **⌘O** to open a working copy after the update. [How to protect an existing board](docs/preview-7.md#keep-your-board).
 
-**New in [Preview 9](docs/illustrations.md)** · Open **Examples → After Hours**. Reshape the string lights, move the meters with bass and treble, or bring in your own SVG layers and pixel art.
+**[Preview 10](docs/preview-10.md)** · Open **Examples → Quill**, switch **Audio → Test bands** on and press **F**. Watch 22 paper strips chase each other along editable Bézier curves. Try **Lightwell** to steer a pool of light with your cursor.
+
+[![The Quill graph renders rolls of saffron, cherry, turquoise and indigo paper.](docs/quill.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.10/Quill.mp4)
+
+[Watch Quill](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.10/Quill.mp4) · [Watch Lightwell](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.10/Lightwell.mp4) · [Learn Trim Curve](docs/preview-10.md#trim-curve)
+
+**Take a board with you.** Choose **Make a player…** in the project menu. Save a standalone Mac app or a live desktop wallpaper. Or let Codex or Claude design the icon and sign it locally. [Make a player](docs/players.md)
+
+**[Illustrations](docs/illustrations.md)** · Open **Examples → After Hours**. Reshape the string lights, move the meters with bass and treble, or bring in your own SVG layers and pixel art.
 
 [![After Hours, a record player beside a rooftop window at sunset. Watch the 25-second film.](docs/after-hours.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/After-Hours.mp4)
 
@@ -45,14 +53,16 @@ make run
 
 ## Pick something to watch
 
-Hover over any of the eleven examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
+Scroll or use the arrow keys. Hover over any of the thirteen examples to preview it with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
 
-![The eleven examples in the native gallery, including Alpenglow, Cumulus and Spectrum.](docs/examples.png)
+![The scrollable gallery with Quill and Lightwell beside Vellum and Alpenglow.](docs/examples.png)
 
 | Start with | Try this |
 | --- | --- |
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
+| [Quill](examples/Quill.vessel) | Adjust Reach to lengthen the visible paper. Change Speed or Phase on one of Marigold’s strips. |
+| [Lightwell](examples/Lightwell.vessel) | Sweep your pointer sideways, then send bass into the water. |
 | [Alpenglow](examples/Alpenglow.vessel) | Watch local time carry the sun and moon across a sky of shifting colour. CPU load lifts the ridges. [Remix the moon](docs/remix.md). |
 | [After Hours](examples/After%20Hours.vessel) | Listen to an illustrated city. Drag Nightfall, edit the string of lamps or swing the needles with music. |
 | [Nebula](examples/Nebula.vessel) | Fade the star layer with Composite, then let treble brighten the points while the dust keeps drifting. |
@@ -64,6 +74,8 @@ Hover over any of the eleven examples to preview it with simulated inputs. Open 
 | [Cardinal](examples/Cardinal.vessel) | [Connect an agent](docs/agent-activity.md) and watch each tool call light up a sheet of particles. |
 
 **[Try a whole day in a few seconds](docs/preview-5.md).** Open **Alpenglow** and drag **Time** on the **Time of Day** node. Click **Go live** to return to your Mac’s clock. This is an illustrated day with a fixed 24-hour orbit. It needs no location access. **Scene Time** keeps the terrain moving independently.
+
+**[Blue Hour](docs/reference/Blue-Hour.vessel)** is a bonus remix of After Hours. Its **Appearance** node switches the whole illustration between sunset and moonlight with macOS. You can also drive a patch from another app on your Mac via [WebSocket](docs/reactivity.md#send-live-data-over-websocket).
 
 Every connection is yours to change. Drag a signal to more than one control or swap a source without rebuilding the scene. **Test bands** is silent. Microphone, system audio, typing, agent activity, data feeds and MCP are opt-in. [How live inputs work](docs/reactivity.md)
 
@@ -99,7 +111,7 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Frame everything or just the selection | ⌘0 or ⌘2 |
 | Move, select and duplicate | Drag a header, Shift-click or Shift-drag a box, then ⌘D |
 | Select a freehand area | L, then drag from empty space. Hold Shift to add. Option-drag for one lasso. Esc exits |
-| Change a value | Scrub horizontally. Option is fine, Command is coarse. Click a color to pick or enter hex |
+| Change a value | Drag sideways. Option is fine, Command is coarse. Double-click for an exact value. Return commits, Esc cancels. Click a color to pick or enter hex |
 | Patch or disconnect | Drag from a socket. Drop on a compatible input to replace its wire. Pull an input into space to disconnect |
 | Group, edit exposed ports, fold | ⌘G, ⌘E, ⌘Return. Ungroup with ⇧⌘G |
 | Copy, cut or paste in Vessel | ⌘C, ⌘X, ⌘V |
@@ -115,7 +127,7 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Open agent access | ⌘K. Tab between options and press Return to select |
 | Undo or redo | ⌘Z, ⇧⌘Z |
 | Browse projects and versions | ⌘J |
-| Open a file or save a copy | ⌘O, ⌘S |
+| Open, Save, Save As | ⌘O, ⌘S, ⇧⌘S |
 
 [Groups](docs/groups.md) can expose just the controls you want. Drag a header and the cables follow with a little slack. When a signal changes, a pulse moves toward Output and leaves a brief trail of red dots. [Watch two connections](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/Vessel-cables.mp4). Toggle **Signal flow** or open **Timing** from ☰.
 
@@ -123,7 +135,7 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 
 The first edit saves an example or imported board as a local project. Vessel resumes your last saved project when it starts. **⌘J** opens previews, naming, duplication, archive and version history. **Versions → Before agent edit → Open as copy** brings back the earlier graph and keeps the remix. Older builds’ recovery copies are under **Earlier saves**.
 
-Autosave leaves imported files alone. Use **⌘S** to save a portable `.vessel` copy for sharing or backup. The editable JSON includes the graph, layout, notes, camera, groups and pins. [Projects and recovery](docs/preview-7.md)
+Autosave leaves portable files alone. The first **⌘S** asks for a name and location. Further saves update that file for this editing session. **⇧⌘S** chooses a new copy. If the file changed elsewhere, Vessel asks for a new destination. Open a `.vessel` file in Finder or press **⌘O** to edit a fresh working copy. The editable JSON includes the graph, layout, notes, camera, groups and pins. [Projects and recovery](docs/preview-7.md)
 
 ## Remix a board with Claude Code or Codex
 
@@ -137,7 +149,7 @@ The **[Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md)** teaches C
 
 To start from a picture, choose **Build** and attach the reference when you paste the prompt. Choose **Inspect** for a tour of an existing board.
 
-Copying a Build or Remix prompt tells Vessel to follow the next agent preview. **Back to live** or Esc returns to the original board. New previews keep arriving in the background. Choose **Watch build** or **View edit** to return.
+Copying a Build or Remix prompt tells Vessel to follow the next agent preview. The watch button turns red when a draft arrives. **Back to live** or Esc returns to the original board. New previews keep arriving in the background. Choose **Watch build** or **View edit** to return.
 
 Choose **Accept edit** for the finished draft or **Compare** to switch between the two versions in the same viewer. If the proposal replaces the current board, Vessel says **Replace board**. One ⌘Z restores the whole board. Stay in **Observe** to approve each change. **Patch** also allows direct edits.
 
@@ -149,7 +161,7 @@ Ask the agent to benchmark complex drafts before you accept. It can compare the 
 
 ## Under the hood
 
-- **108 node types** cover geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **112 node types** cover geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Fields run on the GPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim.
 - Metal uses [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. The scene composites at 1728 × 1080. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertices, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). Use one active Output per board. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.

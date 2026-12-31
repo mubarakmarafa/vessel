@@ -1,0 +1,170 @@
+namespace vessel
+
+// Shape and scatter sites can both be trimmed on the same instanced draw.
+// Layout per path: 16 controls, up to 2049 cumulative distances and the 769
+// original cubic controls (xy). No vertex positions are streamed by the CPU.
+priv const TRIM_SHAPE: u64 = INK_END
+priv const TRIM_SITES: u64 = TRIM_SHAPE+3616
+priv const TRIM_END: u64 = TRIM_SITES+3616
+priv const TRIM_POINTS: u64 = 2068
+
+priv struct ArcMap {
+    kind: u64 = NONE
+    detail: u16 = 0
+    closed: bool = false
+    spans: u64 = 0
+    distance: Vec<f32> = []
+    points: Vec<Point> = []
+}
+
+// Match the five uniform cubic spans in pathFrame. Arc and Helix already
+// have constant speed in their native parameter and need no lookup.
+priv fn spline_sample(i: u64,u: f32,detail: u16) -> V3 {
+    let y: [f32;8] = [-0.760,-0.236,0.669,0.342,-0.616,-0.334,0.152,-0.342]
+    let z: [f32;8] = [-0.190,0.091,0.319,-0.274,-0.304,0.304,0.0,-0.304]
+    let t = 1.0-u
+    let a = t*t*t
+    let b = 4.0-6.0*u*u+3.0*u*u*u
+    let c = 4.0-6.0*t*t+3.0*t*t*t
+    let d = u*u*u
+    let scale = detail.to_f32()/600.0
+    V3 { x: (i.to_f32()+u)*0.4-1.0,
+        y: scale*(a*y[i]+b*y[i+1]+c*y[i+2]+d*y[i+3]),
+        z: scale*(a*z[i]+b*z[i+1]+c*z[i+2]+d*z[i+3]) }
+}
+
+priv fn arc_map(p: Patch,src: u64) -> ArcMap {
+    if src >= p.nodes.len() { return ArcMap {} }
+    let n = p.nodes[src]
+    let detail = primitive_detail(n)
+    let map = ArcMap { kind: n.kind,detail,closed: n.kind == ARC && detail == 360 }
+    if n.kind == SVG_PATH {
+        let path = ink_path(p,src)
+        if !valid_ink(path) { return ArcMap {} }
+        map.closed = ink_closed(path)
+        map.spans = path.points.len()/3
+        let scale = 2.0/(if path.ratio > 1.0 { path.ratio } else { 1.0 })
+        for pos in path.points {
+            map.points.push(point((pos.x-0.5)*scale*path.ratio,(0.5-pos.y)*scale))
+        }
+    } else if n.kind == SPLINE { map.spans = 5 } else { return move map }
+    let steps = 2048/map.spans
+    map.distance.reserve(steps*map.spans+1)
+    let prev = V3 {}
+    let total: f64 = 0.0
+    for i in 0..map.spans {
+        for j in 0..(steps+1) {
+            if i != 0 && j == 0 { continue }
+            let u = j.to_f32()/steps.to_f32()
+            let next = if n.kind == SPLINE { spline_sample(i,u,detail) } else {
+                let k = i*3
+                let a = curve(map.points[k],map.points[k+1],map.points[k+2],map.points[k+3],u)
+                V3 { x: a.x,y: a.y }
+            }
+            if i != 0 || j != 0 {
+                let x = next.x-prev.x
+                let y = next.y-prev.y
+                let z = next.z-prev.z
+                total += std.f32.sqrt(x*x+y*y+z*z).to_f64()
+            }
+            map.distance.push(total.to_f32())
+            prev = next
+        }
+    }
+    if total < 0.000001 { return ArcMap {} }
+    move map
+}
+
+// Cache the stationary map, including while audio changes the clock. The
+// same table is reused for every consumer of the curve on this board.
+priv fn cache_curve(mut clock: CurveClock,p: Patch,src: u64) {
+    if src >= p.nodes.len() || !original_path(p.nodes[src].kind) { return }
+    if clock.maps.len() <= src {
+        clock.maps.reserve(src+1-clock.maps.len())
+        while clock.maps.len() <= src { clock.maps.push(ArcMap {}) }
+    }
+    let n = p.nodes[src]
+    if clock.maps[src].kind != n.kind || clock.maps[src].detail != primitive_detail(n) {
+        clock.maps[src] = arc_map(p,src)
+    }
+}
+
+priv fn trim_steps(segments: u64,span: f32,feather: f32) -> u64 {
+    if span <= 0.0 { return 0 }
+    let count = std.f32.ceil(segments.to_f32()*span).to_u64()
+    if feather > 0.0 && count < 16 { 16 } else if count < 2 { 2 } else { count }
+}
+
+priv fn pack_arc(map: ArcMap,cut: Cut,segments: u64,at: u64,mut data: buf<f32>) -> bool {
+    if !original_path(map.kind) || at+3616 > std.buf.len(data) || map.distance.len()>2049 || map.points.len()>769 { return false }
+    let full = map.closed && cut.span >= 1.0 && cut.feather == 0.0
+    let split = !map.closed && cut.start+cut.span > 1.0
+    let first = if split { 1.0-cut.start } else { cut.span }
+    let a = trim_steps(segments,first,cut.feather)
+    let b = trim_steps(segments,cut.span-first,cut.feather)
+    let header = [map.kind.to_f32(),cut.start,cut.span,cut.feather,if map.closed {1.0} else {0.0},
+        if full {1.0} else {0.0},first,a.to_f32(),b.to_f32(),0.0,map.spans.to_f32(),
+        if map.distance.len()>0 { (map.distance.len()-1).to_f32() } else { 0.0 },
+        if map.distance.len()>0 { map.distance[map.distance.len()-1] } else { 0.0 },map.detail.to_f32()]
+    for i in 0..header.len() { std.buf.set(mut data,at+i,header[i]) }
+    for i in 0..map.distance.len() { std.buf.set(mut data,at+16+i,map.distance[i]) }
+    for i in 0..map.points.len() {
+        std.buf.set(mut data,at+TRIM_POINTS+2*i,map.points[i].x)
+        std.buf.set(mut data,at+TRIM_POINTS+2*i+1,map.points[i].y)
+    }
+    true
+}
+
+priv fn pack_trim(p: Patch,id: u64,live: Signals,clock: CurveClock,at: u64,mut data: buf<f32>) -> bool {
+    if id >= p.nodes.len() || p.nodes[id].kind != TRIM { return false }
+    let src = p.nodes[id].src
+    if src >= p.nodes.len() || !original_path(p.nodes[src].kind) { return false }
+    let path = p.nodes[src]
+    let segments = if path.kind == SVG_PATH && at == TRIM_SHAPE { 512 } else { driven(p,path,live).to_u64() }
+    if segments < 2 || segments > 512 { return false }
+    let .Some(cut) = trim_cut(p,id,live,clock) else { return false }
+    if src < clock.maps.len() && clock.maps[src].kind == path.kind {
+        return pack_arc(clock.maps[src],cut,segments,at,mut data)
+    }
+    pack_arc(arc_map(p,src),cut,segments,at,mut data)
+}
+
+// Wrapped open paths have two independent ranges in one draw. Each range
+// owns its own cap vertices. Only a complete closed contour omits the caps.
+priv fn piece_vertices(count: u64,width: u64,tube: bool,solid: bool,closed: bool) -> u64 {
+    if count == 0 { return 0 }
+    if solid { return 12*(count*width+count+if closed { 0 } else { width }) }
+    (count+if tube && !closed { 1 } else { 0 })*width*6
+}
+
+priv fn trim_topology(mut data: buf<f32>,solid: bool) -> u64 {
+    let a = std.buf.get(data,TRIM_SHAPE+7).to_u64()
+    let b = std.buf.get(data,TRIM_SHAPE+8).to_u64()
+    let tube = std.buf.get(data,0) == CURVE_TUBE.to_f32()
+    let closed = std.buf.get(data,TRIM_SHAPE+5) > 0.0
+    let width = std.buf.get(data,if tube {304} else {305}).to_u64()
+    let first = piece_vertices(a,width,tube,solid,closed)
+    std.buf.set(mut data,TRIM_SHAPE+9,first.to_f32())
+    std.buf.set(mut data,11,(a+b).to_f32())
+    first+piece_vertices(b,width,tube,solid,false)
+}
+
+priv fn trimmed_mesh(p: Patch,id: u64,proto: Node,live: Signals,clock: CurveClock,mut data: buf<f32>,flat: bool = false) -> u64 {
+    if !pack_trim(p,id,live,clock,TRIM_SHAPE,mut data) { return 0 }
+    let src = p.nodes[id].src
+    let native = if curve_sweep(proto.kind) { Node { src,..proto } } else { p.nodes[src] }
+    if curve_mesh(p,native,live,mut data) == 0 { return 0 }
+    std.buf.set(mut data,302,TRIM.to_f32())
+    // An untwisted planar strip is ruled from edge to edge. Interior
+    // columns add no curvature. Retain them for twists and deformations.
+    if flat && proto.kind == RIBBON && proto.detail == 0 &&
+        (p.nodes[src].kind == SVG_PATH || p.nodes[src].kind == ARC) {
+        std.buf.set(mut data,305,1.0)
+    }
+    if std.buf.get(data,TRIM_SHAPE+4) > 0.0 && proto.kind == RIBBON {
+        // A closed frame must agree at its seam even as the cut crosses it.
+        let turns = (proto.detail.to_u64()+180)/360
+        std.buf.set(mut data,304,turns.to_f32()*360.0*RAD)
+    }
+    trim_topology(mut data,false)
+}

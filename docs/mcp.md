@@ -31,6 +31,8 @@ Each successful, changed preview can reveal new nodes and draw their connections
 
 The moving draft is a separate view. **Accept edit** is available for a complete proposal submitted with `review: true`. A preview by itself never writes the document. Applying a fully assembled draft keeps its nodes in place. With direct Patch access the editor commits the entire batch at once, then animates the change. You can start editing immediately or undo the whole batch with ⌘Z.
 
+To give an agent a frozen snapshot for a standalone app or live wallpaper, see [Players](players.md). That handoff works with MCP access off.
+
 ## Manual setup
 
 Build with `make app` or `blood build -o vessel`. For an MCP host with JSON settings, use an absolute path to the executable. For the app bundle, the path ends in `Vessel.app/Contents/MacOS/vessel`.
@@ -88,17 +90,40 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `illustrations`, `volumes`, `beads` or `trails`. The last four include worked patches. |
-| `vessel_list_nodes` | Discover the 108 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
+| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `illustrations`, `trim`, `volumes`, `beads` or `trails`. The last five include worked patches. |
+| `vessel_list_nodes` | Discover the 112 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
-| `vessel_list_presets` | Read the eleven gallery names under `presets`. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_list_presets` | Read the thirteen gallery names under `presets`. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
 
 Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. Prompts include `build_from_reference`, `make_abstract_loop` and `remix_this_graph`.
+
+## Travel, lighting and local signals
+
+Ask `vessel_get_guide` for `{"topic":"trim"}`. Preview its `ops` with `arrange:true` on an empty board. The lesson builds a moving copper ribbon. The [Quill example](../examples/Quill.vessel) uses 22 independently clocked paths.
+
+| Trim Curve lane | Parameter | Value |
+| --- | --- | --- |
+| 0 | Curve | Connect an SVG Path, Helix, Arc or Spline |
+| 1, 2 | `start`, `end` | Whole percentages from 0 to 100. Aliases are `detail` and `value` |
+| 3 | `offset` | −100 to 100 percent |
+| 4 | `speed` | −400 to 400 percent of path per second. A signal multiplies this value |
+| 6 | `length` | 0 to 100. Unplug this lane and use 0 for independent Start and End |
+| 7 | `phase` | 0 to 100 percent of one playback cycle |
+| 8 | `feather` | 0 to 50 percent |
+| No cable | `loop_mode` | 0 clamp, 1 wrap, 2 ping-pong |
+
+Use `set_param` with these parameter names and numeric `value`. Leave lane 5 for group outputs. Use `set_group` to expose controls and route a named Control to an input for performance. In live playback, Speed integrates over time. Deterministic renders treat the requested speed sample as constant from time zero. Compare a fixed time and input, and test momentum live.
+
+Caustics emits a Texture. Use `vessel_describe_node` to inspect its Ripples and Aim inputs. Try **Lightwell** with `{"time":2,"simulate":{"bass":0.8,"cursor_x":0.25}}`.
+
+Appearance mode `value=0` follows the Mac. Audition `simulate.appearance` at 0 for Light, 1 for Dark, or any intermediate value. Mode 1 forces Light and mode 2 forces Dark. When a board follows the Mac, a file render defaults to light. [Blue Hour](reference/Blue-Hour.vessel) is an editable example.
+
+A WebSocket node selects a channel with `value=1..8`. Use `{"simulate":{"socket_1":0.2,"socket_2":0.8}}` to test two lanes. The MCP server has no control over the listener and receives neither the session URL nor live socket readings. [Local sender example](reactivity.md#send-live-data-over-websocket)
 
 ## Measure a draft before accepting it
 
@@ -256,5 +281,5 @@ To revise it, send `{"op":"set_note","id":0,"note":{"title":"Follow the kick","t
 
 - An entire stdio message or expanded preview can use up to 8 MiB. Each patch accepts 1–512 operations after expansion, IDs 0–4095, up to 512 occupied nodes and up to 12 active compositing passes. The renderer also checks the active scene against its geometry and field budgets.
 - Incomplete graphs are valid while editing. Use diagnostics to find missing inputs. A frame requires a renderable active Output and Metal on the Mac.
-- A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals unless you provide `simulate`.
+- A frame uses the current playhead or zero for a file, unless a time between 0 and 86,400 seconds is supplied. The stdio process renders a fresh snapshot. Feedback and CPU/RAM history start empty. Trim Curve has no past audio samples in a snapshot. In **Test bands** mode the synthetic envelopes follow the requested time. File snapshots use default signals unless you provide `simulate`.
 - Live readings can change between preview and commit. In **Observe**, a preview can use only readings already connected to the original active Output. Newly connected feeds use default values. In **Patch**, previews can sample the proposal’s connected sources. Previewing a wire never starts a feed.

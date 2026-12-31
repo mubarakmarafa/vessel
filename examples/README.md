@@ -1,10 +1,14 @@
-# The eleven examples
+# The thirteen examples
 
-Open **Examples** in Vessel. Hover over any of the eleven tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
+Open **Examples** in Vessel. Scroll or use the arrow keys to browse. Hover over any of the thirteen tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
+
+Try [Blue Hour](../docs/reference/Blue-Hour.vessel) as a bonus board. This remix of After Hours follows the Mac’s Light and Dark appearance. Open the file with **⌘O** and click Mode to try both looks.
 
 | Board | What to look for |
 | --- | --- |
 | [Vellum](Vellum.vessel) | A strip of paper folds into bands of plum, vermilion and cream. Try the ribbon width before adding bass. |
+| [Quill](Quill.vessel) | Follow 22 strips of paper around five curls. **Test bands** change how quickly the strips travel. Open Marigold to edit a single Bézier path. |
+| [Lightwell](Lightwell.vessel) | Move the pointer sideways to aim refracted light. Bass ripples the surface. Raise Halo to soften the caustics. |
 | [Iris](Iris.vessel) | Fine gold filaments mark the frequency spectrum. Try **Audio → Test bands**. |
 | [Alpenglow](Alpenglow.vessel) | Local time moves the sun and moon. CPU load lifts the peaks. Drag Time to preview an hour, then click Go live. |
 | [After Hours](After%20Hours.vessel) | Follow the last train, edit the SVG cord and change the lamp glow with treble. [Try it with your cursor](../docs/illustrations.md). |

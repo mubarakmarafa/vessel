@@ -72,6 +72,45 @@ Set the destination value first. Most inputs multiply that base by `0.3 + 1.7 ×
 - On Instance on Points an active signal scales instances directly. A true zero can hide them. For a visible resting size, use a field and **Map Range**.
 - On Exposure + Gamma the incoming level adds up to two stops at unit strength. Try a small adjustment after a strong movement.
 
+## Follow Light and Dark Mode
+
+Add **Appearance** and click **Mode**. In **Follow Mac**, the signal is 0 for Light Mode and 1 for Dark Mode. The node reads the appearance of the Mac app independently of Vessel’s dark editor. It checks every quarter second and eases between the two levels. A first frame starts at the current setting. The **Light** and **Dark** overrides stay on the board when you save.
+
+Open [Blue Hour](reference/Blue-Hour.vessel) and try both overrides. The **Nightfall** control in the **Night train** group drives the sky, sun, moon and window lights from one input. To build your own version, feed the dark scene into Composite’s foreground, the light scene into its background and Appearance into Opacity. Use a Control to set the maximum blend. Leave Follow Mac selected in a [wallpaper app](players.md) to follow automatic changes.
+
+## Send live data over WebSocket
+
+Use this for a control stream from a local tool. The sender runs on the same Mac as Vessel.
+
+1. Add **WebSocket** and wire it into a visible parameter like the Ripples on Caustics. Choose Channel 1. Use a second node with Channel 2 for another value.
+2. Click **Listen… → Start & copy URL** on the node. One sender can drive all eight channels. Give only the trusted sender this session’s URL. It contains a random port and a private path.
+3. Send WebSocket text messages. A number like `0.74` updates channel 1. A JSON object like `{"channel":2,"value":0.56}` sets a single channel from 1 to 8. The value must be a finite number in [0, 1]. Use at most 512 bytes per message.
+
+With a JavaScript runtime that includes the standard WebSocket client, save this snippet as `tides.mjs`. It runs for 15 seconds.
+
+```js
+const ws = new WebSocket(process.env.VESSEL_URL)
+let timer
+ws.onopen = () => {
+  let i = 0
+  timer = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN || i >= 450) {
+      clearInterval(timer)
+      ws.close()
+      return
+    }
+    const phase = ++i * Math.PI / 60
+    ws.send(String(0.5 + 0.5 * Math.sin(phase)))
+    ws.send(JSON.stringify({channel: 2, value: 0.5 + 0.5 * Math.cos(phase)}))
+  }, 1000 / 30)
+}
+ws.onclose = () => clearInterval(timer)
+```
+
+With the fresh URL on your clipboard, run `VESSEL_URL="$(pbpaste)" node tides.mjs`. The listener binds to `127.0.0.1` and holds the last valid reading per channel while connected. A missing channel is different from a real zero. Disconnecting clears live readings. Use **Copy URL or stop… → Stop** to close the listener. Stopping, removing all WebSocket nodes or switching projects retires the URL.
+
+A file carries only the choice of channel and the wiring. An agent can render simulated values with `simulate.socket_1` through `simulate.socket_8`. It cannot start listening through an MCP patch.
+
 ## Watch a local JSON file
 
 Add **JSON Data**, choose a local file, then enter a JSON Pointer. For example, use `/studio/level` with the following file.

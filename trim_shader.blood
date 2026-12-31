@@ -1,0 +1,89 @@
+namespace vessel
+
+// The vertex ID resets at a wrapped open seam, so the existing body and
+// cap topology runs once per piece. No triangle ever straddles the gap.
+priv fn trim_shader() -> str {
+    """
+struct CutPiece { float offset,span; };
+CutPiece pieceOfPath(thread uint& v,thread uint& count,constant float* d) {
+    if(d[302]!=$TRIM) return {0.,1.};
+    constant float* h=d+$TRIM_SHAPE;
+    bool second=v>=uint(h[9]);
+    if(second) v-=uint(h[9]);
+    count=uint(h[second?8:7]);
+    return second ? CutPiece{h[6],h[2]-h[6]} : CutPiece{0.,h[6]};
+}
+
+float arcParameter(constant float* h,float fraction) {
+    uint n=uint(h[11]);
+    if(n==0u || fraction<=0. || fraction>=1.) return saturate(fraction);
+    constant float* dist=h+16;
+    float target=h[12]*fraction;
+    uint a=0,b=n;
+    while(b-a>1u) {
+        uint mid=(a+b)/2u;
+        if(dist[mid]<=target) a=mid;
+        else b=mid;
+    }
+    float k=(target-dist[a])/max(dist[b]-dist[a],1.e-12);
+    return (float(a)+saturate(k))/float(n);
+}
+
+PathFrame bezierFrame(constant float* h,float t) {
+    float count=h[10],x=saturate(t)*count;
+    uint span=min(uint(x),uint(count)-1);
+    constant float* p=h+$TRIM_POINTS+6*span;
+    float2 a=float2(p[0],p[1]),b=float2(p[2],p[3]);
+    float2 c=float2(p[4],p[5]),d=float2(p[6],p[7]);
+    float u=x-float(span),r=1.-u;
+    float2 pos=r*r*r*a+3.*r*u*(r*b+u*c)+u*u*u*d;
+    float2 da=b-a,db=c-b,dc=d-c;
+    float2 velocity=3.*count*(r*r*da+2.*r*u*db+u*u*dc);
+    float2 acceleration=6.*count*count*(r*(db-da)+u*(dc-db));
+    // Coincident handles at the start/end of a line are common SVG output.
+    if(dot(velocity,velocity)<1.e-12) {
+        velocity=(u<.5 ? c-a : d-b);
+        if(dot(velocity,velocity)<1.e-12) velocity=d-a;
+        if(dot(velocity,velocity)<1.e-12) velocity=float2(.0001,0.);
+        velocity*=count;
+        acceleration=0.;
+    }
+    float3 side=float3(-velocity.y,velocity.x,0);
+    return {float3(pos,0),float3(velocity,0),float3(acceleration,0),
+            normalize(side),unitSlope(side,float3(-acceleration.y,acceleration.x,0))};
+}
+
+// distance is measured from the start of the *whole* visible window. The
+// seam on an open contour cuts the mesh, not the feather or playback phase.
+PathFrame croppedFrame(constant float* h,constant float* d,float distance,
+                       bool second,thread float& t,thread float& taper,thread float& slope) {
+    float s=h[1]+distance;
+    if(h[4]>0.) s=fract(s);
+    else if(second) s=distance-h[6];
+    else s=saturate(s);
+    t=arcParameter(h,s);
+    PathFrame f=int(h[0])==101 ? bezierFrame(h,t) : pathFrame(int(h[0]),t,h[13],d,$INK_SHAPE);
+    float edge=h[3]*h[2];
+    if(edge>0.) {
+        float a=saturate(min(distance,h[2]-distance)/edge);
+        taper=a*a*(3.-2.*a);
+        float ds=h[12]>0. ? length(f.velocity)/h[12] : 1.;
+        slope=(distance<.5*h[2] ? 1. : -1.)*6.*a*(1.-a)*ds/edge;
+    }
+    return f;
+}
+
+PathFrame sweepFrame(constant float* d,CutPiece piece,thread float& t,
+                     thread float& taper,thread float& slope) {
+    if(d[302]!=$TRIM) return pathFrame(int(d[302]),t,d[2],d,$INK_SHAPE);
+    float distance=piece.offset+piece.span*t;
+    return croppedFrame(d+$TRIM_SHAPE,d,distance,piece.offset>0.,t,taper,slope);
+}
+PathFrame siteFrame(int kind,float t,float shape,constant float* d,thread float& taper) {
+    if(kind!=$TRIM) return pathFrame(kind,t,shape,d,$INK_SITES);
+    constant float* h=d+$TRIM_SITES;
+    float slope=0.,distance=t*h[2];
+    return croppedFrame(h,d,distance,distance>h[6],t,taper,slope);
+}
+"""
+}

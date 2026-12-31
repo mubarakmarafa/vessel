@@ -5,7 +5,7 @@ namespace vessel
 priv fn mcp_frame_properties() -> str {
     let level = r#"{"type":"number","minimum":0,"maximum":1}"#
     let controls = ""
-    for key in ["cpu","ram","audio","microphone","bass","mid","treble","beat","typing","cursor_x","cursor_y","cursor_speed","cursor_acceleration","github","data","work","tools","tokens","attention"] {
+    for key in ["appearance","cpu","ram","audio","microphone","bass","mid","treble","beat","typing","cursor_x","cursor_y","cursor_speed","cursor_acceleration","socket_1","socket_2","socket_3","socket_4","socket_5","socket_6","socket_7","socket_8","github","data","work","tools","tokens","attention"] {
         controls.push("\"$key\":$level,")
     }
     """
@@ -14,7 +14,7 @@ priv fn mcp_frame_properties() -> str {
     "time": {"type":"number","minimum":0,"maximum":86400,"description":"Seconds. Defaults to the live playhead or zero for a file."},
     "simulate": {
       "type":"object","additionalProperties":false,
-      "description":"Replace all live inputs for this frame only. Unspecified levels are zero and the default hour is 17. Compare low and high CPU or audio at the same time. Positive typing, beat, github, work, tools, tokens and attention trigger an Envelope. Agent levels apply to any host selection.",
+      "description":"Replace all live inputs for this frame only. Unspecified levels are zero and the default hour is 17. Appearance is 0 for light and 1 for dark. Compare low and high CPU or audio at the same time. Positive typing, beat, github, work, tools, tokens and attention trigger an Envelope. Agent levels apply to any host selection.",
       "properties":{
         $controls
         "hour":{"type":"number","minimum":0,"exclusiveMaximum":24,"default":17,"description":"Local hour for live Time of Day nodes, e.g. 6.5 for 06:30. Independent of animation time."},
@@ -76,7 +76,12 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
             continue
         }
         let .Some(level) = mcp_level(field.value) else { return .Err("Each simulate level must be a number from 0 to 1.") }
+        if key.starts_with("socket_") && key.len == 8 && key.byte(7) >= '1' && key.byte(7) <= '8' {
+            let _ = socket_set(mut s.socket,(key.byte(7)-'0').to_u32(),level)
+            continue
+        }
         match key {
+            "appearance" => s.appearance = level
             "cpu" => s.cpu = level
             "ram" => s.ram = level
             "audio" => s.audio = level
@@ -96,7 +101,7 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
             "tools" => agent.tools = AgentSample { level, age: mcp_event_age(p,AGENT_TOOLS,level) }
             "tokens" => agent.tokens = AgentSample { level, age: mcp_event_age(p,AGENT_TOKENS,level) }
             "attention" => agent.attention = AgentSample { level, age: mcp_event_age(p,AGENT_ATTENTION,level) }
-            _ => return .Err("Unknown simulate input. Use hour, cpu, ram, audio, microphone, bass, mid, treble, beat, typing, cursor_x, cursor_y, cursor_speed, cursor_acceleration, github, data, work, tools, tokens, attention or spectrum.")
+            _ => return .Err("Unknown simulate input. Use hour, appearance, cpu, ram, audio, microphone, bass, mid, treble, beat, typing, cursor_x, cursor_y, cursor_speed, cursor_acceleration, socket_1 through socket_8, github, data, work, tools, tokens, attention or spectrum.")
         }
     }
     if !seen.contains("spectrum") {

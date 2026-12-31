@@ -17,7 +17,7 @@ priv fn socket_shown(s: State, id: u64, lane: u64) -> bool {
     if !folded(s,id) { return true }
     if portal_index(s.patch.groups[s.faces[id].index],id,lane) == NONE { return false }
     // A socket occupied by an internal connection is not a public inlet.
-    lane == OUTLET || !inside_group(s,link(s.patch.nodes[id],lane),id)
+    lane == OUTLET || !inside_group(s,wire_source(s.patch,id,lane),id)
 }
 // Inspect one real socket without disturbing any other wire. Restrict the
 // search to the one folded card under the pointer, even on large graphs.
@@ -53,7 +53,7 @@ priv fn group_start(mut s: State, p: Point, shift: bool, clicks: u32) -> bool {
         let idx = group_index(s.patch,box.group)
         if idx != NONE && s.patch.groups[idx].collapsed { continue }
         if a.x < box.left-16.0 || a.x > box.right+16.0 || a.y < box.top-36.0 || a.y >= box.top-4.0 { continue }
-        if clicks > 1 || a.x < box.left+19.0 { toggle_group(mut s,box.group) }
+        if clicks > 1 || a.x < box.left+19.0 { toggle_group(mut s,box.group); s.just_folded = clicks == 1 }
         else if a.x > box.right-62.0 { edit_group(mut s,box.group) }
         else {
             select_group(mut s.patch,box.group,shift)
@@ -71,7 +71,7 @@ priv fn face_down(mut s: State, id: u64, p: Point, shift: bool, clicks: u32) -> 
     let dx = a.x-f.x
     let dy = a.y-f.y
     if dy < GROUP_BAR && dx >= GROUP_W-72.0 { edit_group(mut s,group); return false }
-    if dy < GROUP_BAR && (dx < 42.0 || clicks > 1) { toggle_group(mut s,group); return false }
+    if dy < GROUP_BAR && (dx < 42.0 || clicks > 1) { toggle_group(mut s,group); s.just_folded = clicks == 1; return false }
     if f.preview && dy > f.height-group_picture(s.patch)-GROUP_END {
         if s.popped { pop_output(mut s); return false }
         if clicks > 1 { return true }
@@ -83,12 +83,22 @@ priv fn face_down(mut s: State, id: u64, p: Point, shift: bool, clicks: u32) -> 
     if dy >= GROUP_BODY {
         let index = ((dy-GROUP_BODY)/GROUP_ROW).to_u64()
         let g = s.patch.groups[f.index]
+        if index < g.ports.len() {
+            let port = g.ports[index]
+            if s.patch.nodes[port.node].kind == TRIM && port.lane != OUTLET && port.lane > 0 {
+                let member = port.node
+                let lane = port.lane
+                begin_trim(mut s,member,lane,clicks,p)
+                return false
+            }
+        }
         if index < g.ports.len() && g.ports[index].lane == 2 {
             s.action = .Scrub
             s.pin = g.ports[index].node
         }
     }
     s.before = .Some(s.patch.clone())
+    if clicks >= 2 && s.action == .Scrub { open_value(mut s,s.pin,false,p) }
     false
 }
 
@@ -127,12 +137,14 @@ priv fn group_card(s: State, id: u64, hovered: u64, w: f32, h: f32, mut v: ui.Vi
                     let out = port.lane == OUTLET
                     v.row("row$row",ui.Box { h: .Fixed(GROUP_ROW*z),align: .Center,pad: pad_x,
                         justify: if out { .End } else { .Start },gap: 6.0*z }) { v =>
-                        if port.lane == 2 {
+                        if n.kind == TRIM && !out && port.lane > 0 {
+                            trim_numeric(mut v,n,trim_at(s.patch,port.node),port.lane,title_text,z,selected,GROUP_INNER)
+                        } else if port.lane == 2 {
                             let (lo,hi) = bounds(n.kind)
-                            let value = control_value(s.patch,port.node,s.live)
+                            let value = editable_value(s,port.node)
                             let active = n.signal != NONE && n.kind != SCATTER
                             numeric_row(mut v,"slider",title_text,display(n.kind,(value+0.5).to_u64()),
-                                clamp((value-lo)/(hi-lo),0.0,1.0),z,selected,active,GROUP_INNER)
+                                value_ratio(n.kind,value,lo,hi),z,selected,active,GROUP_INNER)
                         } else {
                             label(mut v,"port",title_text,if out { ink() } else { rgb(192,194,200) },12.5*text)
                         }

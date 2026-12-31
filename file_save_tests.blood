@@ -1,0 +1,66 @@
+namespace vessel
+
+test "Named Save updates an autosaved project and reopens the file and library under its new name" {
+    provide { std.sys.Host,Metal,Files,DataHost } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let path = dir.join("Rivière 一.vessel")?
+        let .Some(url) = file_url(path) else { assert false; return }
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CUBE)
+        assert projects_flush(mut s)
+        let first = working_project(s.projects)
+        assert !first.key.is_empty() && first.title == "Untitled"
+        add(mut s,CAUSTICS)
+        save_to_url(mut s,url,path,false)
+        let doc = working_project(s.projects)
+        assert doc.key == first.key && doc.title == "Rivière 一"
+        assert s.projects.recent[0] == path && project_editions(root,doc.key).len() >= 2
+        let first_file = encode_patch(s.patch)
+        add(mut s,CONE)
+        assert projects_flush(mut s) && project_read(path,PROJECT_LIMIT) == .Some(first_file)
+        s.io = 1
+        file_dialog(mut s)
+        assert s.projects.destination.is_some() && project_read(path,PROJECT_LIMIT) == .Some(encode_patch(s.patch))
+        let graph = encode_patch(s.patch)
+        projects_finish(mut s)
+        let next = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut next)
+        assert working_project(next.projects).title == doc.title && encode_patch(next.patch) == graph
+        assert next.projects.destination.is_none()
+        reopen_project(mut next,10)
+        assert next.note == "Patch opened" && encode_patch(next.patch) == graph
+        assert next.projects.destination.is_none()
+    }
+}
+
+test "Named Save notices concurrent file edits and cannot follow another project or a selection" {
+    provide { std.sys.Host,Metal,Files } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = dir.join("Springs.vessel")?
+        let copy = dir.join("Summer.vessel")?
+        let .Some(url) = file_url(file) else { assert false; return }
+        let .Some(second) = file_url(copy) else { assert false; return }
+        let s = State { projects: projects_at(dir.join("Vessel")?,0) }
+        save_to_url(mut s,url,file,false)
+        assert working_project(s.projects).title == "Springs"
+        let theirs = encode_patch(pulse())
+        std.sys.Fs.write_atomic(file,theirs)?
+        add(mut s,ICO)
+        assert !save_current(mut s)
+        save_to_url(mut s,second,copy,false)
+        assert working_project(s.projects).title == "Summer"
+        assert project_read(file,PROJECT_LIMIT) == .Some(theirs)
+        let before = encode_patch(s.patch)
+        let _ = on(mut s,.New,ui.Cmds.new<Msg>())
+        add(mut s,CUBE)
+        assert !save_current(mut s)
+        assert project_read(copy,PROJECT_LIMIT) == .Some(before)
+    }
+}

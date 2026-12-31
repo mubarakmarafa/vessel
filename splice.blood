@@ -50,7 +50,7 @@ priv fn find_splice(s: State,id: u64,at: Point) -> Option<Splice> {
         let n = s.patch.nodes[i]
         if i == id || n.kind == NONE { continue }
         if n.selected { return .None }
-        for k in 0..5 { if link(n,k) == id { return .None } }
+        for k in INPUT_LANES { if wire_source(s.patch,i,k) == id { return .None } }
     }
     let center = screen(s,card.x+CARD*0.5,card.y+tall(card)*0.5)
     let closest: f32 = 2.0
@@ -59,8 +59,8 @@ priv fn find_splice(s: State,id: u64,at: Point) -> Option<Splice> {
     for dst in 0..s.patch.nodes.len() {
         let n = s.patch.nodes[dst]
         if dst == id || n.kind == NONE { continue }
-        for k in 0..5 {
-            let src = link(n,k)
+        for k in INPUT_LANES {
+            let src = wire_source(s.patch,dst,k)
             if src == NONE || inside_group(s,src,dst) { continue }
             let path = route(s,src,dst,k)
             let pad = 360.0*s.scale+24.0
@@ -69,8 +69,8 @@ priv fn find_splice(s: State,id: u64,at: Point) -> Option<Splice> {
             // Adding from search has no visible card to aim with.
             if score >= 2.0 || (s.palette && score >= 1.0) || score > closest || !compatible(s.patch,id,dst,k) { continue }
             // Prefer the main socket, then any free typed side input.
-            for inlet_id in 0..5 {
-                if link(card,inlet_id) != NONE || !compatible(s.patch,src,id,inlet_id) { continue }
+            for inlet_id in INPUT_LANES {
+                if wire_source(s.patch,id,inlet_id) != NONE || !compatible(s.patch,src,id,inlet_id) { continue }
                 if score == closest && candidate is .Some(old) {
                     // Several real wires can share a collapsed bus. Expanding
                     // the group lets the user choose the exact destination.

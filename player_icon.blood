@@ -1,0 +1,72 @@
+namespace vessel
+
+// An agent can supply edge-to-edge square art. Keep the inset and continuous
+// corners consistent at all ten Mac sizes, even with an odd-sized original.
+priv fn app_badge(original: image.Image) -> Option<image.Image> {
+    let side: u64 = 824
+    let art = image.resize(original,side.to_u32(),side.to_u32()) ?? return .None
+    let out = std.Vec.filled<u8>(1024*1024*4,0)
+    for y in 0..side {
+        let v = clamp(std.f32.abs(y.to_f32()-411.5)-179.0,0.0,233.0)/232.0
+        let vy = v*v*std.f32.sqrt(v)
+        for x in 0..side {
+            let u = clamp(std.f32.abs(x.to_f32()-411.5)-179.0,0.0,233.0)/232.0
+            let edge = u*u*std.f32.sqrt(u)+vy
+            let mask = clamp((1.0-edge)*93.0+0.5,0.0,1.0)
+            let i = (y*side+x)*4
+            let j = ((100+y)*1024+100+x)*4
+            if mask > 0.0 {
+                for k in 0..3 { out[j+k] = art.pixels[i+k] }
+                out[j+3] = (mask*art.pixels[i+3].to_f32()+0.5).to_u8()
+            }
+        }
+    }
+    .Some(image.Image { w:1024,h:1024,pixels:move out })
+}
+
+priv fn frame_icon(p: Patch) -> Option<image.Image> needs { Metal } {
+    let .Some(img) = snapshot_pixels(p,1.5,Signals { seconds:1.5 }) else { return .None }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let side = if w < h { w } else { h }
+    let square = std.Vec.filled<u8>(side*side*4,0)
+    for y in 0..side {
+        let src = ((y+(h-side)/2)*w+(w-side)/2)*4
+        for x in 0..side*4 { square[y*side*4+x] = img.pixels[src+x] }
+    }
+    .Some(image.Image { w:side.to_u32(),h:side.to_u32(),pixels:move square })
+}
+
+priv fn icon_art(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path,16777216) ?? return .None
+    let caps = image.Caps { max_pixels: 16777216 }
+    let info = image.inspect(data.view_of(),caps) ?? return .None
+    if !(info.format is .Png) || info.w != info.h || info.w < 512 || info.w > 4096 { return .None }
+    .Some(image.decode(data.view_of(),caps) ?? return .None)
+}
+
+priv fn player_png(dest: str,img: image.Image) -> bool needs { std.sys.Fs } {
+    let data = image.png_encode(img) ?? return false
+    std.sys.Fs.write_atomic(dest,data.view_of()) ?? return false
+    true
+}
+
+priv fn make_icns(stage: str,art: image.Image) -> bool needs { std.sys.Fs,std.sys.Process } {
+    let .Some(badge) = app_badge(art) else { return false }
+    let folder = "$stage/AppIcon.iconset"
+    std.sys.Fs.create_dir_mode(folder,0o700) ?? return false
+    for points in [16u32,32,128,256,512] {
+        for scale in [1u32,2] {
+            let suffix = if scale == 2 { "@2x" } else { "" }
+            let px = points*scale
+            let file = "$folder/icon_${points}x$points$suffix.png"
+            let small = image.resize(badge,px,px) ?? return false
+            if !player_png(file,small) { return false }
+        }
+    }
+    let cmd = std.sys.command("/usr/bin/iconutil")
+    for arg in ["-c","icns","-o","$stage/Contents/Resources/AppIcon.icns",folder.clone()] { std.sys.arg(mut cmd,arg) }
+    let run = std.sys.Process.run_status(cmd) ?? return false
+    std.sys.Fs.remove_tree(folder) ?? return false
+    run.status == .Code { code:0 }
+}

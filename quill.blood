@@ -1,0 +1,179 @@
+namespace vessel
+
+// The paper study generates its five families once, as ordinary editable
+// SVG Path nodes. Each successive strip is one pitch farther from the eye.
+// Its last handle continues along the tangent into the long sweeping tail.
+@derive(Copy)
+priv struct Scroll {
+    origin: Point
+    spacing: f32
+    turns: f32
+    winding: f32
+    exit: f32
+    tail: Point
+    heading: f32
+    handle: f32
+    fan: f32
+}
+priv struct Paper {
+    hex: str
+    speed: f32
+    phase: f32
+    height: u32
+}
+priv fn paper(move hex: str,speed: f32,phase: f32,height: u32) -> Paper {
+    Paper { hex: move hex,speed,phase,height }
+}
+
+priv fn paper_point(mut path: InkPath,x: f32,y: f32) {
+    path.points.push(point(std.f32.round((1.0+x)*500000.0)*0.000001,std.f32.round((1.0+y)*500000.0)*0.000001))
+}
+
+priv fn paper_path(f: Scroll,index: u64,count: u64,move name: str) -> InkPath {
+    let path = InkPath { name: move name,ratio:1.0 }
+    let tau: f32 = 6.2831853
+    let pitch = count.to_f32()*f.spacing/tau
+    let steps = (7.0*f.turns).to_u64()+1
+    let inner = 0.05+index.to_f32()*f.spacing
+    let start = clamp(2.1*std.f32.sin(1.7*index.to_f32()+0.6),-2.1,(inner-0.042)/pitch)
+    let angle = tau*f.turns+start
+    path.points.reserve(4+3*steps)
+    for i in 0..(steps+1) {
+        let t = (i.to_f32()/steps.to_f32()-1.0)*angle
+        let r = inner+pitch*(tau*f.turns+t)
+        let c = std.f32.cos(f.exit+t*f.winding)
+        let s = std.f32.sin(f.exit+t*f.winding)
+        let x = f.origin.x+c*r
+        let y = f.origin.y+s*r
+        let dx = c*pitch-s*f.winding*r
+        let dy = s*pitch+c*f.winding*r
+        let h = angle/(3.0*steps.to_f32())
+        if i > 0 { paper_point(mut path,x-h*dx,y-h*dy) }
+        paper_point(mut path,x,y)
+        let k = if i < steps { h } else { f.handle/std.f32.sqrt(dx*dx+dy*dy) }
+        paper_point(mut path,x+k*dx,y+k*dy)
+    }
+    let offset = f.winding*f.fan*f.spacing*(index.to_f32()-0.5*(count-1).to_f32())
+    let dx = std.f32.cos(f.heading)
+    let dy = std.f32.sin(f.heading)
+    let end = point(f.tail.x+offset*dy,f.tail.y-offset*dx)
+    paper_point(mut path,end.x-dx*f.handle,end.y-dy*f.handle)
+    paper_point(mut path,end.x,end.y)
+    move path
+}
+
+priv fn paper_stock(mut p: Patch,id: u64,hex: str) -> u64 {
+    let mat = Node { src: id,value:100,..node(MATERIAL,0.0,0.0) }
+    let color = colour_of(mat)
+    put(mut p,painted(mat,parse_hex(hex,color).unwrap_or(color)))
+}
+priv fn paper_join(mut p: Patch,move ids: Vec<u64>) -> u64 {
+    while ids.len()>1 {
+        let next: Vec<u64> = []
+        next.reserve((ids.len()+1)/2)
+        for i in 0..(ids.len()/2) {
+            next.push(put(mut p,Node { src:ids[i*2],field:ids[i*2+1],..node(JOIN,0.0,0.0) }))
+        }
+        if ids.len()%2==1 { next.push(ids[ids.len()-1]) }
+        ids = move next
+    }
+    ids[0]
+}
+
+priv fn paper_roll(mut p: Patch,name: str,f: Scroll,speed: u64,reach: u64,strips: Vec<Paper>) -> u64 {
+    let begin = p.nodes.len()
+    let items: Vec<u64> = []
+    for i in 0..strips.len() {
+        let paper = strips[i]
+        let path = put(mut p,Node { value:96,..node(SVG_PATH,0.0,0.0) })
+        set_ink(mut p,path,paper_path(f,i,strips.len(),"$name ${i+1}"))
+        let cut = put(mut p,Node { src:path,..node(TRIM,0.0,0.0) })
+        store_trim(mut p,cut,Trim { speed: paper.speed,phase: paper.phase,length: 79.0,loop_mode:1 })
+        plug(mut p,speed,cut,4)
+        plug(mut p,reach,cut,6)
+        let sheet = put(mut p,Node { src:cut,value:1,detail:0,..node(RIBBON,0.0,0.0) })
+        let wall = put(mut p,Node { src:sheet,value:paper.height,..node(SOLIDIFY,0.0,0.0) })
+        items.push(paper_stock(mut p,wall,paper.hex))
+    }
+    let root = paper_join(mut p,move items)
+    let members: Vec<u64> = []
+    for i in begin..p.nodes.len() { members.push(i) }
+    section(mut p,name.clone(),members,[port(begin+1,"Lead speed",4),port(root,"Paper",OUTLET)])
+    root
+}
+
+priv fn paper_band(mut p: Patch,low: u16,high: u32,label: str,rest: u16,peak: u32) -> u64 {
+    let source = put(mut p,Node { detail:low,value:high,..node(BAND,0.0,0.0) })
+    let dial = put(mut p,Node { src:source,detail:rest,value:peak,..node(CONTROL,0.0,0.0) })
+    store_note(mut p,dial,Note { title:label.clone() })
+    section(mut p,"$low–$high Hz",[source,dial],[port(dial,label.clone()),port(dial,"Level",OUTLET)])
+    dial
+}
+
+priv fn quill() -> Patch {
+    let p = Patch {}
+    let low = paper_band(mut p,70,235,"Undertone",30,98)
+    let mid = paper_band(mut p,240,990,"Pulse",35,98)
+    let high = paper_band(mut p,1000,3400,"Breeze",37,98)
+    let reach = paper_band(mut p,1350,7800,"Reach",82,97)
+    let ink = paper_roll(mut p,"Ink",Scroll {
+        origin:point(-1.36,-0.409),spacing:0.051,turns:1.67,winding:-1.0,exit:-0.99,
+        tail: point(-2.69,-1.52),heading:3.381593,handle:0.58,fan:1.9 },low,reach,[
+        paper("061C64",21.30,0.0,19),paper("0754A7",16.11,16.0,24),paper("00AAAD",19.60,14.0,22),paper("40ECD4",22.58,40.0,24)])
+    let gold = paper_roll(mut p,"Marigold",Scroll {
+        origin:point(-0.265,-0.155),spacing:0.046,turns:1.366,winding:1.0,exit:1.570796,
+        tail:point(-2.18,0.345),heading:3.281593,handle:0.76,fan:1.2 },mid,reach,[
+        paper("55155E",20.02,22.0,17),paper("9F0950",21.25,21.0,23),paper("E40554",20.11,40.0,18),
+        paper("FC241C",21.48,67.0,19),paper("FF5B07",18.79,79.0,18),paper("FF9E13",22.96,92.0,21),paper("FFC329",19.70,12.0,22)])
+    let red = paper_roll(mut p,"Saffron",Scroll {
+        origin:point(0.217,1.177),spacing:0.060,turns:1.75,winding:-1.0,exit:-1.37,
+        tail:point(-1.96,1.19),heading:3.051593,handle:0.67,fan:1.7 },mid,reach,[
+        paper("7B0F66",-19.51,58.0,18),paper("D51A50",-18.16,66.0,23),paper("F95622",-20.33,71.0,18)])
+    let tide = paper_roll(mut p,"Tide",Scroll {
+        origin:point(0.918,0.33),spacing:0.052,turns:1.27,winding:1.0,exit:-1.570796,
+        tail:point(2.32,-0.69),heading:-0.36,handle:0.55,fan:2.7 },high,reach,[
+        paper("2B1785",-19.37,7.0,24),paper("093DAB",-19.17,28.0,19),paper("0178B1",-15.0,54.0,23),
+        paper("00B7B0",-17.74,53.0,23),paper("21E5B5",-22.92,73.0,21)])
+    let pink = paper_roll(mut p,"Hibiscus",Scroll {
+        origin:point(0.709,-0.733),spacing:0.047,turns:1.96,winding:-1.0,exit:1.570796,
+        tail:point(2.12,-1.16),heading:-0.45,handle:0.42,fan:1.7 },high,reach,[
+        paper("761957",18.74,98.0,20),paper("CD155B",14.98,22.0,23),paper("F93433",14.77,19.0,20)])
+
+    let begin = p.nodes.len()
+    let rolls = paper_join(mut p,[ink,gold,red,tide,pink])
+    let fill = put(mut p,Node { src:rolls,value:15,detail:0,..node(EMISSION,0.0,0.0) })
+    let plane = put(mut p,Node { value:5,detail:5,..node(MESH_GRID,0.0,0.0) })
+    let backing = put(mut p,Node { src:plane,value:500,..node(TRANSFORM,0.0,0.0) })
+    set_extra(mut p,backing,Settings { y:0.20,z:-0.083 })
+    let stock = paper_stock(mut p,backing,"FCE1BC")
+    let scene = paper_join(mut p,[stock,fill])
+    let light = put(mut p,Node { src:scene,value:100,..node(RENDER,0.0,0.0) })
+    set_extra(mut p,light,Settings { rx:20.0,ry:16.0,light:1.42,shadow:1.0,softness:0.98 })
+    let lens = put(mut p,Node { src:light,value:5,detail:445,..node(FOCUS,0.0,0.0) })
+    let grain = put(mut p,Node { src:lens,value:78,..node(GRAIN,0.0,0.0) })
+    let studio: Vec<u64> = []
+    for i in begin..p.nodes.len() { studio.push(i) }
+    section(mut p,"Paper studio",studio,[port(fill,"Fill"),port(light,"Exposure"),port(lens,"Defocus"),
+        port(grain,"Grain"),port(grain,"Texture",OUTLET)])
+    let output = put(mut p,Node { src:grain,value:100,..node(OUTPUT,0.0,0.0) })
+    p.active = output
+    monitor(mut p,1320.0,149.0,992)
+    set_extra(mut p,output,Settings { z:0.155,rx:-15.5,ry:-15.0 })
+    caption(mut p,929.0,28.0,"Follow a note","Try Test bands. Three frequency ranges set the pace. Reach changes how much paper is visible.")
+    caption(mut p,929.0,798.0,"Inside a curl","Open Marigold. Change a strip’s Speed or Phase. Its Bézier path stays still as the paper travels.")
+    // Align each strip with its own path. A tall Trim card would otherwise
+    // spread the first two columns apart while compressing the shorter ones.
+    arrange_sections(mut p)
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.src >= i || n.group != p.nodes[n.src].group { continue }
+        let y = p.nodes[n.src].y
+        if n.kind == RIBBON || n.kind == SOLIDIFY || n.kind == MATERIAL { at(mut p,i,n.x,y) }
+        if n.kind == JOIN && n.field < i && n.group == p.nodes[n.field].group {
+            at(mut p,i,n.x,0.5*(y+p.nodes[n.field].y))
+        }
+    }
+    anchor_sections(move p,[point(0.0,28.0),point(0.0,311.0),point(0.0,594.0),point(0.0,877.0),
+        point(469.0,0.0),point(469.0,225.0),point(469.0,450.0),point(469.0,675.0),point(469.0,900.0),
+        point(929.0,374.0)])
+}

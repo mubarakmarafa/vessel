@@ -64,17 +64,17 @@ priv fn home_view(mut s: State, id: u64) {
 // All extra values share the same hit and scrub model. Only the presentation
 // changes between compact XYZ fields and a full-width row.
 @derive(Copy, Eq)
-priv enum Dial { X, Y, Z, RX, RY, RZ, Spin, Tube, Rest, Metalness, Intensity, Shadows, Albedo, Emissivity, Haze, Seed }
+priv enum Dial { X, Y, Z, RX, RY, RZ, Spin, Tube, Rest, Metalness, Intensity, Shadows, Softness, Albedo, Emissivity, Haze, Seed }
 priv fn dial_value(t: Settings, d: Dial) -> f32 {
     match d {
         .X => t.x, .Albedo => t.scattering, .Emissivity => t.emission, .Haze => t.haze, .Seed => t.seed, .Y => t.y, .Z => t.z, .RX => t.rx, .RY => t.ry, .RZ => t.rz,
-        .Spin => t.spin, .Tube => t.tube, .Rest => t.rest, .Metalness => t.metallic, .Intensity => t.light, .Shadows => t.shadow
+        .Spin => t.spin, .Tube => t.tube, .Rest => t.rest, .Metalness => t.metallic, .Intensity => t.light, .Shadows => t.shadow, .Softness => t.softness
     }
 }
 priv fn dial_label(d: Dial) -> str {
     match d {
         .X => "X", .Albedo => "Scattering", .Emissivity => "Emission", .Haze => "Haze", .Seed => "Seed", .Y => "Y", .Z => "Z", .RX => "Elevation", .RY => "Azimuth", .RZ => "Z",
-        .Spin => "Spin", .Tube => "Tube radius", .Rest => "Rest level", .Metalness => "Metallic", .Intensity => "Intensity", .Shadows => "Shadows"
+        .Spin => "Spin", .Tube => "Tube radius", .Rest => "Rest level", .Metalness => "Metallic", .Intensity => "Intensity", .Shadows => "Shadows", .Softness => "Softness"
     }
 }
 priv fn dial_limits(d: Dial) -> (f32,f32) {
@@ -113,6 +113,7 @@ priv fn set_dial(t: Settings, d: Dial, v: f32) -> Settings {
         .Metalness => Settings { metallic: v, ..t }
         .Intensity => Settings { light: v, ..t }
         .Shadows => Settings { shadow: v, ..t }
+        .Softness => Settings { softness: v, ..t }
         .Albedo => Settings { scattering: v, ..t }
         .Emissivity => Settings { emission: v, ..t }
         .Haze => Settings { haze: v, ..t }
@@ -125,14 +126,15 @@ priv fn axis_dial(x: f32, rotate: bool) -> Dial {
     else { if rotate { .RZ } else { .Z } }
 }
 priv fn medium_rows(k: u64) -> u64 {
-    if k == VOLUME_MATERIAL { 2 } else if k == VOLUME_LIGHT { 3 } else { 0 }
+    if k == CAUSTICS { 1 } else if k == VOLUME_MATERIAL { 2 } else if k == VOLUME_LIGHT { 3 } else { 0 }
 }
 priv fn medium_dial(k: u64, row: u64) -> Dial {
+    if k == CAUSTICS { return .Albedo }
     if k == VOLUME_MATERIAL { return if row == 0 { .Albedo } else { .Emissivity } }
     match row { 0 => .RX, 1 => .RY, _ => .Haze }
 }
 priv fn studio_dial(row: u64) -> Dial {
-    match row { 0 => .Intensity, 1 => .RY, 2 => .RX, _ => .Shadows }
+    match row { 0 => .Intensity, 1 => .RY, 2 => .RX, 3 => .Shadows, _ => .Softness }
 }
 priv fn begin_dial(mut s: State, id: u64, d: Dial, clicks: u32) {
     let t = extra(s.patch,id)

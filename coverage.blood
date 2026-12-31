@@ -10,6 +10,7 @@ priv struct Coverage {
     color: Obj
     depth: Obj
     solids: Obj
+    matte: Obj
     textured: Obj
     scatter: Obj
     points: Obj
@@ -31,7 +32,7 @@ priv fn sample_target(device: Obj, format: u64, count: u64) -> Option<Obj> needs
     Metal.texture(device,desc)
 }
 
-priv fn try_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,paint: Obj,gas: Obj,count: u64) -> Option<Coverage> needs { Metal } {
+priv fn try_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,paint: Obj,gas: Obj,matte: Obj,count: u64) -> Option<Coverage> needs { Metal } {
     let .Some(color) = sample_target(device,RGBA16_FLOAT,count) else { return .None }
     defer Metal.release(color)
     let .Some(depth) = sample_target(device,252,count) else { return .None }
@@ -46,6 +47,9 @@ priv fn try_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,paint: 
     let error: u64 = 0
     let .Some(solids) = Metal.renderPipeline(device,desc,mut error) else { return .None }
     defer Metal.release(solids)
+    Metal.fragment(desc,matte)
+    let .Some(diffuse) = Metal.renderPipeline(device,desc,mut error) else { return .None }
+    defer Metal.release(diffuse)
     Metal.fragment(desc,paint)
     let .Some(textured) = Metal.renderPipeline(device,desc,mut error) else { return .None }
     defer Metal.release(textured)
@@ -56,13 +60,13 @@ priv fn try_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,paint: 
     Metal.fragment(desc,f)
     Metal.blend(attachment,true)
     let .Some(points) = Metal.renderPipeline(device,desc,mut error) else { return .None }
-    .Some(Coverage { count,color: Metal.retain(color),depth: Metal.retain(depth),solids: Metal.retain(solids),textured: Metal.retain(textured),scatter: Metal.retain(scatter),points })
+    .Some(Coverage { count,color: Metal.retain(color),depth: Metal.retain(depth),solids: Metal.retain(solids),matte: Metal.retain(diffuse),textured: Metal.retain(textured),scatter: Metal.retain(scatter),points })
 }
 
-priv fn open_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,paint: Obj,gas: Obj,preferred: u64) -> Option<Coverage> needs { Metal } {
+priv fn open_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,paint: Obj,gas: Obj,matte: Obj,preferred: u64) -> Option<Coverage> needs { Metal } {
     for count in [8u64,4,2] {
         if count <= preferred && Metal.samples(device,count) {
-            if try_coverage(device,desc,v,f,mv,mf,paint,gas,count) is .Some(aa) { return .Some(aa) }
+            if try_coverage(device,desc,v,f,mv,mf,paint,gas,matte,count) is .Some(aa) { return .Some(aa) }
         }
     }
     .None
@@ -71,6 +75,7 @@ priv fn open_coverage(device: Obj,desc: Obj,v: Obj,f: Obj,mv: Obj,mf: Obj,paint:
 priv fn close_coverage(aa: Coverage) needs { Metal } {
     Metal.release(aa.points)
     Metal.release(aa.solids)
+    Metal.release(aa.matte)
     Metal.release(aa.textured)
     Metal.release(aa.scatter)
     Metal.release(aa.depth)

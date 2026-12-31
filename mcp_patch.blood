@@ -67,6 +67,7 @@ priv struct McpChange {
 }
 
 priv fn mcp_settings(k: u64) -> Vec<str> {
+    if k == TRIM { return ["value","detail","start","end","offset","speed","length","phase","feather","loop_mode","pinned"] }
     let keys: Vec<str> = []
     if has_value(k) { keys.push("value"); keys.push("pinned") }
     let (_,hi) = detail_bounds(k)
@@ -76,6 +77,7 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     if k == TORUS || k == FLOW { keys.push("tube") }
     if k == MATERIAL { keys.push("metallic") }
     if k == VOLUME_NOISE { keys.push("seed") }
+    if k == CAUSTICS { keys.push("scattering") }
     if k == VOLUME_MATERIAL { keys.push("scattering"); keys.push("emission") }
     if k == VOLUME_LIGHT { keys.push("rx"); keys.push("ry"); keys.push("haze") }
     if k == DISPLACE { keys.push("rest") }
@@ -83,7 +85,7 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     if k == LAYER_TRANSFORM || k == TRANSFORM || k == OUTPUT || k == PROXIMITY { keys.push("x"); keys.push("y"); keys.push("z") }
     if k == TRANSFORM || k == OUTPUT || k == RENDER { keys.push("rx"); keys.push("ry") }
     if k == LAYER_TRANSFORM || k == TRANSFORM { keys.push("rz"); keys.push("spin") }
-    if k == RENDER { keys.push("light"); keys.push("shadow") }
+    if k == RENDER { keys.push("light"); keys.push("shadow"); keys.push("softness") }
     move keys
 }
 
@@ -110,6 +112,7 @@ priv fn mcp_dial(key: str) -> Option<Dial> {
     if key == "rest" { return .Some(.Rest) }
     if key == "light" { return .Some(.Intensity) }
     if key == "shadow" { return .Some(.Shadows) }
+    if key == "softness" { return .Some(.Softness) }
     if key == "scattering" { return .Some(.Albedo) }
     if key == "emission" { return .Some(.Emissivity) }
     if key == "haze" { return .Some(.Haze) }
@@ -132,6 +135,22 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
     for key in mcp_settings(k) {
         let row = McpSetting { parameter: key.clone(), input: "value", label: key.clone() }
         if key == "pinned" { row.input = "enabled" }
+        else if k == TRIM {
+            let lane = trim_lane(key)
+            let (lo,hi) = trim_limits(lane)
+            row.minimum = .Some(lo)
+            row.maximum = .Some(hi)
+            row.initial = .Some(trim_read(n,Trim {},lane))
+            row.label = match lane {
+                1 => "Start (% whole, also detail)"
+                2 => "End (% whole, also value)"
+                4 => "Speed (signed %/s)"
+                6 => "Length (% of path, zero unlinks tail)"
+                8 => "Feather (% of segment at each tip)"
+                9 => "Loop mode (0 Clamp, 1 Wrap, 2 Ping-pong)"
+                _ => "${trim_name(lane)} (%)"
+            }
+        }
         else if key == "colour" || key == "end_colour" { row.input = "hex" }
         else if key == "middle_colour" {
             row.input = "hex"
@@ -155,7 +174,7 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
             else {
                 row.label = detail_name(k)
                 if k == VOLUME_MATERIAL { row.label = "Anisotropy (90 + 100 × g)" }
-                if k == CURL_NOISE || k == VOLUME_NOISE { row.label = "${detail_name(k)} (%)" }
+                if k == CAUSTICS || k == CURL_NOISE || k == VOLUME_NOISE { row.label = "${detail_name(k)} (%)" }
                 if k == EXPOSURE { row.label = "Gamma (100 = 1.0)" }
                 if k == ARC { row.label = "Sweep (degrees)" }
                 if k == FLOW { row.label = "Speed (100 = 8 s)" }
@@ -207,6 +226,12 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
     }
     if op.hex is .Some || op.enabled is .Some { return "Numeric control requires value only." }
     let .Some(v) = op.value else { return "Numeric value missing." }
+    if n.kind == TRIM {
+        let lane = trim_lane(key)
+        if !trim_valid(lane,v) { return "Trim Curve value outside its range. Start, End and Loop mode use whole numbers." }
+        trim_write(mut p,id,lane,v)
+        return ""
+    }
     if key == "value" || key == "detail" || key == "preview" {
         let (min,max) = mcp_integer_bounds(n.kind,key)
         if !(v >= min && v <= max && std.f32.floor(v) == v) { return "Expected a whole number in $min to $max." }
@@ -328,6 +353,7 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
         if stage.patch.nodes[id].kind != NONE { return "ID $id is in use." }
         stage.patch.nodes[id] = node(k,x,y)
         set_extra(mut stage.patch,id,Settings {})
+        store_trim(mut stage.patch,id,Trim {})
         if op.label is .Some(label) {
             if k != CONTROL { return "Only Control nodes take a label." }
             store_note(mut stage.patch,id,Note { title: label.trim().clone() })
@@ -378,19 +404,13 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     }
     if key != "connect" && key != "disconnect" { return "Unknown operation." }
     let lane = op.lane.unwrap_or(0)
-    if lane >= 5 || !inlet(n.kind,lane) { return "No input at this lane. Use vessel_describe_node." }
+    if !inlet(n.kind,lane) { return "No input at this lane. Use vessel_describe_node." }
     let src = resolve(op.source)
     if key == "connect" {
         if src >= stage.patch.nodes.len() || stage.patch.nodes[src].kind == NONE { return "Unknown source ID." }
         if !compatible(stage.patch,src,id,lane) { return "Incompatible sockets or cycle." }
     }
-    stage.patch.nodes[id] = match lane {
-        0 => Node { src, ..n }
-        1 => Node { field: src, ..n }
-        2 => Node { signal: src, ..n }
-        3 => Node { rotation: packed(src), ..n }
-        _ => Node { selection: packed(src), ..n }
-    }
+    plug(mut stage.patch,src,id,lane)
     if src != NONE && ordered(stage.patch).ids.len() != mcp_node_count(stage.patch) { return "Connection would create a cycle." }
     ""
 }
@@ -486,11 +506,12 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
     app.draft = AgentDraft {}
     before_agent(mut app)
     checkpoint(mut app)
-    if app.keys.enabled || app.mouse.enabled || mic_selected(app) {
+    if app.socket.enabled || app.keys.enabled || app.mouse.enabled || mic_selected(app) {
         for op in edit.ops {
             if op.op == "clear" || op.op == "preset" {
                 if app.keys.enabled { choose_typing(mut app,false) }
                 if app.mouse.enabled { choose_cursor(mut app,false) }
+                if app.socket.enabled { choose_socket(mut app,false) }
                 stop_mic(mut app)
                 break
             }

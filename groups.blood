@@ -44,7 +44,7 @@ priv fn valid_label(value: str) -> bool {
 }
 
 priv fn portal_valid(p: Patch, group: u16, id: u64, lane: u64) -> bool {
-    if id >= p.nodes.len() || lane > OUTLET { return false }
+    if id >= p.nodes.len() || lane > 8 { return false }
     let n = p.nodes[id]
     if n.kind == NONE || n.group != group { return false }
     if lane == OUTLET { return n.kind != OUTPUT && n.kind != NOTE }
@@ -136,8 +136,8 @@ priv fn new_interface(p: Patch, group: u16) -> NodeGroup {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        for lane in 0..5 {
-            let src = link(n,lane)
+        for lane in INPUT_LANES {
+            let src = wire_source(p,i,lane)
             if src == NONE || n.group == p.nodes[src].group { continue }
             if n.group == group { publish(mut g,i,lane) }
             if p.nodes[src].group == group { publish(mut g,src,OUTLET) }
@@ -217,8 +217,8 @@ priv fn sync_faces(mut s: State) {
         let n = s.patch.nodes[i]
         let dst = by_group.get_cloned(n.group) ?? NONE
         if dst != NONE && faces[dst].leader == NONE { faces[dst] = GroupFace { leader: i,..faces[dst] } }
-        for lane in 0..5 {
-            let src = link(n,lane)
+        for lane in INPUT_LANES {
+            let src = wire_source(s.patch,i,lane)
             if src == NONE || s.patch.nodes[src].group == n.group { continue }
             if dst != NONE { faces[dst] = GroupFace { inputs: faces[dst].inputs+1,..faces[dst] } }
             if by_group.get_cloned(s.patch.nodes[src].group) is .Some(k) {
@@ -250,9 +250,25 @@ priv fn toggle_group(mut s: State, group: u16) {
     select_group(mut s.patch,group,false)
     set_interface(mut s.patch,move g)
     place_group(mut s,group)
-    if !folded_group(s.patch,group) { unpack_frame(mut s,group) }
-    if s.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
-    else {
+    let opening = !folded_group(s.patch,group)
+    if opening { unpack_frame(mut s,group) }
+    if s.fitted || (!opening && s.focused_section == group) {
+        fit(mut s,s.viewport.x,s.viewport.y)
+        // Keep the frame title and the first chain legible on very large
+        // boards. Folding the group again returns to the overview.
+        if opening && s.scale < 0.43 && s.viewport.x > 0.0 && s.viewport.y > 0.0 {
+            fit_selection(mut s,s.viewport.x,s.viewport.y)
+            s.focused_section = group
+            if s.scale < 0.57 {
+                for box in group_boxes(s.patch) {
+                    if box.group != group { continue }
+                    s.scale = clamp((s.viewport.x-116.0)/(box.right-box.left),0.63,1.0)
+                    s.pan = point(58.0-box.left*s.scale,123.0-box.top*s.scale)
+                    break
+                }
+            }
+        }
+    } else {
         for i in 0..s.patch.nodes.len() {
             if s.patch.nodes[i].group != group { continue }
             let .Some(r) = visible_rect(s,i) else { continue }

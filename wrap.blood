@@ -1,0 +1,206 @@
+namespace vessel
+
+// A player is a private, self-contained copy of this runtime plus a saved
+// document. Never run a build script, look inside user projects or write
+// through a path supplied by the document.
+priv const PLAYER_BINARY: str = "/Contents/MacOS/VesselPlayer"
+priv const WRAP_HELP: str = """
+vessel wrap Board.vessel "My player.app" [--icon ART.png|frame|vessel] [--sign development|FINGERPRINT|adhoc] [--wallpaper]
+vessel wrap --identities
+
+For local playback only. The destination must be new. The default icon comes from the active Output.
+For custom art supply a full-bleed square PNG, 512–4096 px and up to 16 MiB.
+Default signing is ad hoc. Use development for a single Apple Development identity, or its full fingerprint.
+Use --wallpaper to open at desktop level, with a menu bar control to return or quit.
+Signing is local. No uploads, notarization or login items.
+"""
+priv fn runtime_path() -> Option<str> needs { Sound,DataHost,Files,Metal } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let .Some(exe) = DataHost.executable(Sound.bundle(Sound.bundleClass())) else { return .None }
+    let .Some(bytes) = DataHost.utf8(exe,4) else { return .None }
+    data_string(bytes,4096)
+}
+
+priv fn player_name(path: str) -> Option<str> {
+    if !path.ends_with(".app") { return .None }
+    let leaf = std.path.file_name(path) ?? return .None
+    if leaf.starts_with(".") || leaf.contains(":") { return .None }
+    let name = leaf[0..leaf.len-4]
+    if name.is_empty() || project_title(name) != name { return .None }
+    .Some(name.clone())
+}
+
+priv fn player_manifest(name: str,id: str,icon: bool,wallpaper:bool = false) -> str {
+    // Quotes are harmless in XML text. Escape all three content delimiters.
+    let title = name.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+    let agent = if wallpaper { "<key>LSUIElement</key><true/>" } else { "" }
+    let image = if icon { "<key>CFBundleIconFile</key><string>AppIcon</string>" } else { "" }
+    """
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.mubarakmarafa.vessel.player.$id</string>
+    <key>CFBundleExecutable</key><string>VesselPlayer</string>
+    <key>CFBundleName</key><string>$title</string>
+    <key>CFBundleDisplayName</key><string>$title</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Use system playback levels to animate this visualizer. Audio stays on your Mac.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Use microphone levels to animate this visualizer. Audio stays on your Mac.</string>
+    $image
+    $agent
+</dict>
+</plist>
+"""
+}
+
+priv fn player_copy(from: str,to: str) -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.copy_file(from,to) ?? 0) > 0
+}
+
+// renamex_np(RENAME_EXCL) publishes the complete app, or nothing. A second
+// invocation cannot replace a file or directory even if it appears mid-copy.
+priv fn player_publish(stage: str,dest: str) -> bool needs { Documents } {
+    provide { std.mem.Arena } {
+        let src = std.ffi.CStr.from_str(stage) ?? return false
+        let dst = std.ffi.CStr.from_str(dest) ?? return false
+        Documents.rename_exclusive(src,dst,4) == 0
+    }
+}
+
+priv fn playable(p: Patch) -> bool {
+    if p.active >= p.nodes.len() || p.nodes[p.active].kind != OUTPUT || p.nodes[p.active].src == NONE { return false }
+    let plan = live_plan(p,0.0,Signals {})
+    plan.warning == ""
+}
+
+priv fn wrap_player(binary: str,source: str,dest: str,opts: WrapOptions) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Random,Documents,Metal } {
+    if !source.ends_with(".vessel") { return "Choose a saved .vessel file." }
+    let .Some(p) = read_project(source) else { return "Could not read a valid Vessel project." }
+    write_player(binary,p,dest,opts)
+}
+
+// Both the agent and the Save panel use exactly the same validation, bundle
+// layout, signing check and exclusive final rename. No player can overwrite a file.
+priv fn write_player(binary: str,p:Patch,dest:str,opts:WrapOptions) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Random,Documents,Metal } {
+    let .Some(name) = player_name(dest) else { return "Choose a .app name of up to 48 characters." }
+    if !dest.starts_with("/") || dest.contains(".app/") || (std.sys.Fs.exists(dest) ?? true) {
+        return "Choose a new destination outside an app. Existing files are never replaced."
+    }
+    if !playable(p) { return "Connect a working image to the active Output before wrapping." }
+    let signer = "-"
+    if opts.identity != "adhoc" {
+        let .Some(ids) = player_identities() else { return "Could not check the local signing identities." }
+        let .Some(id) = choose_identity(ids,opts.identity) else {
+            return if ids.len() == 0 { "No Apple Development identity is available. Use --sign adhoc for a local copy." }
+                else { "Choose one Apple Development certificate with --sign FINGERPRINT from wrap --identities." }
+        }
+        signer = id.clone()
+    }
+    let board = encode_patch(p)
+    if board.len > PROJECT_LIMIT || decode_patch(board).is_none() { return "Could not embed this board." }
+    let parent = std.path.parent(dest) ?? return "Missing destination folder."
+    let dir = std.path.parent(binary) ?? return "Could not find the current executable."
+    let bundled = dir.ends_with("/Contents/MacOS")
+    let root = if bundled { std.path.join(std.path.parent(dir) ?? return "Missing bundle.","Resources") } else { dir.clone() }
+    let docs = if bundled { root.clone() } else { std.path.join(root,"docs") }
+    let id = std.Uuid.v4() ?? return "Could not create a player identifier."
+    let stage = std.path.join(parent,".vessel-${id.text()}.app")
+    std.sys.Fs.create_dir_mode(stage,0o700) ?? return "Could not create the player beside the destination."
+    let contents = "$stage/Contents"
+    let resources = "$contents/Resources"
+    let installed = false
+    defer { if !installed { std.sys.Fs.remove_tree(stage) ?? () } }
+    std.sys.Fs.create_dir_mode(contents,0o755) ?? return "Could not create the bundle."
+    std.sys.Fs.create_dir_mode("$contents/MacOS",0o755) ?? return "Could not create the executable folder."
+    std.sys.Fs.create_dir_mode(resources,0o755) ?? return "Could not create the resources folder."
+    if !player_copy(binary,"$stage$PLAYER_BINARY") { return "Could not copy the Vessel runtime." }
+    if !player_copy("$root/LICENSE","$resources/LICENSE") ||
+       !player_copy("$docs/central-licence.md","$resources/central-licence.md") ||
+       !player_copy("$docs/icons.md","$resources/icons.md") {
+        return "Missing runtime notices. Use the Vessel.app executable or a build in the source root."
+    }
+    let icon = if bundled { "$root/AppIcon.icns" } else { "$root/.build/AppIcon.icns" }
+    if opts.icon == "vessel" {
+        if !player_copy(icon,"$resources/AppIcon.icns") { return "No bundled icon. Use --icon frame or supply square PNG artwork." }
+    } else {
+        let .Some(art) = (if opts.icon == "frame" { frame_icon(p) } else { icon_art(opts.icon) }) else {
+            return if opts.icon == "frame" { "Could not render the icon. Check the Output or supply a square PNG." }
+                else { "Choose a square PNG, 512–4096 pixels, up to 16 MiB." }
+        }
+        if !make_icns(stage,art) { return "Could not build the Mac icon." }
+    }
+    std.sys.write_text("$resources/Board.vessel",board) ?? return "Could not write the board."
+    std.sys.write_text("$resources/Title.txt",name) ?? return "Could not write the player name."
+    if opts.wallpaper { std.sys.write_text("$resources/Presentation","wallpaper") ?? return "Could not set desktop mode." }
+    std.sys.write_text("$contents/Info.plist",player_manifest(name,id.text(),true,opts.wallpaper)) ?? return "Could not write Info.plist."
+    if !player_sign(stage,signer,mic_node(p,true)) { return "Could not sign or verify this app. Check access to the selected signing identity." }
+    installed = player_publish(stage,dest)
+    if !installed { return "Could not publish the player. Choose a different destination." }
+    ""
+}
+
+priv struct WrapOptions {
+    icon: str = "frame"
+    identity: str = "adhoc"
+    wallpaper: bool = false
+}
+
+priv fn wrap_options(args: Vec<str>) -> Option<WrapOptions> {
+    let opts = WrapOptions {}
+    let icon = false
+    let sign = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--wallpaper" && !opts.wallpaper {
+            opts.wallpaper = true
+            i += 1
+            continue
+        }
+        if i+1 >= args.len() || args[i+1].is_empty() || args[i+1].starts_with("--") { return .None }
+        let value = args[i+1]
+        if arg == "--icon" && !icon {
+            opts.icon = value.clone()
+            icon = true
+        } else if arg == "--sign" && !sign {
+            if value != "adhoc" && value != "development" && !signing_id(value) { return .None }
+            opts.identity = value.clone()
+            sign = true
+        } else { return .None }
+        i += 2
+    }
+    .Some(move opts)
+}
+
+priv fn wrap_cli(binary: str) -> u8 needs { std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.FsSys,std.sys.Process,std.sys.Random,Documents,Metal } {
+    let source = std.sys.Env.arg(1) ?? ""
+    if source == "--identities" && std.sys.Env.arg(2).is_none() {
+        let .Some(ids) = player_identities() else { std.sys.Stdio.write_out("Cannot read signing identities.\n") ?? (); return 3 }
+        std.sys.Stdio.write_out("Apple Development identities available for local signing: ${ids.len()}\n") ?? return 3
+        for id in ids { std.sys.Stdio.write_out("$id\n") ?? return 3 }
+        return 0
+    }
+    let output = std.sys.Env.arg(2) ?? ""
+    if source.is_empty() || source == "--help" || output.is_empty() {
+        std.sys.Stdio.write_out(WRAP_HELP) ?? ()
+        return if source == "--help" { 0 } else { 2 }
+    }
+    let args: Vec<str> = []
+    while std.sys.Env.arg(3+args.len()) is .Some(arg) { args.push(arg.clone()) }
+    let .Some(opts) = wrap_options(args) else { std.sys.Stdio.write_out(WRAP_HELP) ?? (); return 2 }
+    let cwd = std.sys.cwd() ?? return 2
+    let dest = if output.starts_with("/") { output.clone() } else { std.path.join(cwd,output) }
+    let issue = wrap_player(binary,source,dest,opts)
+    if !issue.is_empty() { std.sys.Stdio.write_out("$issue\n") ?? (); return 3 }
+    let signer = if opts.identity == "adhoc" { "Ad hoc" } else { "Apple Development" }
+    let hint = if opts.wallpaper { "Use the menu bar to pause, return to a window or quit." } else { "Hover at top right for controls." }
+    std.sys.Stdio.write_out("Created $dest for this Mac. $signer signature verified. $hint\n") ?? ()
+    0
+}

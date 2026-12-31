@@ -245,12 +245,14 @@ priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) ->
     id
 }
 
-priv fn flow_path(p: Patch, id: u64, mut data: buf<f32>) -> bool {
+priv fn flow_path(p: Patch,id: u64,mut data: buf<f32>,live: Signals = Signals {},clock: CurveClock = CurveClock {}) -> bool {
     let n = p.nodes[id]
+    if n.kind == TRIM { return pack_trim(p,id,live,clock,TRIM_SITES,mut data) }
     if n.kind == SVG_PATH { return pack_ink(p,id,INK_SITES,mut data) }
     if n.kind != FLOW { return true }
     if n.src >= p.nodes.len() || !curve_path(p.nodes[n.src].kind) { return false }
     let path = p.nodes[n.src]
+    if path.kind == TRIM && !pack_trim(p,n.src,live,clock,TRIM_SITES,mut data) { return false }
     if path.kind==SVG_PATH && !pack_ink(p,n.src,INK_SITES,mut data) {return false}
     std.buf.set(mut data,5,path.kind.to_f32())
     std.buf.set(mut data,6,n.detail.to_f32())
@@ -259,9 +261,10 @@ priv fn flow_path(p: Patch, id: u64, mut data: buf<f32>) -> bool {
     true
 }
 
-priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings) -> Plan {
+priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {}) -> Plan {
     let stack: Vec<Branch> = [Branch { id: start }]
     let layers: Vec<Draw> = []
+    let trim_space = for entry in p.nodes { if entry.kind == TRIM { break true } } else { false }
     let ink_space=for entry in p.nodes { if entry.kind == SVG_PATH { break true } } else { false }
     let count: u64 = 0
     let submitted: u64 = 0
@@ -299,7 +302,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             continue
         }
         let u = base
-        let data = std.buf.filled<f32>(if ink_space {INK_END} else {DRAW_FLOATS+96},0.0)
+        let data = std.buf.filled<f32>(if trim_space { TRIM_END } else if ink_space {INK_END} else {DRAW_FLOATS+96},0.0)
         set_scene(mut data,b.pose,view,studio)
         if live.listening {
             for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
@@ -308,7 +311,9 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let modifier_limit = "Use up to $MAX_WARPS deformations per draw and 32 nodes per weight."
         // Keep the legacy front-facing view for standalone grid studies.
         // Once joined, all solids share the same view and shadow projection.
-        if joined { std.buf.set(mut data,353,1.0) }
+        // Preserve the 0 / 1 camera flag at zero light radius. Encode the
+        // light radius away from that boundary to keep the draw prefix small.
+        std.buf.set(mut data,353,if joined { 1.0+studio.softness } else { -studio.softness })
         let vertices: u64 = 0
         let sites: u64 = 1
         let material = b.material
@@ -350,8 +355,16 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                     warning = "This SVG path has no length."
                     continue
                 }
-                vertices = curve_mesh(p,proto,live,mut data)
-                if vertices == 0 { warning = "Connect a Helix, Spline, Arc or SVG Path to the sweep."; continue }
+                if path_id < p.nodes.len() && p.nodes[path_id].kind == TRIM {
+                    vertices = trimmed_mesh(p,path_id,proto,live,clock,mut data,b.steps == 0 && model.steps == 0)
+                    if vertices == 0 {
+                        if std.buf.get(data,302) != TRIM.to_f32() { warning = "Trim needs a source path and supported per-curve fields of at most 32 nodes." }
+                        continue
+                    }
+                } else {
+                    vertices = curve_mesh(p,proto,live,mut data)
+                    if vertices == 0 { warning = "Connect a Helix, Spline, Arc, SVG Path or Trim Curve to the sweep."; continue }
+                }
             }
             store_pose(mut data,320,model.pose)
             store_pose(mut data,332,Pose {})
@@ -374,7 +387,16 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 std.buf.set(mut data,6,if src.kind == STARS { src.detail.to_f32() } else { primitive_detail(src).to_f32() })
                 std.buf.set(mut data,7,sites.to_f32())
                 std.buf.set(mut data,301,extra(p,id).tube)
-                if !flow_path(p,id,mut data) { warning = "Connect a path to Flow on Curve."; continue }
+                if !flow_path(p,id,mut data,live,clock) { warning = "Connect a path to Flow on Curve."; continue }
+                if src.kind == TRIM {
+                    let divisions = std.buf.get(data,TRIM_SITES+7)+std.buf.get(data,TRIM_SITES+8)
+                    if divisions < 1.0 { continue }
+                    sites = divisions.to_u64()+if std.buf.get(data,TRIM_SITES+5)>0.0 { 0 } else { 1 }
+                    std.buf.set(mut data,5,divisions)
+                    std.buf.set(mut data,7,sites.to_f32())
+                    u.strands = divisions
+                }
+                if src.kind == FLOW && std.buf.get(data,5) == TRIM.to_f32() && std.buf.get(data,TRIM_SITES+2)<=0.0 { continue }
                 store_pose(mut data,332,source.pose)
                 if !encode_modifiers(p,source,live,0,372,mut data) { warning = modifier_limit.clone(); continue }
                 step = source.steps
@@ -395,7 +417,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         } else {
             let id = point_modifiers(p,if n.kind == TRAIL { n.src } else { b.id },live,mut u)
             if id == NONE || !point_kind(p.nodes[id].kind) { continue }
-            if !flow_path(p,id,mut data) { warning = "Connect a path to Flow on Curve."; continue }
+            if !flow_path(p,id,mut data,live,clock) { warning = "Connect a path to Flow on Curve."; continue }
+            if p.nodes[id].kind == FLOW && std.buf.get(data,5) == TRIM.to_f32() && std.buf.get(data,TRIM_SITES+2)<=0.0 { continue }
             u.shape = p.nodes[id].kind.to_f32()
             if p.nodes[id].kind == STARS { std.buf.set(mut data,6,p.nodes[id].detail.to_f32()) }
             u.strands = std.f32.floor(driven(p,p.nodes[id],live))
