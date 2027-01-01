@@ -136,11 +136,32 @@ priv fn show_find_target(s: State,size: ui.Size,mut v: ui.View<Msg>) {
         }
     }
 }
-priv fn find_button(mut v: ui.View<Msg>,key: str,text: str,description: str,width: f32,enabled: bool,move msg: Msg) {
+// Match the toolbar with small line icons. Avoid the first-use symbol
+// font lookup and keep their footprint fixed beside the result count.
+priv fn find_button(mut v: ui.View<Msg>,key: str,description: str,width: f32,enabled: bool,move msg: Msg) {
     let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)),hover_bg: .Some(if enabled { rgb(55,55,58) } else { rgb(35,35,36) }),pressed_bg: .Some(rgb(73,73,76)) })
-    v.row(key,ui.Box { w: .Fixed(width),h: .Fixed(34.0),style,align: .Center,justify: .Center }) { v =>
+    v.row(key,ui.Box { w: .Fixed(width),h: .Fixed(34.0),style,align: .Center,justify: .Center,gap: 6.0 }) { v =>
         if enabled { v.on_click(move msg); v.describe_click_label(description) }
-        label(mut v,"label",text,if enabled { ink() } else { rgb(108,108,112) },if width < 36.0 { 16.0 } else { 12.5 })
+        let colour = if enabled { ink() } else { rgb(108,108,112) }
+        if key == "focus" { label(mut v,"label","Focus",colour,12.5) }
+        v.canvas("symbol",ui.Size { w: 14.0,h: 14.0 }) { mut c,_ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.35,ink: colour,caps: ui.CAP_ROUND }
+            if key == "focus" {
+                stroke(mut c,pen,12.0,2.5,12.0,8.0)
+                stroke(mut c,pen,12.0,8.0,2.0,8.0)
+                stroke(mut c,pen,2.0,8.0,5.0,5.0)
+                stroke(mut c,pen,2.0,8.0,5.0,11.0)
+            } else if key == "cancel" {
+                stroke(mut c,pen,3.0,3.0,11.0,11.0)
+                stroke(mut c,pen,3.0,11.0,11.0,3.0)
+            } else {
+                let direction: f32 = if key == "up" { -1.0 } else { 1.0 }
+                let end = 7.0+4.8*direction
+                stroke(mut c,pen,7.0,7.0-4.8*direction,7.0,end)
+                stroke(mut c,pen,7.0,end,3.2,end-3.8*direction)
+                stroke(mut c,pen,7.0,end,10.8,end-3.8*direction)
+            }
+        }
     }
 }
 priv fn find_bar(mut v: ui.View<Msg>,s: State) {
@@ -169,9 +190,9 @@ priv fn find_bar(mut v: ui.View<Msg>,s: State) {
                 label(mut v,"index",count,muted(),12.0)
             }
         }
-        find_button(mut v,"up","↑","Previous result",32.0,n > 1,.Find(.Cycle(false)))
-        find_button(mut v,"down","↓","Next result",32.0,n > 1,.Find(.Cycle(true)))
-        find_button(mut v,"focus","Focus  ↵","Focus on result",74.0,id != NONE,.Find(.Accept))
-        find_button(mut v,"cancel","×","Close Find   Esc",32.0,true,.Escape)
+        find_button(mut v,"up","Previous result",32.0,n > 1,.Find(.Cycle(false)))
+        find_button(mut v,"down","Next result",32.0,n > 1,.Find(.Cycle(true)))
+        find_button(mut v,"focus","Focus on result",74.0,id != NONE,.Find(.Accept))
+        find_button(mut v,"cancel","Close Find   Esc",32.0,true,.Escape)
     }
 }
