@@ -8,6 +8,7 @@ priv struct Sweep {
     path: u64 = NONE
     tube: bool = false
     cropped: bool = false
+    custom: bool = false
     width: f32 = 1.0
     thickness: f32 = 0.0
     twist: f32 = 0.0
@@ -58,8 +59,18 @@ priv fn sweep_key(p: Patch,id: u64,live: Signals,clock: CurveClock,mut key: Vec<
     }
     if s.path == NONE { return true }
     key.push(if s.cropped { 1.0 } else { 0.0 })
-    for v in profile_stamp(p,s.path,live) { key.push(v) }
-    let base = s.path
+    if !sweep_path_key(p,s.path,live,mut key) { return false }
+    if !custom_tube(p.nodes[id]) { return true }
+    let .Some(section) = section_path(p,p.nodes[id].field,live,clock) else { return false }
+    key.push(if section.rebased { 1.0 } else { 0.0 })
+    key.push(section.cut.start)
+    key.push(section.cut.span)
+    key.push(section.cut.feather)
+    sweep_path_key(p,section.path,live,mut key)
+}
+priv fn sweep_path_key(p: Patch,src: u64,live: Signals,mut key: Vec<f32>) -> bool {
+    for v in profile_stamp(p,src,live) { key.push(v) }
+    let base = src
     for _ in 0..PROFILE_DEPTH {
         if base >= p.nodes.len() || !curve_profile(p.nodes[base].kind) { break }
         base = p.nodes[base].src

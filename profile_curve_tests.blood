@@ -1,0 +1,237 @@
+namespace vessel
+
+priv fn cubic_points(mut p: Patch,id: u64,coords: [f32;12]) {
+    let t = tuning(p,id)
+    for k in 0..12 { t.values[HANDLE_ROWS[k]] = coords[k] }
+    store_tuning(mut p,id,t)
+}
+priv fn section_board() -> Patch {
+    let p = editable_sweep(MESH_POINTS)
+    p.nodes[0].field = 5
+    p.nodes[0].value = 12
+    p.nodes[4] = Node { value: 32,..node(BEZIER_SEGMENT,0.0,0.0) }
+    p.nodes.push(Node { value: 8,..node(BEZIER_SEGMENT,0.0,760.0) })
+    cubic_points(mut p,4,[0.0,0.0,0.0, 0.0,0.0,0.33333333, 0.0,0.0,0.66666667, 0.0,0.0,1.0])
+    cubic_points(mut p,5,[-1.0,0.0,0.0, -1.0,0.8,0.27, 1.0,0.8,0.27, 1.0,0.0,0.0])
+    p
+}
+priv fn section_star(reverse: bool) -> InkPath {
+    let path = InkPath { ratio: 1.0,name: "Five points",points: [point(1.0,0.5)] }
+    for i in 1..11 {
+        let r = if i%2 == 0 { 0.5 } else { 0.175 }
+        let angle = TAU_PATH*i.to_f32()*if reverse { -0.1 } else { 0.1 }
+        ink_line(mut path,point(0.5+r*std.f32.cos(angle),0.5-r*std.f32.sin(angle)))
+    }
+    move path
+}
+
+test "custom profile topology and depth match the Blender line and circle studies" {
+    let p = section_board()
+    let .Ok(sheet) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(sheet.cage,297,552,256,512,false)
+    let axial = [0.0f32,0.010631,0.018225,0.022781,0.0243]
+    let radial = [0.12f32,0.114121,0.098601,0.080609,0.072]
+    for i in 0..9 {
+        let q = sheet.cage.points[i]
+        let j = if i <= 4 { i } else { 8-i }
+        assert std.f32.abs(q.z-axial[j]) < 0.000002
+        assert std.f32.abs(std.f32.sqrt(q.x*q.x+q.y*q.y)-radial[j]) < 0.000002
+    }
+    let looped = section_board()
+    looped.nodes[4] = Node { value: 32,detail: 360,..node(ARC,0.0,0.0) }
+    let .Ok(ring) = sweep_cage(looped,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(ring.cage,288,544,256,512,false)
+    for star in [false,true] {
+        let profile = if star { Node { value: 10,..node(SVG_PATH,0.0,0.0) } }
+            else { Node { value: 32,detail: 360,..node(ARC,0.0,0.0) } }
+        p.nodes[0].detail = if star { 10 } else { 6 }
+        p.nodes[5] = profile
+        looped.nodes[0].detail = p.nodes[0].detail
+        looped.nodes[5] = profile
+        if star { set_ink(mut p,5,section_star(true)); set_ink(mut looped,5,section_star(false)) }
+        let .Ok(capped) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+        let .Ok(closed) = sweep_cage(looped,0,Signals {},CurveClock {}) else { assert false; return }
+        if star {
+            check_mesh(capped.cage,330,650,322,656,true)
+            check_mesh(closed.cage,320,640,320,640,true)
+        } else {
+            check_mesh(capped.cage,198,390,194,392,true)
+            check_mesh(closed.cage,192,384,192,384,true)
+        }
+        let f = capped.cage.faces
+        assert poly_normal(capped.cage,f[f.len()-2]).z < -0.99
+        assert poly_normal(capped.cage,f[f.len()-1]).z > 0.99
+        let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+        assert evaluate(saved,0.0).count == capped.cage.points.len()
+    }
+}
+
+test "Curve Tube exposes Profile Curve to native wiring groups and reversible MCP edits" {
+    let s = State { patch: editable_sweep(MESH_POINTS),mcp_mode: 2 }
+    let original = encode_patch(s.patch)
+    let height = tall(s.patch.nodes[0])
+    assert inlet(CURVE_TUBE,1) && compatible(s.patch,4,0,1)
+    assert !compatible(s.patch,1,0,1)
+    let doc = mcp_describe(CURVE_TUBE,true)
+    let .Some(inputs) = doc.inputs else { assert false; return }
+    assert inputs.len() == 3 && inputs[1].name == "Profile Curve"
+    let edit = r#"{"base_revision":0,"ops":[
+        {"op":"add_node","kind":"Bézier Segment","id":5,"value":8},
+        {"op":"add_node","kind":"Control","id":6,"value":100,"label":"Section arch"},
+        {"op":"connect","source":5,"id":0,"lane":1},
+        {"op":"connect","source":6,"id":5,"lane":3},
+        {"op":"set_group","group":{"id":1,"members":[4,0],"name":"Rail","collapsed":true,
+          "ports":[{"node":0,"lane":1,"label":"Profile Curve"},{"node":0,"lane":2,"label":"Radius"},{"node":0,"lane":5,"label":"Mesh"}]}}
+    ]}"#
+    assert !mcp_apply(mut s,edit).failed
+    assert valid_groups(s.patch) && tall(s.patch.nodes[0]) == height
+    assert compatible(s.patch,6,0,2) && !compatible(s.patch,6,0,1)
+    let saved = encode_patch(s.patch)
+    let .Some(p) = decode_patch(saved) else { assert false; return }
+    assert p.nodes[0].field == 5 && wire_source(p,5,3) == 6
+    assert evaluate(p,0.0).count == 32*9
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == saved
+}
+test "profile cache follows both curves and the trimming clock independently" {
+    let p = section_board()
+    p.nodes[2].src = 0
+    p.nodes.push(Node { value: 100,..node(CONTROL,0.0,0.0) })
+    let t = tuning(p,5)
+    t.links[3] = packed(6)
+    store_tuning(mut p,5,t)
+    let clock = CurveClock {}
+    let a = live_plan(p,0.0,Signals {},clock)
+    assert a.mesh.cage.points == 297 && a.mesh.vertices == 1536
+    cache_meshes(mut clock,a)
+    let b = live_plan(p,0.0,Signals {},clock)
+    assert b.mesh.cage.data == a.mesh.cage.data
+    p.nodes[6].value = 65
+    let c = live_plan(p,0.0,Signals {},clock)
+    assert c.mesh.cage.key != a.mesh.cage.key && c.mesh.cage.data != a.mesh.cage.data
+    p.nodes[5] = Node { value: 32,detail: 360,..node(ARC,0.0,0.0) }
+    p.nodes.push(Node { src: 5,value: 65,detail: 0,..node(TRIM,0.0,0.0) })
+    store_trim(mut p,7,Trim { speed: 10.0,loop_mode: 1 })
+    p.nodes[0].field = 7
+    let d = live_plan(p,0.0,Signals {},clock)
+    cache_meshes(mut clock,d)
+    let e = live_plan(p,2.0,Signals { seconds: 2.0 },clock)
+    assert d.mesh.cage.points == 297 && e.mesh.cage.data != d.mesh.cage.data
+    p.nodes[0].field = NONE
+    let plain = live_plan(p,2.0,Signals {},clock)
+    assert plain.mesh.cage.points == 0 && !indexed_mesh(plain.mesh.cage)
+}
+
+@timeout(ms: 60000)
+test "Metal distributes on concave profile caps and instantiates the same bent open surface" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = section_board()
+        p.nodes[5] = Node { value: 10,..node(SVG_PATH,0.0,0.0) }
+        set_ink(mut p,5,section_star(true))
+        p.nodes[0].detail = 10
+        p.nodes[1] = Node { value: 4096,src: 0,..node(DISTRIBUTE_FACES,0.0,0.0) }
+        let state = evaluate(p,0.0)
+        assert state.count == 4096 && state.mesh.instances[0].triangles == 656
+        let sites = read_model_sites(mut gpu,p,0.0)
+        assert sites.len() == 4096*16
+        let caps: u64 = 0
+        for i in 0..4096 {
+            let q = model_xyz(sites,i*16)
+            assert q.z >= -0.00001 && q.z <= 1.15001
+            assert q.x*q.x+q.y*q.y <= 0.13801*0.13801
+            if q.z < 0.00001 || q.z > 1.14999 { caps += 1 }
+        }
+        // The two cap areas and the ten side rectangles predict ~3.35%.
+        assert caps > 80 && caps < 200
+        let assembly = section_board()
+        assembly.nodes.push(Node { value: 3,detail: 15,..node(MESH_LINE,0.0,0.0) })
+        assembly.nodes.push(Node { value: 21,src: 0,..node(BEND,0.0,0.0) })
+        assembly.nodes[1] = Node { src: 6,field: 7,value: 100,..node(SCATTER,0.0,0.0) }
+        let plan = evaluate(assembly,0.0)
+        let zero = std.buf.filled<f32>(1024,0.0)
+        assert plan.count == 3 && plan.mesh.motion.mode == MODEL_SITES && plan.mesh.cage.points == 297
+        assert frame(mut gpu,plan,zero,zero,true) != 0
+        for k in [MESH_BEVEL,SUBDIVISION_SURFACE,EXTRUDE_FACES] {
+            assembly.nodes[1] = Node { src: 0,value: 1,..node(k,0.0,0.0) }
+            let edit = evaluate(assembly,0.0)
+            assert edit.warning.is_empty() && edit.mesh.cage.points >= 297
+            assert frame(mut gpu,edit,zero,zero,true) != 0
+        }
+    }
+}
+
+test "additional SVG profile sides retain angular anchors and triangulate straight runs" {
+    let p = section_board()
+    p.nodes[5] = Node { value: 30,..node(SVG_PATH,0.0,0.0) }
+    set_ink(mut p,5,section_star(false))
+    let .Ok(anchors) = cross_section(p,5,10,Signals {},CurveClock {}) else { assert false; return }
+    for count in [11u64,12,17,32] {
+        let .Ok(profile) = cross_section(p,5,count,Signals {},CurveClock {}) else { assert false; return }
+        assert profile.closed && profile.points.len() == count
+        for q in anchors.points {
+            let found = for v in profile.points { if v_length(v_sub(q,v)) < 0.000002 { break true } } else { false }
+            assert found
+        }
+        p.nodes[0].detail = count.to_u16()
+        let .Ok(mesh) = prepared_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+        let start = mesh.data.len()-(count-2)*6
+        for j in 0..((count-2)*2) {
+            let q = [V3 {};3]
+            for k in 0..3 {
+                let slot = std.f32.to_bits(mesh.data[start+3*j+k]).to_u64()*8
+                q[k] = model_xyz(mesh.data,slot)
+            }
+            assert v_length(v_cross(v_sub(q[1],q[0]),v_sub(q[2],q[0]))) > 0.0000001
+        }
+    }
+}
+
+test "Profile Curve has an independent native jack and searchable drag choices" {
+    let s = State { patch: Patch { nodes: [
+        node(BEZIER_SEGMENT,0.0,0.0),
+        Node { src: 0,..node(CURVE_TUBE,410.0,130.0) },
+        node(ARC,0.0,780.0)
+    ] } }
+    for query in ["curve to mesh","profile curve","cross section"] {
+        assert matches(State { query: query.clone() })[0] == CURVE_TUBE
+    }
+    assert matches(State { patch: s.patch.clone(),query: "Profile Curve",pending: 2 })[0] == CURVE_TUBE+KINDS
+    let choices = matches(State { patch: s.patch.clone(),query: "Curve Tube",pending: 2 })
+    assert choices.contains(CURVE_TUBE) && choices.contains(CURVE_TUBE+KINDS)
+    let h = tall(s.patch.nodes[1])
+    let input = input_at(s,1,1)
+    let _ = start(mut s,jack_at(s,2,false,false),false,1)
+    motion(mut s,input,true)
+    assert s.patch.nodes[1].field == 2 && s.patch.nodes[1].src == 0 && tall(s.patch.nodes[1]) == h
+    let _ = start(mut s,input,false,1)
+    // Releasing below the canvas must cancel a drag, even on the new jack.
+    motion(mut s,point(780.0,s.viewport.y+10.0),true)
+    assert s.patch.nodes[1].field == 2 && s.patch.nodes[1].src == 0
+    let _ = start(mut s,input,false,1)
+    let empty = point(780.0,400.0)
+    motion(mut s,empty,false)
+    assert s.nav.drop.mode == .Disconnect
+    motion(mut s,empty,true)
+    assert s.patch.nodes[1].field == NONE && s.patch.nodes[1].src == 0
+}
+
+test "profile validation rejects projected crossings and discontinuous open trim sections" {
+    let points: Vec<V3> = [V3 { x: -1.0,y: -0.3 },V3 { x: 0.7,y: 0.5 },V3 { x: 1.0,y: -0.4 },V3 { x: -0.7,y: 0.8 }]
+    assert !orient_section(mut points)
+    let p = section_board()
+    p.nodes.push(Node { value: 12,detail: 63,src: 5,..node(TRIM,0.0,0.0) })
+    store_trim(mut p,6,Trim { loop_mode: 1 })
+    p.nodes[0].field = 6
+    let .Err(reason) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    assert reason.contains("continuous")
+    p.nodes[5] = Node { value: 64,detail: 360,..node(ARC,0.0,0.0) }
+    let .Ok(channel) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(channel.cage,297,552,256,512,false)
+}
