@@ -1,0 +1,221 @@
+namespace vessel
+
+// A Core MIDI port is open only while the user chooses to listen. The
+// packet API lets Blood supply a C function pointer directly. No ObjC block
+// trampoline, MIDI output port, virtual endpoint or external driver is needed.
+priv extern service MidiHost {
+    fn create(name: Obj,notify: u64,context: u64,mut client: u32) -> i32 = "MIDIClientCreate"
+    fn dispose(client: u32) -> i32 = "MIDIClientDispose"
+    @c_symbol("vessel_midi_read") fn reader() -> std.ffi.CFn<fn(u64,u64,u64)>
+    fn input(client: u32,name: Obj,reader: std.ffi.CFn<fn(u64,u64,u64)>,context: u64,mut port: u32) -> i32 = "MIDIInputPortCreate"
+    fn close_input(port:u32) -> i32 = "MIDIPortDispose"
+    fn count() -> u64 = "MIDIGetNumberOfSources"
+    fn source(index: u64) -> u32 = "MIDIGetSource"
+    fn connect(port: u32,source: u32,tag: u64) -> i32 = "MIDIPortConnectSource"
+    fn disconnect(port: u32,source: u32) -> i32 = "MIDIPortDisconnectSource"
+}
+
+// Core MIDI calls the reader on a high-priority thread. Each occupied slot
+// is a single nonzero atomic word. A full queue forces a reset on the next
+// drain so a lost release can never leave a pad held down.
+priv const MIDI_CAPACITY: u64 = 2048
+priv const MIDI_SOURCES: u64 = 32
+priv fn midi_buffer() -> u64 needs { Sound } { Sound.alloc(MIDI_CAPACITY+3,4) }
+priv fn midi_slot(cell:u64, index:u64) -> u64 { cell+12+4*(index%MIDI_CAPACITY) }
+priv fn midi_drop(cell:u64) needs { Sound } { let _ = Sound.swap(0,1,cell+4) }
+
+@c_fn("vessel_midi_read")
+pub fn midi_read(list:u64, context:u64, source:u64) {
+    provide { std.Unsafe,Sound } { midi_packets(list,context,source) }
+}
+
+priv fn midi_packets(list:u64,cell:u64,source:u64) needs { std.Unsafe,Sound } {
+    if list==0 || cell==0 || source==0 || source>MIDI_SOURCES || Sound.load(0,cell+4)!=0 { return }
+    if !Sound.swap(0,1,cell+8) { midi_drop(cell);return }
+    defer { let _=Sound.swap(1,0,cell+8) }
+    let start=Sound.load(0,cell)
+    let index=start.to_u64()
+    defer { let _=Sound.swap(start,index.to_i32(),cell) }
+    let count=std.ffi.Ptr.from_raw<u32>(list).read().to_u64()
+    // arm64 MIDIPacketList has a four-byte count followed by 4-byte
+    // aligned packets. Each packet has an 8-byte timestamp and a u16 length.
+    let packet=list+4
+    for _ in 0..count {
+        let length=std.ffi.Ptr.from_raw<u16>(packet+8).read().to_u64()
+        let data=std.ffi.Ptr.from_raw<u8>(packet+10)
+        let status:u64=0
+        let number:u64=128
+        for pos in 0..length {
+            let byte=data.read_at(pos).to_u64()
+            // Realtime clock bytes can interrupt any message. Ignore
+            // SysEx and unsupported status families, never forward payloads.
+            if byte>=248 { continue }
+            if byte>=128 {
+                status=if byte<160 || (byte>=176 && byte<192) {byte} else {0}
+                number=128
+            } else if status!=0 {
+                if number==128 {number=byte;continue}
+                let packed=(source*16777216+status*65536+number*256+byte).to_i32()
+                if !Sound.swap(0,packed,midi_slot(cell,index)) {midi_drop(cell);return}
+                index=(index+1)%MIDI_CAPACITY
+                number=128
+            }
+        }
+        packet+=(length+13)/4*4
+    }
+}
+
+priv struct MidiPort {
+    client:u32=0
+    port:u32=0
+    cell:u64=0
+    cursor:u64=0
+    endpoints:Vec<u32>=[]
+    scan:u64=0
+    retiring:bool=false
+}
+
+priv fn midi_take(mut port:MidiPort) -> u64 needs {Sound} {
+    if port.cell==0 {return 0}
+    let slot=midi_slot(port.cell,port.cursor)
+    let word=Sound.load(0,slot)
+    if word<=0 || !Sound.swap(word,0,slot) {return 0}
+    port.cursor=(port.cursor+1)%MIDI_CAPACITY
+    word.to_u64()
+}
+
+// Keep the client until process shutdown. Disposing the last client can
+// prevent Core MIDI from starting again. Stop actually closes the input port.
+// Retire the writer before releasing its queue. Retry a failed disposal
+// on the main loop and never re-enable that queue for a new session.
+priv fn midi_stop(mut port:MidiPort) needs {MidiHost,Sound} {
+    if port.cell!=0 {midi_drop(port.cell)}
+    if port.port!=0 {
+        if !port.retiring {
+            for endpoint in port.endpoints {
+                if endpoint!=0 {let _=MidiHost.disconnect(port.port,endpoint)}
+            }
+        }
+        port.retiring=true
+        if MidiHost.close_input(port.port)!=0 {return}
+        port.port=0
+    }
+    if port.cell!=0 {
+        if Sound.load(0,port.cell+8)!=0 {port.retiring=true;return}
+        Sound.free(port.cell)
+    }
+    port=MidiPort {client:port.client}
+}
+
+priv fn midi_finish(move port:MidiPort) needs {MidiHost,Sound} {
+    midi_stop(mut port)
+    if port.client!=0 {let _=MidiHost.dispose(port.client)}
+}
+
+priv fn midi_start(mut port:MidiPort) -> bool needs {MidiHost,Sound,Metal} {
+    let name=Metal.string(Metal.stringClass(),c"Vessel")
+    if port.client==0 && MidiHost.create(name,0,0,mut port.client)!=0 {return false}
+    port.cell=midi_buffer()
+    if port.cell!=0 && MidiHost.input(port.client,name,MidiHost.reader(),port.cell,mut port.port)==0 {return true}
+    midi_stop(mut port)
+    false
+}
+
+// Enumerate on the editor thread, never inside the realtime callback.
+// Preserve held notes on unaffected devices when another one disappears.
+priv fn midi_scan(mut port:MidiPort,mut s:State,now:u64) needs {MidiHost} {
+    port.scan=now+500000000
+    let present:Vec<u32>=[]
+    for i in 0..MidiHost.count() {
+        let endpoint=MidiHost.source(i)
+        if endpoint!=0 && !present.contains(endpoint) {present.push(endpoint)}
+        if present.len()>=MIDI_SOURCES {break}
+    }
+    let removed=false
+    for i in 0..port.endpoints.len() {
+        let old=port.endpoints[i]
+        if old!=0 && !present.contains(old) {
+            let _=MidiHost.disconnect(port.port,old)
+            midi_clear(mut s.live.midi,i+1,0,false)
+            port.endpoints[i]=0
+            removed=true
+        }
+    }
+    // A just-retired source may still have queued data. Leave its slot
+    // unused until the next scan so the data cannot attach to a new device.
+    let failed=false
+    if !removed {
+        for endpoint in present {
+            if port.endpoints.contains(endpoint) {continue}
+            let slot=port.endpoints.len()
+            for j in 0..port.endpoints.len() {
+                if port.endpoints[j]==0 {slot=j;break}
+            }
+            if slot==MIDI_SOURCES {break}
+            if MidiHost.connect(port.port,endpoint,slot+1)!=0 {failed=true;continue}
+            if slot==port.endpoints.len() {port.endpoints.push(endpoint)}
+            else {port.endpoints[slot]=endpoint}
+        }
+    }
+    let count:u64=0
+    for id in port.endpoints {if id!=0 {count+=1}}
+    s.midi.problem=failed
+    s.midi.sources=count
+    s.live.midi.ready=count>0
+}
+
+priv fn midi_drain(mut port:MidiPort,mut s:State,dt:f32) -> bool needs {Sound} {
+    midi_advance(mut s.live.midi,dt)
+    let learning=s.midi.learning!=NONE && s.midi.primed
+    if s.midi.learning!=NONE && s.midi.armed_at!=s.revision {s.midi.learning=NONE}
+    s.midi.primed=true
+    let changed=false
+    let learn_word:u64=0
+    for _ in 0..MIDI_CAPACITY {
+        let word=midi_take(mut port)
+        if word==0 {break}
+        let source=word/16777216
+        if source==0 || source>port.endpoints.len() || port.endpoints[source-1]==0 {continue}
+        let status=(word/65536%256).to_u32()
+        let number=(word/256%256).to_u32()
+        let value=(word%256).to_u32()
+        let fresh=midi_event(mut s.live.midi,source,status,number,value)
+        if learning && fresh && s.midi.learning<s.patch.nodes.len() &&
+           (s.patch.nodes[s.midi.learning].kind==MIDI_CC)==(status/16==11) {
+            // Pick the first control moved. A 14-bit device can put the
+            // fine byte before the coarse byte in the same packet list.
+            if learn_word==0 || (learn_word/65536==word/65536 && number<32 &&
+                status/16==11 && (learn_word/256)%256==number.to_u64()+32) {learn_word=word}
+        }
+        changed=true
+    }
+    if Sound.swap(1,0,port.cell+4) {
+        s.live.midi=MidiFrame {ready:s.midi.sources>0}
+        s.note="MIDI input overloaded · Held notes cleared"
+        return true
+    }
+    if learn_word!=0 {midi_bind(mut s,(learn_word/65536%256).to_u32(),(learn_word/256%256).to_u32())}
+    changed
+}
+
+priv fn midi_tick(mut port:MidiPort,mut s:State,now:u64,dt:f32) -> bool needs {MidiHost,Metal,Sound} {
+    if s.midi.enabled && !has_midi(s.patch) {choose_midi(mut s,false)}
+    if port.retiring {
+        midi_stop(mut port)
+        if port.retiring {return false}
+    }
+    if !s.midi.enabled {
+        if port.port!=0 {midi_stop(mut port);return true}
+        return false
+    }
+    if port.port==0 && !midi_start(mut port) {
+        choose_midi(mut s,false)
+        s.midi.problem=true
+        s.note="Could not start MIDI · Try enabling it again"
+        return true
+    }
+    let scan=now>=port.scan
+    if scan {midi_scan(mut port,mut s,now)}
+    let changed=midi_drain(mut port,mut s,dt)
+    scan || changed
+}

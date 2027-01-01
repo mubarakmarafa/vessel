@@ -10,12 +10,13 @@ ARCHIVE := Vessel-macOS-arm64.zip
 # Asset Catalogs preserve the layered icon on new macOS versions. Keep the
 # Command Line Tools build working via a flattened Icon Composer export.
 ASSET_COMPILER ?= $(shell xcrun --find actool 2>/dev/null)
-app:
+app: .build/Board.icns
 	blood build -o vessel
 	# Only sign files produced by this build, including when switching icon tools.
 	rm -rf $(BUNDLE) .build/icons
 	mkdir -p $(BUNDLE)/Contents/MacOS $(BUNDLE)/Contents/Resources .build/icons
 	cp Info.plist $(BUNDLE)/Contents/
+	cp .build/Board.icns $(BUNDLE)/Contents/Resources/
 	mkdir -p $(BUNDLE)/Contents/Resources/skills/vessel-graphs/agents
 	cp skills/vessel-graphs/SKILL.md $(BUNDLE)/Contents/Resources/skills/vessel-graphs/
 	cp skills/vessel-graphs/agents/openai.yaml $(BUNDLE)/Contents/Resources/skills/vessel-graphs/agents/
@@ -39,14 +40,20 @@ endif
 	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) --entitlements Vessel.entitlements $(BUNDLE)
 	codesign --verify --strict $(BUNDLE)
 
+.build/Board.png: assets/Board.svg
+	mkdir -p .build
+	sips -s format png "$<" --out "$@" >/dev/null
+
 .build/AppIcon.icns: assets/AppIcon.png
-	mkdir -p .build/AppIcon.iconset
+.build/Board.icns: .build/Board.png
+.build/AppIcon.icns .build/Board.icns:
+	mkdir -p $(@:.icns=.iconset)
 	@set -e; for size in 16 32 128 256 512; do \
-		sips -z $$size $$size "$<" --out .build/AppIcon.iconset/icon_$${size}x$${size}.png >/dev/null; \
+		sips -z $$size $$size "$<" --out "$(@:.icns=.iconset)"/icon_$${size}x$${size}.png >/dev/null; \
 		double=$$((size * 2)); \
-		sips -z $$double $$double "$<" --out .build/AppIcon.iconset/icon_$${size}x$${size}@2x.png >/dev/null; \
+		sips -z $$double $$double "$<" --out "$(@:.icns=.iconset)"/icon_$${size}x$${size}@2x.png >/dev/null; \
 	done
-	iconutil --convert icns --output "$@" .build/AppIcon.iconset
+	iconutil --convert icns --output "$@" "$(@:.icns=.iconset)"
 
 run: app
 	open $(BUNDLE)
@@ -63,6 +70,7 @@ package: app
 	ditto -x -k "$$stage/$(ARCHIVE)" "$$stage/Extracted Preview"; \
 	app="$$stage/Extracted Preview/Vessel.app"; bin="$$app/Contents/MacOS/vessel"; \
 	codesign --verify --deep --strict "$$app"; \
+	test -s "$$app/Contents/Resources/Board.icns"; \
 	if test "$(UPDATES)" = 1; then \
 	  test -s "$$app/Contents/Resources/Sparkle-LICENSE.txt"; \
 	  test -x "$$app/Contents/Frameworks/Sparkle.framework/Sparkle"; \

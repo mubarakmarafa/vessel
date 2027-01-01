@@ -1,0 +1,48 @@
+namespace vessel
+
+test "Finder accepts mixed-case board extensions and preserves titles and other file types" {
+    assert board_file("/Users/Māra/海.VeSsEL")
+    assert file_title("/tmp/Rivière 一.VESSEL") == "Rivière 一"
+    assert file_title("glass.vessel.backup") == "glass.vessel.backup"
+    assert !board_file("scene.json") && !board_file("scene.vessel.json") && !board_file("vessel")
+}
+
+test "Finder keeps an edit safe, opens an independent copy and leaves invalid files out of Recent" {
+    provide { std.sys.Host, Documents, Metal, Gestures, Files, DataHost, std.mem.Arena } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Library")?
+        let path = dir.join("Le ciel ☁.VESSEL")?
+        let .Some(p) = preset("Cumulus") else {assert false;return}
+        let original = encode_patch(p)
+        assert project_write(path,original)
+        let queue = Metal.newObject(Documents.queueClass())
+        defer Metal.release(queue)
+        let name = Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(path) ?? c"")
+        Documents.enqueue(queue,name)
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CUBE)
+        let previous = encode_patch(s.patch)
+        s.before = .Some(s.patch.clone())
+        assert !finder_tick(mut s,.Some(queue))
+        s.before = .None
+        s.menu = NOTE_MENU
+        assert !finder_tick(mut s,.Some(queue)) && Gestures.count(queue)==1
+        s.menu = 0
+        palette(mut s,NONE,false)
+        assert finder_tick(mut s,.Some(queue)) && !s.palette
+        assert working_project(s.projects).title == "Le ciel ☁" && s.projects.destination.is_none()
+        assert encode_patch(s.patch) == original
+        let restored = State {projects: projects_at(root.clone(),0)}
+        assert projects_resume(mut restored) && encode_patch(restored.patch) == previous
+        let bad = dir.join("bad.vessel")?
+        assert project_write(bad,"{}")
+        Documents.enqueue(queue,Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(bad) ?? c""))
+        assert finder_tick(mut s,.Some(queue)) && encode_patch(s.patch)==original
+        assert s.projects.recent.len()==1 && s.projects.recent[0]==path
+        add(mut s,CONE)
+        assert projects_flush(mut s) && project_read(path,PROJECT_LIMIT)==.Some(original)
+    }
+}

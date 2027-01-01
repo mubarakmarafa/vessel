@@ -152,7 +152,9 @@ priv const LIQUID_SURFACE:u64=158
 priv const MOTION_TRACE:u64=159
 priv const RIPPLE_SURFACE:u64=160
 priv const CLOTH:u64=161
-priv const KINDS: u64 = 162
+priv const MIDI_CC:u64=162
+priv const MIDI_NOTE:u64=163
+priv const KINDS: u64 = 164
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -171,7 +173,7 @@ priv fn output_type(id: u64) -> Port {
 
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == STAR_CLOUD || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
-priv fn source_kind(k: u64) -> bool { trigger_node(k) || k == SMOOTH || k == SIGNAL_RANGE || k == FREE_SPACE || k == GPU_LOAD || k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
+priv fn source_kind(k: u64) -> bool { midi_kind(k) || trigger_node(k) || k == SMOOTH || k == SIGNAL_RANGE || k == FREE_SPACE || k == GPU_LOAD || k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
 priv fn effect(k: u64) -> bool { (k>=INK_OUTLINE && k<=PAINTERLY) || k==MOTION_TRACE || k==GRADIENT_MAP || k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
@@ -314,6 +316,8 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         84 => 25
         85 | 109 | 114 => 1
         88 => 16
+        162 => 1
+        163 => MIDI_ANY
         155 => DISK_LIVE
         90 => LOCAL_CLOCK
         111 => 0
@@ -479,7 +483,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
         return output_type(from) == .Geometry && !volume_shape(from) && !volume_finish(from) && from != SMOOTH_MOTION
     }
     if to == CONTROL { return source_kind(from) && from != CONTROL }
-    if to == ENVELOPE { return from == TRIGGER_DELAY || from == BEAT || from == LFO || from == TYPING || from == GITHUB || agent_source(from) }
+    if to == ENVELOPE { return from==MIDI_NOTE || from == TRIGGER_DELAY || from == BEAT || from == LFO || from == TYPING || from == GITHUB || agent_source(from) }
     if deformation(to) { return output_type(from) == .Geometry }
     if to == TRAIL { return point_kind(from) || from == POSITION || from == INSTANCE }
     if scalar(to) || to == RAMP { return scalar(from) || source_kind(from) }

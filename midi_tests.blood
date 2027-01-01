@@ -1,0 +1,224 @@
+namespace vessel
+
+test "MIDI crossfader preserves zero, centre and 14 bit precision on a single channel" {
+    let p=Patch {}
+    let n=Node {value:31,detail:7,..node(MIDI_CC,0.0,0.0)}
+    let live=Signals {midi:MidiFrame {ready:true}}
+    assert !source_active(p,n,live)
+    assert midi_event(mut live.midi,1,182,31,0)
+    assert source_active(p,n,live) && source_value(p,n,live)==0.0
+    assert midi_event(mut live.midi,1,182,31,64)
+    assert source_value(p,n,live)==64.0/127.0
+    assert midi_event(mut live.midi,1,181,63,127)
+    assert midi_event(mut live.midi,2,182,63,47)
+    assert source_value(p,n,live)==64.0/127.0
+    assert midi_event(mut live.midi,1,182,63,0)
+    assert source_value(p,n,live)==8192.0/16383.0
+    assert midi_event(mut live.midi,1,182,63,1)
+    assert source_value(p,n,live)==8193.0/16383.0
+    assert midi_event(mut live.midi,1,182,31,127)
+    assert midi_event(mut live.midi,1,182,63,127)
+    assert source_value(p,n,live)==1.0
+    assert midi_event(mut live.midi,1,176,31,0)
+    assert source_value(p,n,live)==1.0
+    assert source_value(p,Node {detail:0,..n},live)==0.0
+    midi_advance(mut live.midi,45.0)
+    assert source_value(p,n,live)==1.0
+    assert !midi_event(mut live.midi,1,182,121,0)
+    assert !source_active(p,n,live)
+}
+
+test "MIDI quick taps, held chords, overlapping devices, retriggers, all notes off and disconnect" {
+    let p=Patch {nodes:[node(MIDI_NOTE,0.0,0.0),Node {src:0,..node(BURST,300.0,0.0)},Node {src:0,..node(ENVELOPE,300.0,300.0)}]}
+    let n=p.nodes[0]
+    assert n.value==MIDI_ANY && n.detail==0 && accepts(p,0,1,false) && accepts(p,0,2,false)
+    let live=Signals {seconds:1.0,midi:MidiFrame {ready:true}}
+    let clock=EventClock {}
+    assert midi_event(mut live.midi,1,144,60,90)
+    assert !midi_event(mut live.midi,1,128,60,0)
+    assert midi_event(mut live.midi,1,144,67,32)
+    assert midi_event(mut live.midi,2,145,67,80)
+    assert source_value(p,n,live)==90.0/127.0
+    assert source_value(p,Node {value:67,detail:1,..n},live)==32.0/127.0
+    update_events(p,mut live,mut clock)
+    assert clock.tracks[1].launches.len()==3
+    midi_advance(mut live.midi,0.02)
+    live.seconds+=0.02
+    assert source_value(p,n,live)==80.0/127.0 && source_value(p,p.nodes[2],live)>0.0
+    update_events(p,mut live,mut clock)
+    assert clock.tracks[1].launches.len()==3
+    assert !midi_event(mut live.midi,2,145,67,0)
+    assert source_value(p,n,live)==32.0/127.0
+    assert midi_event(mut live.midi,2,145,67,127)
+    assert !midi_event(mut live.midi,1,176,123,0)
+    assert source_value(p,n,live)==1.0
+    midi_clear(mut live.midi,2,0,false)
+    assert source_value(p,n,live)==0.0 && midi_age(live.midi,n)==100.0
+}
+
+test "MIDI Learn changes a mapping in one undo, stores it in the file and keeps hardware access local" {
+    let s=State {patch:starter()}
+    choose_midi(mut s,true)
+    assert !s.midi.enabled
+    let id=put(mut s.patch,node(MIDI_CC,200.0,100.0))
+    s.patch.nodes[3].signal=id
+    let point_learn=point(200.0+CARD-25.0,100.0+METER_END+5.0)
+    let _=start(mut s,point_learn,false,1)
+    assert s.midi.enabled && s.midi.learning==id
+    midi_bind(mut s,144,60)
+    assert s.midi.learning==id
+    midi_bind(mut s,182,31)
+    assert s.midi.learning==NONE && s.patch.nodes[id].detail==7 && s.patch.nodes[id].value==31
+    let file=encode_patch(s.patch)
+    let .Some(p)=decode_patch(file) else {assert false;return}
+    assert p.nodes[id].detail==7 && p.nodes[id].value==31 && !file.contains("enabled")
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[id].value==1 && s.patch.nodes[id].detail==0
+    let _=on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[id].detail==7 && s.patch.nodes[id].value==31
+    midi_learn(mut s,id)
+    s.revision+=1
+    midi_bind(mut s,181,10)
+    assert s.midi.learning==NONE && s.patch.nodes[id].value==31
+    let _=on(mut s,.StopMidi,ui.Cmds.new<Msg>())
+    assert !s.midi.enabled && !s.live.midi.ready
+    choose_midi(mut s,true)
+    let _=on(mut s,.New,ui.Cmds.new<Msg>())
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert !s.midi.enabled && !s.live.midi.ready && s.patch.nodes[id].value==31
+}
+
+test "MIDI renders with synthetic values and a single pad hit without reading a live controller" {
+    let p=Patch {nodes:[node(MIDI_NOTE,0.0,0.0),Node {src:0,..node(BURST,300.0,0.0)},Node {value:31,detail:7,..node(MIDI_CC,0.0,300.0)}]}
+    let .Ok(live)=mcp_simulated(p,r#"{"midi":[{"channel":7,"cc":31,"value":1},{"note":64,"value":0.6}],"midi_age":0.3}"#) else {assert false;return}
+    assert source_value(p,p.nodes[2],live)==1.0 && source_value(p,p.nodes[0],live)>0.59
+    live.seconds=2.0
+    let clock=EventClock {}
+    replay_events(p,mut live,mut clock)
+    assert clock.tracks[1].launches.len()==1
+    assert std.f32.abs(clock.tracks[1].last_emit-1.7)<0.018
+    for _ in 0..4 {
+        midi_advance(mut live.midi,0.04)
+        live.seconds+=0.04
+        update_events(p,mut live,mut clock)
+        assert clock.tracks[1].launches.len()==1
+    }
+    assert midi_event(mut live.midi,1,144,64,100)
+    live.seconds+=0.04
+    update_events(p,mut live,mut clock)
+    assert clock.tracks[1].launches.len()==2
+    let .Ok(quiet)=mcp_simulated(p,"{}") else {assert false;return}
+    assert source_active(p,p.nodes[2],quiet) && source_value(p,p.nodes[2],quiet)==0.0
+    let restricted=mcp_signals(p,live)
+    assert !restricted.midi.ready && restricted.midi.values.is_empty() && restricted.midi.hits.is_empty()
+    for text in [r#"{"midi":[{"channel":17,"cc":7,"value":1}]}"#,r#"{"midi":[{"note":128,"value":1}]}"#,
+        r#"{"midi":[{"cc":7,"note":60,"value":1}]}"#,r#"{"midi":[{"cc":7,"value":1},{"cc":7,"value":0}]}"#,
+        r#"{"midi":[{"note":60,"value":0},{"note":60,"value":1}]}"#,
+        r#"{"midi":[{"note":60,"value":1,"port":"live"}]}"#,r#"{"midi":[{"cc":120,"value":0}]}"#,r#"{"midi_age":-1}"#] {
+        assert mcp_simulated(p,text) is .Err(_)
+    }
+}
+
+test "MIDI packet reader respects packet alignment, realtime bytes, running status and overrun recovery" {
+    provide {std.Unsafe,Sound} {
+        let list=Sound.alloc(1,128)
+        let port=MidiPort {cell:midi_buffer(),endpoints:[90]}
+        assert list!=0 && port.cell!=0
+        defer Sound.free(list)
+        defer Sound.free(port.cell)
+        std.ffi.MutPtr.from_raw<u32>(list).write_at(0,2)
+        let b=std.ffi.MutPtr.from_raw<u8>(list)
+        let first:[u8;14]=[182,31,248,64,63,63,240,1,2,247,192,5,224,0]
+        b.write_at(12,14)
+        for i in 0..14 {b.write_at(14+i,first[i])}
+        // 4 + align4(10+14) = 28.
+        b.write_at(36,3)
+        b.write_at(38,144)
+        b.write_at(39,60)
+        b.write_at(40,127)
+        midi_packets(list,port.cell,1)
+        let s=State {patch:Patch {nodes:[node(MIDI_CC,0.0,0.0)]}}
+        choose_midi(mut s,true)
+        s.live.midi.ready=true
+        s.midi.sources=1
+        midi_learn(mut s,0)
+        assert midi_drain(mut port,mut s,0.01)
+        assert s.midi.learning==0 && s.live.midi.values.len()==3 && s.live.midi.hits.len()==1
+        midi_packets(list,port.cell,1)
+        assert midi_drain(mut port,mut s,0.01)
+        assert s.midi.learning==NONE && s.patch.nodes[0].detail==7 && s.patch.nodes[0].value==31
+        assert source_value(s.patch,s.patch.nodes[0],s.live)==8255.0/16383.0
+        for _ in 0..MIDI_CAPACITY {midi_packets(list,port.cell,1)}
+        assert midi_drain(mut port,mut s,0.01) && s.live.midi.values.is_empty() && s.live.midi.hits.is_empty()
+        assert !midi_drain(mut port,mut s,0.01)
+        midi_packets(list,port.cell,1)
+        assert midi_drain(mut port,mut s,0.01) && s.live.midi.values.len()==3
+        // Some devices report the fine half first. Bind the composite
+        // control and recover the exact position on the very first packet.
+        midi_learn(mut s,0)
+        assert !midi_drain(mut port,mut s,0.01)
+        std.ffi.MutPtr.from_raw<u32>(list).write_at(0,1)
+        let mixed:[u8;9]=[144,48,102,182,55,47,182,23,90]
+        b.write_at(12,9)
+        for i in 0..9 {b.write_at(14+i,mixed[i])}
+        midi_packets(list,port.cell,1)
+        assert midi_drain(mut port,mut s,0.01)
+        assert s.patch.nodes[0].value==23 && s.patch.nodes[0].detail==7
+        assert source_value(s.patch,s.patch.nodes[0],s.live)==11567.0/16383.0
+    }
+}
+
+test "MIDI controls move continuously between scenes and remain playable without a deck" {
+    let p=two_lights()
+    let fader=put(mut p,Node {value:31,detail:7,..node(MIDI_CC,0.0,0.0)})
+    let mix=put(mut p,Node {value:70,detail:0,src:fader,..node(CONTROL,0.0,0.0)})
+    p.nodes[8].signal=mix
+    p.nodes[8].detail=5
+    let .Some(q)=decode_patch(encode_patch(p)) else {assert false;return}
+    assert detail_value(COMPOSITE,q.nodes[8].detail)=="Crossfade"
+    let live=Signals {midi:MidiFrame {ready:true}}
+    let manual=live_plan(q,1.0,live)
+    assert manual.warning=="" && manual.blend.gamma==5.0 && std.f32.abs(manual.blend.value-0.7)<0.001
+    assert midi_event(mut live.midi,1,182,31,0)
+    assert live_plan(q,1.0,live).blend.value==0.0
+    assert midi_event(mut live.midi,1,182,31,64)
+    assert midi_event(mut live.midi,1,182,63,0)
+    assert std.f32.abs(live_plan(q,1.0,live).blend.value-0.35)<0.001
+    assert midi_event(mut live.midi,1,182,31,127)
+    assert midi_event(mut live.midi,1,182,63,127)
+    q.nodes[mix].value=100
+    assert live_plan(q,1.0,live).blend.value==1.0
+    assert player_sources(q).contains(.Midi) && wall_input(8)==.Some(.Midi)
+}
+
+@timeout(ms: 30000)
+test "MIDI Crossfade board is portable and shares one optical source across two independently graded looks" {
+    provide {Metal,std.sys.Host} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/Crossfade.vessel") ?? "") else {assert false;return}
+        let .Some(builtin)=preset("Crossfade") else {assert false;return}
+        assert encode_patch(p)==encode_patch(builtin)
+        assert board_report(p).issues.is_empty() && has_midi(p)
+        let .Ok(a)=mcp_simulated(p,r#"{"midi":[{"channel":7,"cc":31,"value":0}]}"#) else {assert false;return}
+        let .Ok(b)=mcp_simulated(p,r#"{"midi":[{"channel":7,"cc":31,"value":1}]}"#) else {assert false;return}
+        let .Ok(both)=mcp_simulated(p,r#"{"midi":[{"channel":7,"cc":31,"value":0.5}]}"#) else {assert false;return}
+        let .Ok(pad)=mcp_simulated(p,r#"{"midi":[{"channel":7,"cc":31,"value":0.5},{"channel":8,"note":0,"value":1}],"midi_age":0.29}"#) else {assert false;return}
+        let plan=live_plan(p,1.2,both)
+        assert plan.warning=="" && plan.branches.len()==2
+        let pair=plan.branches[0]
+        assert pair.branches.len()==2 && pair.blend.gamma==5.0 && std.f32.abs(pair.blend.value-0.5)<0.005
+        assert shared_caustics(pair.branches[0],pair.branches[1])
+        let other=p.clone()
+        other.nodes[0].value=112
+        let fresh=live_plan(other,1.2,both)
+        assert !shared_caustics(pair.branches[0],fresh.branches[0].branches[1])
+        assert live_plan(p,1.2,Signals {}).branches[0].blend.value==1.0
+        let device=Metal.device()
+        if device.raw==0 {return}
+        Metal.release(device)
+        let .Some(left)=mcp_image(p,1.2,a) else {assert false;return}
+        let .Some(right)=mcp_image(p,1.2,b) else {assert false;return}
+        let .Some(middle)=mcp_image(p,1.2,both) else {assert false;return}
+        let .Some(hit)=mcp_image(p,1.2,pad) else {assert false;return}
+        assert left!=right && middle!=left && middle!=right && hit!=middle
+    }
+}

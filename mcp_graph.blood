@@ -128,6 +128,8 @@ priv fn mcp_unit(k: u64) -> str {
     if k==SAMPLE_HOLD { return "percent of full signal" }
     if k==SWITCHER { return "one-based position among connected scenes" }
     if k == TRIM { return "percent of arc length" }
+    if k==MIDI_CC {return "MIDI controller number (0–119)"}
+    if k==MIDI_NOTE {return "MIDI note number (128 = any)"}
     if k == WEBSOCKET { return "channel number" }
     if k == APPEARANCE { return "0=Follow Mac, 1=Light, 2=Dark" }
     if k==FREE_SPACE {return "percent available, 101 = live"}
@@ -224,7 +226,7 @@ priv fn node_usage(k: u64) -> str {
         56 => "Math on a scalar field, with operand value/100. Divide by zero yields zero. Power retains sign. Absolute applies gain. Cosine (6) uses turns, then gain. Time of Day into Cosine gives +1 at midnight, 0 at 06:00 and 18:00, and -1 at noon with gain 100."
         57 => "Read a position component, length, XY angle divided by pi or dot with the XY diagonal. Factor is in hundredths."
         58 => "Repeating 0 to 1 signal. A value of 25 is a four-second period."
-        59 => "One eased rise and release per onset. Trigger with Beat, Typing, GitHub or the start of each LFO cycle. Unwired repeats every second."
+        59 => "One eased rise and release per onset. Trigger with MIDI Note, Beat, Typing, GitHub or the start of each LFO cycle. Unwired repeats every second."
         60 => "Onset envelope. Audio is chosen locally. BPM is an estimate shown in the audio monitor."
         61 => "Combine power in a user-defined frequency range using fractional overlap with 12 fixed bands. Either cutoff can be higher."
         62 => "Sample 12 audio bands by spatial position or repeating site index. Silent when no audio source is selected."
@@ -240,6 +242,8 @@ priv fn node_usage(k: u64) -> str {
         114 => "Take one of 32 textures to a single Output. Connect the sources feeding existing Outputs, never the Output cards. Texture lanes are 0, 1, 3, 4 and 6 through 33. Value starts at 1 and counts connected scenes. With detail 0 (Select), lane 2 maps Signal 0–1 across them. Detail 1 (Step) and 2 (Shuffle) advance on a rise to 0.5, rearming at or below 0.25, or every four seconds without a wire. Shuffle plays every scene once per round. Chain for larger sets. Only the chosen route renders. Place Aspect Ratio after Switcher. Allow 34 extra points in height per additional inlet beyond two, including one spare."
         113 => "Seeded three-dimensional stars around the origin. Start with 80–160 steps of 500 points. Wire through Point Sprites to Render and add Camera with x, y, z zero and zoom 55. Turn the eye to see all sides. Star Field remains available for flat compositions."
         111 => "Follow macOS Light Mode (signal 0) or Dark Mode (signal 1). Mode 0 follows the Mac, 1 previews light, 2 previews dark. Connect to Composite opacity to blend a night layer over a day layer. Simulate with appearance 0 or 1."
+        162 => "Knob, pedal or DJ crossfader. Value is CC 0–119, detail is channel 1–16 or 0 for any. The user clicks Enable or Learn, then moves the control. The 0–1 signal holds its last position. Choose the first of a 14-bit pair (CC 0–31) to include the fine value (32–63). Send to Control for manual fallback until a message arrives."
+        163 => "Pad or key. Value is pitch 0–127 or 128 for any note, detail is channel 1–16 or 0 for any. Output is held velocity from 0 to 1. Connect to Envelope or Particle Burst for each strike. The user clicks Enable or Learn."
         109 => "Receive a number in 0–1 from a local WebSocket sender. Value selects channel 1–8. The user starts listening and copies a session URL in Vessel. Send a number for channel 1 or JSON with channel and value. Preview with simulate.socket_1 through socket_8."
         108 => "Refract light through a moving surface onto a plane. Texture goes straight to Output or Composite. Optional scalar field on Height replaces the water. Aim takes a signal (0 left, 0.5 centre, 1 right). Ripples scales the surface slope, detail controls dispersion, scattering controls the visible shafts. Orbit Output to look down on the light."
         107 => "Pointer acceleration magnitude (0–1). Flicks, stops and reversals cause a short pulse. User opt-in. Preview with simulate.cursor_acceleration."
@@ -269,7 +273,7 @@ priv fn node_usage(k: u64) -> str {
         98 => "Approximate indirect illumination in a volume with one to four orders of wider, more weakly shadowed scattering. Bounce controls the contribution."
         91 => "Microphone loudness. Connect to a value socket or a Control. Preview with simulate.microphone (0–1). Only the user can start the mic. Real mic levels and mic-driven bands stay local."
         90 => "Local clock as a 0–1 signal. Midnight = 0, noon = 0.5, then it wraps at midnight. Use 1440 for live time or 0–1439 to hold a minute. Unlike Scene Time, animation speed and looping do not change it. Preview live mode with simulate.hour."
-        89 => "Blend two textures. Connect the lower layer to Background (source) and the upper layer to Foreground (field). Opacity is 0–100%. Blend modes 0–4 are Alpha Over, Add, Screen, Multiply and Difference. Put Depth of Field before Composite."
+        89 => "Blend two textures. Connect the lower layer to Background (source) and the upper layer to Foreground (field). Opacity is 0–100%. Blend modes 0–4 are Alpha Over, Add, Screen, Multiply and Difference. Set detail 5 for Crossfade, including empty pixels. Use value 100 and a MIDI CC on lane 2 to mix A to B. Put Depth of Field before Composite."
         88 => "Seeded stars with depth, parallax and a range of brightness. Points are in steps of 500. Use Point Sprites for size, Set Material for colour, Emission for brightness or instance your own geometry."
         87 => "Layered signed 3D noise. Frequency is in tenths, Octaves (1–9) adds finer detail. Drive Phase from Scene Time or another field. Use with Displace or Colour Ramp → Surface Texture for clouds, stone and ridges."
         75 => "Cellular distance, bright edges or stable random colour per cell. Modes 0–2 sample XY, 3–5 wrap through a 3D volume. Wire Scene Time into Phase to animate."
@@ -417,7 +421,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
         let n = p.nodes[id]
         // Keep live storage readings, cursor motion, typing, mic levels and mic-derived bands out of the
         // companion process, including the beat age used by Envelope.
-        if n.kind == WEBSOCKET || cursor_source(n.kind) || n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
+        if midi_kind(n.kind) || n.kind == WEBSOCKET || cursor_source(n.kind) || n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
         if (n.kind == SPECTRUM || n.kind == BAND) && live.listening { out.spectrum = live.spectrum; out.listening = true }
         if source_kind(n.kind) && signal_available(n.kind,live) {
             if n.kind == BEAT { out.beat = live.beat; out.bpm = live.bpm; out.beat_age = live.beat_age }
@@ -446,7 +450,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
-    let live = Signals { space: Capacity {}, triggers: [], eased: [], socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live.clone() }
+    let live = Signals { space: Capacity {}, triggers: [], eased: [], midi: MidiFrame {}, socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live.clone() }
     if live.mic_bands { clear_audio(mut live) }
     live.mic_ready = false
     live.microphone = 0.0
@@ -514,6 +518,7 @@ priv fn example_idea(name: str) -> str {
     match name {
         "Vellum" => "Layers of folded paper, sunset colours and soft cast shadows."
         "After Hours" => "An evening listening room, built from editable SVG layers. A record turns as a train crosses the city. Bass and treble move the needles and warm the lamps."
+        "Crossfade" => "MIDI CC mixes two light patterns and rotates the warm side. A pad strike scatters sparks. Learn your own controls or use the pinned faders."
         "Lightwell" => "Caustics refracts light through moving water. Cursor X aims the beams and bass breaks up the surface."
         "Quill" => "Twenty-two paper strips travel along fixed Bézier spirals. Three frequency bands drive the speed of different curls. A fourth changes their visible length."
         "Fireworks" => "Warm and cool rockets trade launches above a lake. Beat adds low shells and treble drives Brilliance. Open Peony to tune the sampled positions, hues, lifetimes and trail response."

@@ -1,0 +1,34 @@
+namespace vessel
+
+priv fn midi_note_name(value:u64) -> str {
+    if value>=128 {return "Any"}
+    let names=["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"]
+    let pitch=names[value%12]
+    let octave=(value/12).to_i64()-1
+    "$pitch$octave · $value"
+}
+
+priv fn midi_readout(s:State,n:Node) -> str {
+    if !s.midi.enabled {return if s.midi.problem {"Retry"} else {"Off"}}
+    if s.midi.sources==0 {return if s.midi.problem {"Unavailable"} else {"No source"}}
+    if s.paused {return "Paused"}
+    if !source_active(s.patch,n,s.live) {return "Waiting"}
+    level_text(source_level(s.patch,n,s.live))
+}
+
+priv fn midi_row(mut v:ui.View<Msg>,s:State,id:u64,z:f32) {
+    let learning=s.midi.learning==id
+    let text=if !learning {"Learn"} else if s.midi.sources==0 {"Cancel"} else if s.patch.nodes[id].kind==MIDI_CC {"Move CC…"} else {"Play key…"}
+    let width=(INNER-ROW_SPACE)*0.5*z
+    let style=v.style(ui.Style {bg:.Some(rgb(53,53,55))})
+    let binding=if learning {v.style(ui.Style {bg:.Some(rgb(130,35,39))})} else {style}
+    v.row("midi",ui.Box {h:.Fixed(SOURCE_H*z),gap:ROW_SPACE*z}) {v =>
+        v.row("arm",ui.Box {w:.Fixed(width),h:.Fixed(SOURCE_H*z),align:.Center,justify:.Center,style}) {v =>
+            label(mut v,"title",if s.midi.enabled {"Stop MIDI"} else {"Enable"},ink(),11.5*type_scale(z))
+        }
+        v.row("learn",ui.Box {w:.Fixed(width),h:.Fixed(SOURCE_H*z),align:.Center,justify:.Center,style:binding}) {v =>
+            label(mut v,"title",text,ink(),11.5*type_scale(z))
+        }
+    }
+    v.rect("gap",ui.Box {h:.Fixed(ROW_SPACE*z)})
+}

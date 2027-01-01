@@ -2,10 +2,14 @@
 # Run from the repository root on the signing Mac, after notarization.
 # This writes a local feed. Publishing the ZIP and committing the feed are separate.
 set -eu
-zip=${1:?Expected a notarized Vessel-macOS-arm64.zip}
+zip=${1:?Expected a notarized Vessel update ZIP}
 tag=${2:?Expected a release tag}
 note=${3:?Expected a plain text release note file}
-test -s "$note" && test "$(basename "$zip")" = Vessel-macOS-arm64.zip || exit 1
+test -s "$note" && test -s "$zip"
+asset=$(basename "$zip")
+case "$asset" in Vessel-macOS-arm64.zip|Vessel-update-"$(plutil -extract CFBundleVersion raw Info.plist)".zip) ;;
+    *) echo "Use the packaged ZIP or name it Vessel-update-<build>.zip." >&2; exit 1;;
+esac
 case "$tag" in ''|*[!A-Za-z0-9._-]*) echo "Invalid tag" >&2; exit 1;; esac
 mkdir -p .build/update
 stage=$(mktemp -d .build/update/feed.XXXXXX)
@@ -64,7 +68,7 @@ case "$tag" in
     *) title="Vessel $tag";;
 esac
 text=$(sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' "$note")
-url="https://github.com/mubarakmarafa/vessel/releases/download/$tag/Vessel-macOS-arm64.zip"
+url="https://github.com/mubarakmarafa/vessel/releases/download/$tag/$asset"
 xml="$stage/updates.xml"
 cat > "$xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>

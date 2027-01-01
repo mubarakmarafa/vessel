@@ -634,7 +634,8 @@ priv fn filter_pass(gpu: Renderer,cb: Obj,input: Obj,auxiliary: Obj,target: Obj,
 }
 
 priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>,
-                     image: Obj, path: u64, reset: bool, art:Vec<Artwork>, mut next: Vec<LayerHistory>) -> bool needs { Metal } {
+                     image: Obj, path: u64, reset: bool, art:Vec<Artwork>, mut next: Vec<LayerHistory>,
+                     shared: Option<Obj> = .None) -> bool needs { Metal } {
     let uniforms = plan.uniforms
     let input = gpu.field
     let do_focus = focus_active(plan)
@@ -644,19 +645,31 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
     // A disabled pass may skip its write, so it still needs a final copy.
     let direct = path != 1 && uniforms.exposure == 1.0 && uniforms.gain == 1.0 &&
                  (total == 0 || (plan.passes[0].kind != FOCUS && plan.passes[0].kind != FLUTED))
-    if plan.caustics is .Some(light) {
+    if shared is .Some(source) {
+        input = source
+        if total == 0 { direct = false }
+    } else if plan.caustics is .Some(light) {
         input = if direct && total == 0 { image } else { gpu.pong }
         if !encode_caustics(mut gpu,cb,light,history,ram,input) { return false }
     } else if plan.art.len()>0 {
         if direct && total==0 {input=image}
         if !encode_art(mut gpu,cb,plan.art,.None,input,uniforms.time) {return false}
     } else if plan.branches.len() == 2 {
+        // A repeated optical source only needs one rasterization. Keep
+        // post, temporal history and the two destinations independent.
+        let common: Option<Obj> = .None
+        defer { if common is .Some(texture) { Metal.release(texture) } }
+        if shared_caustics(plan.branches[0],plan.branches[1]) {
+            let .Some(light) = plan.branches[0].caustics else { return false }
+            common = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE,gpu.grid)
+            if common is .Some(source) && !encode_caustics(mut gpu,cb,light,history,ram,source) { return false }
+        }
         let .Some(back) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET,gpu.grid) else { return false }
         defer Metal.release(back)
-        if !encode_layer(mut gpu,cb,plan.branches[0],history,ram,back,path*2,reset,art,mut next) { return false }
+        if !encode_layer(mut gpu,cb,plan.branches[0],history,ram,back,path*2,reset,art,mut next,common) { return false }
         let .Some(front) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET,gpu.grid) else { return false }
         defer Metal.release(front)
-        if !encode_layer(mut gpu,cb,plan.branches[1],history,ram,front,path*2+1,reset,art,mut next) { return false }
+        if !encode_layer(mut gpu,cb,plan.branches[1],history,ram,front,path*2+1,reset,art,mut next,common) { return false }
         input = if direct && total == 0 { image } else { gpu.pong }
         filter_pass(gpu,cb,front,back,input,Uniforms {
             operation: COMPOSITE.to_f32(),strength: plan.blend.value,frequency: plan.blend.gamma,..uniforms

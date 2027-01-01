@@ -1,0 +1,192 @@
+namespace vessel
+
+// The portable binding is just node.value (controller or note) and
+// node.detail (0 = all channels). Live state is reset on every board swap.
+priv const MIDI_ANY:u32=128
+priv fn midi_kind(k:u64) -> bool {k==MIDI_CC || k==MIDI_NOTE}
+priv fn has_midi(p:Patch) -> bool {
+    for n in p.nodes {if midi_kind(n.kind) {return true}}
+    false
+}
+
+@derive(Copy,std.Json)
+priv struct MidiHit {
+    channel:u16
+    number:u32
+    level:f32
+}
+
+@derive(Copy,std.Json)
+priv struct MidiValue {
+    source:u64
+    cc:bool
+    channel:u16
+    number:u32
+    value:u32
+    fine:u32=MIDI_ANY
+    serial:u64
+    age:f32=0.0
+    released:bool=false
+}
+
+@derive(std.Json)
+priv struct MidiFrame {
+    ready:bool=false
+    simulated:bool=false
+    strike_age:f32=0.0
+    serial:u64=0
+    values:Vec<MidiValue>=[]
+    hits:Vec<MidiHit>=[]
+}
+
+@derive(Copy)
+priv struct MidiAccess {
+    enabled:bool=false
+    learning:u64=NONE
+    armed_at:u64=0
+    primed:bool=false
+    sources:u64=0
+    problem:bool=false
+}
+
+priv fn choose_midi(mut s:State,enabled:bool) {
+    s.midi=MidiAccess {enabled:enabled && has_midi(s.patch)}
+    s.live.midi=MidiFrame {}
+    s.dirty=true
+}
+
+priv fn midi_learn(mut s:State,id:u64) {
+    if id>=s.patch.nodes.len() || !midi_kind(s.patch.nodes[id].kind) {return}
+    if s.midi.learning==id {s.midi.learning=NONE;return}
+    if !s.midi.enabled {choose_midi(mut s,true)}
+    s.midi.learning=id
+    s.midi.armed_at=s.revision
+    s.midi.primed=false
+}
+
+priv fn midi_listens(n:Node,channel:u16,number:u32) -> bool {
+    (n.detail==0 || n.detail==channel) && (n.value==number || (n.kind==MIDI_NOTE && n.value==MIDI_ANY))
+}
+
+// Hold a controller at its most recent position, even at zero. A pair of
+// MSB and LSB controls from the same device gives the full 14-bit travel.
+priv fn midi_amount(v:MidiValue) -> f32 {
+    if v.fine==MIDI_ANY {return v.value.to_f32()/127.0}
+    (v.value*128+v.fine).to_f32()/16383.0
+}
+
+priv fn midi_level(frame:MidiFrame,n:Node) -> f32 {
+    let cc=n.kind==MIDI_CC
+    let level:f32=if cc && !frame.simulated {-1.0} else {0.0}
+    let latest:u64=0
+    for v in frame.values {
+        if v.cc!=cc || !midi_listens(n,v.channel,v.number) {continue}
+        if !cc {level=std.f32.max(level,midi_amount(v))}
+        else if v.serial>latest {latest=v.serial;level=midi_amount(v)}
+    }
+    level
+}
+
+priv fn midi_age(frame:MidiFrame,n:Node) -> f32 {
+    let age:f32=100.0
+    for v in frame.values {
+        if !v.cc && midi_listens(n,v.channel,v.number) {age=std.f32.min(age,v.age)}
+    }
+    age
+}
+
+priv fn midi_advance(mut f:MidiFrame,dt:f32) {
+    f.hits.clear()
+    let i=f.values.len()
+    while i>0 {
+        i-=1
+        let v=f.values[i]
+        if v.cc {continue}
+        if v.released && v.age+dt>12.0 {let _=f.values.remove(i) ?? v;continue}
+        f.values[i].age=std.f32.min(v.age+dt,100.0)
+        if v.released {f.values[i].value=0}
+    }
+}
+
+priv fn midi_clear(mut f:MidiFrame,source:u64,channel:u16,cc:bool) {
+    let i=f.values.len()
+    while i>0 {
+        i-=1
+        let v=f.values[i]
+        if v.source==source && (channel==0 || (v.channel==channel && cc==v.cc)) {let _=f.values.remove(i) ?? v}
+    }
+}
+
+priv fn midi_index(f:MidiFrame,source:u64,cc:bool,channel:u16,number:u32) -> u64 {
+    for i in 0..f.values.len() {
+        let v=f.values[i]
+        if v.source==source && v.cc==cc && v.number==number && v.channel==channel {return i}
+    }
+    NONE
+}
+
+// Keep even a note-on/note-off pair shorter than one refresh visible for
+// one frame. Preserve distinct onsets for particles, delay and sample/hold.
+priv fn midi_event(mut f:MidiFrame,source:u64,status:u32,number:u32,value:u32) -> bool {
+    let kind=status/16
+    let cc=kind==11
+    let channel=(status%16+1).to_u16()
+    if number>127 || value>127 || (!cc && kind!=8 && kind!=9) {return false}
+    if cc && number>=120 {
+        if number==120 || number==123 || number>=124 {midi_clear(mut f,source,channel,false)}
+        if number==121 {midi_clear(mut f,source,channel,true)}
+        return false
+    }
+    let i=midi_index(f,source,cc,channel,number)
+    if !cc && (kind==8 || value==0) {
+        if i!=NONE {
+            f.values[i].released=true
+            if f.values[i].age>0.0 {f.values[i].value=0}
+        }
+        return false
+    }
+    f.serial+=1
+    let v=MidiValue {source,cc,channel,number,value,serial:f.serial}
+    if cc && number<32 {
+        if i!=NONE {v.fine=f.values[i].fine}
+        else {
+            let fine=midi_index(f,source,true,channel,number+32)
+            if fine!=NONE {v.fine=f.values[fine].value}
+        }
+    }
+    if i==NONE {
+        // Bound state independently of packet rate, including a controller
+        // that sends endlessly varying channel and key combinations.
+        if f.values.len()>=512 {
+            let oldest:u64=0
+            for j in 1..f.values.len() {
+                if f.values[j].serial<f.values[oldest].serial {oldest=j}
+            }
+            f.values[oldest]=v
+        } else {f.values.push(v)}
+    } else {f.values[i]=v}
+    if cc && number>=32 && number<64 {
+        let coarse=midi_index(f,source,true,channel,number-32)
+        if coarse!=NONE {f.values[coarse].fine=value;f.values[coarse].serial=f.serial}
+    }
+    if !cc && f.hits.len()<64 {f.hits.push(MidiHit {channel,number,level:midi_amount(v)})}
+    true
+}
+
+priv fn midi_bind(mut s:State,status:u32,number:u32) {
+    let id=s.midi.learning
+    if id==NONE {return}
+    if id>=s.patch.nodes.len() || s.revision!=s.midi.armed_at || s.action!=.Idle || s.before.is_some() ||
+       s.menu!=0 || s.palette || watching(s) || offer_ready(s) {s.midi.learning=NONE;return}
+    let n=s.patch.nodes[id]
+    if !midi_kind(n.kind) || (status/16==11)!=(n.kind==MIDI_CC) {return}
+    let channel=(status%16+1).to_u16()
+    s.midi.learning=NONE
+    if n.detail!=channel || n.value!=number {
+        checkpoint(mut s)
+        s.patch.nodes[id].value=number
+        s.patch.nodes[id].detail=channel
+        trace(mut s,id,NONE)
+    }
+    s.note="Mapped ${display(n.kind,number.to_u64())} on channel $channel"
+}

@@ -1,11 +1,12 @@
 # Editable examples
 
-Open **Examples** in Vessel. **Visuals** contains the 16 boards below. **[Modelling](modeling/)** adds 14 editable 3D scenes. Start with [the six motion studies](../docs/preview-21.md) to move a lamp through water, play with wind and cloth, or grow a sculpture from a tide of pigment. Scroll or use the arrow keys to browse. Hover over a tile to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Look for the notes and live Output on the board.
+Open **Examples** in Vessel. **Visuals** contains the 17 boards below. **[Modelling](modeling/)** adds 14 editable 3D scenes. Start with [the six motion studies](../docs/preview-21.md) to move a lamp through water, play with wind and cloth, or grow a sculpture from a tide of pigment. Scroll or use the arrow keys to browse. Hover over a tile to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Look for the notes and live Output on the board.
 
 Try [Blue Hour](../docs/reference/Blue-Hour.vessel) as a bonus board. This remix of After Hours follows the Mac’s Light and Dark appearance. Open the file with **⌘O** and click Mode to try both looks.
 
 | Board | What to look for |
 | --- | --- |
+| [Crossfade](Crossfade.vessel) | Press **E** to blend Indigo into Ember. [Learn a fader and a pad](../docs/preview-22.md) to play it from a MIDI controller. |
 | [Fireworks](Fireworks.vessel) | Let a beat send a single rocket over a mountain lake. Watch the sparks fade independently. |
 | [Weather](Weather.vessel) | CPU load grows a cloud and GPU load brings rain and lightning. |
 | [Nebula Flight](Nebula%20Flight.vessel) | Bass accelerates the camera through a field of stars. |

@@ -1,6 +1,6 @@
 # Vessel films
 
-[Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Download the Mac app](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)
+[Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Explore the board gallery](https://mubarakmarafa.github.io/vessel/#boards)
 
 ## Trailer
 

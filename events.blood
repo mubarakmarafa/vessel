@@ -184,6 +184,14 @@ priv fn trigger_edges(mut track:EventTrack,p:Patch,src:u64,live:Signals,clock:Ev
         if src<clock.tracks.len() { return clock.tracks[src].fired.clone() }
         return move edges
     }
+    if n.kind==MIDI_NOTE {
+        if now>track.last {
+            for hit in live.midi.hits {
+                if midi_listens(n,hit.channel,hit.number) {edges.push(PulseEvent {time:now,power:hit.level})}
+            }
+        }
+        return move edges
+    }
     let signal=source_value(p,n,live,src)
     if n.kind==LFO {
         let hz=n.value.to_f32()*0.01
@@ -305,6 +313,11 @@ priv fn replay_events(p:Patch,mut live:Signals,mut clock:EventClock) {
     let beat=live.beat
     let age=live.beat_age
     let time=end-age
+    // Deliver simulated pad strikes once during the replay, even if the
+    // requested instant precedes the default envelope peak.
+    let notes=std.mem.replace(mut live.midi.hits,[])
+    let strike=std.f32.max(0.0,end-live.midi.strike_age)
+    let fired=false
     let steps=((end-start)*60.0).to_u64()
     for i in 0..(steps+1) {
         let now=end-(steps-i).to_f32()/60.0
@@ -313,8 +326,15 @@ priv fn replay_events(p:Patch,mut live:Signals,mut clock:EventClock) {
             live.beat_age=if now<time {100.0} else {now-time}
             live.beat=if now<time {0.0} else {beat}
         }
+        if !notes.is_empty() {
+            if !fired && now>=strike && strike>=start {
+                live.midi.hits=notes.clone()
+                fired=true
+            } else {live.midi.hits.clear()}
+        }
         update_events(p,mut live,mut clock)
     }
+    live.midi.hits=move notes
     live.beat=beat
     live.beat_age=age
 }

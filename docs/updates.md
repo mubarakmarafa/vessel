@@ -1,11 +1,11 @@
 # Updating Vessel on a Mac
 
-Preview 13 is the first editor with in-app updates. The signed [Mac download](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip) comes with [Sparkle](https://sparkle-project.org/). The companion skill in the app updates with it. A copy of the skill you installed separately stays where you put it.
+Preview 13 is the first editor with in-app updates. Official builds include [Sparkle](https://sparkle-project.org/). The companion skill in the app updates with it. A copy of the skill you installed separately stays where you put it.
 
 ## Coming from an earlier build
 
 1. Save a fresh copy of each board to a folder outside the app. Use **⇧⌘S** in Preview 10 and later or **⌘S** on earlier previews. Keep the original files and a copy of the old app. A board that uses a new node may require the new editor.
-2. Quit Vessel with **⌘Q**. Unzip the new download in **Downloads**. In Finder drag **Vessel.app** into **Applications**. Replace the older app if prompted.
+2. Quit Vessel with **⌘Q**. If you have a disk image, open it. For an update ZIP, expand it in **Downloads**. In Finder, drag **Vessel.app** into **Applications**. Replace the older app if prompted and eject the image if you mounted one.
 3. Open **Vessel.app** from Applications. Check **⌘J** for local projects or **⌘O** for your saved copy. The project library lives separately in `~/Library/Application Support/Vessel`.
 
 ## Finish installing Vessel
@@ -24,7 +24,7 @@ Choose **Vessel → Check for Updates…** from the macOS menu bar. **Automatica
 
 If GitHub shows a release that just went live and Vessel says you’re up to date, give it a few minutes and check again. GitHub can refresh the download page and the update feed at different times.
 
-Finish the active drag or edit before restarting. Vessel waits for outstanding edits to reach the local project library before continuing an update. From Preview 16, an update also saves a local copy of a board you opened from a file, even if you haven't edited it. Your original file stays untouched. If the library can’t be written, check free space and folder access, then retry. A fresh manual download is also available from [GitHub Releases](https://github.com/mubarakmarafa/vessel/releases/latest).
+Finish the active drag or edit before restarting. Vessel waits for outstanding edits to reach the local project library before continuing an update. From Preview 16, an update also saves a local copy of a board you opened from a file, even if you haven't edited it. Your original file stays untouched. If the library can’t be written, check free space and folder access, then retry. If your old preview cannot update itself, the [latest release](https://github.com/mubarakmarafa/vessel/releases/latest) also carries the update ZIP.
 
 ## What the app checks
 
@@ -32,12 +32,16 @@ Finish the active drag or edit before restarting. Vessel waits for outstanding e
 - The app requires a signed feed with the correct bundle identifier and verifies the ZIP before extracting it. The app contains the public verification key. GitHub also hosts a SHA-256 checksum for manual downloads.
 - The updater runs only in the packaged editor. Normal source builds, MCP, command-line renders and standalone players start without it.
 
+## Distribution
+
+The editor in an official installer and the copy delivered by Sparkle use the same signed app bundle. The installer can be distributed separately. Existing preview users keep their updates. The update ZIP contains the complete application and is publicly readable. Keep the appcast and its enclosures available without a login. A build from source has no updater by default.
+
 ## Publishing a release
 
 1. Increase `CFBundleVersion` in `Info.plist`. Build with `make package UPDATES=1 SIGN_IDENTITY="…"` on the signing Mac. The distribution script verifies the pinned Sparkle archive, embeds its arm64 runtime and license in `.build/dist/Vessel.app`, and signs the nested code first.
-2. Submit the app for notarization and export the stapled app. Zip that final copy with its parent folder. Check the exact extracted payload with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl --assess --type execute`.
-3. Run `tools/appcast.sh /path/to/Vessel-macOS-arm64.zip v0.1.0-preview.N /path/to/notes.txt` with the real tag and short plain-text notes. It checks the packaged metadata, Keychain public key and ticket, signs the ZIP and the feed, then verifies the signatures. The private key stays outside this repository.
-4. Publish the exact ZIP and its `.sha256` file on the matching GitHub release. Run `tools/check-update.sh /path/to/Vessel-macOS-arm64.zip` from the repo root. It downloads both files anonymously and compares them to the archive used for signing. Keep the old feed live until that passes.
+2. Submit the app for notarization and export the stapled app. Zip that final copy with its parent folder. Use `Vessel-update-<build>.zip`, with the numeric `CFBundleVersion` in place of `<build>`. The tools also accept the original `Vessel-macOS-arm64.zip` name. Check the exact extracted payload with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl --assess --type execute`.
+3. Run `tools/appcast.sh /path/to/Vessel-update-25.zip v0.1.0-preview.N /path/to/notes.txt` with the real tag and short plain-text notes. It checks the packaged metadata, Keychain public key and ticket, signs the ZIP and the feed, then verifies the signatures. The private key stays outside this repository.
+4. Publish the exact ZIP and its `.sha256` file on the matching GitHub release. Run `tools/check-update.sh /path/to/Vessel-update-25.zip` from the repo root. It downloads both files anonymously and compares them to the archive used for signing. Keep the old feed live until that passes.
 5. Push the signed `docs/updates.xml` unchanged on `main`. Formatting it after signing invalidates the feed. Repeat the check with `--live`. GitHub can cache the plain and compressed responses separately. If either differs, compare the pushed file with the signed copy and repeat the check after the cache refreshes.
 6. Exercise the upgrade from an older build in a disposable library, including a last-second edit and relaunch.
 

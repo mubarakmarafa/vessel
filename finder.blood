@@ -34,7 +34,7 @@ pub fn finder_open(_delegate: u64,selector: u64,_app: u64,path: u64) -> u8 {
         let name = Obj { raw: path }
         let .Some(bytes) = DataHost.utf8(name,4) else { return 0 }
         let .Some(file) = data_string(bytes,4096) else { return 0 }
-        if !file.starts_with("/") || !file.ends_with(".vessel") { return 0 }
+        if !file.starts_with("/") || !board_file(file) { return 0 }
         Documents.enqueue(queue,name)
         1
     }
@@ -44,7 +44,10 @@ pub fn finder_open(_delegate: u64,selector: u64,_app: u64,path: u64) -> u8 {
 // review. Only switch a stable editor, after saving any local changes.
 priv fn finder_tick(mut s: State,queue: Option<Obj>) -> bool needs { Documents,Gestures,DataHost,Files,std.sys.Fs } {
     let .Some(list) = queue else { return false }
-    if Gestures.count(list) == 0 || s.action != .Idle || s.menu != 0 || s.palette || watching(s) || offer_ready(s) { return false }
+    if Gestures.count(list) == 0 || s.action != .Idle || s.io != 0 || s.before.is_some() { return false }
+    // Browsing examples or searching for a node has no unsaved content.
+    // Give active edits, native panels and agent review time to finish.
+    if (s.menu != 0 && s.menu != 1) || watching(s) || offer_ready(s) { return false }
     let .Some(bytes) = DataHost.utf8(Gestures.item(list,0),4) else { Documents.remove(list,0); return false }
     let path = data_string(bytes,4096) ?? ""
     Documents.remove(list,0)
@@ -54,6 +57,15 @@ priv fn finder_tick(mut s: State,queue: Option<Obj>) -> bool needs { Documents,G
     }
     let before = s.revision
     open_project(mut s,path)
-    if before != s.revision && s.full { toggle_stage(mut s) }
+    if before != s.revision {
+        s.menu = 0
+        s.palette = false
+        s.pending = NONE
+        s.picker = NONE
+        s.studio = NONE
+        s.zoom_id = NONE
+        if s.full { toggle_stage(mut s) }
+        s.controls = false
+    }
     true
 }

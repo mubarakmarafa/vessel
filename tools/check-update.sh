@@ -2,7 +2,7 @@
 # Compare the anonymous GitHub download with the exact archive already
 # signed by appcast.sh. This check needs no signing identity or GitHub token.
 set -eu
-zip=${1:?Expected the signed Vessel-macOS-arm64.zip}
+zip=${1:?Expected the signed Vessel update ZIP}
 feed=docs/updates.xml
 test -s "$zip" && test -s "$feed"
 case "${2:-}" in ''|--live) ;; *) echo "Expected --live or no second argument" >&2; exit 1;; esac
@@ -12,7 +12,10 @@ read_xml() { xmllint --nonet --xpath "string(/rss/channel/item[1]/$1)" "$feed"; 
 build=$(read_xml '*[local-name()="version"]')
 size=$(read_xml 'enclosure/@length')
 url=$(read_xml 'enclosure/@url')
-asset=Vessel-macOS-arm64.zip
+asset=${url##*/}
+case "$asset" in Vessel-macOS-arm64.zip|Vessel-update-"$build".zip) ;;
+    *) echo "Unexpected update archive in feed" >&2; exit 1;;
+esac
 base=https://github.com/mubarakmarafa/vessel/releases/download
 tag=${url#"$base/"}
 tag=${tag%"/$asset"}

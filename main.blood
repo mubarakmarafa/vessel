@@ -1,7 +1,7 @@
 namespace vessel
 
 pub fn main() -> u8 {
-    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, Updates, Files, Documents, DataHost, Sound, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, Updates, Files, Documents, DataHost, Sound, MidiHost, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
         let binary = runtime_path() ?? return 2
         if binary.ends_with(PLAYER_BINARY) { return play_wrapped(binary) }
         if std.sys.Env.arg(0) is .Some(command) && command == "wrap" { return wrap_cli(binary) }
@@ -29,6 +29,8 @@ pub fn main() -> u8 {
         let ram_history = std.buf.filled<f32>(1024,0.0)
         let bridge = McpBridge {}
         defer mcp_close(move bridge)
+        let midi=MidiPort {}
+        defer midi_finish(move midi)
         let sockets = SocketListener {}
         defer socket_close(move sockets)
         let activity_bridge = McpBridge {}
@@ -47,7 +49,7 @@ pub fn main() -> u8 {
         defer projects_finish(mut app)
         let updates = updates_start()
         defer { if updates is .Some(menu) && menu.controller is .Some(controller) { Metal.release(controller) } }
-        if std.sys.Env.arg(0) is .Some(path) && path.ends_with(".vessel") {
+        if std.sys.Env.arg(0) is .Some(path) && board_file(path) {
             let absolute = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.cwd() ?? ".",path) }
             open_project(mut app,absolute)
             if app.note == "Patch opened" { app.note = "" }
@@ -56,7 +58,11 @@ pub fn main() -> u8 {
             app.projects.sessions[app.projects.current].title="Untitled"
             import_art(mut app,image_path,NONE)
             if app.patch.active!=NONE {app.note=""}
-        } else { let _ = projects_resume(mut app) }
+        } else if !finder_tick(mut app,documents) {
+            // A document handed to us at launch takes priority over a saved
+            // session, including which pipelines we warm before the first draw.
+            let _ = projects_resume(mut app)
+        }
         fit(mut app,1360.0,790.0)
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let ready = provide { std.tasks.PoolTasks } { ready_editor(mut sh,mut scene,mut app) }
@@ -137,6 +143,7 @@ pub fn main() -> u8 {
             // Time asleep before a keypress should not consume its transition.
             let view_dt = if !navigating && (board_moving(app) || app.nav.scroll > 0.0) { clamp(dt,0.0,1.0/60.0) } else { dt }
             if board_tick(mut app,view_dt) { scene.invalidate() }
+            if midi_tick(mut midi,mut app,now,dt) {scene.invalidate()}
             if socket_tick(mut sockets,mut app,sh,now) { scene.invalidate() }
             feed_tick(mut feeds,mut app,now,dt)
             typing_tick(mut app,dt)

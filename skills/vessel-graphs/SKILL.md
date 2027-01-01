@@ -144,6 +144,14 @@ Appearance in mode `value=0` follows macOS. The signal is 0 in Light Mode, 1 in 
 
 WebSocket channel `value=1..8` takes normalized local data. Audition `simulate.socket_1` through `simulate.socket_8` at 0 and 1 and explain **Start & copy URL**. The user enables listening and gives the fresh URL to a trusted local sender. Keep that URL and actual feed values out of prompts and boards.
 
+## Play a board from MIDI
+
+- Start with **Crossfade** for a two-scene mix. Inspect both sides of the Mixer group, then ask `vessel_describe_node` for MIDI CC, MIDI Note and Composite. Keep the user’s mappings on a remix. Each input is a normal Signal that can also drive a camera, colour, field strength or geometry.
+- For a continuous fade, put two textures into Composite lanes 0 and 1 with `detail=5` and `value=100`. Connect MIDI CC → Control → Composite lane 2. Start Control at `value=100`, `detail=0`. With no physical position yet the manual control works. Once a matching message arrives, the Control sets the maximum. For a hard cut between scenes use Switcher instead.
+- MIDI CC uses controller number 0–119 in `value`. Choose the coarse number of a paired 14-bit controller. MIDI Note takes 0–127 or 128 for any note. Both use channel 1–16 or 0 for all in `detail`. Use Note → Envelope for a flash or Note → Particle Burst for a separate launch per hit. Match channels explicitly if devices share messages.
+- Test the two ends and midpoint at the same time. On Crossfade, try `{"time":1.2,"simulate":{"midi":[{"channel":7,"cc":31,"value":0.5},{"channel":7,"cc":23,"value":0.19},{"channel":8,"note":0,"value":1}],"midi_age":0.29}}`. Omit the note for the unlit version. Other examples or remapped controls need their own numbers. Benchmark the middle with both scenes active. Report synthetic results as synthetic.
+- Users enable MIDI themselves. Tell them to click **Learn** on each MIDI node and move the corresponding fader, turn the knob or strike the pad. **Stop MIDI** closes input for the board. Don’t ask for hardware access in a patch or assume every deck sends MIDI.
+
 ## Build a show with multiple Outputs
 
 When the user wants to compare scenes, leave an Output per branch. In the editor every visible, unfolded Output can play. One Output is active. Use `set_output` with its ID for the main picture, pop-out, presentation and MCP renders. Use `view:"board"` to see the other feeds at a common instant.

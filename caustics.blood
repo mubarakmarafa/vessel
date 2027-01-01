@@ -97,6 +97,18 @@ priv fn close_caustics(g: CausticGPU) needs { Metal } {
     Metal.release(g.facets)
 }
 
+// The same Caustics output often feeds two grades of a live mix. Its
+// complete program includes framing, aim, fields and dispersion. The history
+// buffers and timestamp are common to both sides of one Metal submission.
+priv fn shared_caustics(a:Plan,b:Plan) -> bool {
+    let .Some(left)=a.caustics else {return false}
+    let .Some(right)=b.caustics else {return false}
+    for i in 0..LIGHT_FLOATS {
+        if std.buf.get(left.data,i)!=std.buf.get(right.data,i) {return false}
+    }
+    true
+}
+
 priv fn encode_caustics(mut gpu: Renderer,cb: Obj,light: CausticLight,history: buf<f32>,ram: buf<f32>,dst: Obj) -> bool needs { Metal } {
     if gpu.caustics.is_none() { gpu.caustics = open_caustics(gpu.device,gpu.library,Size3 { width:gpu.grid.width/3,height:gpu.grid.height/3 }) }
     let .Some(g) = gpu.caustics else { return false }

@@ -13,6 +13,7 @@ let active = -1
 let playing = !reduced.matches && !navigator.connection?.saveData
 let pendingTime = null
 let frame = null
+let inView = true
 
 function showTime(time) {
   const index = Math.min(Math.floor(time / seconds), scenes.length - 1)
@@ -65,7 +66,7 @@ function setMotion(enabled) {
   playing = enabled
   transport.dataset.paused = String(!playing)
   motion.setAttribute('aria-label', playing ? 'Pause animation' : 'Play animation')
-  if (!playing || document.hidden) {
+  if (!playing || document.hidden || !inView) {
     if (!reel.paused) reel.pause()
     return
   }
@@ -103,7 +104,7 @@ if (reel.canPlayType('video/mp4; codecs="avc1.640029"')) {
   reel.addEventListener('pause', () => {
     if (!reel.paused) return
     stopTick()
-    if (!document.hidden && playing) setMotion(false)
+    if (!document.hidden && inView && playing) setMotion(false)
   })
   reel.addEventListener('error', () => {
     setMotion(false)
@@ -119,6 +120,42 @@ if (reel.canPlayType('video/mp4; codecs="avc1.640029"')) {
     if (reduced.matches) setMotion(false)
   })
   document.addEventListener('visibilitychange', () => setMotion(playing))
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(entries => {
+      const visible = entries[entries.length - 1].isIntersecting
+      if (visible === inView) return
+      inView = visible
+      setMotion(playing)
+    })
+    observer.observe(document.querySelector('.hero'))
+  }
   showTime(0)
   setMotion(playing)
+}
+
+// Keep the one-line idea separate from the local connection prompt that
+// Vessel generates. If the browser refuses the clipboard, select the text.
+const statusText = document.querySelector('#copy-status')
+for (const button of document.querySelectorAll('details button')) {
+  const quote = button.previousElementSibling
+  const board = button.closest('article').querySelector('h4').textContent
+  let reset
+  button.hidden = false
+  button.addEventListener('click', async () => {
+    clearTimeout(reset)
+    try {
+      await navigator.clipboard.writeText(quote.textContent)
+      button.textContent = 'Copied'
+      statusText.textContent = 'Copied the remix idea for ' + board
+    } catch {
+      const selection = window.getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(quote)
+      selection.removeAllRanges()
+      selection.addRange(range)
+      button.textContent = 'Selected · Copy manually'
+      statusText.textContent = 'Text selected. Use Copy to copy the remix idea for ' + board
+    }
+    reset = setTimeout(() => { button.textContent = 'Copy idea' }, 2400)
+  })
 }

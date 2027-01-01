@@ -61,7 +61,12 @@ priv fn measure_scene(p: Patch,mut gpu: Renderer,start: f32,live: Signals,bounde
                 paths.events=EventClock {}
                 current=Signals {seconds:t,..live.clone()}
                 replay_events(p,mut current,mut paths.events)
-            } else { update_events(p,mut current,mut paths.events) }
+            } else {
+                // A held pad retains velocity but has only one attack.
+                // Age the synthetic strike just as a physical input would.
+                if current.midi.ready { midi_advance(mut current.midi,8.0/SAMPLE_COUNT.to_f32()) }
+                update_events(p,mut current,mut paths.events)
+            }
         }
         current.seconds = t
         for id in 0..p.nodes.len() {
@@ -102,7 +107,7 @@ priv fn benchmark_snapshot(p: Patch,start: f32,live: Signals) -> Result<Benchmar
 }
 
 priv fn benchmark_scene(name: str, library:StudyLibrary,mut gpu: Renderer,no_shadows: bool,json: bool) -> u8 needs { Metal, std.sys.Fs, std.sys.Stdio } {
-    let .Some(p) = (if name.ends_with(".vessel") { read_project(name) } else { study_copy(name,library) }) else {
+    let .Some(p) = (if board_file(name) { read_project(name) } else { study_copy(name,library) }) else {
         std.sys.Stdio.write_out("Could not open $name. $BENCH_USAGE") ?? ()
         return 2
     }
@@ -144,7 +149,7 @@ priv fn benchmark(binary:str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Std
         i += 1
     }
     let library = StudyLibrary { root:study_root(binary) }
-    if names.len()==0 || !names[0].ends_with(".vessel") { let _ = read_studies(mut library) }
+    if names.len()==0 || !board_file(names[0]) { let _ = read_studies(mut library) }
     if names.len() == 0 {
         names = preset_names()
         for entry in library.boards { names.push(entry.name.clone()) }

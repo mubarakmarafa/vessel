@@ -3,7 +3,7 @@ namespace vessel
 // The player's only document is the board sealed into its own bundle.
 // No editor, autosave, recent projects or MCP server is started.
 @derive(Copy,Eq)
-priv enum PlayerInput { System, Test, Mic, Cursor, Typing, Socket, Data, GitHub, Agents, Demo }
+priv enum PlayerInput { System, Test, Mic, Cursor, Typing, Socket, Midi, Data, GitHub, Agents, Demo }
 @derive(Copy,Eq)
 priv struct PlayerStatus {
     source: AudioSource = .Off
@@ -13,6 +13,8 @@ priv struct PlayerStatus {
     typing: bool = false
     mouse: bool = false
     socket: bool = false
+    midi:bool=false
+    midi_sources:u64=0
     connected: bool = false
     data: bool = false
     github: bool = false
@@ -37,6 +39,7 @@ priv fn player_sources(p: Patch) -> Vec<PlayerInput> {
     if has_cursor(p) { inputs.push(.Cursor) }
     if has_typing(p) { inputs.push(.Typing) }
     if has_socket(p) { inputs.push(.Socket) }
+    if has_midi(p) { inputs.push(.Midi) }
     if data { inputs.push(.Data) }
     if github { inputs.push(.GitHub) }
     if agents { inputs.push(.Agents); inputs.push(.Demo) }
@@ -45,7 +48,7 @@ priv fn player_sources(p: Patch) -> Vec<PlayerInput> {
 priv fn player_status(s: State) -> PlayerStatus {
     PlayerStatus { source:s.audio.source,system:s.audio.phase,mic:mic_selected(s),
         microphone:if s.audio.source == .Microphone { s.audio.phase } else { s.mic.phase },
-        typing:s.keys.enabled,mouse:s.mouse.enabled,socket:s.socket.enabled,connected:s.socket.connected,
+        typing:s.keys.enabled,mouse:s.mouse.enabled,socket:s.socket.enabled,connected:s.socket.connected,midi:s.midi.enabled,midi_sources:s.midi.sources,
         data:s.live.has_data,github:s.live.has_github,agents:s.activity.enabled,demo:s.agent_demo }
 }
 
@@ -72,6 +75,7 @@ priv fn input_label(id: PlayerInput,t: PlayerStatus,sleeping:bool = false) -> st
         .Mic => player_capture_label("microphone",t.mic,t.microphone,sleeping)
         .Cursor => if t.mouse { "Stop cursor" } else { "Enable cursor" }
         .Typing => if t.typing { "Stop typing rate" } else { "Enable typing rate" }
+        .Midi => if !t.midi {"Enable MIDI"} else if t.midi_sources==0 {"Waiting for MIDI · Stop"} else {"MIDI on · Stop"}
         .Socket => if !t.socket { "Listen & copy local URL" } else if t.connected { "Connected · Stop" } else { "Listening · Stop" }
         .Data => if t.data { "Disconnect JSON" } else { "Choose JSON file…" }
         .GitHub => if t.github { "Disconnect GitHub" } else { "GitHub activity…" }
@@ -88,6 +92,7 @@ priv fn player_switch(mut s: State,id: PlayerInput) {
         .Mic => toggle_mic(mut s)
         .Cursor => choose_cursor(mut s,!s.mouse.enabled)
         .Typing => choose_typing(mut s,!s.keys.enabled)
+        .Midi => choose_midi(mut s,!s.midi.enabled)
         .Socket => choose_socket(mut s,!s.socket.enabled)
         .Data => s.io = 3
         .GitHub => s.io = 4
@@ -98,7 +103,7 @@ priv fn player_switch(mut s: State,id: PlayerInput) {
 }
 
 priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,ui.WindowHost,ui.MacUnsafeHost,Gestures,Desktop,
-    Sound,TypingHost,DataHost,Metrics,Microphone,std.Unsafe,std.sys.Fs,std.sys.Net,std.sys.Random,
+    MidiHost,Sound,TypingHost,DataHost,Metrics,Microphone,std.Unsafe,std.sys.Fs,std.sys.Net,std.sys.Random,
     std.sys.Clock,std.sys.Env,std.sys.Unix,std.os.Libc } {
     let path = "${binary[0..binary.len-PLAYER_BINARY.len]}/Contents/Resources"
     let .Some(board) = read_project("$path/Board.vessel") else { return 2 }
@@ -123,6 +128,8 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
     let mic = Tap {}
     defer stop_audio(mut tap)
     defer stop_audio(mut mic)
+    let midi=MidiPort {}
+    defer midi_finish(move midi)
     let socket = SocketListener {}
     defer socket_close(move socket)
     let activity = McpBridge {}
@@ -170,6 +177,7 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
         let now = std.perf.now_ns()
         if now-last > 1000000000 { last = now }
         let dt = (now-last).to_f32()*0.000000001
+        let _=midi_tick(mut midi,mut s,now,dt)
         if viewer is .Some(out) { let _ = socket_tick(mut socket,mut s,out.window,now) }
         feed_tick(mut feeds,mut s,now,dt)
         typing_tick(mut s,dt)

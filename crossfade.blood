@@ -1,0 +1,57 @@
+namespace vessel
+
+// One pool of light. Grade and fold it twice, then let a physical crossfader
+// determine the mix. Opening the example never starts a MIDI session.
+priv fn crossfade() -> Patch {
+    let p=Patch {}
+    let pool=put(mut p,painted(Node {value:146,detail:11,..node(CAUSTICS,0.0,24.0)},
+        HSV {hue:0.11111,saturation:0.0119,brightness:0.98824}))
+    set_extra(mut p,pool,Settings {scattering:0.36})
+
+    let indigo=put(mut p,painted(Node {src:pool,value:50,..node(GRADIENT_MAP,0.0,0.0)},
+        HSV {hue:0.71264,saturation:1.0,brightness:0.11373}))
+    set_extra(mut p,indigo,Settings {middle_colour:.Some(0x5A1AEA),end_colour:0x49FFFA})
+    let a=put(mut p,Node {src:indigo,value:350,detail:4,..node(KALEIDOSCOPE,0.0,0.0)})
+    section(mut p,"Indigo",[indigo,a],[port(indigo,"Light",0),port(a,"Angle",2),port(a,"A",OUTLET)])
+
+    let fx=put(mut p,Node {value:23,detail:7,..node(MIDI_CC,0.0,430.0)})
+    let ember=put(mut p,painted(Node {src:pool,value:31,..node(GRADIENT_MAP,0.0,0.0)},
+        HSV {hue:0.91111,saturation:0.9375,brightness:0.06275}))
+    set_extra(mut p,ember,Settings {middle_colour:.Some(0xFF0912),end_colour:0xFFF39C})
+    let b=put(mut p,Node {src:ember,signal:fx,value:65,detail:7,..node(KALEIDOSCOPE,0.0,0.0)})
+    section(mut p,"Ember",[ember,b],[port(ember,"Light",0),port(b,"Twist"),port(b,"B",OUTLET)])
+    fader(mut p,b,"Twist",100,65)
+
+    let f=put(mut p,Node {value:31,detail:7,..node(MIDI_CC,454.0,641.0)})
+    let mix=put(mut p,Node {src:a,field:b,signal:f,value:100,detail:5,..node(COMPOSITE,0.0,0.0)})
+    section(mut p,"Mixer",[mix],[port(mix,"A",0),port(mix,"B",1),port(mix,"Crossfade"),port(mix,"Mix",OUTLET)])
+    fader(mut p,mix,"Crossfade",100,100)
+
+    let strike=put(mut p,Node {value:0,detail:8,..node(MIDI_NOTE,454.0,1000.0)})
+    let burst=put(mut p,Node {src:strike,value:440,..node(BURST,0.0,0.0)})
+    let t=tuning_default(BURST)
+    t.values[3]=0.0
+    t.values[6]=3.65
+    t.values[7]=40.0
+    t.values[9]=0.006
+    t.values[10]=1.15
+    t.values[11]=0.035
+    t.values[12]=0.52
+    t.values[13]=1.25
+    t.values[14]=11.0
+    t.values[15]=28.0
+    store_tuning(mut p,burst,t)
+    let dots=put(mut p,Node {src:burst,value:136,..node(INSTANCE,0.0,0.0)})
+    let tails=put(mut p,Node {src:dots,value:14,detail:8,..node(TRAIL,0.0,0.0)})
+    let light=put(mut p,Node {src:tails,value:136,detail:1,..node(EMISSION,0.0,0.0)})
+    let flash=put(mut p,Node {src:light,..node(RENDER,0.0,0.0)})
+    section(mut p,"Sparks",[burst,dots,tails,light,flash],[port(burst,"Pad",0),port(light,"Flare"),port(flash,"Light",OUTLET)])
+    fader(mut p,light,"Flare",68,200)
+    let add=put(mut p,Node {src:mix,field:flash,detail:1,..node(COMPOSITE,1275.0,488.0)})
+    p.active=put(mut p,Node {src:add,..node(OUTPUT,0.0,0.0)})
+    monitor(mut p,1686.0,282.0,923)
+    set_extra(mut p,p.active,Settings {rx:6.0,ry:-37.0,z:0.025,y:0.1})
+    caption(mut p,0.0,910.0,"Map a deck","Click Learn, then move the knob for CC 23, the fader for CC 31 or a pad for Note.")
+    caption(mut p,1237.0,38.0,"Mix the light","Press E to play by hand. Crossfade blends blue into gold. Twist turns the gold petals.")
+    position_groups("",move p,[point(454.0,0.0),point(454.0,298.0),point(883.0,365.0),point(883.0,918.0)])
+}

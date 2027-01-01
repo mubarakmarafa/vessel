@@ -53,6 +53,7 @@ priv fn xyz_row(mut v: ui.View<Msg>, key: str, t: Settings, rotate: bool, z: f32
 
 // The same labels and choices are published by vessel_describe_node.
 priv fn detail_name(k: u64) -> str {
+    if midi_kind(k) {return "Channel"}
     if illustrative(k) {return match k {152=>"Pressure",153=>"Angle",146=>"Bands",147=>"Width",148|149=>"Spacing",150=>"Focus",_=>"Radius"}}
     if k == PBR_TEXTURE { return "Maps" }
     if k==SWITCHER { return "Mode" }
@@ -76,6 +77,7 @@ priv fn detail_name(k: u64) -> str {
     }
 }
 priv fn detail_value(k: u64, d: u16) -> str {
+    if midi_kind(k) {return if d==0 {"Any"} else {"$d"}}
     if k == PBR_TEXTURE { return match d { 0 => "Separate", 1 => "ORM", 2 => "Separate DX", _ => "ORM DX" } }
     if k==SWITCHER { return match d { 1 => "Step",2 => "Shuffle", _ => "Select" } }
     match k {
@@ -111,7 +113,7 @@ priv fn detail_value(k: u64, d: u16) -> str {
         117 | 118 => if d == 0 { "Off" } else { "$d%" }
         59 => "$d ms"
         61 => "$d Hz"
-        89 => match d { 0 => "Alpha Over", 1 => "Add", 2 => "Screen", 3 => "Multiply", _ => "Difference" }
+        89 => match d { 0 => "Alpha Over", 1 => "Add", 2 => "Screen", 3 => "Multiply", 4 => "Difference", _ => "Crossfade" }
         75 => match d { 0 => "Distance", 1 => "Edges", 2 => "Cells", 3 => "3D Distance", 4 => "3D Edges", _ => "3D Cells" }
         82 => match d { 0 => "Mix", 1 => "Add", 2 => "Multiply", 3 => "Minimum", 4 => "Maximum", _ => "Difference" }
         83 => match d { 0 => "Object", 1 => "Per copy", _ => "World" }
@@ -265,6 +267,7 @@ priv fn node_readout(s: State, n: Node) -> str {
         return if s.paused { "Held" } else { "Local" }
     }
     if s.proof && source_active(s.patch,n,s.live) { return "Preview ${level_text(source_level(s.patch,n,s.live))}" }
+    if midi_kind(n.kind) {return midi_readout(s,n)}
     if n.kind == WEBSOCKET {
         if s.socket.rejected { return "Invalid" }
         if socket_level(s.live.socket,n.value) >= 0.0 { return level_text(source_level(s.patch,n,s.live)) }

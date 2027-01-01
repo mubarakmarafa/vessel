@@ -89,7 +89,7 @@ The server rereads the file on each graph request and rechecks the contents unde
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. The artist can press **E** in [Output](scene.md#one-editing-view) to adjust them live. |
-| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and 14 modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 17 visualizers and 14 modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
@@ -176,6 +176,28 @@ Caustics emits a Texture. Use `vessel_describe_node` to inspect its Ripples and 
 Appearance mode `value=0` follows the Mac. Audition `simulate.appearance` at 0 for Light, 1 for Dark, or any intermediate value. Mode 1 forces Light and mode 2 forces Dark. When a board follows the Mac, a file render defaults to light. [Blue Hour](reference/Blue-Hour.vessel) is an editable example.
 
 A WebSocket node selects a channel with `value=1..8`. Use `{"simulate":{"socket_1":0.2,"socket_2":0.8}}` to test two lanes. The MCP server has no control over the listener and receives neither the session URL nor live socket readings. [Local sender example](reactivity.md#send-live-data-over-websocket)
+
+## Play a set with MIDI
+
+Open [Crossfade](../examples/Crossfade.vessel) in Preview 22 or later. The grouped Mixer has a Composite in Crossfade mode (`detail=5`). Texture A connects to lane 0, texture B to lane 1. A MIDI CC signal passes through a Control to the mix amount in lane 2. Preserve the Control and its wiring when replacing either scene. Read the actual mappings with `vessel_get_graph` first.
+
+```json
+{
+  "time": 1.2,
+  "simulate": {
+    "midi": [
+      { "channel": 7, "cc": 31, "value": 0.37 },
+      { "channel": 7, "cc": 23, "value": 0.19 },
+      { "channel": 8, "note": 0, "value": 1 }
+    ],
+    "midi_age": 0.29
+  }
+}
+```
+
+These are arguments for `vessel_render_frame`. Also accepted by `vessel_preview_patch` alongside the patch arguments. Vary CC 31 from 0 to 1 and leave CC 23 fixed. Remove the note to see the background. Set `benchmark:true` to time both branches together with one hit.
+
+Pass up to 64 unique messages. Each uses a channel from 1–16 (default 1), a CC from 0–119 **or** a note from 0–127, and a level from 0–1 quantized to MIDI values. Note velocity zero means release. `midi_age` is the age of the strikes in seconds, from 0 to 30. Omitted inputs in a simulation are quiet. An ordinary preview without simulation uses the manual faders. Neither preview grants MIDI access or reads attached devices. A user can [enable input or learn controls](preview-22.md) on the live board.
 
 ## Measure a draft before accepting it
 
