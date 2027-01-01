@@ -1,0 +1,41 @@
+namespace vessel
+
+test "repeated ribbon and tube vertices share only equivalent path and profile coordinates" {
+    for tube in [false,true] {
+        let order = if tube { [0u64,2,1,1,2,3] } else { [0u64,1,3,0,3,2] }
+        for width in [1u64,3,4,8,31,32] {
+            let unique: u64 = 0
+            for i in 0..(width*6*17) {
+                let rep = sweep_index(tube,i,width)
+                assert rep < width*6*17
+                let a = order[i%6]
+                let b = order[rep%6]
+                assert i/6/width+a%2 == rep/6/width+b%2
+                let x = i/6%width+a/2
+                let y = rep/6%width+b/2
+                assert x == y || (tube && x == width && y == 0)
+                if i == rep { unique += 1 }
+            }
+            assert unique == 18*(width+if tube { 0 } else { 1 })
+        }
+    }
+}
+test "instanced sweeps cache their index streams, separating the caps of each wrapped trim" {
+    let p = path_train()
+    p.nodes.push(Node { src: 0,value: 8,detail: 40,..node(TRIM,0.0,0.0) })
+    p.nodes.push(Node { src: 6,value: 8,detail: 7,..node(CURVE_TUBE,0.0,0.0) })
+    p.nodes[3].field = 7
+    store_trim(mut p,6,Trim { loop_mode: 1 })
+    let a = evaluate(p,0.0)
+    let clock = CurveClock {}
+    assert std.buf.get(a.mesh.data,TRIM_SHAPE+8) > 0.0
+    assert a.count == 9 && a.mesh.cage.points == 0
+    assert a.mesh.vertices > 0 && a.mesh.vertices == a.mesh.cage.data.len()
+    cache_meshes(mut clock,a)
+    let b = live_plan(p,0.0,Signals {},clock)
+    assert b.mesh.cage.data == a.mesh.cage.data && clock.cages.len() == 1
+    p.nodes[7] = Node { src: 0,value: 9,detail: 0,..node(RIBBON,0.0,0.0) }
+    let c = live_plan(p,0.0,Signals {},clock)
+    assert c.mesh.cage.key != b.mesh.cage.key
+    assert c.mesh.vertices > 0 && c.mesh.cage.data.len() == c.mesh.vertices
+}
