@@ -1,0 +1,226 @@
+namespace vessel
+
+priv fn path_train() -> Patch {
+    Patch { active: 5,nodes: [
+        node(BEZIER_SEGMENT,0.0,0.0),
+        Node { src: 0,value: 9,..node(CURVE_POINTS,300.0,0.0) },
+        node(CUBE,300.0,600.0),
+        Node { src: 1,field: 2,value: 100,..node(SCATTER,600.0,120.0) },
+        Node { src: 3,..node(RENDER,900.0,120.0) },
+        Node { src: 4,..node(OUTPUT,1200.0,120.0) }
+    ] }
+}
+
+test "Curve to Points uses the visible distance, stable endpoint rules and live travel" {
+    let p = path_train()
+    assert accepts(p,0,1,false) && accepts(p,1,3,false) && !accepts(p,1,3,true)
+    let plan = evaluate(p,0.0)
+    assert plan.count == 9 && plan.warning.is_empty()
+    assert plan.mesh.vertices == 36 && plan.mesh.motion.mode == MODEL_SITES && motion_bytes(plan.mesh.motion) == 576
+    let data = plan.mesh.instances[0].data
+    assert std.buf.get(data,300) == 0.0 && near_cut(std.buf.get(data,301),0.125)
+    assert path_length(data,TRIM_SITES) > 2.5
+    p.nodes[0] = Node { detail: 360,..node(ARC,0.0,0.0) }
+    p.nodes[1].value = 8
+    let looped = evaluate(p,0.0)
+    assert looped.count == 8 && near_cut(std.buf.get(looped.mesh.instances[0].data,301),0.125)
+    let t = tuning(p,1)
+    t.values[9] = 0.5
+    store_tuning(mut p,1,t)
+    assert evaluate(p,0.0).count == 9
+    p.nodes.push(Node { src: 0,value: 75,detail: 25,..node(TRIM,0.0,0.0) })
+    p.nodes[1].src = 6
+    assert evaluate(p,0.0).count == 5
+    p.nodes[6].value = 25
+    assert evaluate(p,0.0).count == 0
+    p.nodes[1].src = 0
+    t.values[9] = 0.0
+    t.values[7] = -25.0
+    store_tuning(mut p,1,t)
+    p.nodes[1].value = 1
+    let sample = evaluate(p,1.0)
+    assert sample.count == 1 && near_cut(std.buf.get(sample.mesh.instances[0].data,300),0.75)
+    assert std.buf.get(sample.mesh.instances[0].data,301) == 0.0
+    let clock = CurveClock {}
+    advance_curves(mut clock,p,2000000000,Signals { seconds: 2.0 })
+    assert clock.paths[1].distance == -0.5
+    p.nodes.push(Node { value: 50,..node(CONTROL,0.0,0.0) })
+    t.links[7] = packed(7)
+    store_tuning(mut p,1,t)
+    advance_curves(mut clock,p,2100000000,Signals { seconds: 2.1 })
+    assert clock.paths[1].distance < -0.512 && clock.paths[1].distance > -0.525
+    p.nodes[4].src = 1
+    let markers = evaluate(p,0.0)
+    assert markers.count == 1 && markers.mesh.vertices == 60
+    p.nodes[1].src = NONE
+    assert !evaluate(p,0.0).warning.is_empty()
+}
+
+test "nested and joined assemblies cost a draw per leaf and a sum of site records" {
+    let p = path_train()
+    p.nodes.push(Node { src: 2,..node(TRANSFORM,0.0,0.0) })
+    set_extra(mut p,6,Settings { x: 2.0 })
+    p.nodes.push(Node { src: 2,field: 6,..node(JOIN,0.0,0.0) })
+    p.nodes[3].field = 7
+    p.nodes.push(Node { detail: 360,..node(ARC,0.0,0.0) })
+    p.nodes.push(Node { src: 8,value: 8,..node(CURVE_POINTS,0.0,0.0) })
+    p.nodes.push(Node { src: 9,field: 3,value: 100,..node(SCATTER,0.0,0.0) })
+    p.nodes[4].src = 10
+    assert accepts(p,3,10,true) && accepts(p,7,3,true)
+    assert !accepts(p,10,3,true) && !accepts(p,10,7,false)
+    let .Some(q) = decode_patch(encode_patch(p)) else { assert false; return }
+    let result = evaluate(q,0.0)
+    assert result.layers.len() == 2 && result.warning.is_empty() && result.count == 144
+    let triangles: u64 = 0
+    for layer in result.layers {
+        assert layer.count == 72 && layer.mesh.motion.items == 17
+        assert layer.mesh.instances[0].count == 9 && layer.mesh.instances[1].count == 8
+        let start = std.buf.get(layer.mesh.data,377).to_u64()
+        assert start+32 <= 1024 && std.buf.get(layer.mesh.data,start+17) == 9.0
+        triangles += layer.mesh.vertices*layer.count/3
+    }
+    assert triangles == 1728
+    let data = result.layers[1].mesh.data
+    assert std.buf.get(data,std.buf.get(data,377).to_u64()+13) == 2.0
+    p.nodes[1].value = 4096
+    p.nodes[9].value = 4096
+    let capped = evaluate(p,0.0)
+    assert capped.count == 0 && !capped.warning.is_empty()
+    p.nodes[1].value = 1
+    p.nodes[9].value = 1
+    for i in 0..7 { p.nodes.push(Node { src: 9,field: 10+i,..node(SCATTER,0.0,0.0) }) }
+    p.nodes[4].src = 17
+    assert evaluate(p,0.0).count == 0 && !evaluate(p,0.0).warning.is_empty()
+}
+
+// Test-only readback. Copy the actual private placement buffer into a
+// shared RGBA32F texture after the colour pass. No production readback.
+priv extern service ModelReadback {
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn fetch(texture: Obj,@ptr mut data: [f32],stride: u64,move area: Region,mip: u64)
+}
+priv fn read_model_sites(mut gpu: Renderer,p: Patch,t: f32) -> Vec<f32> needs { Metal, ModelReadback } {
+    let plan = evaluate(p,t)
+    let m = plan.mesh.motion
+    if m.mode != MODEL_SITES { return [] }
+    let zero = std.buf.filled<f32>(1024,0.0)
+    if frame(mut gpu,plan,zero,zero,true) == 0 || gpu.trails.is_empty() { return [] }
+    let kernel = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void readSites(uint i [[thread_position_in_grid]],device const float4 *src [[buffer(0)]],
+                      texture2d<float,access::write> out [[texture(0)]]) {
+    out.write(src[i],uint2(i%4,i/4));
+}
+"""
+    let error: u64 = 0
+    let code = provide { std.mem.Arena } {
+        Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(kernel) ?? c"")
+    }
+    let .Some(lib) = Metal.library(gpu.device,code,0,mut error) else { return [] }
+    defer Metal.release(lib)
+    let .Some(pipe) = compute_pipeline(gpu.device,lib,c"readSites") else { return [] }
+    defer Metal.release(pipe)
+    let desc = Metal.descriptor(Metal.textureClass(),125,4,m.items,false)
+    Metal.usage(desc,SHADER_WRITE)
+    Metal.storage(desc,0)
+    let .Some(out) = Metal.texture(gpu.device,desc) else { return [] }
+    defer Metal.release(out)
+    let cb = Metal.buffer(gpu.queue)
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,pipe)
+    Metal.dataBuffer(c,gpu.trails[0].texture,0,0)
+    Metal.bind(c,out,0)
+    Metal.dispatch(c,Size3 { width: m.items*4,height: 1 },Size3 { width: 32,height: 1 })
+    Metal.end(c)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 { return [] }
+    let values = std.Vec.filled<f32>(m.items*16,0.0)
+    ModelReadback.fetch(out,mut values.slice_mut(0,m.items*16),64,Region { width: 4,height: m.items },0)
+    move values
+}
+priv fn model_xyz(values: Vec<f32>,i: u64) -> V3 {
+    V3 { x: values[i],y: values[i+1],z: values[i+2] }
+}
+
+@timeout(ms: 60000)
+test "Metal curve instances agree with Blender arc-length sites and local Z tangent directions" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = path_train()
+        let sites = read_model_sites(mut gpu,p,0.0)
+        assert sites.len() == 9*16
+        // Measured in Blender 5.0.1, cubic resolution 512, Curve to Points
+        // count 9, a +Z unit segment instanced using the Rotation output.
+        let centers = [
+            V3 { x: -1.0,y: -0.35 }, V3 { x: -0.847639,y: -0.089999,z: 0.132727 },
+            V3 { x: -0.598534,y: 0.105160,z: 0.202067 },V3 { x: -0.283097,y: 0.105906,z: 0.131645 },V3 {}
+        ]
+        let tangents = [
+            V3 { x: 0.376474,y: 0.815693,z: 0.439219 },V3 { x: 0.57338,y: 0.741908,z: 0.347575 },
+            V3 { x: 0.942222,y: 0.33497,z: 0.003336 },V3 { x: 0.903448,y: -0.2385,z: -0.356231 },
+            V3 { x: 0.835178,y: -0.357921,z: -0.417578 }
+        ]
+        for i in 0..9 {
+            let j = if i <= 4 { i } else { 8-i }
+            let a = i*16
+            let center = v_mul(centers[j],if i <= 4 { 1.15 } else { -1.15 })
+            assert v_length(v_sub(model_xyz(sites,a),center)) < 0.0001
+            let right = model_xyz(sites,a+8)
+            let up = model_xyz(sites,a+12)
+            assert near_cut(v_length(right),1.0) && near_cut(v_length(up),1.0) && near_cut(v_dot(right,up),0.0)
+            assert v_length(v_sub(v_cross(right,up),tangents[j])) < 0.001
+        }
+        let tuning = tuning(p,1)
+        tuning.values[10] = 1.0
+        tuning.values[7] = 25.0
+        store_tuning(mut p,1,tuning)
+        p.nodes[1].value = 1
+        let train = read_model_sites(mut gpu,p,2.0)
+        assert v_length(model_xyz(train,0)) < 0.0001
+        assert v_length(v_sub(model_xyz(train,8),tangents[4])) < 0.001
+    }
+}
+
+test "Curve to Points publishes editable alignment, travel and roll across groups and MCP" {
+    let s = State { patch: path_train(),mcp_mode: 2 }
+    let change = r#"{"base_revision":0,"ops":[
+        {"op":"add_node","id":6,"kind":"Scene Time"},
+        {"op":"add_node","id":7,"kind":"Random Value","value":100},
+        {"op":"add_node","id":8,"kind":"Control","label":"Speed","value":80},
+        {"op":"set_param","id":1,"parameter":"align","value":1},
+        {"op":"set_param","id":1,"parameter":"speed","value":-32.5},
+        {"op":"connect","source":6,"id":1,"lane":1},
+        {"op":"connect","source":7,"id":1,"lane":3},
+        {"op":"connect","source":8,"id":1,"lane":7},
+        {"op":"set_group","group":{"id":1,"members":[0,1],"name":"Rail","collapsed":true,
+         "ports":[{"node":1,"lane":1,"label":"Path time"},{"node":1,"lane":3,"label":"Roll"},{"node":1,"lane":7,"label":"Pace"},{"node":1,"lane":5,"label":"Sites"}]}}
+    ]}"#
+    assert mcp_apply(mut s,change.replace("\"align\",\"value\":1","\"align\",\"value\":1.5")).failed
+    assert !mcp_apply(mut s,change).failed
+    let before = encode_patch(s.patch)
+    let .Some(p) = decode_patch(before) else { assert false; return }
+    assert encode_patch(p) == before && valid_groups(p)
+    let mesh = evaluate(p,1.0).mesh
+    assert mesh.instances.len() == 1 && std.buf.get(mesh.instances[0].data,356) == 1.0
+    assert std.buf.get(mesh.instances[0].data,302) == 1.0
+    assert near_cut(std.buf.get(mesh.instances[0].data,300),0.865)
+    assert typed_tune(CURVE_POINTS,7,"−32.50%/s") == .Some(-32.5)
+    assert model_options(CURVE_POINTS,10).contains("1 X tangent")
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes.len() == 6 && tuning(s.patch,1).values[10] == 0.0
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == before
+    let app = State { patch: path_train() }
+    let n = app.patch.nodes[1]
+    let _ = start(mut app,point(n.x+95.0,n.y+tune_top(n,10)+ROW_H*0.5),false,1)
+    assert app.amount.id == 1 && app.amount.tune == 10
+    value_input(mut app,.Amount(.Choose(2)))
+    assert tuning(app.patch,1).values[10] == 2.0 && app.undo.len() == 1
+    let _ = on(mut app,.Undo,ui.Cmds.new<Msg>())
+    assert tuning(app.patch,1).values[10] == 0.0
+}

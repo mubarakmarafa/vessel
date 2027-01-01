@@ -152,7 +152,7 @@ priv fn advance_curves(mut clock: CurveClock,p: Patch,ns: u64,live: Signals,revi
             advance_camera(mut clock,p,id,live,ns,delta,reset)
             continue
         }
-        if n.kind != TRIM || n.src == NONE {
+        if (n.kind != TRIM && n.kind != CURVE_POINTS) || n.src == NONE {
             if id < clock.paths.len() { clock.paths[id].source = NONE }
             continue
         }
@@ -160,6 +160,17 @@ priv fn advance_curves(mut clock: CurveClock,p: Patch,ns: u64,live: Signals,revi
         if clock.paths.len() <= id {
             clock.paths.reserve(id+1-clock.paths.len())
             while clock.paths.len() <= id { clock.paths.push(Travel {}) }
+        }
+        if n.kind == CURVE_POINTS {
+            let t = tuning(p,id)
+            let rate = point_speed(p,id,t,live)
+            let old = clock.paths[id]
+            let smooth = unpack(t.links[7]) != NONE
+            clock.paths[id] = if reset || old.source != n.src {
+                let distance = if smooth { 0.0 } else { ns.to_f64()*0.000000001*rate.to_f64() }
+                Travel { source: n.src,distance,rate }
+            } else { propel(old,rate,delta,smooth) }
+            continue
         }
         let t = trim_at(p,id)
         let sample = CurveSample { index,phase: t.phase*0.01,live: live.clone() }

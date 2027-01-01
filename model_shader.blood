@@ -1,0 +1,126 @@
+namespace vessel
+
+priv fn model_shader() -> str {
+    """
+// Each record belongs to a point on one level of the assembly. The
+// protected smoothing state contains position and uniform scale. Two unit
+// axes and a cross product form a right-handed frame at the vertex.
+struct ModelSite { MotionSample state; float4 right, up; };
+struct SiteFrame { float3 center, right, axis; float size, spin; };
+
+SiteFrame curvePoint(uint id,constant Params &u,constant float* d,constant float* samples,
+                     constant float* ram,texture3d<half> lattice) {
+    float t=d[300]+float(id)*d[301];
+    // Keep an inclusive last sample on a stationary open curve.
+    if(t>1.0000005 || (d[307]>0. && t>=1.)) t=fract(t);
+    float taper=1.;
+    PathFrame f=siteFrame($TRIM,min(t,1.),0.,d,taper);
+    float3 p=transformPosition(d+320,1.15*f.point);
+    float3 right=transformVector(d+320,f.side);
+    float3 axis=transformVector(d+320,f.velocity);
+    float spin=d[304]+float(id)*d[305];
+    if(d[356]>0.) spin+=6.2831853*fieldValueAt($RAMP_PROGRAM,uint(d[356]),id,u.time,p,d,samples,ram,lattice);
+    return {p,right,axis,taper*d[303],spin};
+}
+
+void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,constant float* d,
+                constant float* samples,constant float* ram,texture3d<half> lattice) {
+    float3 center, x, y;
+    float size;
+    bool visible;
+    if(d[4]==$CURVE_POINTS+1) {
+        SiteFrame f=curvePoint(id,u,d,samples,ram,lattice);
+        float3 p=transformPosition(d+332,f.center);
+        float3 z=unitOr(transformVector(d+332,f.axis),float3(0,0,1));
+        x=unitOr(transformVector(d+332,f.right),float3(1,0,0));
+        center=p;
+        if(d[372]>0.) {
+            // Differentiate the entire source deformation at the site.
+            // The copy stays rigid even when the underlying path bends.
+            float3 n=x, a=x, b=x;
+            center=deform(p,n,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
+            float3 tip=deform(p+.001*z,a,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
+            float3 edge=deform(p+.001*x,b,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
+            z=unitOr(tip-center,z);
+            x=unitOr(edge-center,x);
+        }
+        visible=fieldValue(2,id,u.time,center,d,samples,ram,lattice)>=.5;
+        size=f.size*d[3]*fieldValue(0,id,u.time,center,d,samples,ram,lattice);
+        float roll=f.spin+fieldValue(1,id,u.time,center,d,samples,ram,lattice);
+        if(d[302]==3.) { x=float3(1,0,0); z=float3(0,0,1); }
+        float3 pole=abs(z.y)<.95 ? float3(0,1,0) : float3(1,0,0);
+        y=unitOr(cross(z,x),normalize(cross(z,pole)));
+        x=cross(y,z);
+        float c=cos(roll), s=sin(roll);
+        float3 a=c*x+s*y, b=c*y-s*x;
+        x=d[302]==1. ? z : a;
+        y=d[302]==2. ? z : b;
+    } else {
+        Site site=placement(id,u,d,samples,ram,lattice);
+        center=site.center*site.fit;
+        size=site.scale*site.fit;
+        visible=site.visible;
+        x=float3(cos(site.spin),sin(site.spin),0);
+        y=float3(-x.y,x.x,0);
+    }
+    settle(out.state,float4(center,size),step);
+    out.right=float4(x,visible?1.:0.);
+    out.up=float4(y,0.);
+}
+
+float3 modelTarget(uint v,uint id,constant Params &u,constant float *d,constant float *samples,
+                   constant float *ram,constant float *shot,texture3d<half> lattice,
+                   device const ModelSite *sites,thread float3 &normal,thread float3 &center,
+                   thread float3 &pattern,thread bool &visible) {
+    pattern=unitMesh(v,d,normal,shot);
+    float3 p=pattern*d[1];
+    uint index=id;
+    for(uint i=0;i<uint(d[375]);i++) {
+        constant float *stage=d+uint(d[377])+i*$INSTANCE_STRIDE;
+        uint count=uint(stage[0]);
+        uint local=index%count;
+        index/=count;
+        device const ModelSite &site=sites[uint(stage[1])+local];
+        if(site.right.w==0. || site.state.value.w<=0.) { visible=false; return 0; }
+        center=site.state.value.xyz;
+        p=transformPosition(stage+4,p);
+        normal=transformVector(stage+4,normal);
+        p=deform(p,normal,center,true,uint(stage[2]),uint(stage[3]),local,u.time,d,samples,ram,lattice);
+        float3 x=site.right.xyz,y=site.up.xyz;
+        float3x3 basis=float3x3(x,y,cross(x,y));
+        p=center+(basis*p)*site.state.value.w;
+        normal=basis*normal;
+    }
+    p=transformPosition(d+308,p);
+    normal=transformVector(d+308,normal);
+    return deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram,lattice);
+}
+"""
+}
+
+priv fn compute_draw_data(device: Obj,c: Obj,values: buf<f32>,floats: u64) -> bool needs { Metal } {
+    let data = std.buf.slice<f32>(values,0,floats)
+    if floats <= 1024 { Metal.computeValues(c,data,floats*4,1) }
+    else {
+        let .Some(extra) = Metal.drawBuffer(device,data,floats*4,0) else { return false }
+        Metal.dataBuffer(c,extra,0,1)
+        Metal.release(extra)
+    }
+    true
+}
+
+priv fn prepare_model_sites(device: Obj,c: Obj,mesh: Mesh,dt: f32) -> bool needs { Metal } {
+    let offset: u64 = 0
+    for layer in mesh.instances {
+        Metal.computeParams(c,layer.uniforms,48,0)
+        let floats = if std.buf.len(layer.data) == TRIM_END { TRIM_END } else { draw_size(std.buf.get(layer.data,372).to_u64()) }
+        if !compute_draw_data(device,c,layer.data,floats) { return false }
+        let rate = if layer.ms > 0.0 { SETTLE*1000.0/layer.ms } else { 0.0 }
+        let response: [f32;4] = [if rate > 0.0 { dt } else { -1.0 },rate,
+            std.f32.exp(-rate*std.f32.max(0.0,dt)),(MODEL_SITES+offset).to_f32()]
+        Metal.computeValues(c,response[0..4],16,6)
+        Metal.dispatch(c,Size3 { width: layer.count,height: 1 },Size3 { width: 64,height: 1 })
+        offset += layer.count
+    }
+    true
+}

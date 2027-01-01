@@ -126,7 +126,7 @@ priv const TRIGGER_DELAY: u64 = 121
 priv const LIFETIME: u64 = 122
 priv const FLOAT_CURVE: u64 = 123
 priv const FIELD_MASK:u64 = 124
-priv const KINDS: u64 = 126
+priv const KINDS: u64 = 127
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -147,7 +147,7 @@ priv fn source_kind(k: u64) -> bool { trigger_node(k) || k == SMOOTH || k == GPU
 priv fn effect(k: u64) -> bool { k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -355,6 +355,8 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || depends_on(p,src,dst) { return false }
     if to == BEZIER_SEGMENT { return field && source_kind(from) }
+    if to == CURVE_POINTS { return if field { trim_input(from) } else { curve_path(from) || from == TRANSFORM } }
+    if model_points(from) { return !field && (to == SCATTER || to == RENDER || wrapper(to) || deformation(to) || to == SMOOTH_MOTION) || to == JOIN }
     if !has_input(to) { return false }
     if to == BURST || trigger_node(to) { return source_kind(from) && (!field || to == BURST) }
     if to == INSTANCE && field { return scalar(from) || source_kind(from) }
@@ -388,7 +390,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
         if to == JOIN { return output_type(from) == .Geometry }
         if to == MATERIAL { return from == RAMP || from == SURFACE_TEXTURE }
         if to == PROXIMITY { return from == TRANSFORM }
-        if to == SCATTER { return from == SOLIDIFY || from == SUBDIVIDE || primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
+        if to == SCATTER { return from == JOIN || from == SCATTER || from == SOLIDIFY || from == SUBDIVIDE || primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
         if deformation(to) || to == EMISSION || to == BUMP || to == MIX_FIELDS { return scalar(from) || source_kind(from) }
         if to == SINE { return from == CLOCK || source_kind(from) }
         return to == POSITION && from == NOISE

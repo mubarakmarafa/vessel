@@ -1067,20 +1067,27 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
     constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
     int source=int(d[4])-1;
-    float3 offset=0;
-    Site site;
-    if(mode==$PLACEMENTS) {
-        device const PlacedMotion &m=((device const PlacedMotion *)motion)[id];
-        site=Site{m.centerFit.xyz,m.centerFit.w,m.size.x,m.offsetSpin.w,m.size.y,m.size.z>0};
-        offset=m.offsetSpin.xyz;
+    float3 p,center,normal,localPoint,pattern;
+    bool visible=true;
+    if(mode==$MODEL_SITES) {
+        p=modelTarget(v,id,u,d,samples,ram,shot,lattice,(device const ModelSite *)motion,normal,center,pattern,visible);
+        localPoint=pattern;
     } else {
-        site=placement(id,u,d,samples,ram,lattice);
+        float3 offset=0;
+        Site site;
+        if(mode==$PLACEMENTS) {
+            device const PlacedMotion &m=((device const PlacedMotion *)motion)[id];
+            site=Site{m.centerFit.xyz,m.centerFit.w,m.size.x,m.offsetSpin.w,m.size.y,m.size.z>0};
+            offset=m.offsetSpin.xyz;
+        } else {
+            site=placement(id,u,d,samples,ram,lattice);
+        }
+        visible=site.visible;
+        center=site.center;
+        if(visible) p=surfaceTarget(v,id,site,u,d,samples,ram,shot,lattice,normal,localPoint,pattern)+offset;
+        if(mode==$SURFACE) p=motion[2*v].xyz;
     }
-    if(!site.visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
-    float3 normal,localPoint,pattern;
-    float3 center=site.center;
-    float3 p=surfaceTarget(v,id,site,u,d,samples,ram,shot,lattice,normal,localPoint,pattern)+offset;
-    if(mode==$SURFACE) p=motion[2*v].xyz;
+    if(!visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
     if(d[$PAINT+1]==1) pattern+=11.*float3(fieldRandom(id,1783),fieldRandom(id,1999),fieldRandom(id,9011));
     if(d[$PAINT+1]==2) pattern=p;
     if(d[$PAINT]>0) pattern*=d[$PAINT];

@@ -18,7 +18,7 @@ priv struct Motion {
 
 priv fn motion_bytes(m:Motion) -> u64 {
     // Keep in sync with the float4 layout of MotionSample and PlacedMotion.
-    m.items*(if m.mode == PLACEMENTS { 80 } else { 32 })
+    m.items*(if m.mode == PLACEMENTS { 80 } else if m.mode == MODEL_SITES { 64 } else { 32 })
 }
 
 priv fn same_motion(a:Motion,b:Motion) -> bool {
@@ -46,26 +46,21 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     let c = Metal.compute(cb)
     defer Metal.end(c)
     Metal.setCompute(c,pipe)
-    Metal.computeParams(c,u,48,0)
-    let floats = if std.buf.len(mesh.data) == TRIM_END || std.buf.len(mesh.data) == INK_END {
-        std.buf.len(mesh.data)
-    } else { draw_size(std.buf.get(mesh.data,374).to_u64()) }
-    let data = std.buf.slice<f32>(mesh.data,0,floats)
-    if floats <= 1024 { Metal.computeValues(c,data,floats*4,1) }
-    else {
-        let .Some(extra) = Metal.drawBuffer(gpu.device,data,floats*4,0) else { return false }
-        Metal.dataBuffer(c,extra,0,1)
-        Metal.release(extra)
-    }
     Metal.computeValues(c,std.buf.slice<f32>(history,0,1024),4096,2)
     Metal.computeValues(c,std.buf.slice<f32>(ram,0,1024),4096,3)
     Metal.computeValues(c,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     Metal.dataBuffer(c,storage,0,5)
+    Metal.bind(c,gpu.lattice,1)
+    if m.mode == MODEL_SITES { return prepare_model_sites(gpu.device,c,mesh,dt) }
+    Metal.computeParams(c,u,48,0)
+    let floats = if std.buf.len(mesh.data) == TRIM_END || std.buf.len(mesh.data) == INK_END {
+        std.buf.len(mesh.data)
+    } else { draw_size(std.buf.get(mesh.data,374).to_u64()) }
+    if !compute_draw_data(gpu.device,c,mesh.data,floats) { return false }
     // Compute the response once per draw, in seconds, independent of frame rate.
     let rate = SETTLE*1000.0/m.ms
     let response:[f32;4] = [dt,rate,std.f32.exp(-rate*std.f32.max(0.0,dt)),m.mode.to_f32()]
     Metal.computeValues(c,response[0..4],16,6)
-    Metal.bind(c,gpu.lattice,1)
     Metal.dispatch(c,Size3 { width:m.items,height:1 },Size3 { width:64,height:1 })
     true
 }
@@ -99,10 +94,16 @@ float4 settle(device MotionSample &s,float4 target,float4 step) {
     return s.value;
 }
 
+${model_shader()}
 kernel void easeMotion(uint i [[thread_position_in_grid]],constant Params &u [[buffer(0)]],
     constant float *d [[buffer(1)]],constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
     constant float *shot [[buffer(4)]],device float4 *records [[buffer(5)]],constant float4 &step [[buffer(6)]],
     texture3d<half> lattice [[texture(1)]]) {
+    if(step.w>=$MODEL_SITES) {
+        device ModelSite &out=((device ModelSite *)records)[i+uint(step.w)-$MODEL_SITES];
+        placeModel(i,out,step,u,d,samples,ram,lattice);
+        return;
+    }
     if(step.w==$PLACEMENTS) {
         device PlacedMotion &out=((device PlacedMotion *)records)[i];
         Site s=placement(i,u,d,samples,ram,lattice);

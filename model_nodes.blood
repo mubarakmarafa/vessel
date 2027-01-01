@@ -4,22 +4,28 @@ namespace vessel
 // same definitions. Slots 1, 3, 4, 6, 7 and 8 can be wired. Lane 5 is the
 // public group outlet and lane 2 is the node's ordinary pinnable control.
 priv const BEZIER_SEGMENT: u64 = 125
+priv const CURVE_POINTS: u64 = 126
+
+priv fn model_points(k: u64) -> bool { k == CURVE_POINTS }
 
 priv fn model_kind(k: u64) -> bool { k >= BEZIER_SEGMENT && k < KINDS }
 priv fn model_title(k: u64) -> str {
     match k {
         125 => "Bézier Segment"
+        126 => "Curve to Points"
         _ => ""
     }
 }
 priv fn model_summary(k: u64) -> str {
     match k {
+        126 => "Space objects by arc length and turn them to follow the path."
         125 => "Draw a cubic 3D path with two endpoints and two movable handles."
         _ => ""
     }
 }
 priv fn model_keywords(k: u64) -> str {
     match k {
+        126 => "follow path tangent spacing instances rails train resample chain"
         125 => "bezier segment cubic path handles spline"
         _ => ""
     }
@@ -27,36 +33,43 @@ priv fn model_keywords(k: u64) -> str {
 priv fn model_usage(k: u64) -> str {
     let summary = model_summary(k)
     match k {
-        125 => "$summary All XYZ coordinates are absolute, in local units. Signals multiply the signed handle coordinates. Resolution sets the sweep segments. Feed Trim Curve, Curve Tube, Ribbon, Flow on Curve or Instance on Points."
+        125 => "$summary All XYZ coordinates are absolute, in local units. Signals multiply the signed handle coordinates. Resolution sets the sweep segments. Feed Curve to Points, Trim Curve, Curve Tube, Ribbon or Flow on Curve."
+        126 => "$summary Wire Points to Instance on Points. Count includes both ends of an open path. Positive Spacing overrides Count using floor(length/spacing) intervals in local path units, capped at 4096 points. A complete loop omits the repeated seam point. Align 0/1/2 follows the tangent with local Z/X/Y, 3 keeps world axes. Size scales the prototype in percent. Offset adds a fraction from a signal, or one turn per cycle of Scene Time. Roll adds one turn per field unit. Step roll in degrees can alternate links. Span and speed use percent and percent per second."
         _ => summary.clone()
     }
 }
 priv fn model_parameter(k: u64) -> str {
     match k {
         125 => "Resolution"
+        126 => "Count"
         _ => ""
     }
 }
 priv fn model_value(k: u64) -> u32 {
     match k {
         125 => 128
+        126 => 16
         _ => 100
     }
 }
 priv fn model_bounds(k: u64) -> (f32,f32) {
     match k {
         125 => (4.0,512.0)
+        126 => (1.0,4096.0)
         _ => (0.0,100.0)
     }
 }
 priv fn model_rows(k: u64) -> u64 {
     match k {
         125 => 12
+        126 => 8
         _ => 0
     }
 }
 priv const HANDLE_ROWS: [u64;12] = [9,10,11,1,3,4,6,7,8,12,13,14]
+priv const CURVE_POINT_ROWS: [u64;8] = [10,6,1,4,7,3,8,9]
 priv fn model_slot(k: u64,index: u64) -> u64 {
+    if k == CURVE_POINTS { return CURVE_POINT_ROWS[index] }
     if k == BEZIER_SEGMENT { return HANDLE_ROWS[index] }
     NONE
 }
@@ -86,6 +99,18 @@ priv fn model_dial(k: u64,slot: u64) -> ModelDial {
             _ => ModelDial { key: "end_z",label: "End Z" }
         }
     }
+    if k == CURVE_POINTS {
+        return match slot {
+            10 => ModelDial { key: "align",label: "Align",lo: 0.0,hi: 3.0,integer: true }
+            6 => ModelDial { key: "size",label: "Size",lo: 0.0,hi: 500.0,initial: 8.0 }
+            1 => ModelDial { key: "offset",label: "Offset",lo: -100.0,hi: 100.0 }
+            4 => ModelDial { key: "span",label: "Span",lo: 0.0,hi: 100.0,initial: 100.0 }
+            7 => ModelDial { key: "speed",label: "Speed",lo: -100.0,hi: 100.0 }
+            3 => ModelDial { key: "roll",label: "Roll",lo: -360.0,hi: 360.0 }
+            8 => ModelDial { key: "step_roll",label: "Step roll",lo: -360.0,hi: 360.0 }
+            _ => ModelDial { key: "spacing",label: "Spacing",lo: 0.0,hi: 5.0 }
+        }
+    }
     ModelDial { key: "",label: "" }
 }
 priv fn model_tuning(k: u64) -> Tuning {
@@ -97,13 +122,40 @@ priv fn model_tuning(k: u64) -> Tuning {
     t
 }
 priv fn model_inlet(k: u64,lane: u64) -> bool {
+    if k == CURVE_POINTS { return lane <= 8 && lane != OUTLET }
     if k == BEZIER_SEGMENT { return lane > 0 && lane <= 8 && lane != OUTLET }
     false
 }
 priv fn model_port(k: u64,lane: u64) -> str {
+    if lane == OUTLET { return if model_points(k) { "Points" } else { "Curve" } }
     if lane == 2 { return model_parameter(k) }
+    if lane == 0 && k == CURVE_POINTS { return "Curve" }
     model_dial(k,lane).label
 }
 priv fn tuned_link(k: u64,lane: u64) -> bool {
     lane >= 3 && lane <= 8 && lane != OUTLET && (k == BURST || model_inlet(k,lane))
+}
+priv fn model_choice(k: u64,slot: u64) -> bool {
+    k == CURVE_POINTS && slot == 10
+}
+priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
+    if k == CURVE_POINTS {
+        if slot == 10 {
+            return match value.to_u64() { 0 => "Z tangent",1 => "X tangent",2 => "Y tangent",_ => "Fixed" }
+        }
+        if slot == 9 { return if value == 0.0 { "By count" } else { amount.clone() } }
+        if slot == 7 { return "$amount%/s" }
+        if slot == 3 || slot == 8 { return "$amount°" }
+        return "$amount%"
+    }
+    amount.clone()
+}
+priv fn model_options(k: u64,slot: u64) -> str {
+    let label = tuning_label(k,slot)
+    let text = label.clone()
+    for i in 0..(model_dial(k,slot).hi.to_u64()+1) {
+        let choice = tuning_text(k,slot,i.to_f32())
+        text = "$text  $i $choice"
+    }
+    move text
 }

@@ -100,7 +100,7 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
 // for span counts, and 302 for the path kind (zero for a flat Grid).
 // 308/320/332: world, prototype and site transforms. 344–353: camera and studio.
 // 354–359: material and ramp. 360–371: spectrum. 372–374: site, prototype
-// and object modifier end offsets. 375/377: trails. 376: optional ramp stop.
+// and object modifier end offsets. 375/377: trails or instance stage count and address. 376: optional ramp stop.
 // Flow on Curve reuses the source slots for path type (5), speed (6),
 // spread (301) and path shape (307). 306: emission field length.
 // 378–379: emission strength and mode.
@@ -266,8 +266,36 @@ priv fn flow_path(p: Patch,id: u64,mut data: buf<f32>,live: Signals = Signals {}
     true
 }
 
+priv fn legacy_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut u: Uniforms,mut data: buf<f32>) -> Result<u64,str> {
+    let .Some(src) = split_grid(p,p.nodes[id],live) else { return .Err("Connect Grid directly to Subdivide Grid.") }
+    if !(primitive(src.kind) || point_kind(src.kind)) {
+        return .Err("Points needs one mesh or point source.")
+    }
+    let cols = driven(p,src,live).to_u64()
+    let sites = site_count(src,cols)
+    u.strands = cols.to_f32()
+    u.shape = src.kind.to_f32()
+    std.buf.set(mut data,4,u.shape+1.0)
+    std.buf.set(mut data,5,u.strands)
+    std.buf.set(mut data,6,if src.kind == STARS || src.kind == STAR_CLOUD { src.detail.to_f32() } else { primitive_detail(src).to_f32() })
+    std.buf.set(mut data,7,sites.to_f32())
+    std.buf.set(mut data,301,extra(p,id).tube)
+    if !flow_path(p,id,mut data,live,clock) { return .Err("Connect a path to Flow on Curve.") }
+    if src.kind == TRIM || src.kind == BEZIER_SEGMENT {
+        std.buf.set(mut data,4,TRIM.to_f32()+1.0)
+        let divisions = std.buf.get(data,TRIM_SITES+7)+std.buf.get(data,TRIM_SITES+8)
+        if divisions < 1.0 { return .Ok(0) }
+        sites = divisions.to_u64()+if std.buf.get(data,TRIM_SITES+5)>0.0 { 0 } else { 1 }
+        std.buf.set(mut data,5,divisions)
+        std.buf.set(mut data,7,sites.to_f32())
+        u.strands = divisions
+    }
+    if src.kind == FLOW && std.buf.get(data,5) == TRIM.to_f32() && std.buf.get(data,TRIM_SITES+2)<=0.0 { return .Ok(0) }
+    .Ok(sites)
+}
+
 priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {},compact:bool = false) -> Plan {
-    let stack: Vec<Branch> = [Branch { id: start }]
+    let stack: Vec<SceneBranch> = [SceneBranch { branch: Branch { id: start } }]
     let layers: Vec<Draw> = []
     let emitter=false
     let events=clock.events.tracks.len()>0
@@ -281,22 +309,42 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
     let shadows = false
     let visits: u64 = 0
     let warning = ""
-    while stack.try_pop() is .Some(branch) {
+    while stack.try_pop() is .Some(work) {
+        let SceneBranch { branch,parents } = move work
         visits += 1
         if visits > 256 || layers.len() >= 64 { warning = "Limit the scene to 64 draws and 256 branches."; break }
-        let b = unwrap_geometry(p,branch,base.time,live)
-        if b.steps > MAX_WARPS { warning = "Limit deformation to $MAX_WARPS stages per draw."; continue }
-        if b.id == NONE {
+        let leaf = unwrap_geometry(p,branch,base.time,live)
+        if leaf.steps > MAX_WARPS { warning = "Limit deformation to $MAX_WARPS stages per draw."; continue }
+        if leaf.id == NONE {
             if branch.id != NONE { warning = "Connect geometry and keep modifier chains under 33 nodes." }
             continue
         }
-        let n = p.nodes[b.id]
-        if n.kind == JOIN {
+        let tip = p.nodes[leaf.id]
+        if tip.kind == JOIN {
             joined = true
-            if n.field != NONE { stack.push(Branch { id: n.field, ..b }) }
-            if n.src != NONE { stack.push(Branch { id: n.src, ..b }) }
+            if tip.field != NONE { stack.push(SceneBranch { branch: Branch { id: tip.field, ..leaf },parents: parents.clone() }) }
+            if tip.src != NONE { stack.push(SceneBranch { branch: Branch { id: tip.src, ..leaf },parents: move parents }) }
             continue
         }
+        if tip.kind == SCATTER && (!parents.is_empty() || extended_scatter(p,tip,base.time,live)) {
+            if parents.len() >= MAX_INSTANCE_DEPTH { warning = "Limit instancing to eight levels."; continue }
+            if tip.field == NONE { warning = "Connect a mesh or joined assembly to Instance."; continue }
+            parents.push(move leaf)
+            stack.push(SceneBranch { branch: Branch { id: tip.field },parents: move parents })
+            continue
+        }
+        if model_points(tip.kind) {
+            if parents.len() >= MAX_INSTANCE_DEPTH { warning = "Limit instancing to eight levels."; continue }
+            parents.push(leaf.clone())
+            leaf = Branch { id: leaf.id }
+        }
+        let nested = !parents.is_empty()
+        if nested && !(primitive(tip.kind) || curve_sweep(tip.kind) || tip.kind == SUBDIVIDE || tip.kind == SOLIDIFY || model_points(tip.kind)) {
+            warning = "Instance a mesh, nested instances or a join of mesh branches."
+            continue
+        }
+        let b = if nested { parents[0].clone() } else { leaf.clone() }
+        let n = p.nodes[b.id]
         if volume_shape(n.kind) || volume_finish(n.kind) {
             if b.smooth != NONE { warning = "Use Smooth on a volume’s input. Smooth Motion follows points and meshes."; continue }
             if medium.is_some() { warning = "Combine volumes with Smooth Union before lighting, or Composite two Renders."; continue }
@@ -311,7 +359,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             continue
         }
         let u = base
-        let data = std.buf.filled<f32>(if trim_space { TRIM_END } else if ink_space {INK_END} else if events {BURST_SPACE} else {DRAW_FLOATS+96},0.0)
+        let assembly = AssemblyDraw {}
+        let data = std.buf.filled<f32>(if trim_space { TRIM_END } else if ink_space {INK_END} else if nested { MODEL_END } else if events {BURST_SPACE} else {DRAW_FLOATS+96},0.0)
         set_scene(mut data,b.pose,view,studio)
         if live.listening {
             for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
@@ -329,9 +378,14 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let material = b.material
         let emission = b.emission
         let bump = b.bump
-        if primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
-            let direct = n.kind != SCATTER
-            let model = unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live)
+        for parent in parents {
+            if material == NONE { material = parent.material }
+            if emission == NONE { emission = parent.emission }
+            if bump == NONE { bump = parent.bump }
+        }
+        if nested || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
+            let direct = !nested && n.kind != SCATTER
+            let model = if nested { leaf.clone() } else { unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live) }
             if model.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
             let proto_id = model.id
             let thickness: f32 = 0.0
@@ -346,7 +400,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
             if proto_id == NONE { warning = "Instance needs a mesh primitive."; continue }
             let .Some(original) = split_grid(p,p.nodes[proto_id],live) else { warning = "Connect Grid directly to Subdivide Grid."; continue }
-            let proto = if compact { monitor_prototype(original,!direct) } else { original }
+            let proto = if model_points(original.kind) { Node { value: 24,detail: 1,..node(ICO,0.0,0.0) } } else if compact { monitor_prototype(original,!direct) } else { original }
             if !(primitive(proto.kind) || curve_sweep(proto.kind)) {
                 warning = "Instance needs a mesh primitive."
                 continue
@@ -379,37 +433,24 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
             store_pose(mut data,320,model.pose)
             store_pose(mut data,332,Pose {})
-            if !direct {
+            if nested {
+                match instance_draw(p,parents,model,base,live,clock,mut data) {
+                    .Err(reason) => { warning = move reason; continue }
+                    .Ok(tree) => assembly = move tree
+                }
+                sites = assembly.count
+                if sites == 0 { continue }
+                step = assembly.steps
+            } else if !direct {
                 let source = unwrap_geometry(p,Branch { id: n.src },u.time,live)
                 if b.smooth == NONE { b.smooth = source.smooth }
                 if source.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
                 let id = point_modifiers(p,source.id,live,mut u)
                 if id == NONE { warning = "Points needs one mesh or point source."; continue }
-                let .Some(src) = split_grid(p,p.nodes[id],live) else { warning = "Connect Grid directly to Subdivide Grid."; continue }
-                if !(primitive(src.kind) || point_kind(src.kind)) {
-                    warning = "Points needs one mesh or point source."
-                    continue
+                match legacy_sites(p,id,live,clock,mut u,mut data) {
+                    .Err(reason) => { warning = move reason; continue }
+                    .Ok(total) => { sites = total; if sites == 0 { continue } }
                 }
-                let cols = driven(p,src,live).to_u64()
-                sites = site_count(src,cols)
-                u.strands = cols.to_f32()
-                u.shape = src.kind.to_f32()
-                std.buf.set(mut data,4,u.shape+1.0)
-                std.buf.set(mut data,5,u.strands)
-                std.buf.set(mut data,6,if src.kind == STARS || src.kind == STAR_CLOUD { src.detail.to_f32() } else { primitive_detail(src).to_f32() })
-                std.buf.set(mut data,7,sites.to_f32())
-                std.buf.set(mut data,301,extra(p,id).tube)
-                if !flow_path(p,id,mut data,live,clock) { warning = "Connect a path to Flow on Curve."; continue }
-                if src.kind == TRIM || src.kind == BEZIER_SEGMENT {
-                    std.buf.set(mut data,4,TRIM.to_f32()+1.0)
-                    let divisions = std.buf.get(data,TRIM_SITES+7)+std.buf.get(data,TRIM_SITES+8)
-                    if divisions < 1.0 { continue }
-                    sites = divisions.to_u64()+if std.buf.get(data,TRIM_SITES+5)>0.0 { 0 } else { 1 }
-                    std.buf.set(mut data,5,divisions)
-                    std.buf.set(mut data,7,sites.to_f32())
-                    u.strands = divisions
-                }
-                if src.kind == FLOW && std.buf.get(data,5) == TRIM.to_f32() && std.buf.get(data,TRIM_SITES+2)<=0.0 { continue }
                 store_pose(mut data,332,source.pose)
                 if !encode_modifiers(p,source,live,0,372,mut data) { warning = modifier_limit.clone(); continue }
                 step = source.steps
@@ -425,8 +466,10 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 std.buf.set(mut data,11,segments.to_f32())
             }
             if thickness > 0.0 { vertices = solidify_mesh(proto,thickness,mut data) }
-            if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
-            step += model.steps
+            if !nested {
+                if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
+                step += model.steps
+            }
         } else {
             let id = sprite_chain(p,b.id,live,mut u,mut data)
             if id==NONE { if n.src!=NONE { warning="Connect points and limit each sprite field to 32 instructions." };continue }
@@ -467,7 +510,11 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
         if vertices != 0 && studio.shadow > 0.0 { shadows = true }
         let motion = Motion {}
-        if b.smooth != NONE && burst_id==NONE {
+        if nested {
+            motion = Motion { node:b.id,source:n.src,shape:leaf.id,mode:MODEL_SITES,items:assembly.items }
+            tracking += motion_bytes(motion)
+            if tracking > 67108864 { warning = "Reduce the point count to fit the 64 MiB instance cache."; break }
+        } else if b.smooth != NONE && burst_id==NONE {
             let filter = p.nodes[b.smooth]
             let ms = driven(p,filter,live)
             if ms > 0.0 {
@@ -482,7 +529,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
         }
         count += sites
-        layers.push(Draw { mesh: Mesh { vertices, motion, data: move data,shot }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { vertices, motion, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single

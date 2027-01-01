@@ -43,7 +43,8 @@ priv fn tuning_text(k:u64,slot:u64,value:f32) -> str {
     if k==TRIGGER_DELAY && slot==6 && value==0.0 {return "Auto"}
     if slot==17 && value==0.0 {return "Auto"}
     let amount=if std.f32.floor(value)==value {"${value.to_i64()}"} else {hundredths(value)}
-    if slot==17 || k==FLOAT_CURVE || model_kind(k) {return move amount}
+    if model_kind(k) {return model_tune_text(k,slot,value,amount)}
+    if slot==17 || k==FLOAT_CURVE {return move amount}
     if k==TRIGGER_DELAY && slot==6 {return move amount}
     if slot==18 || (k!=BURST && slot==3) {return "$amount ms"}
     if k!=BURST || slot==15 || slot==16 || slot==20 {return "$amount%"}
@@ -76,7 +77,7 @@ priv fn tuning_controls(s:State,id:u64,z:f32,mut v:ui.View<Msg>) {
             let (lo,hi)=tuning_limits(k,slot)
             let linked=slot>0 && inlet(k,slot) && wire_source(s.patch,id,slot)!=NONE
             let text=tuning_text(k,slot,value)
-            if k==TRIGGER_DELAY && slot==4 {text="$text  ▾"}
+            if (k==TRIGGER_DELAY && slot==4) || model_choice(k,slot) {text="$text  ▾"}
             if k==TRIGGER_DELAY && slot==6 && t.values[4]>0.0 && value==0.0 {
                 let bpm=if s.live.bpm>=30.0 { s.live.bpm } else {120.0}
                 text="Auto · ${(bpm+0.5).to_u64()}"
@@ -143,7 +144,7 @@ priv fn tune_down(mut s:State,id:u64,x:f32,y:f32,clicks:u32,at:Point) -> bool {
         sync_faces(mut s)
         return true
     }
-    if (n.kind==TRIGGER_DELAY && slot==4) || clicks>=2 {
+    if (n.kind==TRIGGER_DELAY && slot==4) || model_choice(n.kind,slot) || clicks>=2 {
         s.amount=ValueEdit {id,tune:slot,at}
         s.menu=VALUE_MENU
         s.before=.None
@@ -181,7 +182,7 @@ priv fn typed_tune(k:u64,slot:u64,input:str) -> Option<f32> {
     if input.len>64 {return .None}
     let text=input.trim().replace("−","-").replace(",",".")
     if (slot==17 || (k==TRIGGER_DELAY && slot==6)) && std.text.ascii_lower_str(text)=="auto" {return .Some(0.0)}
-    let unit=if text.ends_with("ms") || text.ends_with("°") {2} else if text.ends_with("%") || text.ends_with("s") {1} else {0}
+    let unit=if model_kind(k) && text.ends_with("%/s") {3} else if text.ends_with("ms") || text.ends_with("°") {2} else if text.ends_with("%") || text.ends_with("s") {1} else {0}
     let value=std.num.parse_f32(text[0..text.len-unit].trim()) ?? return .None
     if tuning_valid(k,slot,value) {.Some(value)} else {.None}
 }
