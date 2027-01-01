@@ -1,0 +1,88 @@
+namespace vessel
+
+// A shallow graph can have more source cards than fit in one column.
+// Try scheduling the flexible branches a column or two earlier, keeping
+// every edge left to right. The longest path into a card is a hard lower
+// bound. The nearest consumer to its right gives the upper bound.
+priv fn spread_ranks(cards:Vec<LayoutCard>,order:Order,scene:Composition,last:u64,weight:f32) -> Vec<u64> {
+    let ranks = std.Vec.filled<u64>(cards.len(),last)
+    let height = std.Vec.filled<f32>(last+1,0.0)
+    let i = scene.ids.len()
+    while i > 0 {
+        i -= 1
+        let id = scene.ids[i]
+        let max_rank = ranks[id]
+        let card = cards[id]
+        if max_rank != last {
+            let best:f32 = 1e10
+            for r in order.level[id]..max_rank+1 {
+                let skip = (max_rank-r).to_f32()
+                let cost = height[r]+weight*skip
+                if cost < best { ranks[id]=r; best=cost }
+            }
+        }
+        let here = ranks[id]
+        height[here] += card.height+ROW_GAP
+        for input in card.inputs {
+            if ranks[input.id] >= here { ranks[input.id] = here-1 }
+        }
+    }
+    move ranks
+}
+
+priv fn polish_ranks(cards:Vec<LayoutCard>,scene:Composition,mut xy:Vec<Point>) -> f32 {
+    open_shared_gutters(cards,scene,mut xy)
+    let best = composition_cost(cards,scene,xy)
+    for pass in 0..4 {
+        let was = best
+        if pass < 2 { compose_columns(cards,scene,mut xy,mut best) }
+        for i in 0..scene.ids.len() {
+            let id = scene.ids[if pass%2 == 0 { i } else { scene.ids.len()-i-1 }]
+            compose_card(cards,scene,id,mut xy,mut best)
+        }
+        if was == best { break }
+    }
+    best
+}
+
+priv fn rank_cost(cards:Vec<LayoutCard>,scene:Composition,xy:Vec<Point>,cost:f32) -> f32 {
+    let box = layout_bounds(cards,scene.ids,xy)
+    let span = std.f32.max(box.h*2.12,box.w)
+    cost+0.035*span+0.18*std.f32.max(span-3050.0,0.0)
+}
+
+// Move a whole row of controls together. Lifting just the fork can kink
+// the short lead before it. Stop as soon as the long bypass needs space.
+priv fn tighten_fan(cards:Vec<LayoutCard>,scene:Composition,mut xy:Vec<Point>,mut best:f32) {
+    for low in [true,false] {
+        let bounds = layout_bounds(cards,scene.ids,xy)
+        let row:Vec<u64> = []
+        let crowded = false
+        for id in scene.ids {
+            let d = if low { bounds.y+bounds.h-xy[id].y-cards[id].height } else { xy[id].y-bounds.y }
+            if d>ROW_GAP { continue }
+            row.push(id)
+            let n:u64 = 0
+            for e in scene.links { if e.src==id { n+=1 } }
+            if n>=3 { crowded=true }
+        }
+        if !crowded || row.len()<2 || row.len()==scene.ids.len() { continue }
+        let step:f32 = if low { -16.0 } else { 16.0 }
+        for _ in 0..12 {
+            for id in row { xy[id].y+=step }
+            let collision = for id in row {
+                let r = layout_rect(cards[id],xy[id])
+                let hit = for peer in scene.ids {
+                    if !row.contains(peer) && layout_too_close(r,layout_rect(cards[peer],xy[peer]),ROW_GAP-0.25) { break true }
+                } else { false }
+                if hit { break true }
+            } else { false }
+            let cost = if collision { best } else { composition_cost(cards,scene,xy) }
+            if cost+0.03>=best {
+                for id in row { xy[id].y-=step }
+                break
+            }
+            best = cost
+        }
+    }
+}

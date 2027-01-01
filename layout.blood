@@ -169,7 +169,7 @@ priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
     place_cards(layout_cards(p,[]),order)
 }
 
-priv fn place_cards(cards: Vec<LayoutCard>, order: Order, space: f32 = 0.0, siblings:bool = false) -> Vec<Point> {
+priv fn place_cards(cards: Vec<LayoutCard>, order: Order, space: f32 = 0.0, siblings:bool = false,ranks:Vec<u64> = []) -> Vec<Point> {
     let count = cards.len()
     let total = order.ids.len()
     let col = std.Vec.filled<u64>(count,NONE)
@@ -186,7 +186,8 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order, space: f32 = 0.0, sibl
         at -= 1
         let id = order.ids[at]
         if col[id] == NONE && order.level[id] == 0 { loose.push(id); continue }
-        if col[id] == NONE { col[id] = order.level[id] }
+        if ranks.len() > 0 { col[id] = ranks[id] }
+        else if col[id] == NONE { col[id] = order.level[id] }
         let n = cards[id]
         // When several folded variations share their sources, align
         // them even if a binary Join reduces the results in stages.
@@ -302,6 +303,11 @@ priv fn framed_positions(s: State) -> Vec<Point> {
     if order.ids.len() != count { return arrangement(s.patch,ordered(s.patch)) }
     let xy = compose_cards(cards,order)
     if s.faces.len() == 0 { return move xy }
+    if keep_composition(s,cards,order,xy) {
+        let original:Vec<Point> = []
+        for n in s.patch.nodes { original.push(point(n.x,n.y)) }
+        return move original
+    }
     let result = xy.clone()
     for i in 0..s.patch.nodes.len() {
         if !folded(s,i) { continue }
@@ -344,4 +350,60 @@ priv fn on_board(s: State) -> bool {
         if a.x < 12.0 || a.y < 88.0 || b.x > s.viewport.x-12.0 || b.y > s.viewport.y-78.0 { return false }
     }
     true
+}
+
+// Treat an existing, well-spaced arrangement as one more candidate. A
+// large folded assembly may use several small columns rather than a single
+// long fan-in. Replacing that with tall stacks can make its labels unreadable.
+// Reject collisions, reversed links and tight corners, including at notes.
+priv fn keep_composition(s:State,cards:Vec<LayoutCard>,order:Order,proposal:Vec<Point>) -> bool {
+    if order.ids.len()<8 || order.ids.len()>36 { return false }
+    let groups:u64 = 0
+    let old = std.Vec.filled<Point>(cards.len(),point(0.0,0.0))
+    for id in order.ids {
+        let .Some(box) = visible_rect(s,id) else { return false }
+        old[id] = point(box.x,box.y)
+        if cards[id].bus { groups+=1 }
+    }
+    if groups<3 { return false }
+    let scene = composition(cards,order)
+    if scene.links.is_empty() || scene.links.len()>50 { return false }
+    let current = layout_bounds(cards,order.ids,old)
+    let proposed = layout_bounds(cards,order.ids,proposal)
+    let span = std.f32.max(current.w,current.h*2.13)
+    let next = std.f32.max(proposed.w,proposed.h*2.13)
+    if span>3072.0 || span>next*1.15 { return false }
+    for i in 0..order.ids.len() {
+        let a = order.ids[i]
+        for j in 0..i {
+            let b = order.ids[j]
+            if layout_too_close(layout_rect(cards[a],old[a]),layout_rect(cards[b],old[b]),32.0) { return false }
+        }
+    }
+    let clean = true
+    let leads:Vec<CableTrace> = []
+    for link in scene.links {
+        if old[link.src].x+cards[link.src].width+32.0>old[link.dst].x { return false }
+        let path=layout_trace(cards,old,link)
+        for id in order.ids {
+            if id!=link.src && id!=link.dst && touches_box(path,layout_rect(cards[id],old[id]),22.0) { return false }
+        }
+        if clean {
+            for previous in leads { if traced_cross(path,previous) { clean=false; break } }
+            leads.push(move path)
+        }
+    }
+    // A hand-routed fork is worth keeping if the alternative tangles it.
+    if clean {
+        leads = []
+        for link in scene.links {
+            let path = layout_trace(cards,proposal,link)
+            for previous in leads { if traced_cross(path,previous) { return true } }
+            leads.push(move path)
+        }
+    }
+    let before = composition_cost(cards,scene,old)
+    let after = composition_cost(cards,scene,proposal)
+    if next>span*1.12 && before<after+0.65*(next-span) { return true }
+    before+140.0<after
 }

@@ -99,7 +99,7 @@ priv fn composition_cost(cards:Vec<LayoutCard>,scene:Composition,xy:Vec<Point>) 
         if cards[link.dst].kind == OUTPUT {
             // The viewer is much taller than its input. A small turn into
             // its socket beats a whole graph perched on the top edge.
-            cost -= 0.008*dy
+            cost += 0.028*std.f32.max(dy-1.5*dx,0.0)-0.008*dy
             cost += 0.032*std.f32.abs(xy[link.dst].y+cards[link.dst].height*0.5-bounds.y-bounds.h*0.5)
         }
         for id in scene.ids {
@@ -217,6 +217,12 @@ priv fn compose_card(cards:Vec<LayoutCard>,scene:Composition,id:u64,mut xy:Vec<P
         }
         let goal = if e.src == id { xy[e.dst].y+e.to_y-e.from_y } else { xy[e.src].y+e.from_y-e.to_y }
         choices.push(goal)
+        if c.kind == OUTPUT && e.dst == id {
+            // The top socket can meet a narrow finishing wire without
+            // forcing the entire monitor below the other cards.
+            let run=std.f32.max(0.0,pt.x-xy[e.src].x-cards[e.src].width)
+            choices.push(goal-1.5*run)
+        }
         top = std.f32.min(top,goal)
         bottom = std.f32.max(bottom,goal)
         total += goal
@@ -304,7 +310,7 @@ priv fn compose_cards(cards:Vec<LayoutCard>,order:Order) -> Vec<Point> {
     let depth:u64 = 0
     for id in order.ids { if order.level[id] > depth { depth = order.level[id] } }
     let space = if depth <= 3 { 142.0 } else if depth <= 5 { 80.0 }
-        else if depth == 6 { 62.0 } else if depth == 7 { 52.0 } else { 48.0 }
+        else if depth == 6 { 62.0 } else if depth == 7 { 52.0 } else if depth >= 10 { 41.0 } else { 48.0 }
     let xy = place_cards(cards,order,space,order.ids.len() <= 36)
     // Keep the linear layered pass for very large boards. None of the
     // refinement work runs while evaluating the graph or drawing a frame.
@@ -313,17 +319,23 @@ priv fn compose_cards(cards:Vec<LayoutCard>,order:Order) -> Vec<Point> {
     if monitor_banks(cards,scene,mut xy) { return move xy }
     if scene.ids.len() == 0 || scene.links.len() > 80 { return move xy }
     if scene.ids.len() <= 36 && scene.links.len() <= 50 {
-        open_shared_gutters(cards,scene,mut xy)
-        let best = composition_cost(cards,scene,xy)
-        for pass in 0..4 {
-            let was = best
-            if pass < 2 { compose_columns(cards,scene,mut xy,mut best) }
-            for i in 0..scene.ids.len() {
-                let id = scene.ids[if pass%2 == 0 { i } else { scene.ids.len()-i-1 }]
-                compose_card(cards,scene,id,mut xy,mut best)
+        let cost = polish_ranks(cards,scene,mut xy)
+        let box = layout_bounds(cards,scene.ids,xy)
+        if scene.ids.len() <= 28 && depth > 1 && depth < 8 && (box.h>1432.0 || cost>3400.0) {
+            let best = rank_cost(cards,scene,xy,cost)
+            for extra in 0..4 {
+                let last = depth+extra
+                if last >= scene.ids.len() || last > 7 { break }
+                let spacing = if last <= 5 { 86.0 } else { 56.0 }
+                let ranks = spread_ranks(cards,order,scene,last,137.0)
+                let trial = place_cards(cards,order,spacing,false,ranks)
+                let base = polish_ranks(cards,scene,mut trial)
+                let score = rank_cost(cards,scene,trial,base)
+                if score+0.1<best { xy=move trial; best=score }
             }
-            if was == best { break }
         }
+        let final_cost = composition_cost(cards,scene,xy)
+        tighten_fan(cards,scene,mut xy,mut final_cost)
     }
     if scene.loose.len() > 0 {
         let traces:Vec<CableTrace> = []

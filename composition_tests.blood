@@ -156,3 +156,48 @@ test "tiny monitor banks keep the Switch caption and a two-word group name insid
     assert overview_title(SWITCHER)=="Switch"
     assert scene.rect_of(canvas.child("place2").child("plane").child("card").child("title")).is_some()
 }
+
+test "Arrange preserves legible folded studies and a second Arrange cannot drift" {
+    let library = StudyLibrary { root:"examples/modeling" }
+    provide { std.sys.Host } { assert read_studies(mut library) }
+    assert library.boards.len()==modelling_names().len()
+    for entry in library.boards {
+        let s = State { patch: entry.patch.clone() }
+        let before = board_report(s.patch)
+        assert before.issues.is_empty() && before.near_cards==0 && before.fit_percent>=28
+        arrange(mut s,960.0,600.0)
+        let a = board_report(s.patch)
+        assert a.issues.is_empty() && a.near_cards==0 && a.fit_percent>=28
+        assert a.cables==before.cables && a.returns==0 && a.crossings<=before.crossings
+        let once = encode_patch(s.patch)
+        arrange(mut s,1440.0,900.0)
+        assert encode_patch(s.patch)==once && s.undo.len()<=1
+    }
+}
+
+test "A stack of new groups has no authored positions to preserve" {
+    provide { std.sys.Host } {
+        for name in ["Headland","Viaduct","Daisybank","Equinox"] {
+            let .Some(p) = decode_patch(std.sys.Fs.read_text("examples/modeling/$name.vessel") ?? "") else { assert false;return }
+            let s = State { patch:move p }
+            sync_faces(mut s)
+            // Collapse just the visible origins to one position, keeping the
+            // hand-edited internals of each group in their relative places.
+            for i in 0..s.patch.nodes.len() {
+                let n = s.patch.nodes[i]
+                let x = if folded(s,i) { n.x-s.faces[i].x } else { 0.0 }
+                let y = if folded(s,i) { n.y-s.faces[i].y } else { 0.0 }
+                s.patch.nodes[i] = Node { x,y,..n }
+            }
+            let original = encode_patch(s.patch)
+            arrange(mut s,960.0,600.0)
+            let board = board_report(s.patch)
+            assert board.cables>0 && board.returns==0 && s.undo.len()==1
+            for problem in board.issues {
+                assert !problem.contains("Overlap") && !problem.contains("behind")
+            }
+            let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+            assert encode_patch(s.patch)==original
+        }
+    }
+}
