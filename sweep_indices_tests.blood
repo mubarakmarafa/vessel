@@ -20,7 +20,36 @@ test "repeated ribbon and tube vertices share only equivalent path and profile c
         }
     }
 }
-test "instanced sweeps cache their index streams, separating the caps of each wrapped trim" {
+
+test "grid strips cover each cell once with the original diagonal and share every corner" {
+    let order = [0u64,1,3,0,3,2]
+    for columns in [1u64,7,8,9,32,123,512] {
+        let rows: u64 = 17
+        let cells = columns*rows
+        let indices = grid_indices(columns,cells*6)
+        assert indices.len() == cells*6
+        let seen = std.Vec.filled<bool>(cells,false)
+        let first = std.Vec.filled<u64>((columns+1)*(rows+1),NONE)
+        for i in 0..cells {
+            let cell = std.f32.to_bits(indices[6*i+2]).to_u64()/6
+            assert cell < cells && !seen[cell]
+            seen[cell] = true
+            for j in 0..6 {
+                let v = std.f32.to_bits(indices[6*i+j]).to_u64()
+                assert v < cells*6
+                let x = cell%columns+order[j]%2
+                let y = cell/columns+order[j]/2
+                assert x == v/6%columns+order[v%6]%2
+                assert y == v/6/columns+order[v%6]/2
+                let point = y*(columns+1)+x
+                if first[point] == NONE { first[point] = v }
+                assert first[point] == v
+            }
+        }
+        for v in first { assert v != NONE }
+    }
+}
+test "instanced sweeps share a topology key, separating the caps of each wrapped trim" {
     let p = path_train()
     p.nodes.push(Node { src: 0,value: 8,detail: 40,..node(TRIM,0.0,0.0) })
     p.nodes.push(Node { src: 6,value: 8,detail: 7,..node(CURVE_TUBE,0.0,0.0) })
@@ -30,14 +59,14 @@ test "instanced sweeps cache their index streams, separating the caps of each wr
     let clock = CurveClock {}
     assert std.buf.get(a.mesh.data,TRIM_SHAPE+8) > 0.0
     assert a.count == 9 && a.mesh.cage.points == 0
-    assert a.mesh.vertices > 0 && a.mesh.vertices == a.mesh.cage.data.len()
+    assert a.mesh.vertices > 0 && a.mesh.vertices == index_data(a.mesh.cage.key).len()
     cache_meshes(mut clock,a)
     let b = live_plan(p,0.0,Signals {},clock)
-    assert b.mesh.cage.data == a.mesh.cage.data && clock.cages.len() == 1
+    assert b.mesh.cage.key == a.mesh.cage.key && clock.cages.is_empty()
     p.nodes[7] = Node { src: 0,value: 9,detail: 0,..node(RIBBON,0.0,0.0) }
     let c = live_plan(p,0.0,Signals {},clock)
     assert c.mesh.cage.key != b.mesh.cage.key
-    assert c.mesh.vertices > 0 && c.mesh.cage.data.len() == c.mesh.vertices
+    assert c.mesh.vertices > 0 && index_data(c.mesh.cage.key).len() == c.mesh.vertices
 }
 
 @timeout(ms: 60000)
@@ -62,11 +91,15 @@ test "indexed prototypes retain the original single-level pipeline and identical
         let bytes = GRID.width*rows*8
         let original = std.Vec.filled<u8>(bytes,0)
         let indexed = std.Vec.filled<u8>(bytes,0)
-        for example in 0..7 {
+        for example in 0..8 {
             let count: u64 = 9
             if example < 2 {
                 let kind = if example == 0 { RIBBON } else { CURVE_TUBE }
                 p.nodes[2] = Node { src: 0,value: 14,detail: if kind == RIBBON { 150 } else { 9 },..node(kind,0.0,0.0) }
+            } else if example == 7 {
+                p.nodes[4].src = 2
+                p.nodes[2] = Node { value: 115,detail: 110,..node(MESH_GRID,0.0,0.0) }
+                count = 1
             } else {
                 let sizes = [35u64,17,9,5,5]
                 let sites = sizes[example-2]
@@ -77,9 +110,13 @@ test "indexed prototypes retain the original single-level pipeline and identical
             let plan = evaluate(p,0.0)
             assert plan.warning.is_empty() && plan.count == count
             assert !packed_draw(plan.mesh) && plan.mesh.cage.points == 0
-            assert plan.mesh.vertices == plan.mesh.cage.data.len() && plan.mesh.vertices > 0
+            assert plan.mesh.vertices == index_data(plan.mesh.cage.key).len() && plan.mesh.vertices > 0
             assert frame(mut gpu,plan,zero,zero,true) != 0 && gpu.models.is_none()
             Metal.readback(field,mut indexed.slice_mut(0,bytes),GRID.width*8,area,0)
+            let .Some(buffer) = cage_storage(gpu.trails,plan.mesh.cage) else { assert false; return }
+            assert frame(mut gpu,plan,zero,zero,true) != 0
+            let .Some(again) = cage_storage(gpu.trails,plan.mesh.cage) else { assert false; return }
+            assert buffer.raw == again.raw
             let visible = for i in 0..(bytes/8) { if indexed[8*i+7] != 0 { break true } } else { false }
             assert visible
             plan.mesh.cage = PackedMesh {}
