@@ -78,3 +78,47 @@ test "Metal slope filters pick upper and vertical polygons on both mesh and face
         }
     }
 }
+
+@timeout(ms: 60000)
+test "Metal spacing on a polygon ring and square lattices leaves evenly separated neighbors" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        for scene in 0..3 {
+            let p = mesh_board(if scene == 2 { DISTRIBUTE_FACES } else { MESH_POINTS })
+            let t = tuning(p,1)
+            let expected: u64 = 128
+            if scene == 0 {
+                p.nodes[0] = Node { value: 16,detail: 32,..node(CYLINDER,0.0,0.0) }
+                t.values[9] = 2.0
+                t.values[12] = 0.27
+                t.values[13] = 70.0
+                t.values[14] = 110.0
+                expected = 8
+            } else {
+                let n: u32 = if scene == 1 { 16 } else { 17 }
+                p.nodes[0] = Node { value: n,detail: n.to_u16(),..node(MESH_GRID,0.0,0.0) }
+                if scene == 2 { t.values[9] = 2.0; p.nodes[1].value = 256 }
+                t.values[12] = 0.08
+            }
+            store_tuning(mut p,1,t)
+            let first = read_model_sites(mut gpu,p,0.0)
+            let second = read_model_sites(mut gpu,p,2.0)
+            assert first.len() == second.len() && !first.is_empty()
+            let kept: Vec<u64> = []
+            for j in 0..(first.len()/16) {
+                let a = j*16
+                assert first[a+11] == second[a+11]
+                if first[a+3] == 0.0 || first[a+11] == 0.0 { continue }
+                for k in kept {
+                    assert v_length(v_sub(model_xyz(first,a),model_xyz(first,k))) >= t.values[12]-0.00001
+                }
+                kept.push(a)
+            }
+            assert kept.len() == expected
+        }
+    }
+}
