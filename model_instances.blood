@@ -9,6 +9,7 @@ priv const MODEL_END: u64 = INK_SHAPE+MAX_INSTANCE_DEPTH*INSTANCE_STRIDE
 priv const MODEL_SITES: u64 = 4
 priv struct SceneBranch { branch: Branch, parents: Vec<Branch> = [] }
 priv struct InstanceLayer {
+    cage: PackedMesh = PackedMesh {}
     data: buf<f32>
     uniforms: Uniforms
     count: u64
@@ -27,7 +28,7 @@ priv struct AssemblyDraw {
 // Unchanged one-level graphs can keep the original, inline vertex path.
 priv fn extended_scatter(p: Patch,n: Node,time: f32,live: Signals) -> bool {
     let model = unwrap_geometry(p,Branch { id: n.field },time,live)
-    if model.id != NONE && (p.nodes[model.id].kind == JOIN || p.nodes[model.id].kind == SCATTER) { return true }
+    if model.id != NONE && (cage_node(p.nodes[model.id].kind) || p.nodes[model.id].kind == JOIN || p.nodes[model.id].kind == SCATTER) { return true }
     let source = unwrap_geometry(p,Branch { id: n.src },time,live)
     source.id != NONE && model_points(p.nodes[source.id].kind)
 }
@@ -122,8 +123,9 @@ priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: Cu
     if !encode_modifiers(p,source,live,0,372,mut data) { return .Err("Limit point deformations to 16 stages with 32 instructions per weight.") }
     let sites: u64 = 0
     let triangles: u64 = 0
+    let cage = PackedMesh {}
     if model_points(k) {
-        let samples = if k == CURVE_POINTS { curve_sites(p,id,live,clock,mut data) } else { face_sites(p,id,live,clock,mut data) }
+        let samples = if k == CURVE_POINTS { curve_sites(p,id,live,clock,mut data) } else { face_sites(p,id,live,clock,mut data,mut cage) }
         if k == DISTRIBUTE_FACES { triangles = std.buf.get(data,5).to_u64() }
         match move samples {
             .Err(reason) => return .Err(move reason)
@@ -146,7 +148,7 @@ priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: Cu
     }
     let smooth = if b.smooth != NONE { b.smooth } else { source.smooth }
     let ms = if smooth == NONE { 0.0 } else { driven(p,p.nodes[smooth],live) }
-    .Ok(InstanceLayer { data: move data,uniforms: u,count: sites,ms,triangles })
+    .Ok(InstanceLayer { data: move data,uniforms: u,count: sites,ms,triangles,cage: move cage })
 }
 
 priv fn instance_draw(p: Patch,parents: Vec<Branch>,leaf: Branch,base: Uniforms,live: Signals,clock: CurveClock,mut data: buf<f32>) -> Result<AssemblyDraw,str> {

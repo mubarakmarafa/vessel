@@ -10,6 +10,7 @@ kernel void scanFaces(uint i [[thread_position_in_grid]],uint lane [[thread_inde
     constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
     constant float *shot [[buffer(4)]],constant float &pass [[buffer(6)]],
     device float4 *surface [[buffer(7)]],device const ushort *bevel [[buffer(8)]],
+    device const float4 *mesh [[buffer(9)]],
     texture3d<half> lattice [[texture(1)]]) {
     constexpr uint width=$FACE_BLOCK;
     threadgroup float running[width];
@@ -20,12 +21,13 @@ kernel void scanFaces(uint i [[thread_position_in_grid]],uint lane [[thread_inde
     float direction=1.;
     if(pass==0. && i<count) {
         float3 rest[3], p[3], reference=0.;
-        float fit=d[0]==$ICO || d[0]==$TORUS ? .78 : 1.15;
+        float fit=modeledMesh(d) ? d[300] : d[0]==$ICO || d[0]==$TORUS ? .78 : 1.15;
         for(uint j=0;j<3;j++) {
             uint v=i*3+j;
             if(d[0]==$CUBE && d[2]>0.) v=uint(bevel[uint(d[352])+v]);
             float3 n;
-            rest[j]=unitMesh(v,d,n,shot);
+            if(modeledMesh(d)) v=((device const uint *)(mesh+uint(d[11])*2))[v];
+            rest[j]=modelVertex(v,d,n,shot,mesh);
             float3 local=transformPosition(d+320,fit*d[1]*rest[j]);
             n=transformVector(d+320,n);
             p[j]=deform(local,n,local,false,uint(d[372]),uint(d[373]),0,u.time,d,samples,ram,lattice);

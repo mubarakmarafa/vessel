@@ -29,10 +29,13 @@ priv fn same_motion(a:Motion,b:Motion) -> bool {
 priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>,ram:buf<f32>,
                    path:u64,slot:u64,reset:bool,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
     let m = mesh.motion
+    if packed_draw(mesh) {
+        if gpu.models.is_none() { gpu.models = open_models(gpu) }
+        if gpu.models.is_none() || !upload_cage(gpu,mesh.cage,mut next) { return false }
+        for layer in mesh.instances { if !upload_cage(gpu,layer.cage,mut next) { return false } }
+    }
     if m.mode == 0 || m.items == 0 { return true }
     if m.mode == MODEL_SITES {
-        if gpu.models.is_none() { gpu.models = open_models(gpu) }
-        if gpu.models.is_none() { return false }
         // All leaves of the same joined prototype use identical placements.
         // Share the actual Metal buffer, including density masks and motion.
         let shared: Option<Obj> = .None
@@ -67,8 +70,11 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     Metal.computeValues(c,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     Metal.dataBuffer(c,storage,0,5)
     Metal.bind(c,gpu.lattice,1)
-    Metal.dataBuffer(c,gpu.bevel,0,7)
-    if m.mode == MODEL_SITES { return prepare_model_sites(gpu,c,pipe,storage,mesh,dt) }
+    if mesh.cage.points > 0 && m.mode == SURFACE {
+        let .Some(data) = cage_storage(next,mesh.cage) else { return false }
+        Metal.dataBuffer(c,data,0,7)
+    } else { Metal.dataBuffer(c,gpu.bevel,0,7) }
+    if m.mode == MODEL_SITES { return prepare_model_sites(gpu,c,pipe,storage,mesh,dt,next) }
     Metal.computeParams(c,u,48,0)
     let floats = if std.buf.len(mesh.data) == TRIM_END || std.buf.len(mesh.data) == INK_END {
         std.buf.len(mesh.data)
@@ -148,6 +154,11 @@ kernel void easeMotion(uint i [[thread_position_in_grid]],constant Params &u [[b
         settle(record,float4(p,sample.size),step);
     } else {
         float3 normal,localPoint,pattern,objectNormal;
+        if(modeledMesh(d)) {
+            float3 p=directMeshTarget(i,u,d,samples,ram,lattice,surface,normal,pattern,objectNormal);
+            settle(record,float4(p,0.),step);
+            return;
+        }
         // Skip unused addresses in each packed triangular corner grid.
         if(d[0]==$CUBE && d[2]>0 && ((i>>4)&15)+(i&15)>uint(d[11])) return;
         Site s=placement(0,u,d,samples,ram,lattice);

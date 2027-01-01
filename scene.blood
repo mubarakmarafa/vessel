@@ -339,7 +339,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             leaf = Branch { id: leaf.id }
         }
         let nested = !parents.is_empty()
-        if nested && !(primitive(tip.kind) || curve_sweep(tip.kind) || tip.kind == SUBDIVIDE || tip.kind == SOLIDIFY || model_points(tip.kind)) {
+        if nested && !(cage_node(tip.kind) || primitive(tip.kind) || curve_sweep(tip.kind) || tip.kind == SUBDIVIDE || tip.kind == SOLIDIFY || model_points(tip.kind)) {
             warning = "Instance a mesh, nested instances or a join of mesh branches."
             continue
         }
@@ -360,6 +360,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         }
         let u = base
         let assembly = AssemblyDraw {}
+        let cage = PackedMesh {}
         let data = std.buf.filled<f32>(if trim_space { TRIM_END } else if ink_space {INK_END} else if nested { MODEL_END } else if events {BURST_SPACE} else {DRAW_FLOATS+96},0.0)
         set_scene(mut data,b.pose,view,studio)
         if live.listening {
@@ -383,7 +384,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if emission == NONE { emission = parent.emission }
             if bump == NONE { bump = parent.bump }
         }
-        if nested || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
+        if nested || cage_node(n.kind) || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = !nested && n.kind != SCATTER
             let model = if nested { leaf.clone() } else { unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live) }
             if model.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
@@ -426,6 +427,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 if !ok { warning = "Limit each field chain to 32 nodes."; continue }
             }
             vertices = surface_vertices(shape,sites,compact,mut data)
+            cage = move shape.cage
             if !nested {
                 if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
                 step += model.steps
@@ -483,14 +485,14 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 // Rounded cubes pack the corner and two arc coordinates in
                 // their index. The maximum vertex ID differs from index count.
                 let packed_cube = n.kind == CUBE && n.detail != 0
-                let items = if mode != SURFACE { sites } else if packed_cube { 2048 } else { vertices }
+                let items = if mode != SURFACE { sites } else if packed_cube { 2048 } else if cage.points > 0 { cage.points } else { vertices }
                 motion = Motion { node:b.smooth,source:filter.src,shape:b.id,mode,items,ms }
                 tracking += motion_bytes(motion)
                 if tracking > 67108864 { warning = "Smooth Motion needs too much history. Reduce subdivisions or smooth a signal instead."; break }
             }
         }
         count += sites
-        layers.push(Draw { mesh: Mesh { vertices, motion, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { vertices, motion, cage: move cage, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single

@@ -519,6 +519,7 @@ float3 unitMesh(uint v,constant float* d,thread float3& normal,constant float* s
     return v<12 ? a : v<24 ? a.zxy : a.yzx;
 }
 float meshSmoothness(float kind, float detail) {
+    if(kind==$SUBDIVISION_SURFACE || kind==$MESH_BEVEL || kind==$EXTRUDE_FACES) return detail;
     if(kind==73) return 1.0;
     if(kind==17 && detail>0) return 1.0;
     if(kind==18) return detail>=3 ? 1. : .78;
@@ -1155,10 +1156,16 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
     constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
     constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
-    constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
-    float3 center,normal,pattern,objectNormal;
+    constant float &mode [[buffer(6)]],device const float4 *mesh [[buffer(7)]],texture3d<half> lattice [[texture(1)]]) {
+    float3 center=0,normal,pattern,objectNormal;
     bool visible=true;
-    float3 p=modelTarget(v,id,u,d,samples,ram,shot,lattice,(device const ModelSite *)motion,normal,center,pattern,objectNormal,visible);
+    float3 p;
+    if(mode==$MODEL_SITES) {
+        p=modelTarget(v,id,u,d,samples,ram,shot,lattice,(device const ModelSite *)motion,mesh,normal,center,pattern,objectNormal,visible);
+    } else {
+        p=directMeshTarget(v,u,d,samples,ram,lattice,mesh,normal,pattern,objectNormal);
+        if(mode==$SURFACE) p=motion[2*v].xyz;
+    }
     if(!visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
     return finishSurface(id,u,d,samples,ram,shot,lattice,p,normal,pattern,pattern,center,objectNormal,siteFactor(id,d));
 }

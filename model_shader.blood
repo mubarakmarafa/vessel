@@ -5,6 +5,7 @@ priv fn model_shader() -> str {
 // Each record belongs to a point on one level of the assembly. The
 // protected smoothing state contains position and uniform scale. Two unit
 // axes and a cross product form a right-handed frame at the vertex.
+${cage_shader()}
 struct ModelSite { MotionSample state; float4 right, up; };
 struct SiteFrame { float3 center, right, axis; float size, spin; };
 
@@ -70,9 +71,9 @@ void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,con
 
 float3 modelTarget(uint v,uint id,constant Params &u,constant float *d,constant float *samples,
                    constant float *ram,constant float *shot,texture3d<half> lattice,
-                   device const ModelSite *sites,thread float3 &normal,thread float3 &center,
+                   device const ModelSite *sites,device const float4 *mesh,thread float3 &normal,thread float3 &center,
                    thread float3 &pattern,thread float3 &objectNormal,thread bool &visible) {
-    pattern=unitMesh(v,d,normal,shot);
+    pattern=modelVertex(v,d,normal,shot,mesh);
     objectNormal=prototypeNormal(normal,v,d);
     float3 p=pattern*d[1];
     uint index=id;
@@ -110,7 +111,7 @@ priv fn compute_draw_data(device: Obj,c: Obj,values: buf<f32>,floats: u64) -> bo
     true
 }
 
-priv fn prepare_model_sites(gpu: Renderer,c: Obj,pipe: Obj,storage: Obj,mesh: Mesh,dt: f32) -> bool needs { Metal } {
+priv fn prepare_model_sites(gpu: Renderer,c: Obj,pipe: Obj,storage: Obj,mesh: Mesh,dt: f32,next: Vec<LayerHistory>) -> bool needs { Metal } {
     let offset: u64 = 0
     for layer in mesh.instances {
         Metal.computeParams(c,layer.uniforms,48,0)
@@ -125,6 +126,10 @@ priv fn prepare_model_sites(gpu: Renderer,c: Obj,pipe: Obj,storage: Obj,mesh: Me
             let .Some(scan) = gpu.face_scan else { return false }
             Metal.dataBuffer(c,storage,mesh.motion.items*64,7)
             Metal.dataBuffer(c,gpu.bevel,0,8)
+            if layer.cage.points > 0 {
+                let .Some(mesh_data) = cage_storage(next,layer.cage) else { return false }
+                Metal.dataBuffer(c,mesh_data,0,9)
+            } else { Metal.dataBuffer(c,gpu.bevel,0,9) }
             Metal.setCompute(c,scan)
             let blocks = (layer.triangles+FACE_BLOCK-1)/FACE_BLOCK
             for pass in 0..2 {

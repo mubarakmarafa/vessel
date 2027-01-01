@@ -1,0 +1,191 @@
+namespace vessel
+
+// Keep transforms and modifiers before a topology edit in mesh space.
+// Operations after the edit still run in the renderer, including those
+// that vary with an instance or a signal.
+priv const CAGE_FIELD: str = "Use a mesh field of at most 32 nodes. Try position, noise, waves, random, spectrum or a scalar signal."
+priv const CAGE_SOURCE: str = "Connect a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus or a Join of meshes. Apply materials after modeling."
+priv const CAGE_DEPTH: str = "Limit each modeling input to 64 nodes, including joined branches."
+priv struct MeshModel {
+    cage: Cage
+    fit: f32 = 1.15
+    shading: f32 = 0.0
+    weighted: bool = false
+}
+priv fn point_normals(m: Cage,weighted: bool) -> Vec<V3> {
+    let normals = std.Vec.filled<V3>(m.points.len(),V3 {})
+    for f in m.faces {
+        let n = if weighted { poly_area(m,f) } else { poly_normal(m,f) }
+        for i in f.start..(f.start+f.size) {
+            let id = m.corners[i]
+            normals[id] = v_add(normals[id],n)
+        }
+    }
+    for i in 0..normals.len() {
+        let length = v_length(normals[i])
+        normals[i] = if length > 1.0e-12 { v_mul(normals[i],1.0/length) } else { V3 { z: 1.0 } }
+    }
+    move normals
+}
+priv fn rotate_point(p: V3,axis: u64,angle: f32) -> V3 {
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    match axis {
+        0 => V3 { x: p.x,y: p.y*c-p.z*s,z: p.y*s+p.z*c }
+        1 => V3 { x: p.z*s+p.x*c,y: p.y,z: p.z*c-p.x*s }
+        _ => V3 { x: p.x*c-p.y*s,y: p.x*s+p.y*c,z: p.z }
+    }
+}
+priv fn modify_cage(p: Patch,id: u64,live: Signals,mut m: Cage) -> bool {
+    let n = p.nodes[id]
+    let amount = control_value(p,id,live)
+    if n.kind == TRANSFORM {
+        let pose = compose(Pose {},extra(p,id),amount*0.01,live.seconds)
+        for i in 0..m.points.len() {
+            m.points[i] = projected(pose,m.points[i],pose.origin)
+        }
+        return true
+    }
+    let mode = n.detail.to_u64()
+    let normals: Vec<V3> = if n.kind == DISPLACE && mode == 0 { point_normals(m,false) } else { [] }
+    let ctx = CurveSample { index: 0,phase: 0.0,live: live.clone() }
+    for i in 0..m.points.len() {
+        let q = m.points[i]
+        let .Some(w) = mesh_sample(p,n.field,mut ctx,i,m.points.len(),q) else { return false }
+        if n.kind == STRETCH {
+            let factor = 1.0+(amount*0.01-1.0)*clamp(w,0.0,1.0)
+            m.points[i] = if mode == 3 { v_mul(q,factor) } else {
+                v_add(q,v_mul(mesh_direction(mode+1),component(q,mode)*(factor-1.0)))
+            }
+        } else if n.kind == TWIST || n.kind == ROTATE {
+            let angle = amount*RAD*w*if n.kind == TWIST { component(q,mode) } else { 1.0 }
+            m.points[i] = rotate_point(q,mode,angle)
+        } else {
+            let dir = if mode == 0 { normals[i] } else if mode == 4 { v_unit(q,V3 { z: 1.0 }) } else if mode == 5 {
+                let z = 2.0*trim_random(i.to_u32(),731)-1.0
+                let t = TAU_PATH*trim_random(i.to_u32(),8191)
+                let r = std.f32.sqrt(std.f32.max(0.0,1.0-z*z))
+                V3 { x: r*std.f32.cos(t),y: r*std.f32.sin(t),z }
+            } else { mesh_direction(mode) }
+            m.points[i] = v_add(q,v_mul(dir,amount*0.01*w))
+        }
+    }
+    true
+}
+priv fn mesh_extrusions(p: Patch,id: u64,t: Tuning,live: Signals,m: Cage) -> Result<Cage,str> {
+    let n = p.nodes[id]
+    let separate = t.values[9] == 0.0
+    let axis = t.values[10].to_u64()
+    let height = driven(p,n,live)*0.01*t.values[1]*0.01
+    let inset = if separate { model_control(p,id,4,t,live)*0.01 } else { 0.0 }
+    let edits = face_offsets(m,height)
+    let ctx = CurveSample { index: 0,phase: 0.0,live: live.clone() }
+    for i in 0..m.faces.len() {
+        let q = poly_center(m,m.faces[i])
+        let .Some(mask) = mesh_sample(p,unpack(t.links[3]),mut ctx,i,m.faces.len(),q) else { return .Err(CAGE_FIELD) }
+        let .Some(w) = mesh_sample(p,n.field,mut ctx,i,m.faces.len(),q) else { return .Err(CAGE_FIELD) }
+        let offset = if axis == 0 { v_mul(edits[i].offset,w) } else { v_mul(mesh_direction(axis),height*w) }
+        let selected = mask*t.values[3] > 50.0 && (inset > 0.0 || v_length(offset) > 1.0e-7)
+        edits[i] = FaceExtrusion { selected,offset,inset }
+    }
+    if separate { extrude_singles(m,edits) } else { extrude_region(m,edits) }
+}
+priv fn mesh_bevels(p: Patch,id: u64,t: Tuning,live: Signals,m: Cage) -> Result<Cage,str> {
+    let n = p.nodes[id]
+    let cube = n.kind == CUBE
+    let width = if cube { n.detail.to_f32()*driven(p,n,live)*0.0001 } else { driven(p,n,live)*0.01*t.values[1]*0.01 }
+    let angle = if cube { 0.0 } else { model_control(p,id,3,t,live)*RAD }
+    let steps = if cube { 3 } else { clamp(std.f32.round(model_control(p,id,6,t,live)),1.0,8.0).to_u64() }
+    let links = match cage_links(m) { .Err(reason) => return .Err(move reason),.Ok(x) => x }
+    let widths = std.Vec.filled<f32>(links.edges.len(),width)
+    if n.field != NONE {
+        let ctx = CurveSample { index: 0,phase: 0.0,live: live.clone() }
+        for i in 0..links.edges.len() {
+            let e = links.edges[i]
+            let q = v_mix(m.points[e.a],m.points[e.b],0.5)
+            let .Some(w) = mesh_sample(p,n.field,mut ctx,i,links.edges.len(),q) else { return .Err(CAGE_FIELD) }
+            widths[i] = width*std.f32.max(0.0,w)
+        }
+    }
+    bevel_cage(m,links,widths,steps,angle)
+}
+priv fn append_cage(mut m: Cage,other: Cage) -> bool {
+    if m.points.len()+other.points.len() > CAGE_POINTS || m.corners.len()+other.corners.len() > CAGE_CORNERS { return false }
+    let base = m.points.len()
+    let start = m.corners.len()
+    for q in other.points { m.points.push(q) }
+    for i in other.corners { m.corners.push(base+i) }
+    for f in other.faces { m.faces.push(Polygon { start: start+f.start,size: f.size }) }
+    true
+}
+
+priv fn cage_at(p: Patch,id: u64,live: Signals,mut left: u64) -> Result<MeshModel,str> {
+    if id >= p.nodes.len() || !cage_input(p.nodes[id].kind) { return .Err(CAGE_SOURCE) }
+    if left == 0 { return .Err(CAGE_DEPTH) }
+    left -= 1
+    let .Some(n) = split_grid(p,p.nodes[id],live) else { return .Err("Connect a Grid directly to Subdivide Grid.") }
+    let size = driven(p,n,live)
+    let detail = primitive_detail(n).to_u64()
+    if n.kind == CUBE {
+        let cage = cube_cage(size*0.01)
+        if detail == 0 { return .Ok(MeshModel { cage: move cage }) }
+        return match mesh_bevels(p,id,Tuning {},live,cage) {
+            .Err(reason) => .Err(move reason)
+            .Ok(m) => .Ok(MeshModel { cage: move m,weighted: true,shading: 1.0 })
+        }
+    }
+    if n.kind == MESH_GRID {
+        return match grid_cage(size.to_u64(),detail) {
+            .Err(reason) => .Err(move reason)
+            .Ok(m) => .Ok(MeshModel { cage: move m })
+        }
+    }
+    if n.kind == ICO || n.kind == TORUS {
+        let result = if n.kind == ICO { ico_cage(size*0.01,detail) } else { torus_cage(size.to_u64(),detail,extra(p,id).tube) }
+        return match move result {
+            .Err(reason) => .Err(move reason)
+            .Ok(m) => .Ok(MeshModel { cage: move m,fit: 0.78,shading: 1.0 })
+        }
+    }
+    if n.kind == CONE || n.kind == CYLINDER {
+        return .Ok(MeshModel { cage: lathe_cage(size.to_u64(),detail.to_f32()*0.01,n.kind == CONE) })
+    }
+    let model = match cage_at(p,n.src,live,mut left) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(x) => x
+    }
+    if n.kind == JOIN {
+        let other = match cage_at(p,n.field,live,mut left) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(x) => x
+        }
+        if !append_cage(mut model.cage,other.cage) { return .Err(CAGE_LIMIT) }
+        model.fit = 1.15
+    } else if n.kind == TRANSFORM || deformation(n.kind) {
+        if !modify_cage(p,id,live,mut model.cage) { return .Err(CAGE_FIELD) }
+    } else {
+        let t = tuning(p,id)
+        if n.kind == SUBDIVISION_SURFACE {
+            let shading = model_control(p,id,3,t,live)*0.01
+            let fit = model.fit
+            return match subdivide_cage(move model.cage,size.to_u64(),model_control(p,id,1,t,live)*0.01,t.values[9] != 0.0) {
+                .Err(reason) => .Err(move reason)
+                .Ok(m) => .Ok(MeshModel { cage: move m,fit,shading })
+            }
+        }
+        let result = if n.kind == MESH_BEVEL {
+            model.shading = model_control(p,id,4,t,live)*0.01
+            model.weighted = true
+            mesh_bevels(p,id,t,live,model.cage)
+        } else {
+            model.shading = model_control(p,id,6,t,live)*0.01
+            model.weighted = false
+            mesh_extrusions(p,id,t,live,model.cage)
+        }
+        model.cage = match move result {
+            .Err(reason) => return .Err(move reason)
+            .Ok(m) => m
+        }
+    }
+    .Ok(move model)
+}

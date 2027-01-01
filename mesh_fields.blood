@@ -1,0 +1,96 @@
+namespace vessel
+
+// The CPU side of the two renderer noise fields. The fractal lattice
+// repeats every 64 cells about the seed of each octave. Metal interpolates
+// half-precision lattice values. Topology uses f32 throughout.
+priv fn smooth_fraction(x: f32) -> f32 {
+    let u = x-std.f32.floor(x)
+    u*u*(3.0-2.0*u)
+}
+priv fn noise_index(x: f32,center: f32,offset: u32,repeat: bool) -> u32 {
+    let i = std.f32.floor(clamp(x,-1.0e9,1.0e9)).to_i32().to_u32().wrapping_add(offset)
+    if !repeat { return i }
+    let base = (std.f32.round(center)-32.0).to_i32().to_u32()
+    base.wrapping_add(i.wrapping_sub(base)&63u32)
+}
+priv fn lattice_value(p: V3,seed: u32,center: V3,repeat: bool) -> f32 {
+    let x = smooth_fraction(p.x)
+    let y = smooth_fraction(p.y)
+    let z = smooth_fraction(p.z)
+    let sum: f32 = 0.0
+    for k in 0..2 {
+        let c = noise_index(p.z,center.z,k.to_u32(),repeat).wrapping_mul(83492791u32)
+        let h = if k == 0 { 1.0-z } else { z }
+        for j in 0..2 {
+            let b = noise_index(p.y,center.y,j.to_u32(),repeat).wrapping_mul(19349663u32)
+            let weight = h*if j == 0 { 1.0-y } else { y }
+            let a = noise_index(p.x,center.x,0,repeat).wrapping_mul(73856093u32)
+            let d = noise_index(p.x,center.x,1,repeat).wrapping_mul(73856093u32)
+            let l = trim_random(a^b^c,seed)
+            let r = trim_random(d^b^c,seed)
+            sum += weight*(l+(r-l)*x)
+        }
+    }
+    2.0*sum-1.0
+}
+priv fn octave_step(p: V3) -> V3 {
+    V3 { x: (0.8*p.x+0.6*p.y)*2.03+5.4,
+        y: (-0.36*p.x+0.48*p.y+0.8*p.z)*2.03+11.2,
+        z: (0.48*p.x-0.64*p.y+0.6*p.z)*2.03-6.5 }
+}
+priv fn mesh_noise(n: Node,point: V3,amount: f32,phase: f32) -> f32 {
+    let p = v_mul(point,amount*0.1)
+    let travel = V3 { x: std.f32.sin(phase),y: std.f32.cos(phase)-1.0,z: std.f32.sin(2.0*phase) }
+    if n.kind == NOISE_TEXTURE {
+        travel.z *= 0.55
+        return lattice_value(v_add(p,travel),n.detail.to_u32(),V3 {},false)
+    }
+    let center = V3 { x: 8.6,y: -13.2,z: 4.75 }
+    p = v_add(p,center)
+    travel.z *= 0.51
+    let value: f32 = 0.0
+    let total: f32 = 0.0
+    let weight: f32 = 1.0
+    for i in 0..n.detail.to_u64() {
+        if i >= 9 { break }
+        value += weight*lattice_value(v_add(p,travel),i.to_u32()+17,center,true)
+        total += weight
+        weight *= 0.56
+        p = octave_step(p)
+        center = octave_step(center)
+    }
+    value/std.f32.max(total,1.0)
+}
+priv fn component(v: V3,axis: u64) -> f32 {
+    if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z }
+}
+priv fn mesh_direction(axis: u64) -> V3 {
+    if axis == 1 { V3 { x: 1.0 } } else if axis == 2 { V3 { y: 1.0 } } else { V3 { z: 1.0 } }
+}
+priv fn vector_field(p: V3,mode: u16) -> f32 {
+    match mode {
+        3 => v_length(p)
+        4 => std.f32.atan2(p.y,p.x+1.0e-8)/3.14159265
+        5 => (p.x+p.y)*0.70710678
+        _ => component(p,mode.to_u64())
+    }
+}
+priv fn spatial_wave(p: V3,mode: u16,i: u64) -> f32 {
+    match mode {
+        0 => std.f32.atan2(p.y,p.x+1.0e-8)
+        4 => TAU_PATH*v_length(p)
+        5 => i.to_f32()*0.062831853
+        _ => component(p,mode.to_u64()-1)*3.14159265
+    }
+}
+priv fn mesh_sample(p: Patch,id: u64,mut ctx: CurveSample,i: u64,count: u64,point: V3) -> Option<f32> {
+    if id == NONE { return .Some(1.0) }
+    if id >= p.nodes.len() { return .None }
+    if source_kind(p.nodes[id].kind) && !source_active(p,p.nodes[id],ctx.live) { return .Some(1.0) }
+    ctx.position = .Some(point)
+    ctx.index = i
+    ctx.phase = if count <= 1 { 0.0 } else { i.to_f32()/(count-1).to_f32() }
+    let left: u64 = 32
+    let .Some(x) = trim_field(p,id,ctx,mut left) else { return .None }
+    if std.f32.is_finite(x) { .Some(clamp(x,-10.0,10.0)) } else { .None }
+}

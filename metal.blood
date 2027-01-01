@@ -395,10 +395,16 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     let storage = gpu.bevel
     if mesh.motion.mode != 0 {
         for h in next {
-            if h.path == path && h.slot == slot && h.motion.mode != 0 { storage = h.texture; break }
+            if h.path == path && h.slot == slot && h.motion.mode == mesh.motion.mode { storage = h.texture; break }
         }
         if storage.raw == gpu.bevel.raw { return false }
     }
+    let shape = gpu.bevel
+    if mesh.cage.points > 0 {
+        let .Some(model) = cage_storage(next,mesh.cage) else { return false }
+        shape = model
+    }
+    if packed_draw(mesh) { Metal.vertexBuffer(r,shape,0,7) }
     Metal.vertexBuffer(r,storage,0,5)
     let domain:[f32;1] = [mesh.motion.mode.to_f32()]
     Metal.values(r,domain[0..1],4,6)
@@ -411,12 +417,12 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     let height = std.buf.get(mesh.data,PAINT+3).to_u64()
     let mapped = !shadow && (height > 0 || std.buf.get(mesh.data,PAINT) > 0.0)
     if shadow {
-        if mesh.motion.mode == MODEL_SITES && gpu.models is .Some(m) { Metal.setRender(r,m.shadow) }
+        if packed_draw(mesh) && gpu.models is .Some(m) { Metal.setRender(r,m.shadow) }
         else { Metal.setRender(r,gpu.shadow_pipe) }
     } else if mesh.vertices > 0 {
         let gas = mapped && std.buf.get(mesh.data,379) == 4.0 && std.buf.get(mesh.data,PAINT) > 0.0 && std.buf.get(mesh.data,356) > 0.0
         let diffuse = std.buf.get(mesh.data,354) >= 0.88 && std.buf.get(mesh.data,355) <= 0.03
-        if mesh.motion.mode == MODEL_SITES && gpu.models is .Some(m) {
+        if packed_draw(mesh) && gpu.models is .Some(m) {
             Metal.setRender(r,if gas { m.scatter } else if mapped { m.textured } else if diffuse { m.matte } else { m.solid })
         } else if gpu.coverage is .Some(aa) {
             Metal.setRender(r,if gas { aa.scatter } else if mapped { aa.textured } else if diffuse { aa.matte } else { aa.solids })
@@ -443,7 +449,9 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     }
     // Point sprites need one vertex per sample. Keep trail layers in their original order.
     if mesh.vertices == 0 { Metal.draw(r,0,0,count,1) }
-    else if std.buf.get(mesh.data,0) == CUBE.to_f32() && std.buf.get(mesh.data,2) > 0.0 {
+    else if mesh.cage.points > 0 {
+        Metal.indexed(r,3,mesh.vertices,1,shape,mesh.cage.points*32,count)
+    } else if std.buf.get(mesh.data,0) == CUBE.to_f32() && std.buf.get(mesh.data,2) > 0.0 {
         let steps = std.buf.get(mesh.data,11).to_u64()
         Metal.indexed(r,3,mesh.vertices,0,gpu.bevel,2*bevel_offset(steps),count)
     } else { Metal.draw(r,3,0,mesh.vertices,count) }
@@ -526,6 +534,7 @@ priv struct LayerHistory {
     sample: u64 = 0, seconds: f32 = 0.0
     // Motion stores a private MTLBuffer in the same owned resource list.
     motion:Motion = Motion {}, slot:u64 = 0
+    cage_key: Vec<f32> = []
 }
 priv fn release_layers(images: Vec<LayerHistory>) needs { Metal } {
     for entry in images { Metal.release(entry.texture) }

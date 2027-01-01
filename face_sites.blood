@@ -6,13 +6,13 @@ namespace vessel
 priv const FACE_BLOCK: u64 = 256
 priv const FACE_LIMIT: u64 = FACE_BLOCK*FACE_BLOCK
 priv fn face_input(k: u64) -> bool {
-    k == MESH_GRID || k == SUBDIVIDE || k == CUBE || k == ICO || k == CONE || k == CYLINDER ||
+    cage_node(k) || k == MESH_GRID || k == SUBDIVIDE || k == CUBE || k == ICO || k == CONE || k == CYLINDER ||
         k == TORUS || k == SOLIDIFY || curve_sweep(k)
 }
 priv fn face_scratch(triangles: u64) -> u64 {
     triangles*48+((triangles+FACE_BLOCK-1)/FACE_BLOCK)*4
 }
-priv fn face_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: buf<f32>) -> Result<u64,str> {
+priv fn face_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: buf<f32>,mut cage: PackedMesh) -> Result<u64,str> {
     let n = p.nodes[id]
     let surface = unwrap_geometry(p,Branch { id: n.src },live.seconds,live)
     if surface.id == NONE || !face_input(p.nodes[surface.id].kind) {
@@ -51,5 +51,6 @@ priv fn face_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: bu
     if !field_program(p,n.field,live,live.seconds,mut data,3,life_channel(p,id,1)) {
         return .Err("Limit the density field to 32 instructions.")
     }
+    cage = move shape.cage
     .Ok(count)
 }

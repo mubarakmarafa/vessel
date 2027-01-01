@@ -2,8 +2,22 @@ namespace vessel
 
 // Drawing and surface distribution share topology, resolution, bevel
 // indices and the Trim Curve cut. Even animated source sweeps coincide.
-priv struct MeshShape { proto: Node,vertices: u64,size: f32,thickness: f32 }
+priv struct MeshShape { proto: Node,vertices: u64,size: f32,thickness: f32,cage: PackedMesh = PackedMesh {} }
 priv fn prepare_surface(p: Patch,id: u64,live: Signals,clock: CurveClock,flat: bool,compact: bool,instanced: bool,mut data: buf<f32>) -> Result<MeshShape,str> {
+    if id < p.nodes.len() && cage_node(p.nodes[id].kind) {
+        let m = match prepared_cage(p,id,live,clock) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(x) => x
+        }
+        let n = p.nodes[id]
+        let count = m.data.len()-m.points*8
+        std.buf.set(mut data,0,n.kind.to_f32())
+        std.buf.set(mut data,1,1.0)
+        std.buf.set(mut data,2,m.shading)
+        std.buf.set(mut data,11,m.points.to_f32())
+        std.buf.set(mut data,300,m.fit)
+        return .Ok(MeshShape { proto: n,vertices: count,size: 1.0,thickness: 0.0,cage: move m })
+    }
     let proto_id = id
     let vertices: u64 = 0
     let thickness: f32 = 0.0

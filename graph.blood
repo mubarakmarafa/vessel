@@ -126,7 +126,7 @@ priv const TRIGGER_DELAY: u64 = 121
 priv const LIFETIME: u64 = 122
 priv const FLOAT_CURVE: u64 = 123
 priv const FIELD_MASK:u64 = 124
-priv const KINDS: u64 = 131
+priv const KINDS: u64 = 134
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -147,7 +147,7 @@ priv fn source_kind(k: u64) -> bool { trigger_node(k) || k == SMOOTH || k == GPU
 priv fn effect(k: u64) -> bool { k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -354,6 +354,14 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || depends_on(p,src,dst) { return false }
+    if cage_node(to) {
+        if field { return if to == SUBDIVISION_SURFACE { source_kind(from) } else { mesh_field(from) } }
+        return cage_input(from)
+    }
+    if cage_node(from) {
+        return to == JOIN || (to == SCATTER && field) ||
+            (!field && (to == DISTRIBUTE_FACES || to == RENDER || to == SMOOTH_MOTION || wrapper(to) || deformation(to)))
+    }
     if to == BEZIER_SEGMENT { return field && source_kind(from) }
     if curve_profile(to) { return if field { trim_input(from) } else { original_path(from) } }
     if to == DISTRIBUTE_FACES { return if field { scalar(from) || source_kind(from) } else { face_input(from) || wrapper(from) || deformation(from) } }
