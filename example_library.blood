@@ -1,0 +1,72 @@
+namespace vessel
+
+// Modelling studies stay ordinary boards in the repository and in the
+// signed bundle. Read only this list beside the running executable. An MCP
+// request, project path or working directory can never add a file to it.
+priv fn modelling_names() -> Vec<str> {
+    ["Equinox","Armillary","Viaduct","Hawser","Daisybank","Headland"]
+}
+
+priv struct StudyBoard { name:str, patch:Patch }
+priv struct StudyLibrary {
+    root:str = ""
+    boards:Vec<StudyBoard> = []
+}
+
+priv fn study_root(binary:str) -> str {
+    let folder = std.path.parent(binary) ?? return ""
+    if !folder.starts_with("/") { return "" }
+    if folder.ends_with("/Contents/MacOS") {
+        let contents = std.path.parent(folder) ?? return ""
+        return "$contents/Resources/examples/modeling"
+    }
+    "$folder/examples/modeling"
+}
+
+// Defer file access until the first gallery or agent visit. Once decoded,
+// each preset is a read-only template. Only the copy on the board is edited.
+priv fn read_studies(mut library:StudyLibrary) -> bool needs { std.sys.Fs } {
+    if library.root.is_empty() { return false }
+    for name in modelling_names() {
+        let .Some(text) = mcp_read_file("${library.root}/$name.vessel") else { continue }
+        let .Some(patch) = decode_patch(text) else { continue }
+        library.boards.push(StudyBoard { name:name.clone(),patch:move patch })
+    }
+    library.root = ""
+    !library.boards.is_empty()
+}
+
+priv fn study_copy(name:str,library:StudyLibrary) -> Option<Patch> {
+    for entry in library.boards {
+        if entry.name==name { return .Some(entry.patch.clone()) }
+    }
+    preset(name)
+}
+
+priv fn gallery_names(g:Gallery) -> Vec<str> {
+    if !g.models { return preset_names() }
+    let names:Vec<str> = []
+    for board in g.library.boards { names.push(board.name.clone()) }
+    move names
+}
+
+priv fn gallery_count(g:Gallery) -> u64 {
+    if g.models { g.library.boards.len() } else { preset_names().len() }
+}
+
+priv fn gallery_slot(g:Gallery,i:u64) -> ui.ExternalSlot {
+    thumb_slot(if g.models { preset_names().len()+i } else { i })
+}
+
+priv fn choose_gallery(mut g:Gallery,models:bool) {
+    if models && g.library.boards.is_empty() { return }
+    if g.models!=models {
+        let previous = std.mem.replace(mut g.ready,[])
+        g.ready = std.mem.replace(mut g.inactive,move previous)
+        g.models = models
+    }
+    g.cursor = 0
+    g.playing = NONE
+    g.scroll = 0.0
+    g.drag_start = 0.0
+}

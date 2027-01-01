@@ -125,6 +125,7 @@ priv fn mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
 }
 
 priv struct McpFile {
+    studies:StudyLibrary = StudyLibrary {}
     client: u64 = 0
     path: str = ""
     original: str = ""
@@ -149,7 +150,9 @@ priv fn mcp_file_call(mut file: McpFile, call: McpRequest) -> McpAnswer needs { 
     }
     let .Some(patch) = decode_patch(raw) else { return mcp_error("Invalid Vessel graph file.") }
     let app = State { patch: move patch, revision: file.revision, mcp_mode: if file.writable { 2 } else { 1 } }
+    app.gallery.library=std.mem.replace(mut file.studies,StudyLibrary {})
     let reply = mcp_dispatch(mut app,call)
+    file.studies=std.mem.replace(mut app.gallery.library,StudyLibrary {})
     if reply.failed || app.revision == file.revision || !file.writable { return move reply }
     let updated = encode_patch(app.patch)
     if updated.len > PROJECT_LIMIT { return mcp_error("The result exceeds the 16 MiB graph file limit.") }
@@ -168,7 +171,7 @@ priv fn mcp_file_call(mut file: McpFile, call: McpRequest) -> McpAnswer needs { 
 priv fn mcp_route(mut file: McpFile, call: McpRequest) -> McpAnswer needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     if call.name == "vessel_get_guide" { return guide_answer(call.arguments) }
     if call.name == "vessel_list_nodes" || call.name == "vessel_describe_node" || call.name == "vessel_list_presets" {
-        return mcp_catalog_call(call)
+        return mcp_catalog_call(call,file.studies)
     }
     if file.path != "" { return mcp_file_call(mut file,call) }
     mcp_forward(McpRequest { name: call.name.clone(),arguments: call.arguments.clone(), client: file.client })
@@ -225,8 +228,9 @@ priv fn mcp_resource(mut file: McpFile, uri: str) -> Option<mcp.Resource.Content
     .Some(.Text { uri: uri.clone(), mime_type: .Some("application/json"), text: answer.text })
 }
 
-priv fn mcp_stdio() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, Metal,ui.WindowHost,ui.MacUnsafeHost } {
-    let file = McpFile { client: std.sys.Clock.now() }
+priv fn mcp_stdio(binary:str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, Metal,ui.WindowHost,ui.MacUnsafeHost } {
+    let file = McpFile { client: std.sys.Clock.now(),studies:StudyLibrary { root:study_root(binary) } }
+    let _ = read_studies(mut file.studies)
     if std.sys.Env.arg(1) is .Some(flag) {
         if flag != "--file" || std.sys.Env.arg(2) is .None || std.sys.Env.arg(4) is .Some ||
             (std.sys.Env.arg(3) is .Some(access) && access != "--allow-patch") {

@@ -19,6 +19,8 @@ app:
 	mkdir -p $(BUNDLE)/Contents/Resources/skills/vessel-graphs/agents
 	cp skills/vessel-graphs/SKILL.md $(BUNDLE)/Contents/Resources/skills/vessel-graphs/
 	cp skills/vessel-graphs/agents/openai.yaml $(BUNDLE)/Contents/Resources/skills/vessel-graphs/agents/
+	mkdir -p $(BUNDLE)/Contents/Resources/examples/modeling
+	cp examples/modeling/*.vessel $(BUNDLE)/Contents/Resources/examples/modeling/
 	cp LICENSE docs/central-licence.md docs/icons.md $(BUNDLE)/Contents/Resources/
 	@if test -n "$(ASSET_COMPILER)" && "$(ASSET_COMPILER)" --compile "$(CURDIR)/.build/icons" \
 	  --platform macosx --minimum-deployment-target "$(MIN_OS)" --app-icon AppIcon \
@@ -66,7 +68,7 @@ package: app
 	  test -x "$$app/Contents/Frameworks/Sparkle.framework/Sparkle"; \
 	  test "$$(plutil -extract SURequireSignedFeed raw "$$app/Contents/Info.plist")" = true; \
 	fi; \
-	for resource in AppIcon.icns LICENSE central-licence.md icons.md skills/vessel-graphs/SKILL.md skills/vessel-graphs/agents/openai.yaml; do test -s "$$app/Contents/Resources/$$resource" || exit 1; done; \
+	for resource in examples/modeling/*.vessel AppIcon.icns LICENSE central-licence.md icons.md skills/vessel-graphs/SKILL.md skills/vessel-graphs/agents/openai.yaml; do test -s "$$app/Contents/Resources/$$resource" || exit 1; done; \
 	test -x "$$bin" || exit 1; \
 	test "$$(lipo -archs "$$bin")" = arm64 || { echo "Expected an arm64 app" >&2; exit 1; }; \
 	test "$$(otool -l "$$bin" | awk '$$1=="minos" {print $$2}')" = "$(MIN_OS)" || \

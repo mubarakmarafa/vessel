@@ -556,7 +556,7 @@ priv struct State {
 priv enum Msg {
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
-    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Collection(bool), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
 }
 
@@ -579,7 +579,7 @@ priv fn resize_board(mut s: State, w: f32, h: f32) -> bool {
     if w <= 0.0 || h <= 0.0 || (w == s.viewport.x && h == s.viewport.y) { return false }
     s.viewport = point(w,h)
     if s.fitted && !s.full && s.action == .Idle { fit(mut s,w,h) }
-    if s.menu == 1 { reveal_example(mut s.gallery,gallery_box(w,h,preset_names().len()),s.gallery.cursor) }
+    if s.menu == 1 { reveal_example(mut s.gallery,gallery_box(w,h,gallery_count(s.gallery)),s.gallery.cursor) }
     if s.palette { reveal_node(mut s,s.cursor) }
     true
 }
@@ -1251,7 +1251,7 @@ priv fn cancel(mut s: State) {
     s.action = .Idle
 }
 priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
-    let .Some(p) = preset(name) else { return }
+    let .Some(p) = study_copy(name,s.gallery.library) else { return }
     checkpoint(mut s)
     s.patch = move p
     projects_baseline(mut s,LocalProject { title: name.clone() })
@@ -1340,7 +1340,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Collection || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Nodes || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -1356,16 +1356,17 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .FloatViewer => if s.popped { s.above = !s.above }
         .Write(edit) => write_note(mut s,move edit)
         .Flow => s.flow_on = !s.flow_on
-        .GalleryHover(id) => if s.menu == 1 && id < preset_names().len() { s.gallery.cursor = id }
-        .Browse(id) => if s.menu == 1 && id < preset_names().len() {
-            reveal_example(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,preset_names().len()),id)
+        .Collection(models) => if s.menu==1 && models!=s.gallery.models { choose_gallery(mut s.gallery,models) }
+        .GalleryHover(id) => if s.menu == 1 && id < gallery_count(s.gallery) { s.gallery.cursor = id }
+        .Browse(id) => if s.menu == 1 && id < gallery_count(s.gallery) {
+            reveal_example(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,gallery_count(s.gallery)),id)
         }
-        .GalleryDrag(ev) => if s.menu == 1 { drag_gallery(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,preset_names().len()),ev) }
+        .GalleryDrag(ev) => if s.menu == 1 { drag_gallery(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,gallery_count(s.gallery)),ev) }
         .Menu(id) => {
             s.menu = if s.menu == id { 0 } else { id }
             if s.menu != 0 { s.controls = false }
             if s.menu == PROJECTS_MENU { project_command(mut s,.Show(.Boards)) }
-            if s.menu == 1 { s.gallery.playing = NONE; s.gallery.cursor = 0; s.gallery.scroll = 0.0 }
+            if s.menu == 1 { choose_gallery(mut s.gallery,s.gallery.models) }
         }
         .CopyPrompt(host) => s.copy_prompt = host
         .Purpose(goal) => { s.prompt = goal; s.controls = false; s.menu = 2 }
@@ -1459,7 +1460,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 .Wheel { dx, dy, precise } => {
                     s.picker = NONE
                     if s.menu == 1 {
-                        let count = preset_names().len()
+                        let count = gallery_count(s.gallery)
                         let box = gallery_box(w,h,count)
                         s.gallery.scroll = clamp(s.gallery.scroll+dy,0.0,box.limit)
                         let hovered = gallery_at(box,point(p.x+ev.rect.x,p.y+ev.rect.y),count,s.gallery.scroll)

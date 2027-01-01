@@ -6,6 +6,9 @@ priv const STUDY: ui.ExternalSlot = ui.ExternalSlot { raw: 3 }
 priv fn thumb_slot(i: u64) -> ui.ExternalSlot { ui.ExternalSlot { raw: 4+i.to_u32() } }
 
 priv struct Gallery {
+    library: StudyLibrary = StudyLibrary {}
+    models: bool = false
+    inactive: Vec<bool> = []
     ready: Vec<bool> = []
     cursor: u64 = 0
     scroll: f32 = 0.0
@@ -57,6 +60,7 @@ priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -
 priv fn gallery_sample(name: str,time: f32) -> Signals {
     let live = Signals { seconds: time }
     let elapsed = time-gallery_time(name)
+    if name == "Equinox" || name == "Daisybank" || name == "Hawser" || name == "Viaduct" || name == "Headland" { return live }
     if name == "Alpenglow" {
         let day = 17.0/24.0 + elapsed/32.0
         live.local_seconds = ((day-std.f32.floor(day))*86400.0).to_u32()
@@ -90,14 +94,16 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
     live
 }
 
-priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width: u64) -> Option<Obj> needs { Metal } {
-    let .Some(patch) = preset(name) else { return .None }
+priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width: u64,library:StudyLibrary = StudyLibrary {}) -> Option<Obj> needs { Metal } {
+    let .Some(patch) = study_copy(name,library) else { return .None }
     let live = gallery_sample(name,time)
     isolated_frame(mut gpu,zero,live_plan(patch,time,live),width)
 }
 
 priv fn gallery_time(name: str) -> f32 {
     match name {
+        "Equinox" => 0.0, "Daisybank" => 0.0, "Hawser" => 0.0, "Viaduct" => 0.0, "Headland" => 0.0
+        "Armillary" => 1.2
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
         "Fireworks" => 1.03
         "After Hours" => 3.4
@@ -114,7 +120,7 @@ priv fn gallery_time(name: str) -> f32 {
 }
 
 priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool, viewport: Point) -> bool needs { Metal, ui.MacUnsafeHost, ui.WindowHost } {
-    let names = preset_names()
+    let names = gallery_names(g)
     let pixels = sh.pixel_size()
     let scale = if viewport.x > 0.0 && pixels.w > 0 { pixels.w.to_f32()/viewport.x } else { 1.0 }
     let width = filtered_width(gallery_box(viewport.x,viewport.y,names.len()).w*scale)
@@ -123,8 +129,8 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     if g.ready.len() < names.len() {
         let id = g.ready.len()
         let ok = false
-        if gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),width) is .Some(tile) {
-            ok = sh.bind_external(thumb_slot(id),.MetalTexture,tile.raw,true)
+        if gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),width,g.library) is .Some(tile) {
+            ok = sh.bind_external(gallery_slot(g,id),.MetalTexture,tile.raw,true)
             if ok { cache.tiles.push(tile) } else { Metal.release(tile) }
         }
         g.ready.push(ok)
@@ -135,7 +141,7 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     // while we animate it, including embedded artwork and its layer index.
     if g.playing != g.cursor || cache.active_patch.is_none() {
         cache.start = now
-        cache.active_patch = preset(names[g.cursor])
+        cache.active_patch = study_copy(names[g.cursor],g.library)
         cache.curves = CurveClock {}
     } else if now-cache.last < 30000000 { return false }
     cache.last = now
@@ -163,16 +169,24 @@ priv const GALLERY_COLS: u64 = 4
 priv struct GalleryBox { x: f32, y: f32, w: f32, h: f32, columns: u64, rows: u64, visible: f32, limit: f32 }
 
 priv fn gallery_box(w: f32, h: f32, count: u64) -> GalleryBox {
-    // Keep the cards large enough to read when the editor shares a screen.
-    let columns = clamp((w-78.0)/204.0,1.0,GALLERY_COLS.to_f32()).to_u64()
+    // Keep the tab targets stationary. Six studies use two generous rows
+    // in the same panel width as the visual gallery, even on a 13" display.
+    let across = clamp((w-78.0)/204.0,1.0,GALLERY_COLS.to_f32()).to_u64()
+    let spacing = 10.0*(across.to_f32()-1.0)
+    let side = std.f32.floor(clamp((w-88.0-spacing)/across.to_f32(),144.0,clamp((h-142.0)*1.6,144.0,350.0)))
+    let grid = across.to_f32()*side+spacing
+    let tall = count==5 || count==6
+    let columns = if tall && across>3 { 3 } else { across }
     let rows = (count+columns-1)/columns
     let gaps = 10.0*(columns.to_f32()-1.0)
-    let width = std.f32.floor(clamp((w-88.0-gaps)/columns.to_f32(),144.0,clamp((h-142.0)*1.6,144.0,350.0)))
+    let width = (grid-gaps)/columns.to_f32()
     let height = std.f32.floor(width/1.6)
     let total = rows.to_f32()*(height+37.0)-10.0
     let visible = clamp(h-114.0,100.0,total)
-    let x = (w-columns.to_f32()*width-gaps-16.0)*0.5
-    let y = (h-visible+44.0)*0.5
+    let x = (w-grid-16.0)*0.5
+    let max_rows = (preset_names().len()+across-1)/across
+    let panel = max_rows.to_f32()*(std.f32.floor(side/1.6)+37.0)-10.0
+    let y = (h-clamp(h-114.0,100.0,panel)+44.0)*0.5
     GalleryBox { x,y,w:width,h:height,columns,rows,visible,limit:total-visible }
 }
 
@@ -246,7 +260,7 @@ priv fn browse_gallery(mut g: Gallery,mut cache: GalleryGPU,number: i64,vp: Poin
     let p = point(at.x.to_f32(),vp.y-at.y.to_f32())
     if cache.pointer is .Some(old) && old.x == p.x && old.y == p.y { return false }
     cache.pointer = .Some(p)
-    let count = preset_names().len()
+    let count = gallery_count(g)
     let i = gallery_at(gallery_box(vp.x,vp.y,count),p,count,g.scroll)
     if i == NONE || g.cursor == i || Gestures.top(Gestures.windowClass(),Gestures.screen(win,at),0) != number { return false }
     g.cursor = i
@@ -255,6 +269,12 @@ priv fn browse_gallery(mut g: Gallery,mut cache: GalleryGPU,number: i64,vp: Poin
 
 priv fn example_hint(name: str) -> str {
     match name {
+        "Equinox" => "Branching"
+        "Daisybank" => "Scatter"
+        "Hawser" => "Curve offsets"
+        "Armillary" => "PBR + bass"
+        "Viaduct" => "Follow path"
+        "Headland" => "Terrain"
         "Alpenglow" => "Clock + CPU"
         "Loom" => "Agents"
         "Cardinal" => "Tool calls"
@@ -274,12 +294,16 @@ priv fn example_hint(name: str) -> str {
 }
 
 priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
-    let names = preset_names()
+    let names = gallery_names(s.gallery)
     let count = names.len()
     let box = gallery_box(w,h,count)
     let scroll = clamp(s.gallery.scroll,0.0,box.limit)
     let grid = (box.w+10.0)*box.columns.to_f32()-10.0
     let index = s.gallery.cursor
+    if !s.gallery.library.boards.is_empty() {
+        v.key(.Tab,ui.Mods {},.Collection(!s.gallery.models))
+        v.key(.Tab,ui.Mods {shift:true},.Collection(!s.gallery.models))
+    }
     v.key(.Left,ui.Mods {},.Browse((index+count-1)%count))
     v.key(.Right,ui.Mods {},.Browse((index+1)%count))
     v.key(.Up,ui.Mods {},.Browse(gallery_step(box,index,count,false)))
@@ -293,8 +317,20 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         let panel = v.style(ui.Style { bg: .Some(rgb(28,28,29)), border_w: 1.0,border: .Some(rgb(76,76,80)) })
         v.col("panel",ui.Box { w: .Hug,h: .Hug,style: panel,pad: ui.Insets.all(16.0),gap: 10.0 }) { v =>
             v.row("top",ui.Box { w: .Fixed(grid),h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
-                heading(mut v,"title","Examples",16.0)
-                label(mut v,"tip",gallery_help(grid,s.paused),muted(),12.0)
+                let tabs = !s.gallery.library.boards.is_empty()
+                if tabs {
+                    v.row("tabs",ui.Box { align:.Center,gap:2.0 }) { v =>
+                        if grid>790.0 {
+                            heading(mut v,"title","Examples",16.0)
+                            v.rect("space",ui.Box { w:.Fixed(16.0) })
+                        }
+                        button(mut v,"visuals","Visuals",74.0,.Collection(false),!s.gallery.models)
+                        button(mut v,"models","Modelling",94.0,.Collection(true),s.gallery.models)
+                    }
+                } else { heading(mut v,"title","Examples",16.0) }
+                if !tabs || grid>312.0 {
+                    label(mut v,"tip",gallery_help(if tabs { grid-242.0 } else { grid },s.paused),muted(),12.0)
+                }
             }
             v.row("grid",ui.Box { gap:6.0 }) { v =>
                 let at = ui.ListAt { first:0,end:box.rows,count:box.rows,anchor:0,top:-scroll,sticky:.None }
@@ -315,7 +351,7 @@ priv fn gallery(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                                     if active && s.gallery.playing == i {
                                         v.image("playing",ui.Size { w: box.w,h: box.h },ui.ImageId.external(STUDY))
                                     } else if i < s.gallery.ready.len() && s.gallery.ready[i] {
-                                        v.image("photo",ui.Size { w: box.w,h: box.h },ui.ImageId.external(thumb_slot(i)))
+                                        v.image("photo",ui.Size { w: box.w,h: box.h },ui.ImageId.external(gallery_slot(s.gallery,i)))
                                     } else { v.rect("placeholder",ui.Box { h: .Fixed(box.h) }) }
                                     v.row("caption",ui.Box { h: .Fixed(27.0),align: .Center,justify: .SpaceBetween,pad: ui.Insets.xy(8.0,0.0) }) { v =>
                                         heading(mut v,"name",name,12.0)

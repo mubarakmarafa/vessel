@@ -298,7 +298,7 @@ priv fn mcp_describe(k: u64, full: bool) -> McpDescription {
     move result
 }
 
-priv fn mcp_catalog_call(call: McpRequest) -> McpAnswer {
+priv fn mcp_catalog_call(call: McpRequest,library:StudyLibrary = StudyLibrary {}) -> McpAnswer {
     if call.name == "vessel_describe_node" {
         let query = std.json.decode<McpKind>(call.arguments) ?? return mcp_error("Specify a node kind by name.")
         let k = mcp_kind(query.kind)
@@ -307,7 +307,7 @@ priv fn mcp_catalog_call(call: McpRequest) -> McpAnswer {
     }
     if call.name == "vessel_list_presets" {
         if call.arguments != "{}" { return mcp_error("This tool takes no arguments.") }
-        return example_index()
+        return example_index(library)
     }
     let entries: Vec<McpDescription> = []
     let query = std.json.decode<LibraryQuery>(call.arguments) ?? return mcp_error("Use an optional library section.")
@@ -497,6 +497,12 @@ priv fn example_idea(name: str) -> str {
         "Quill" => "Twenty-two paper strips travel along fixed Bézier spirals. Three frequency bands drive the speed of different curls. A fourth changes their visible length."
         "Fireworks" => "Warm and cool rockets trade launches above a lake. Beat adds low shells and treble drives Brilliance. Open Peony to tune the sampled positions, hues, lifetimes and trail response."
         "Weather" => "CPU Load slowly builds a cloud. GPU Load brings rain and flashes of lightning. Storm detail 0 disables flashes. Try simulated cpu and gpu at 0.1 and 0.95."
+        "Equinox" => "Turn Season to colour the canopy. Reduce Leaf size to see the recursive branch structure."
+        "Armillary" => "Bass turns the inner copper hoop. Change Patina in the Verdigris group to mix in the mapped finish."
+        "Daisybank" => "Wind bends flower stems and grass on a hillside. Compare Flowers and Relief separately."
+        "Hawser" => "Twist winds three plies and smaller counterwound filaments along a Bézier."
+        "Viaduct" => "Change Speed to move the carriages along a curve. Two contact points orient each carriage."
+        "Headland" => "A coastal landscape with buildings, relief and rippling water."
         "Cumulus" => "Wind rolls through a backlit cloud. Microphone stirs the edges. The Sun dial moves and brightens the light."
         "Iris" => "A radial brush of filaments moving with the frequency spectrum."
         "Alpenglow" => "Sun, moon and stars follow local Time of Day. Scrub the hour to preview the light. CPU activity lifts the ridges."
@@ -513,11 +519,12 @@ priv fn example_idea(name: str) -> str {
     }
 }
 
-priv fn example_index() -> McpAnswer {
+priv fn example_index(library:StudyLibrary) -> McpAnswer {
     let names = preset_names()
+    for entry in library.boards { names.push(entry.name.clone()) }
     let examples: Vec<ExampleInfo> = []
     for name in names {
-        let .Some(p) = preset(name) else { continue }
+        let .Some(p) = study_copy(name,library) else { continue }
         let labels: Vec<str> = []
         for i in pinned_ids(p) { labels.push(panel_name(p,i,1.0)) }
         examples.push(ExampleInfo { name: name.clone(),driver: example_hint(name),idea: example_idea(name),controls: move labels })

@@ -344,7 +344,7 @@ priv fn mcp_art(mut p:Patch,id:u64,op:McpOp) -> str {
 
 // All operations run on a private copy. Never call the evaluator, trace or
 // layout on a cyclic graph, even temporarily between two operations.
-priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
+priv fn mcp_edit(mut stage: State, op: McpOp, first: bool,library:StudyLibrary) -> str {
     let key = op.op
     if key!="set_path" && (op.path.is_some() || op.contour.is_some()) {return "Use set_path for curve data."}
     if key!="set_path" && key!="set_artwork" && (op.asset.is_some() || op.layer.is_some() || op.artwork.is_some()) {
@@ -377,7 +377,7 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool) -> str {
     if key == "clear" { stage.patch = Patch {}; return "" }
     if key == "preset" {
         let .Some(name) = op.kind else { return "Preset name missing." }
-        let .Some(p) = preset(name) else { return "Unknown preset. Use vessel_list_presets." }
+        let .Some(p) = study_copy(name,library) else { return "Unknown preset. Use vessel_list_presets." }
         stage.patch = move p
         return ""
     }
@@ -491,7 +491,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     let moved = false
     for i in 0..edit.ops.len() {
         let op = edit.ops[i]
-        let problem = mcp_edit(mut stage,op,i == 0)
+        let problem = mcp_edit(mut stage,op,i == 0,app.gallery.library)
         if problem != "" { return .Err("Operation ${i+1} failed. $problem") }
         if op.id is .Some(id) {
             if op.op == "add_node" && op.x is .None { unplaced.push(id) }

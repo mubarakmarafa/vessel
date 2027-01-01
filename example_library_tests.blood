@@ -1,0 +1,91 @@
+namespace vessel
+
+test "modelling template lookup stays beside the executable and never uses a requested path" {
+    assert study_root("/Applications/Vessel.app/Contents/MacOS/vessel")=="/Applications/Vessel.app/Contents/Resources/examples/modeling"
+    assert study_root("/Users/Artist/My Work/vessel")=="/Users/Artist/My Work/examples/modeling"
+    assert study_root("vessel")==""
+    assert study_copy("../Armillary",StudyLibrary {}).is_none()
+    let library=StudyLibrary { root:"examples/modeling" }
+    provide { std.sys.Host } {
+        assert read_studies(mut library)
+        assert !read_studies(mut library)
+    }
+    assert !library.boards.is_empty() && library.root==""
+    assert thumb_slot(preset_names().len()+modelling_names().len()-1).raw < monitor_slot(MONITOR_LIMIT-1).raw
+    assert study_copy("Orrery",library).is_some()
+    for item in library.boards {
+        assert preset(item.name).is_none()
+        assert !example_idea(item.name).is_empty()
+        assert decode_patch(encode_patch(item.patch)).is_some()
+        let plan=evaluate(item.patch,gallery_time(item.name))
+        assert plan.warning.is_empty() && plan.count>0
+    }
+}
+
+test "modelling presets offered to MCP are editable copies and roll back as a unit" {
+    let s=State {patch:starter(),mcp_mode:2}
+    provide { std.sys.Host } {
+        s.gallery.library.root="examples/modeling"
+        assert read_studies(mut s.gallery.library)
+    }
+    let info=mcp_catalog_call(McpRequest { name:"vessel_list_presets",arguments:"{}" },s.gallery.library)
+    assert !info.failed && info.text.contains("Armillary")
+    let original=encode_patch(s.patch)
+    let .Some(template)=study_copy("Armillary",s.gallery.library) else {assert false;return}
+    let saved=encode_patch(template)
+    let change=mcp_apply(mut s,r#"{"base_revision":0,"ops":[{"op":"preset","kind":"Armillary"},{"op":"set_param","id":3,"parameter":"value","value":76}]}"#)
+    assert !change.failed && s.patch.nodes[3].kind==PBR_TEXTURE && s.patch.nodes[3].value==76
+    assert encode_patch(s.patch)!=saved
+    let .Some(fresh)=study_copy("Armillary",s.gallery.library) else {assert false;return}
+    assert encode_patch(fresh)==saved
+    assert s.revision==1 && s.undo.len()==1
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==original
+}
+
+test "gallery Tab switches collections without touching undo, previews or the selected project" {
+    let scene=ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let shell=ui.Window.headless(.Dark)
+    let s=State {patch:starter(),paused:true}
+    for name in modelling_names() {
+        s.gallery.library.boards.push(StudyBoard {name:name.clone(),patch:rotor()})
+    }
+    let original=encode_patch(s.patch)
+    let _=on(mut s,.Menu(1),ui.Cmds.new<Msg>())
+    s.gallery.playing=3
+    s.gallery.cursor=3
+    s.gallery.scroll=55.0
+    s.gallery.ready.push(true)
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key {key:.Tab},draw,on)
+    assert s.menu==1 && s.gallery.models && s.gallery.playing==NONE
+    assert s.gallery.ready.is_empty() && s.gallery.cursor==0 && s.gallery.scroll==0.0
+    assert s.undo.is_empty() && s.revision==0
+    let slot=gallery_slot(s.gallery,0)
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key {key:.Tab,mods:ui.Mods {shift:true}},draw,on)
+    assert !s.gallery.models && s.gallery.ready.len()==1 && s.gallery.ready[0]
+    assert slot.raw!=gallery_slot(s.gallery,0).raw
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key {key:.Tab},draw,on)
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key {key:.Left},draw,on)
+    assert s.gallery.cursor==gallery_count(s.gallery)-1 && s.gallery.models
+    assert encode_patch(s.patch)==original
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key {key:.Enter},draw,on)
+    assert s.menu==0 && s.revision==1 && s.undo.len()==1
+    assert encode_patch(s.patch)==encode_patch(rotor())
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==original
+}
+
+test "gallery collection buttons stay fixed across compact and large windows" {
+    for vp in [point(960.0,540.0),point(1360.0,790.0),point(1920.0,1080.0),point(2560.0,1440.0)] {
+        let a=gallery_box(vp.x,vp.y,preset_names().len())
+        let b=gallery_box(vp.x,vp.y,modelling_names().len())
+        assert a.x==b.x && a.y==b.y && a.columns==4 && b.columns==3 && b.rows==2
+        assert b.w>a.w && b.y+b.visible+16.0<=vp.y
+    }
+}

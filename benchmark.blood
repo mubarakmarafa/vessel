@@ -92,8 +92,8 @@ priv fn benchmark_snapshot(p: Patch,start: f32,live: Signals) -> Result<Benchmar
     measure_scene(p,mut gpu,start,live,true)
 }
 
-priv fn benchmark_scene(name: str,mut gpu: Renderer,no_shadows: bool,json: bool) -> u8 needs { Metal, std.sys.Fs, std.sys.Stdio } {
-    let .Some(p) = (if name.ends_with(".vessel") { read_project(name) } else { preset(name) }) else {
+priv fn benchmark_scene(name: str, library:StudyLibrary,mut gpu: Renderer,no_shadows: bool,json: bool) -> u8 needs { Metal, std.sys.Fs, std.sys.Stdio } {
+    let .Some(p) = (if name.ends_with(".vessel") { read_project(name) } else { study_copy(name,library) }) else {
         std.sys.Stdio.write_out("Could not open $name. $BENCH_USAGE") ?? ()
         return 2
     }
@@ -119,7 +119,7 @@ priv fn benchmark_scene(name: str,mut gpu: Renderer,no_shadows: bool,json: bool)
     0
 }
 
-priv fn benchmark() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Metal } {
+priv fn benchmark(binary:str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Metal } {
     let samples: u64 = 4
     let json = false
     let no_shadows = false
@@ -134,14 +134,19 @@ priv fn benchmark() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Metal 
         else { std.sys.Stdio.write_out(BENCH_USAGE) ?? (); return 2 }
         i += 1
     }
-    if names.len() == 0 { names = preset_names() }
+    let library = StudyLibrary { root:study_root(binary) }
+    if names.len()==0 || !names[0].ends_with(".vessel") { let _ = read_studies(mut library) }
+    if names.len() == 0 {
+        names = preset_names()
+        for entry in library.boards { names.push(entry.name.clone()) }
+    }
     let pool = Metal.push()
     defer Metal.pop(pool)
     let .Some(gpu) = open_gpu(samples) else { std.sys.Stdio.write_out("Metal unavailable.\n") ?? (); return 4 }
     defer close_gpu(move gpu)
     if !json { std.sys.Stdio.write_out("Metal scene only   ${GRID.width} × ${GRID.height}   180 frames   live inputs off\n") ?? return 5 }
     for name in names {
-        let result = benchmark_scene(name,mut gpu,no_shadows,json)
+        let result = benchmark_scene(name,library,mut gpu,no_shadows,json)
         if result != 0 { return result }
     }
     0

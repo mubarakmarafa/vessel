@@ -5,8 +5,8 @@ pub fn main() -> u8 {
         let binary = runtime_path() ?? return 2
         if binary.ends_with(PLAYER_BINARY) { return play_wrapped(binary) }
         if std.sys.Env.arg(0) is .Some(command) && command == "wrap" { return wrap_cli(binary) }
-        if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio() }
-        if std.sys.Env.arg(0) is .Some(command) && command == "benchmark" { return benchmark() }
+        if std.sys.Env.arg(0) is .Some(command) && command == "mcp" { return mcp_stdio(binary) }
+        if std.sys.Env.arg(0) is .Some(command) && command == "benchmark" { return benchmark(binary) }
         if std.sys.Env.arg(0) is .Some(command) && command == "activity" { return activity_cli() }
         let documents = register_documents()
         let sh = ui.Window.open(1360.0, 790.0, "Vessel", .Dark, .Standard {})
@@ -40,7 +40,7 @@ pub fn main() -> u8 {
         let mic = Tap {}
         defer stop_audio(mut mic)
         let .Some(welcome) = preset(DEFAULT_EXAMPLE) else { return 2 }
-        let app = State { mcp_mode: 2,can_review: true,patch: move welcome, icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
+        let app = State { gallery:Gallery { library:StudyLibrary { root:study_root(binary) } }, mcp_mode: 2,can_review: true,patch: move welcome, icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
         app.reduced_motion = Gestures.reduced(Gestures.workspace(Gestures.workspaceClass()))
         projects_start(mut app)
         defer projects_finish(mut app)
@@ -185,6 +185,7 @@ pub fn main() -> u8 {
                 scene.invalidate()
             }
             if app.menu == 1 {
+                if read_studies(mut app.gallery.library) { scene.invalidate() }
                 if browse_gallery(mut app.gallery,mut gallery_cache,editor_window,app.viewport) { scene.invalidate() }
                 if gallery_tick(mut app.gallery,mut gallery_cache,mut gpu,mut sh,now,app.paused,app.viewport) { scene.invalidate() }
             } else { gallery_cache.pointer = .None }
