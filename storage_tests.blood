@@ -1,0 +1,111 @@
+namespace vessel
+
+test "Free Space holds the last valid percentage for a single missed sample" {
+    let meter=SpaceMeter {}
+    let sample=free_capacity(30000000000.0,500000000000.0)
+    assert sample.gb==30 && sample.fraction==0.06
+    assert free_capacity(1.0,0.0).fraction<0.0 && free_capacity(2.0,1.0).fraction<0.0
+    assert free_capacity(0.0,100.0).fraction==0.0
+    space_sample(mut meter,sample,1)
+    space_sample(mut meter,Capacity {},1+DISK_INTERVAL)
+    assert meter.reading.gb==30
+    space_sample(mut meter,Capacity {},1+2*DISK_INTERVAL)
+    assert meter.reading.fraction<0.0
+}
+
+test "Free Space has live, fixed and private synthetic modes" {
+    let p=Patch {nodes:[
+        node(FREE_SPACE,0.0,0.0)
+        Node {src:0,value:250,..node(SMOOTH,400.0,0.0)}
+        Node {src:1,detail:0,pinned:true,..node(CONTROL,800.0,0.0)}
+    ],active:2}
+    let live=Signals {space:Capacity {fraction:0.375,gb:375}}
+    assert space_needed(p) && source_value(p,p.nodes[0],live)==0.375
+    assert control_value(p,0,live)==37.5
+    update_smoothing(p,mut live)
+    assert source_value(p,p.nodes[2],live)==0.375
+    assert mcp_signals(p,live).space.fraction<0.0 && mcp_signals(p,live).space.gb==0
+    assert mcp_controls(State {patch:p.clone(),live:live.clone()}).text==mcp_controls(State {patch:p.clone()}).text
+    let .Ok(synth)=mcp_simulated(p,r#"{"free_space":0.25}"#) else {assert false;return}
+    assert source_value(p,p.nodes[0],synth)==0.25
+    p.nodes[0].value=50
+    assert !space_needed(p) && source_value(p,p.nodes[0],Signals {})==0.5
+    assert source_value(p,p.nodes[0],synth)==0.5
+}
+
+test "Free Space reads the startup Data volume through Foundation only in live mode" {
+    provide { Metrics,Metal } {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let meter=SpaceMeter {}
+        let p=Patch {nodes:[node(FREE_SPACE,0.0,0.0)]}
+        assert update_space(mut meter,Patch {},19).fraction<0.0 && meter.last==0
+        let first=update_space(mut meter,p,23)
+        assert first.fraction>=0.0 && first.fraction<=1.0
+        assert update_space(mut meter,p,DISK_INTERVAL).fraction==first.fraction && meter.last==23
+    }
+}
+
+test "Signal Range maps, clamps, reverses and gates before a smooth live response" {
+    let p=Patch {nodes:[
+        Node {src:1,value:1500,..node(SMOOTH,800.0,0.0)}
+        Node {src:2,detail:20,value:5,..node(SIGNAL_RANGE,400.0,0.0)}
+        node(FREE_SPACE,0.0,0.0)
+    ]}
+    let live=Signals {}
+    assert !source_active(p,p.nodes[1],live)
+    assert !source_active(p,p.nodes[0],live)
+    assert rig_input(p,0,live)==0.0
+    live.space.fraction=0.25
+    update_smoothing(p,mut live)
+    assert source_value(p,p.nodes[1],live)==0.0
+    live.space.fraction=0.125
+    assert std.f32.abs(source_value(p,p.nodes[1],live)-0.5)<0.00001
+    live.seconds=0.25
+    live.space.fraction=0.05
+    update_smoothing(p,mut live)
+    assert source_value(p,p.nodes[1],live)==1.0
+    assert rig_input(p,0,live)>0.0 && rig_input(p,0,live)<0.5
+    p.nodes[1].detail=5
+    assert source_value(p,p.nodes[1],live)==1.0
+    live.space.fraction=0.049
+    assert source_value(p,p.nodes[1],live)==0.0
+    p.nodes[1].value=15
+    live.space.fraction=0.1
+    assert std.f32.abs(source_value(p,p.nodes[1],live)-0.5)<0.00001
+    live.space.fraction=0.185
+    assert source_value(p,p.nodes[1],live)==1.0
+}
+
+test "Conservatory keeps its roots, varies the arch and unwinds on recovery" {
+    provide { std.sys.Host } {
+        let raw=std.sys.Fs.read_text("examples/modeling/Conservatory.vessel") ?? ""
+        let .Some(p)=decode_patch(raw) else {assert false;return}
+        let .Some(r)=p.art[0].rig else {assert false;return}
+        assert r.tree.targets.len()==3 && r.tree.clips.len()==1
+        let live=Signals {}
+        for free in [0.34f32,0.125,0.02,0.125,0.2] {
+            live.space.fraction=free
+            let .Ok(s)=clip_sample(r.tree,p,3,4,live,CurveClock {}) else {assert false;return}
+            let amount=clamp((0.2-free)/0.15,0.0,1.0)
+            assert rig_close(s.weights[0],amount) && rig_close(s.weights[2],4.0*amount*(1.0-amount))
+        }
+        // A simulated image, the player and the Mac all follow the same
+        // chain. Missing readings leave the authored resting pose intact.
+        assert driven(p,p.nodes[4],Signals {})==0.0
+        update_smoothing(p,mut live)
+        live.space.fraction=0.01
+        live.seconds=0.25
+        update_smoothing(p,mut live)
+        let low=driven(p,p.nodes[4],live)
+        assert low>0.0 && low<50.0
+        live.space.fraction=0.3
+        for _ in 1..21 {
+            live.seconds+=0.25
+            update_smoothing(p,mut live)
+        }
+        assert driven(p,p.nodes[4],live)<1.0
+        let serialized=encode_patch(p)
+        assert !serialized.contains("free_space") && !serialized.contains("SpaceMeter")
+    }
+}

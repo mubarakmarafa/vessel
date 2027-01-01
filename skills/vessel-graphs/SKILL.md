@@ -119,6 +119,8 @@ Use `vessel_get_guide` with `topic="trim"` for a working graph. Wire SVG Path, S
 
 ## Follow the Mac or another app
 
+**Signal Range** maps one signal to 0–1. Set `detail` to the input percentage at zero and `value` to the input percentage at full. Reverse the ends to invert, or set equal ends to gate. Smooth the result to prevent snapping. In **Conservatory**, Free Space feeds the 20 → 5 range and drives the phase of the Bow clip in Scrub. Compare `simulate.free_space` at 0.20, 0.125 and 0.05. Live readings stay on the Mac. Leave `value=101` for live or set a fixed 0–100 percent with permission.
+
 In **Weather**, **CPU Load → Smooth** swells the cloud. **GPU Load → Smooth → Storm** controls the rain. Try `simulate` with `cpu` and `gpu` independently at 0.1 and 0.9. At time 18.70 a high GPU input can trigger lightning. Set Storm `detail=0` for rain without flashes. GPU Load includes Vessel’s own work and can be unavailable. Its meter shows raw load. Set Floor (`detail`) near the resting percentage to keep the sky clear at idle. Offer a Control or Bass as an alternative. Use `benchmark.gpu` to time the scene itself.
 
 Appearance in mode `value=0` follows macOS. The signal is 0 in Light Mode, 1 in Dark Mode. Try it on Composite opacity or a Nightfall control. Preview `simulate.appearance` at 0 and 1 without changing the user's settings. Forced `value=1` holds light and `value=2` holds dark.

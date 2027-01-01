@@ -1,0 +1,60 @@
+namespace vessel
+
+// Read the boot Data volume once per interval, regardless of how many
+// windows, outputs and references to Free Space the board has. No paths
+// from the document enter the query. Only the local meter needs the GB.
+priv const DISK_LIVE:u32 = 101
+priv const DISK_INTERVAL:u64 = 30000000000
+
+@derive(std.Json,Copy)
+priv struct Capacity {
+    fraction:f32 = -1.0
+    gb:u64 = 0
+}
+@derive(Copy)
+priv struct SpaceMeter {
+    last:u64 = 0
+    good:u64 = 0
+    reading:Capacity = Capacity {}
+}
+priv fn free_capacity(available:f64,total:f64) -> Capacity {
+    if !(total>0.0 && available>=0.0 && available<=total && total<2.0e19) {return Capacity {}}
+    Capacity {fraction:(available/total).to_f32(),gb:(available/1.0e9+0.5).to_u64()}
+}
+priv fn mac_space() -> Capacity needs { Metrics,Metal } {
+    let volume=Metal.string(Metal.stringClass(),c"/System/Volumes/Data")
+    let .Some(attrs)=Metrics.volume(Metrics.fileManager(Metrics.fileClass()),volume,0) else {return Capacity {}}
+    let cls=Metal.stringClass()
+    let .Some(available)=Metrics.lookup(attrs,Metal.string(cls,c"NSFileSystemFreeSize")) else {return Capacity {}}
+    let .Some(total)=Metrics.lookup(attrs,Metal.string(cls,c"NSFileSystemSize")) else {return Capacity {}}
+    free_capacity(Metrics.number(available),Metrics.number(total))
+}
+priv fn space_needed(p:Patch) -> bool {
+    for n in p.nodes {if n.kind==FREE_SPACE && n.value==DISK_LIVE {return true}}
+    false
+}
+priv fn space_sample(mut cache:SpaceMeter,sample:Capacity,now:u64) {
+    cache.last=now
+    if sample.fraction>=0.0 {
+        cache.good=now
+        cache.reading=sample
+    } else if cache.good==0 || now<cache.good || now-cache.good>=2*DISK_INTERVAL {
+        cache.reading=Capacity {}
+    }
+}
+priv fn update_space(mut cache:SpaceMeter,p:Patch,now:u64) -> Capacity needs { Metrics,Metal } {
+    if !space_needed(p) {return Capacity {}}
+    if cache.last==0 || now<cache.last || now-cache.last>=DISK_INTERVAL {
+        space_sample(mut cache,mac_space(),now)
+    }
+    cache.reading
+}
+priv fn space_status(s:State,n:Node) -> str {
+    if n.value!=DISK_LIVE {return if s.proof {"Fixed"} else {"↺  Go live"}}
+    let sample=s.live.space
+    if sample.fraction<0.0 {return if s.proof {"Local"} else {"Unavailable"}}
+    let level=level_text(sample.fraction)
+    if s.proof {return "Preview $level"}
+    if sample.gb==0 && sample.fraction>0.0 {return "<1 GB · $level"}
+    "${sample.gb} GB · $level"
+}

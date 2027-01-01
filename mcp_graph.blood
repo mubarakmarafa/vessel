@@ -130,6 +130,7 @@ priv fn mcp_unit(k: u64) -> str {
     if k == TRIM { return "percent of arc length" }
     if k == WEBSOCKET { return "channel number" }
     if k == APPEARANCE { return "0=Follow Mac, 1=Light, 2=Dark" }
+    if k==FREE_SPACE {return "percent available, 101 = live"}
     if k == TIME_OF_DAY { return "minutes after midnight, 1440 = live" }
     if k == ASPECT { return "0=16:10, 1=16:9, 2=21:9, 3=4:3, 4=1:1, 5=4:5, 6=9:16" }
     if point_kind(k) { return "500 points per step" }
@@ -150,6 +151,8 @@ priv fn mcp_unit(k: u64) -> str {
 }
 
 priv fn node_usage(k: u64) -> str {
+    if k==SIGNAL_RANGE {return "Remap one Signal from Zero at (detail, percent) to Full at (value, percent). Outside the interval it holds 0 or 1. Reverse endpoints to invert or set them equal for a rising threshold. An unavailable input stays inactive."}
+    if k==FREE_SPACE {return "Fraction of space free on the startup Data volume. 101 follows this Mac, 0–100 holds a test percentage. Live storage stays local. Use simulate.free_space from 0 to 1 for image tools."}
     if illustrative(k) {return illustration_usage(k)}
     if k == PBR_TEXTURE {
         return "Project a material across mesh surfaces without UVs. Connect to Set Material lane 1. Lane 0 takes an sRGB Image (PNG), ramp or scalar. Roughness (1) and Metallic (3) take linear PNG red, a field or a signal. Lane 2 scales the pattern. Normal (4) takes tangent-space PNG. Detail 0 separate, 1 packed ORM (lane 1 RGB = occlusion, roughness, metallic), 2 separate DX, 3 ORM DX. DX reverses green. A metallic input overrides blue. Unwired properties inherit Set Material. Use set_artwork on Image nodes. Their Opacity mixes a map over the original value and Pixel selects nearest sampling."
@@ -410,7 +413,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
         if id >= p.nodes.len() || seen[id] { continue }
         seen[id] = true
         let n = p.nodes[id]
-        // Keep cursor motion, typing, mic levels and mic-derived bands out of the
+        // Keep live storage readings, cursor motion, typing, mic levels and mic-derived bands out of the
         // companion process, including the beat age used by Envelope.
         if n.kind == WEBSOCKET || cursor_source(n.kind) || n.kind == MICROPHONE || (live.mic_bands && (audio_source(n.kind) || n.kind == SPECTRUM)) { continue }
         if (n.kind == SPECTRUM || n.kind == BAND) && live.listening { out.spectrum = live.spectrum; out.listening = true }
@@ -441,7 +444,7 @@ priv fn mcp_signals(p: Patch, live: Signals) -> Signals {
 
 priv fn mcp_controls(app: State) -> McpAnswer {
     let controls: Vec<McpPinned> = []
-    let live = Signals { triggers: [], eased: [], socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live.clone() }
+    let live = Signals { space: Capacity {}, triggers: [], eased: [], socket: SocketLevels {},mouse: CursorLevels {}, agents: AgentFrame {}, typing_ready: false, typing: 0.0, key_age: 100.0, ..app.live.clone() }
     if live.mic_bands { clear_audio(mut live) }
     live.mic_ready = false
     live.microphone = 0.0
@@ -517,6 +520,7 @@ priv fn example_idea(name: str) -> str {
         "Armillary" => "Bass turns the inner copper hoop. Change Patina in the Verdigris group to mix in the mapped finish."
         "Daisybank" => "Wind bends flower stems and grass on a hillside. Compare Flowers and Relief separately."
         "Hawser" => "Twist winds three plies and smaller counterwound filaments along a Bézier."
+        "Conservatory" => "Five hibiscus stems bow as storage fills. Signal Range maps Free Space from 20% to 5% into Animation Clip phase. Try simulate.free_space at 0.24, 0.125 and 0.03 or wire audio into Breeze.",
         "Overtime" => "CPU load blends two animations on a rigged desk robot and closes its eyelids. Swap Standby for Hello, change the second clip, or relight the set in Studio."
         "Cartoon Viaduct" => "One musical railway, six finishes. Press E and click Look for Cel, Comic, Gouache, Pencil, Poster or Dusk. Open Three renders for the shell width and brush pattern."
         "Viaduct" => "A train at dusk over a misty valley. Spectrum lifts each car, music brightens three lanterns and bass lifts treetops. Press E to reshape the track and page through Height, Lanterns and Mist."

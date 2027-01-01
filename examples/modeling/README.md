@@ -4,6 +4,8 @@ Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and
 
 [Watch Viaduct and Overtime](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Follow the construction notes](../../docs/procedural-modeling.md) · [Remix with an agent](../../docs/mcp.md)
 
+[**Conservatory**](Conservatory.vessel) turns the free space on your Mac into a pose. Drag Free Space from 20% to 5% to see the heads bow. The plant, including the pollen and petal veins, is an original embedded model. [Try the signal and clip controls](../../docs/reactivity.md#let-a-plant-show-how-much-storage-is-free).
+
 | [Viaduct](Viaduct.vessel) | [Hawser](Hawser.vessel) |
 | --- | --- |
 | [![A red train on a stone bridge](../../docs/studies/Viaduct.png)](Viaduct.vessel) | [![A braided rope with brass end fittings](../../docs/studies/Hawser.png)](Hawser.vessel) |

@@ -19,6 +19,7 @@ priv struct Signals {
     beat_age: f32 = 100.0
     github_age: f32 = 100.0
     gpu: f32 = -1.0
+    space: Capacity = Capacity {}
     eased: Vec<EasedSignal> = []
     triggers: Vec<PulseLevel> = []
     cpu: f32 = 0.0
@@ -45,6 +46,7 @@ priv struct Signals {
 priv fn audio_source(k: u64) -> bool { k == AUDIO || k == BASS || k == MID || k == TREBLE || k == BEAT || k == BAND }
 
 priv fn signal_available(k: u64, live: Signals) -> bool {
+    if k==FREE_SPACE {return live.space.fraction>=0.0}
     if k == GPU_LOAD { return live.gpu >= 0.0 }
     if k == SMOOTH || trigger_node(k) { return true }
     if k == MICROPHONE { return live.mic_ready }
@@ -65,6 +67,7 @@ priv fn reactive_reading(k: u64, live: Signals) -> f32 {
     if k == CONTROL { return 1.0 }
     if k == APPEARANCE { return live.appearance }
     if k == TIME_OF_DAY { return live.local_seconds.to_f32()/86400.0 }
+    if k==FREE_SPACE {return std.f32.max(live.space.fraction,0.0)}
     if k == GPU_LOAD { return std.f32.max(live.gpu,0.0) }
     if k == CPU { return live.cpu }
     if k == RAM { return live.ram }
@@ -85,6 +88,9 @@ priv fn reactive_reading(k: u64, live: Signals) -> f32 {
 }
 
 priv extern service Metrics {
+    @objc_class("NSFileManager") fn fileClass() -> Obj
+    @objc("defaultManager") fn fileManager(cls:Obj) -> Obj
+    @objc("attributesOfFileSystemForPath:error:") fn volume(manager:Obj,path:Obj,error:u64) -> Option<Obj>
     fn matching(name:std.ffi.CStr) -> u64 = "IOServiceMatching"
     fn accelerator(port:u32,query:u64) -> u32 = "IOServiceGetMatchingService"
     fn statistic(device:u32,key:u64,allocator:u64,options:u32) -> u64 = "IORegistryEntryCreateCFProperty"
@@ -154,6 +160,7 @@ priv fn local_clock() -> u32 needs { Metrics, Metal } {
 }
 
 priv struct Sampler {
+    disk:SpaceMeter = SpaceMeter {}
     host: u32
     total_pages: f32
     last: u64 = 0
@@ -224,6 +231,7 @@ priv fn tick_scene(mut app: State,mut metrics: Sampler,mut history: buf<f32>,mut
     if !app.paused {
         let sample_time = metrics.last
         if (sample_time == 0 || now-sample_time >= 250000000) && wants_gpu(app.patch) { app.live.gpu = gpu_load() }
+        if sample_time==0 || now-sample_time>=250000000 {app.live.space=update_space(mut metrics.disk,app.patch,now)}
         sample(mut metrics,mut app.live,now,dt)
         if sample_time != 0 && sample_time != metrics.last { record_cpu(mut history,metrics.target.cpu); record_ram(mut ram_history,metrics.target.ram) }
         advance(mut app,now-last)

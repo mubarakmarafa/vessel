@@ -72,6 +72,18 @@ Set the destination value first. Most inputs multiply that base by `0.3 + 1.7 ×
 - On Instance on Points an active signal scales instances directly. A true zero can hide them. For a visible resting size, use a field and **Map Range**.
 - On Exposure + Gamma the incoming level adds up to two stops at unit strength. Try a small adjustment after a strong movement.
 
+## Let a plant show how much storage is free
+
+Open [Conservatory](../examples/modeling/Conservatory.vessel) under **Examples → Modelling**. Press **E** and drag **Free Space**. Try 20%, 12% and 5%, then give the stems a couple of seconds to recover. Drag to the far right for **Live**, or double-click the slider on the Free Space node. **Breeze** moves a second shape on the plant. Try connecting Microphone to Breeze to make the petals respond to your voice.
+
+- **Free Space** sends the fraction of the startup Data volume free for use. A live node shows decimal GB and a percentage. Fixed values only change the visualisation. Finder can report a different figure when it counts reclaimable space.
+- **Signal Range** maps the reading at **Zero at** to zero and the reading at **Full at** to one. Reverse them to respond to a falling reading. Set both to the same value for a threshold that switches on at or above that point. Put **Smooth** after it for gradual motion. These nodes also take other signals, including an audio band.
+- In this example, 20% or more is upright and 5% or less is bowed. Those are artistic choices. **Animation Clip** in **Scrub** mode follows the signal. The Bow clip includes an intermediate pose to keep the blooms open as their stems turn. **Shape Key** layers an independent breeze on top.
+
+Live mode queries [Foundation](https://developer.apple.com/documentation/foundation/filemanager/attributesoffilesystem(forpath:)) at most once every 30 seconds while a board requests it. The meter holds the last good reading across one missed poll. After a second miss the input becomes unavailable and the bouquet rests upright. No files are enumerated. Live capacity stays on this Mac. It is omitted from saved projects, MCP controls, frame requests and previews. The [privacy manifest](../assets/PrivacyInfo.xcprivacy) records [Apple’s on-device display reason](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype).
+
+For agents, use `value=101` for live mode and `0…100` for a fixed percentage. Render the same time with `simulate.free_space` of `0.20`, `0.125` and `0.05`. A fixed node overrides the simulated value. Gallery thumbnails always use demonstration levels.
+
 ## Follow Light and Dark Mode
 
 Add **Appearance** and click **Mode**. In **Follow Mac**, the signal is 0 for Light Mode and 1 for Dark Mode. The node reads the appearance of the Mac app independently of Vessel’s dark editor. It checks every quarter second and eases between the two levels. A first frame starts at the current setting. The **Light** and **Dark** overrides stay on the board when you save.

@@ -46,8 +46,10 @@ priv fn title(id: u64) -> str {
     if id == TRIGGER_DELAY { return "Trigger Delay" }
     if id == LIFETIME { return "Lifetime" }
     if id == FLOAT_CURVE { return "Float Curve" }
+    if id==SIGNAL_RANGE {return "Signal Range"}
     if id == SMOOTH { return "Smooth" }
     if id == SMOOTH_MOTION { return "Smooth Motion" }
+    if id==FREE_SPACE {return "Free Space"}
     if id == GPU_LOAD { return "GPU Load" }
     if id == FIELD_MASK { return "Field Mask" }
     if id == STORM { return "Storm" }
@@ -230,6 +232,8 @@ priv fn parameter(id: u64) -> str {
         85 => "Frame"
         86 => "Value"
         89 => "Opacity"
+        156 => "Full at"
+        155 => "Free"
         90 => "Time"
         92 => "Density"
         93 => "Scale"
@@ -332,6 +336,8 @@ priv fn bounds(id: u64) -> (f32, f32) {
         83 => (1.0,1000.0)
         85 => (0.0,6.0)
         86 | 89 => (0.0,100.0)
+        156 => (0.0,100.0)
+        155 => (0.0,101.0)
         90 => (0.0,1440.0)
         92 | 96 | 97 => (0.0,500.0)
         93 => (1.0,140.0)
@@ -357,6 +363,7 @@ priv fn display(id: u64, value: u64) -> str {
     if id == TRIGGER_DELAY { return "$value ms" }
     if id == APPEARANCE { return match value { 1 => "Light", 2 => "Dark", _ => "Follow Mac" } }
     if id == ASPECT { return format_name(value) }
+    if id==FREE_SPACE {return if value>=101 {"Live"} else {"$value%"}}
     if id == TIME_OF_DAY { return clock_label(value) }
     if id == EXPOSURE { return "${hundredths((value.to_f32()-400.0)*0.01)} EV" }
     if id == SWITCHER { return "$value" }
@@ -422,7 +429,7 @@ priv fn tall(n: Node) -> f32 {
         .Viewer => if n.preview == 0 { BODY_START+4.0 } else { BODY_START+card_picture(n)+FOOT }
         .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER+if n.kind == PBR_TEXTURE { STRIDE } else { 0.0 }
         .Plain | .Colour => MAIN_H+if artwork_source(n.kind) || n.kind == SVG_PATH {STRIDE*2.0} else {0.0}
-        .Meter => MAIN_H+STRIP+if n.kind == GPU_LOAD { STRIDE } else { 0.0 }
+        .Meter => MAIN_H+STRIP+if n.kind == GPU_LOAD || n.kind==SIGNAL_RANGE { STRIDE } else { 0.0 }
         .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE
         .Detail => MAIN_H+if ink_swatch(n.kind) || n.kind == TORUS || n.kind == FLOW || n.kind == VOLUME_NOISE { STRIDE*2.0 } else { STRIDE }
         .Ramp => MAIN_H+STRIDE
@@ -1008,11 +1015,12 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
             begin_dial(mut s,id,dial,clicks)
             return false
         }
-        if n.kind == TIME_OF_DAY && ((clicks >= 2 && row_hit(y,tall(n)-GUTTER-ROW_H)) ||
-                (n.value != LOCAL_CLOCK && y >= CAP && y < BODY_START && x < CARD*0.5)) {
-            if n.value != LOCAL_CLOCK {
+        let follow = if n.kind==FREE_SPACE { DISK_LIVE } else { LOCAL_CLOCK }
+        if (n.kind == TIME_OF_DAY || n.kind==FREE_SPACE) && ((clicks >= 2 && row_hit(y,tall(n)-GUTTER-ROW_H)) ||
+                (n.value != follow && y >= CAP && y < BODY_START && x < CARD*0.5)) {
+            if n.value != follow {
                 checkpoint(mut s)
-                s.patch.nodes[id] = Node { value: LOCAL_CLOCK, ..s.patch.nodes[id] }
+                s.patch.nodes[id] = Node { value: follow, ..s.patch.nodes[id] }
             }
             return false
         }
@@ -1036,7 +1044,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         s.action = if has_value(n.kind) && row_hit(y,tall(n)-GUTTER-ROW_H) { .Scrub } else { .Move }
         if (n.kind == PBR_TEXTURE && row_hit(y,SECOND_START+SOCKET_ROW*2.0)) ||
            (node_body(n) == .Detail && row_hit(y,BODY_START)) ||
-           (n.kind == GPU_LOAD && row_hit(y,METER_END)) ||
+           ((n.kind == GPU_LOAD || n.kind==SIGNAL_RANGE) && row_hit(y,METER_END)) ||
            (body(n.kind) == .Deform && row_hit(y,SECOND_START)) { s.action = .Detail }
         s.before = .Some(s.patch.clone())
         if clicks >= 2 && (s.action == .Scrub || s.action == .Detail) { open_value(mut s,id,s.action == .Detail,p) }
@@ -1248,7 +1256,9 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             let ramp_bar = !folded(s,s.pin) && ramp_stops(n.kind) && row_hit(world(s,s.origin).y-n.y,BODY_START)
             let step = if ramp_bar { 100.0/(s.scale*RAMP_W) } else { clamp((hi-lo)/300.0,0.04,100.0) }
             let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),s.travel*0.67) }
-                else if n.kind == TIME_OF_DAY && s.travel != 0.0 {
+                else if n.kind==FREE_SPACE && s.travel!=0.0 {
+                    clamp(control_value(old,s.pin,s.live)+s.travel*0.5,0.0,100.0)
+                } else if n.kind == TIME_OF_DAY && s.travel != 0.0 {
                     let from = control_value(old,s.pin,s.live)
                     clamp(from+s.travel*(1440.0/200.0),0.0,1439.0)
                 } else { clamp(clamp(n.value.to_f32(),lo,hi) + s.travel*step, lo, hi) }
