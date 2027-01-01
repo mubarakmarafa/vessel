@@ -159,6 +159,11 @@ priv fn title(id: u64) -> str {
         111 => "Appearance"
         112 => "Camera"
         113 => "Star Cloud"
+        164 => "Plankton"
+        165 => "Fluid Flow"
+        166 => "Agitation"
+        167 => "Bioluminescence"
+        168 => "Particle Advection"
         108 => "Caustics"
         76 => "Agent Work"
         77 => "Tool Calls"
@@ -246,6 +251,11 @@ priv fn parameter(id: u64) -> str {
         98 => "Bounce"
         108 => "Ripples"
         162 => "Control"
+        164 => "Glow"
+        165 => "Force"
+        166 => "Sensitivity"
+        167 => "Afterglow"
+        168 => "Density"
         163 => "Note"
         109 => "Channel"
         111 => "Mode"
@@ -351,6 +361,7 @@ priv fn bounds(id: u64) -> (f32, f32) {
         4 => (0.0, 200.0)
         12 => (0.0, 95.0)
         162 => (0.0,119.0)
+        164 | 165 | 166 | 167 | 168 => (0.0,250.0)
         163 => (0.0,128.0)
         109 => (1.0,8.0)
         111 => (0.0,2.0)
@@ -398,7 +409,7 @@ priv fn body(k: u64) -> Body {
     if midi_kind(k) {return .Feed}
     if k==GRADIENT_MAP {return .Ramp}
     if illustrative(k) {return .Detail}
-    if k==BLEND_ANIMATIONS || k==APPLY_ANIMATION {return .Secondary}
+    if water_pair(k) || k==BLEND_ANIMATIONS || k==APPLY_ANIMATION {return .Secondary}
     if k == PBR_TEXTURE { return .Instances }
     match k {
         5 => .Viewer
@@ -439,7 +450,7 @@ priv fn tall(n: Node) -> f32 {
         .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER+if n.kind == PBR_TEXTURE { STRIDE } else { 0.0 }
         .Plain | .Colour => MAIN_H+if artwork_source(n.kind) || n.kind == SVG_PATH {STRIDE*2.0} else {0.0}
         .Meter => MAIN_H+STRIP+if n.kind == GPU_LOAD || n.kind==SIGNAL_RANGE { STRIDE } else { 0.0 }
-        .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE+if midi_kind(n.kind) {STRIDE} else {0.0}
+        .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE+if midi_kind(n.kind) {STRIDE} else if agent_source(n.kind) {SOURCE_H+ROW_SPACE} else {0.0}
         .Detail => MAIN_H+if ink_swatch(n.kind) || n.kind == TORUS || n.kind == FLOW || n.kind == VOLUME_NOISE { STRIDE*2.0 } else { STRIDE }
         .Ramp => MAIN_H+STRIDE
         .Transform => MAIN_H+STRIDE*3.0
@@ -484,8 +495,9 @@ priv fn chip_y(k: u64) -> f32 {
 }
 
 @derive(Copy, Eq)
-priv enum Action { Idle, Move, Orbit, Track, Manipulate, Look, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
+priv enum Action { Idle, Stir, Move, Orbit, Track, Manipulate, Look, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
 priv struct State {
+    touch:TideTouch = TideTouch {}
     edit3d:SceneEdit=SceneEdit {}
     nav: Navigation = Navigation {}
     art_pad:ArtPad=ArtPad {}
@@ -529,6 +541,7 @@ priv struct State {
     midi: MidiAccess = MidiAccess {}
     keys: TypingMeter = TypingMeter {}
     activity: Activity = Activity {}
+    macs: MacPanel = MacPanel {}
     agent_demo: bool = false
     audio: AudioMonitor = AudioMonitor {}
     mic: AudioMonitor = AudioMonitor {}
@@ -607,7 +620,7 @@ priv enum Msg {
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
     CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Collection(bool), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), CycleScene(u64), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, SceneEditMode, GuideStep(bool), GuideTool(u64), FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Project(ProjectAction), Pin(u64), DismissPins, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Quality(DetailMode), Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), StopMidi, CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
+    Project(ProjectAction), Pin(u64), DismissPins, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Quality(DetailMode), Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), StopMidi, CopySocket, AgentMode(u8), MacLink(MacAction), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -956,6 +969,11 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 .Reset => { home_view(mut s,id); return false }
             }
             if clicks >= 2 { return true }
+            if in_view && touches_sea(s.patch,id) && !option {
+                s.pin=id
+                let uv=tide_card_uv(s,p)
+                if tide_begin(mut s,uv,0) {return false}
+            }
             if in_view {
                 s.pin = id
                 s.action = .Orbit
@@ -992,6 +1010,11 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
             let at = screen(s,n.x+CARD*0.5,n.y)
             s.pop = point(clamp(at.x-CARD*0.5,10.0,s.viewport.x-CARD-10.0),
                 clamp(if at.y>height+92.0 { at.y-height-6.0 } else { at.y+(CAP+4.0)*s.scale },86.0,s.viewport.y-height-78.0))
+            return false
+        }
+        if agent_source(n.kind) && y>=METER_END+SOURCE_H+ROW_SPACE && y<METER_END+2.0*SOURCE_H+ROW_SPACE {
+            s.macs.picking=id
+            s.menu=MAC_SCOPE_MENU
             return false
         }
         if body(n.kind) == .Feed && y >= METER_END && y < METER_END+SOURCE_H {
@@ -1161,6 +1184,11 @@ priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64,copy_view:bool=true,out:u6
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
     s.pointer = pos
+    if s.action==.Stir && s.framing.surface==0 {
+        let uv=tide_card_uv(s,pos)
+        tide_travel(mut s,uv,end)
+        return
+    }
     if s.action==.Manipulate {drag_scene(mut s,pos,end);return}
     if s.action==.Look {move_look(mut s,pos,end);return}
     if s.action == .Lasso { trace_lasso(mut s,end); return }
@@ -1299,6 +1327,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 }
 
 priv fn cancel(mut s: State) {
+    if s.action==.Stir {s.touch=TideTouch {serial:s.touch.serial};s.action=.Idle}
     cancel_guide(mut s)
     s.detached.sliding=false
     s.framing = FrameDrag {}
@@ -1432,7 +1461,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Collection || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Quality || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .MacLink || msg is .Collection || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Quality || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Nodes || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -1640,6 +1669,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .CopySocket => { s.socket.copy_url = s.socket.enabled; s.menu = 0 }
         .StopTyping => choose_typing(mut s,false)
         .AgentMode(mode) => choose_activity(mut s,mode)
+        .MacLink(action) => handle_mac(mut s,action)
         .Response(control,ev) => {
             if !(ev.kind is .Cancel) {
                 let r = clamp((ev.x-ev.rect.x-3.0)/(ev.rect.w-6.0),0.0,1.0)

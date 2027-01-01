@@ -134,16 +134,18 @@ priv fn stop_feeds(mut feeds: Feeds) needs { std.Unsafe, Sound, Metal } {
 }
 
 priv fn feed_prompt(remote: bool) -> Option<str> needs { Metal, Files, DataHost } {
+    if remote {
+        return ask_source(c"Watch a public GitHub repository",c"Enter owner/repo. Vessel checks the latest commit every two minutes until you disconnect. No sign-in or token.")
+    }
+    ask_source(c"Watch a local JSON value",c"Enter a JSON Pointer such as /stats/level or leave blank for a number or {value, min, max}. Vessel reads this file four times a second.")
+}
+
+priv fn ask_source(title:std.ffi.CStr,info:std.ffi.CStr) -> Option<str> needs { Metal, Files, DataHost } {
     let alert = Metal.newObject(DataHost.alertClass())
     defer Metal.release(alert)
     let strings = Metal.stringClass()
-    if remote {
-        DataHost.title(alert,Metal.string(strings,c"Watch a public GitHub repository"))
-        DataHost.info(alert,Metal.string(strings,c"Enter owner/repo. Vessel checks the latest commit every two minutes until you disconnect. No sign-in or token."))
-    } else {
-        DataHost.title(alert,Metal.string(strings,c"Watch a local JSON value"))
-        DataHost.info(alert,Metal.string(strings,c"Enter a JSON Pointer such as /stats/level or leave blank for a number or {value, min, max}. Vessel reads this file four times a second."))
-    }
+    DataHost.title(alert,Metal.string(strings,title))
+    DataHost.info(alert,Metal.string(strings,info))
     let field = DataHost.field(DataHost.fieldClass(),Metal.string(strings,c""))
     DataHost.size(field,EntrySize { width: 310.0, height: 25.0 })
     DataHost.accessory(alert,field)

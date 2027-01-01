@@ -17,6 +17,7 @@ priv fn mcp_frame_properties() -> str {
       "description":"Replace all live inputs for this frame only. Unspecified levels are zero and the default hour is 17. Appearance is 0 for light and 1 for dark. Compare low and high CPU or audio at the same time. Positive typing, beat, github, work, tools, tokens and attention trigger an Envelope. Agent levels apply to any host selection.",
       "properties":{
         $controls
+        "agent_macs":{"type":"array","maxItems":9,"items":{"type":"object","required":["machine"],"additionalProperties":false,"properties":{"machine":{"type":"integer","minimum":1,"maximum":9},"work":$level,"tools":$level,"tokens":$level,"attention":$level}},"description":"Independent synthetic levels for This Mac (1) and Mac A–H (2–9), one row per slot. Replaces the four aggregate agent levels. Never opens a link."},
         "midi":{"type":"array","maxItems":64,"description":"Synthetic messages only. Give each an optional channel (default 1), either cc or note, and a normalized value.","items":{"type":"object","additionalProperties":false,"properties":{"channel":{"type":"integer","minimum":1,"maximum":16},"cc":{"type":"integer","minimum":0,"maximum":119},"note":{"type":"integer","minimum":0,"maximum":127},"value":$level},"required":["value"],"oneOf":[{"required":["cc"]},{"required":["note"]}]}},
         "midi_age":{"type":"number","minimum":0,"maximum":30,"description":"Seconds since simulated note strikes. Defaults to the first Envelope attack peak."},
         "beat_age":{"type":"number","minimum":0,"maximum":30,"description":"Seconds after a simulated beat. Set beat to 1 and vary beat_age to inspect a launch, sparks and extinction."},
@@ -82,6 +83,52 @@ priv fn simulated_midi(mut f:MidiFrame,messages:std.json.DocNode) -> bool {
     true
 }
 
+// A synthetic scope never identifies, opens or inspects an SSH link.
+// These are independent strengths rather than counts, so combine by max.
+priv fn simulated_computers(p:Patch,mut frame:AgentFrame,rows:std.json.DocNode) -> bool {
+    if !rows.is_array() || rows.len()>MAC_LIMIT+1 {return false}
+    let seen=std.Set.new<u64>()
+    let total=AgentChannels {}
+    for i in 0..rows.len() {
+        let .Some(row)=rows.at(i) else {return false}
+        if !row.is_object() {return false}
+        let .Some(number)=row.get("machine") else {return false}
+        let machine=number.as_u64() ?? return false
+        if machine==0 || machine>MAC_LIMIT+1 || seen.contains(machine) {return false}
+        seen.insert(machine)
+        let properties=row.fields()
+        let keys:Vec<str>=[]
+        let a=AgentChannels {}
+        while properties.next(row) is .Some(item) {
+            let key=item.key_str()
+            if keys.contains(key) {return false}
+            keys.push(key.clone())
+            if key=="machine" {continue}
+            let .Some(level)=mcp_level(item.value) else {return false}
+            match key {
+                "work" => a.work=AgentSample {level,age:mcp_event_age(p,AGENT_WORK,level)}
+                "tools" => a.tools=AgentSample {level,age:mcp_event_age(p,AGENT_TOOLS,level)}
+                "tokens" => a.tokens=AgentSample {level,age:mcp_event_age(p,AGENT_TOKENS,level)}
+                "attention" => a.attention=AgentSample {level,age:mcp_event_age(p,AGENT_ATTENTION,level)}
+                _ => return false
+            }
+        }
+        if frame.devices.len()<machine {
+            frame.devices.reserve(machine-frame.devices.len())
+            while frame.devices.len()<machine {frame.devices.push(AgentDevice {})}
+        }
+        frame.devices[machine-1]=AgentDevice {both:a,codex:a,claude:a}
+        if a.work.level>total.work.level {total.work=a.work}
+        if a.tools.level>total.tools.level {total.tools=a.tools}
+        if a.tokens.level>total.tokens.level {total.tokens=a.tokens}
+        if a.attention.level>total.attention.level {total.attention=a.attention}
+    }
+    frame.both=total
+    frame.codex=total
+    frame.claude=total
+    true
+}
+
 // No editor state is passed here. Mark every input as available so an omitted
 // level is true zero, even where an unavailable source would bypass modulation.
 priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
@@ -98,6 +145,10 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
         let key = field.key_str()
         if seen.contains(key) { return .Err("Repeated simulate input.") }
         seen.push(key.clone())
+        if key=="agent_macs" {
+            if !simulated_computers(p,mut s.agents,field.value) {return .Err("Use one agent_macs entry per machine 1 through 9, with work, tools, tokens or attention levels from 0 to 1.")}
+            continue
+        }
         if key=="midi" {
             if !simulated_midi(mut s.midi,field.value) {return .Err("Use up to 64 distinct MIDI messages, each with optional channel 1–16, cc 0–119 or note 0–127 and value 0–1.")}
             continue
@@ -168,7 +219,14 @@ priv fn mcp_simulated(p: Patch, text: str) -> Result<Signals,str> {
             bins[i] = if i < 4 { s.bass } else if i < 8 { s.mid } else { s.treble }
         }
     }
-    s.agents = AgentFrame { enabled: true, both: agent, codex: agent, claude: agent }
+    if seen.contains("agent_macs") {
+        if seen.contains("work") || seen.contains("tools") || seen.contains("tokens") || seen.contains("attention") {
+            return .Err("Choose agent_macs or aggregate agent levels for one simulation.")
+        }
+        s.agents.enabled=true
+    } else {
+        s.agents=AgentFrame {enabled:true,both:agent,codex:agent,claude:agent,devices:[AgentDevice {both:agent,codex:agent,claude:agent}]}
+    }
     s.spectrum = spectrum_snapshot(bins)
     s.key_age = mcp_event_age(p,TYPING,s.typing)
     if !seen.contains("beat_age") || s.beat==0.0 {s.beat_age = mcp_event_age(p,BEAT,s.beat)}

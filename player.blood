@@ -193,13 +193,14 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
         let due=desktop || playback_due(mut s.playback,now,s.dirty)
         if (!s.paused && due) || s.dirty {
             advance_curves(mut s.curves,s.patch,s.elapsed,s.live,s.revision)
-            let plan = live_plan(s.patch,s.live.seconds,s.live,s.curves)
+            let plan = editor_plan(s)
             cache_meshes(mut s.curves,plan)
             let width = if viewer is .Some(v) { v.window.pixel_size().w.to_u64() } else { 0u64 }
             let compact=width>0 && width<=BOARD_GRID.width*4/5
             let target=preview_width(preview_level(s.playback,compact))
             gpu.dynamics.session=s.projects.current
             if board_frame(mut monitors,mut gpu,plan,history,ram,s.dirty,width,compact,s.patch.art,target)==0 {return 3}
+            finish_contact(mut s,gpu)
             let actual=if monitors.program is .Some(aux) {aux.grid.width} else {gpu.grid.width}
             let cost=if s.paused || s.dirty {0u64} else {gpu.measured_ns.unwrap_or(0)}
             adapt_detail(mut s.playback,compact,actual,cost)

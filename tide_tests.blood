@@ -1,0 +1,403 @@
+namespace vessel
+
+priv fn test_wake_ease(t:f32,start:f32,end:f32) -> f32 {
+    let a=clamp((t-start)/(end-start),0.0,1.0)
+    a*a*(3.0-2.0*a)
+}
+
+priv fn test_sea_touch(serial:u32,x:f32,y:f32) -> TideTouch {
+    TideTouch {serial,down:true,pos:point(x,y),start:point(x,y)}
+}
+
+// Reproducible hand on the same 16:10 sensor used by the Output card.
+// No glow track, keyframed light or recorded video is used as an input.
+priv fn test_wake(t:f32) -> TideTouch {
+    if t<0.26 {return TideTouch {}}
+    let u=test_wake_ease(t,0.26,1.93)
+    if t<1.94 {
+        return test_sea_touch(1,0.305+u*0.431,0.55+0.048*std.f32.sin(7.9*u)+0.097*u)
+    }
+    TideTouch {serial:1}
+}
+
+priv fn test_tide_patch() -> Patch {
+    Patch {active:3,nodes:[
+        Node {value:25,detail:2,..node(LFO,-500.0,0.0)},
+        node(BASS,-500.0,320.0),
+        Node {src:0,field:1,..node(PLANKTON,-240.0,0.0)},
+        Node {src:2,preview:640,..node(OUTPUT,80.0,110.0)}
+    ]}
+}
+
+test "Plankton separates all three inlets and reloads the same plans" {
+    let p=test_tide_patch()
+    let n=p.nodes[2]
+    assert output_type(PLANKTON)==.Texture
+    assert port_y(n,0)+20.0<port_y(n,1) && port_y(n,1)+20.0<port_y(n,2)
+    assert compatible(p,0,2,0) && compatible(p,1,2,1)
+    assert touches_sea(p,3)
+    let .Some(round)=decode_patch(encode_patch(p)) else {assert false;return}
+    let plan=live_plan(round,1.0,Signals {})
+    let .Some(sea)=plan.tide else {assert false;return}
+    assert plan.warning.is_empty() && sea.gain==1.0 && sea.sweep==0.25 && sea.strike==0.0
+    assert mcp_kind("Plankton")==PLANKTON
+    assert node_usage(PLANKTON).contains("Sweep")
+}
+
+test "Plankton intercepts liquid, leaves the sky for orbit and never makes an undo step" {
+    let s=State {patch:test_tide_patch(),scale:0.85,pan:point(11.0,65.0)}
+    let n=s.patch.nodes[3]
+    let a=screen(s,n.x+GUTTER+352.0,n.y+BODY_START+292.0)
+    assert preview_at(s,a)==3
+    let _=start(mut s,a,false,1)
+    assert s.action==.Stir && s.touch.down && s.touch.serial==1
+    assert (s.touch.pos.x-0.55).abs()<0.001 && (s.touch.pos.y-0.73).abs()<0.001
+    motion(mut s,point(a.x+66.0,a.y),false)
+    assert s.touch.pos.x>0.65
+    let plan=editor_plan(s)
+    let .Some(sea)=plan.tide else {assert false;return}
+    assert sea.touch.down && sea.touch.pos.x==s.touch.pos.x
+    motion(mut s,a,true)
+    assert s.action==.Idle && !s.touch.down && s.undo.len()==0
+    let sky=screen(s,n.x+GUTTER+300.0,n.y+BODY_START+15.0)
+    let _=start(mut s,sky,false,1)
+    assert s.action==.Orbit
+}
+
+test "Plankton in presentation receives real UI press, move and release messages" {
+    let scene=ui.Scene.open<Msg>(64,960.0,540.0)
+    defer scene.close()
+    let host=ui.Window.headless(.Dark)
+    let s=State {patch:test_tide_patch(),full:true}
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Down {x:380.0,y:375.0},draw,on)
+    assert s.action==.Stir && s.touch.down
+    scene.input_with(mut s,.Move {x:561.0,y:396.0},draw,on)
+    assert s.touch.pos.x>0.55 && s.touch.pos.y>0.68
+    scene.input_with(mut s,.Up {x:581.0,y:375.0},draw,on)
+    assert !s.touch.down && s.undo.len()==0 && s.action==.Idle
+}
+
+test "Plankton tracks a detached sensor through its centre crop and clears capture on cancel" {
+    let s=State {patch:test_tide_patch()}
+    assert frame_input(mut s,.Begin(point(320.0,468.0),false),640.0,640.0,true,DETACHED)
+    assert s.action==.Stir && s.touch.down
+    assert (s.touch.pos.x-0.5).abs()<0.001 && (s.touch.pos.y-0.73125).abs()<0.001
+    assert frame_input(mut s,.Travel(point(410.0,440.0),false),640.0,640.0,true,DETACHED)
+    assert s.touch.pos.x>0.58
+    assert frame_input(mut s,.Abort,640.0,640.0,true,DETACHED)
+    assert !s.touch.down && s.undo.len()==0 && s.action==.Idle
+}
+
+test "Plankton strokes carry distinct pressure and position and one held signal makes only one ring" {
+    let s=TideClock {}
+    let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    let t=TideProgram {strike:1.0}
+    for i in 0..50 {
+        s.tick=i
+        tide_step(mut s,t,mut params,i==0)
+        assert s.rings.len()==1
+    }
+    t.strike=0.12
+    tide_step(mut s,t,mut params,false)
+    t.strike=0.9
+    tide_step(mut s,t,mut params,false)
+    assert s.rings.len()==2
+    let at=point(0.26,0.69)
+    t.touch=TideTouch {start:at,serial:7}
+    tide_step(mut s,t,mut params,false)
+    assert s.rings.len()==3 && (s.where_at.x-tide_ray(t,at).x).abs()<0.0001
+    for _ in 0..8 {tide_step(mut s,t,mut params,false)}
+    assert s.depth==0.0 && s.rings.len()==3
+}
+
+test "Plankton receives input through normal signal wires" {
+    let p=test_tide_patch()
+    p.nodes[2].src=NONE
+    let .Some(low)=live_plan(p,3.1,Signals {listening:true,bass:0.55}).tide else {assert false;return}
+    assert low.strike>0.5 && low.sweep<0.0
+    let .Some(quiet)=live_plan(p,3.2,Signals {listening:false,bass:0.9}).tide else {assert false;return}
+    assert quiet.strike==0.0
+    p.nodes[1]=node(MIDI_NOTE,0.0,0.0)
+    assert compatible(p,1,2,1)
+    p.nodes[1]=node(BEAT,0.0,0.0)
+    assert compatible(p,1,2,1)
+    p.nodes[1]=node(CONTROL,0.0,0.0)
+    p.nodes[2].signal=1
+    assert compatible(p,1,2,2)
+    p.nodes[1].value=40
+    let .Some(dim)=live_plan(p,3.3,Signals {}).tide else {assert false;return}
+    assert (dim.gain-0.40).abs()<0.0001
+}
+
+@timeout(ms: 45000)
+test "Plankton keeps a live wake across render sizes, drifts after release, runs out of sparks and recovers" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let m=Monitors {}
+        defer close_monitors(move m)
+        let s=State {patch:test_tide_patch()}
+        s.patch.nodes[2].src=NONE
+        let zero=std.buf.filled<f32>(1024,0.0)
+        let last=TideMeasure {}
+        let released=TideMeasure {}
+        let index=0u64
+        loop {
+            let scoped=Metal.push()
+            defer Metal.pop(scoped)
+            s.live.seconds=index.to_f32()/60.0
+            s.touch=TideTouch {source:2,output:3,..test_wake(s.live.seconds)}
+            let plan=editor_plan(s)
+            let size:u64=if index==117 {1728} else if index==118 {976} else {576}
+            assert board_frame(mut m,mut gpu,plan,zero,zero,index==0,0,true,[],size)!=0
+            if index==0 || index==15 || index==116 || index==117 || index==118 || index==177 || index==552 || index==672 {
+                let .Some(a)=tide_measure(gpu) else {assert false;return}
+                if index<=15 {assert a.flash==0.0 && a.count==0.0 && a.afterglow==0.0}
+                if index==116 {assert a.count>1000.0 && a.afterglow>500.0}
+                if index==117 || index==118 {
+                    assert a.count>0.7*last.count && a.afterglow>0.8*last.afterglow
+                    if index==117 {released=a}
+                }
+                if index==177 {
+                    assert a.count>0.0 && a.count<released.count
+                    assert a.afterglow>0.1*released.afterglow && a.afterglow<released.afterglow
+                    assert (a.cz-released.cz).abs()>0.025 && a.speed>0.05
+                    assert a.spent<released.spent
+                }
+                if index>=552 {
+                    assert a.count==0.0 && a.new_light==0.0 && a.flash<0.1
+                    assert a.spent>0.0 && a.spent<last.spent
+                }
+                last=a
+            }
+            if index>=672 {break}
+            // Single steps through the resize, then some larger gaps to
+            // verify that a slow host still advances the underlying solver.
+            index+=if index<=117 {1} else if index==118 {11} else if index<177 {12} else {15}
+        }
+        assert index==672
+    }
+}
+
+test "Plankton responds to the Bass section in Test bands, including a new strike after the quiet bar" {
+    let k=TideClock {}
+    let p=test_tide_patch()
+    p.nodes[1].value=115
+    p.nodes[2].src=NONE
+    let incoming=Signals {}
+    let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    for i in 0..480 {
+        let t=i.to_f32()/60.0
+        test_bands(mut incoming,t)
+        incoming.seconds=t
+        k.tick=i
+        tide_step(mut k,tide_program(p,2,incoming,Settings {}),mut params,i==0)
+        if i==350 {assert k.rings.len()==2}
+    }
+    assert k.rings.len()==4 && k.rings[2].born>=6.0
+}
+
+@timeout(ms: 30000)
+test "A file-mode still replays the wired sweep on a fresh GPU without inventing a tap" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let p=test_tide_patch()
+        let plan=live_plan(p,1.0,Signals {})
+        assert tide_preroll(mut gpu,p,plan,Signals {})
+        let .Some(a)=tide_measure(gpu) else {assert false;return}
+        assert a.afterglow>10.0 && a.count>0.0
+        let .Some(o)=gpu.trails[0].water else {assert false;return}
+        assert o.state.rings.is_empty() && !o.state.manual && o.state.tick==59
+    }
+}
+
+test "Night Swim fuses direct water stages and preserves their sockets, grouping and controls" {
+    let .Some(p)=decode_patch(encode_patch(night_swim())) else {assert false;return}
+    assert p.nodes.len()==15 && p.groups.len()==2 && p.nodes[p.active].kind==OUTPUT
+    let chain=[2u64,3,7,8,11]
+    for i in 0..chain.len {
+        let id=chain[i]
+        let node=p.nodes[id]
+        assert water_kind(node.kind) && output_type(node.kind)==.Texture
+        assert mcp_kind(title(node.kind))==node.kind
+        assert compatible(p,id,p.active,0)
+        if i>0 {assert node.src==chain[i-1] && compatible(p,chain[i-1],id,0)}
+        if i<4 {assert node.signal!=NONE && p.nodes[node.signal].pinned && compatible(p,node.signal,id,2)}
+    }
+    assert !compatible(p,1,3,0) && !compatible(p,1,7,1) && !compatible(p,7,8,1)
+    let a=live_plan(p,1.5,Signals {listening:true,bass:0.5,treble:0.3})
+    assert a.warning.is_empty() && a.branches.len()==0 && a.passes.len()==0
+    let .Some(program)=a.tide else {assert false;return}
+    assert program.stage==PLANKTON && program.sweep>0.0 && program.strike>0.8 && program.shimmer>0.5
+    assert (program.force-0.9984).abs()<0.002 && (program.sensitivity-0.992).abs()<0.002
+    assert (program.afterglow-1.02).abs()<0.002 && (program.density-1.0044).abs()<0.002
+    // Cutting the observation point back to any individual stage gives a
+    // usable texture, including a sparkle-only pass without the coastline.
+    for id in chain {
+        p.nodes[p.active].src=id
+        let view=live_plan(p,1.5,Signals {})
+        let .Some(t)=view.tide else {assert false;return}
+        assert view.warning.is_empty() && t.node==id && t.stage==p.nodes[id].kind
+        assert t.sweep>0.0 && t.strike==0.0 && t.shimmer==0.0
+    }
+}
+
+test "Plankton manual input gives a released wake 105 fixed steps before the sweep resumes" {
+    let k=TideClock {}
+    let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    let t=TideProgram {sweep:0.25,touch:test_sea_touch(1,0.6,0.74)}
+    tide_step(mut k,t,mut params,true)
+    let last=k.where_at
+    t.touch.down=false
+    for i in 1..105 {
+        k.tick=i
+        tide_step(mut k,t,mut params,false)
+        assert !k.manual && !k.moving && k.where_at.x==last.x && k.where_at.y==last.y
+    }
+    k.tick=105
+    tide_step(mut k,t,mut params,false)
+    assert k.moving && !k.manual && k.rings.len()==1
+    assert (k.where_at.x-last.x).abs()>0.1
+}
+
+test "Plankton one tap can never follow a change of board or Output" {
+    let s=State {patch:test_tide_patch()}
+    let _=put(mut s.patch,Node {src:2,..node(OUTPUT,1200.0,0.0)})
+    assert tide_begin(mut s,point(0.56,0.68),1)
+    tide_travel(mut s,point(0.56,0.68),true)
+    let .Some(pressed)=editor_plan(s).tide else {assert false;return}
+    assert pressed.touch.serial==1 && !pressed.touch.down
+    s.patch.active=4
+    let .Some(other)=editor_plan(s).tide else {assert false;return}
+    assert other.touch.serial==0
+    assert tide_begin(mut s,point(0.56,0.68),1)
+    install_project(mut s,test_tide_patch())
+    let .Some(fresh)=editor_plan(s).tide else {assert false;return}
+    assert fresh.touch.serial==0 && !fresh.touch.down && s.action==.Idle
+}
+
+@timeout(ms: 30000)
+test "Plankton intermediate Metal layers have transparent quiet pixels and visible moving pixels" {
+    provide {Metal} {
+        if !surface_test_device() {return}
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        // Read the linear texture before the opaque display transform.
+        let size=Size3 {width:320,height:200}
+        gpu.grid=size
+        let desc=Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,size.width,size.height,false)
+        Metal.storage(desc,0)
+        Metal.usage(desc,SHADER_READ | SHADER_WRITE)
+        let .Some(dst)=Metal.texture(gpu.device,desc) else {assert false;return}
+        defer Metal.release(dst)
+        let len=size.width*size.height
+        let pixels=std.Vec.filled<u8>(len*8,0)
+        for stage in FLUID_FLOW..=PARTICLE_ADVECTION {
+            for tick in [0u64,1,9,17,25] {
+                let transient=Metal.push()
+                defer Metal.pop(transient)
+                let cb=Metal.buffer(gpu.queue)
+                let next:Vec<LayerHistory>=[]
+                let t=tick.to_f32()/60.0
+                let pen=if tick>0 {test_sea_touch(1,0.31+t*0.96,0.72)} else {TideTouch {}}
+                let program=TideProgram {node:stage,stage,time:t,touch:pen}
+                assert encode_tide(mut gpu,cb,program,dst,false,mut next)
+                Metal.commit(cb)
+                Metal.wait(cb)
+                assert Metal.status(cb)==4
+                release_layers(gpu.trails)
+                gpu.trails=move next
+                if tick!=0 && tick!=25 {continue}
+                Metal.readback(dst,mut pixels.slice_mut(0,len*8),size.width*8,Region {width:size.width,height:size.height},0)
+                let visible=0u64
+                let blank=0u64
+                for i in 0..len {
+                    if pixels[i*8+7]>36 {visible+=1}
+                    // Treat the tiny tails below 1/1024 as visually clear.
+                    // Pressure projection and mip filtering have faint tails.
+                    if tick==0 {
+                        if pixels[i*8+7]==0 && pixels[i*8+6]==0 {blank+=1}
+                    } else if pixels[i*8+7]<20 {blank+=1}
+                }
+                if tick==0 {assert blank==len}
+                else {assert visible>10 && blank>len/10}
+            }
+        }
+    }
+}
+
+// Two wires leaving one node share a single clock. Two layers with different
+// nodes, and a thumbnail of the same board, must advance independently.
+test "Plankton fan-out advances once and gallery rendering cannot replace a live wake" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let p=test_tide_patch()
+        let mix=put(mut p,Node {src:2,field:2,value:50,..node(COMPOSITE,0.0,0.0)})
+        p.nodes[3].src=mix
+        let zero=std.buf.filled<f32>(1024,0.0)
+        let base=live_plan(p,0.1,Signals {})
+        assert base.warning.is_empty() && base.branches.len()==2
+        assert !touches_sea(p,3)
+        assert tide_preroll(mut gpu,p,base,Signals {})
+        assert gpu.trails.len()==1
+        assert frame(mut gpu,base,zero,zero,false,0)!=0
+        let live_id=0u64
+        for h in gpu.trails {
+            if h.water is .Some(water) {
+                assert live_id==0 && water.state.tick==6 && water.state.id==2
+                live_id=water.normal.raw
+            }
+        }
+        assert live_id!=0
+        let thumbnail:Vec<LayerHistory>=[]
+        defer release_layers(thumbnail)
+        let hover=live_plan(p,1.25,Signals {})
+        let .Some(pic)=study_frame(mut gpu,zero,hover,332,[],mut thumbnail) else {assert false;return}
+        Metal.release(pic)
+        assert thumbnail.len()==1
+        let .Some(preview)=thumbnail[0].water else {assert false;return}
+        assert preview.state.tick==75 && preview.normal.raw!=live_id
+        let glow=put(mut p,Node {src:2,..node(GRAIN,0.0,0.0)})
+        p.nodes[mix].field=glow
+        let single=live_plan(p,0.2,Signals {})
+        assert frame(mut gpu,single,zero,zero,false,0)!=0
+        let count=0u64
+        for h in gpu.trails {
+            if h.water is .Some(water) {
+                assert water.state.tick==12 && water.normal.raw==live_id
+                count+=1
+            }
+        }
+        assert count==1
+        let other=put(mut p,node(PARTICLE_ADVECTION,0.0,0.0))
+        p.nodes[mix].field=other
+        let two=live_plan(p,0.3,Signals {})
+        assert two.warning.is_empty() && frame(mut gpu,two,zero,zero,false,0)!=0
+        count=0
+        for h in gpu.trails {
+            if h.water is .Some(water) {
+                if water.state.id==other {
+                    assert !water.state.disturbed && water.normal.raw!=live_id
+                } else {
+                    assert water.state.id==2 && water.state.disturbed && water.normal.raw==live_id
+                }
+                count+=1
+            }
+        }
+        assert count==2
+    }
+}

@@ -1,0 +1,177 @@
+namespace vessel
+
+test "Mac links accept a literal SSH destination and a fixed command only" {
+    for name in ["", "-v","-F/tmp/key","user@-host","x@y@z","bad host","a/host","ssh://mini","@host",
+                 "user@","hostname:42","m;echo","m%h","mini\nhost","127.0.0.1","localhost"] {
+        assert mac_command(name).is_none()
+    }
+    for name in ["mac-mini.local","me@mini.local","Studio_1","10.22.1.4"] {
+        let .Some(cmd)=mac_command(name) else {assert false;return}
+        assert cmd.program=="/usr/bin/ssh" && cmd.args.contains("-oBatchMode=yes")
+        assert cmd.args.contains("-oStrictHostKeyChecking=yes") && cmd.args.contains("-oClearAllForwardings=yes")
+        let n=cmd.args.len()
+        assert cmd.args[n-3]=="--" && cmd.args[n-2]==name
+        assert cmd.args[n-1].contains("vessel activity share") && !cmd.args[n-1].contains(name)
+    }
+}
+
+test "Mac links keep overlapping session IDs, agent channels, levels and trigger ages separate" {
+    let s=State {patch:starter()}
+    add_mac(mut s,"test@office.local")
+    add_mac(mut s,"STUDIO")
+    add_mac(mut s,"studio")
+    assert s.activity.enabled && !s.agent_demo && s.activity.links.len()==2
+    let a=move s.activity
+    a.links[0].status=.Connecting
+    a.links[1].status=.Connecting
+    let one=std.bytes.Bytes.new()
+    let two=std.bytes.Bytes.new()
+    assert mac_receive(mut a,0,mut one,"vessel-activ",0)
+    assert mac_receive(mut a,1,mut two,"$ACTIVITY_HELLO\n[]\n",1)
+    assert mac_receive(mut a,0,mut one,"ity/1\n[{\"source\":1,",2)
+    assert a.links[0].status==.Ready && a.sessions.is_empty()
+    let sample=ActivitySample {source:1,session:42,event:.Work}
+    activity_apply(mut a,sample,100)
+    assert mac_receive(mut a,0,mut one,"\"session\":42,\"event\":\"Tool\"}]\n[]\n",200)
+    assert a.links[0].status==.Receiving
+    let events:Vec<ActivitySample>=[ActivitySample {event:.Wait,..sample},ActivitySample {source:2,event:.Tool,tokens:101,..sample}]
+    let two_events=std.json.encode(events)
+    assert mac_receive(mut a,1,mut two,"$two_events\n",100000100)
+    assert activity_update(mut a,200000200,1.0)
+    assert a.sessions.len()==4 && activity_count(a,0,0)==3 && activity_count(a,0,3)==1
+    assert activity_count(a,1,1,2)==1 && activity_count(a,1,1,3)==0 && activity_count(a,1,1,1)==0
+    assert activity_count(a,2,2,3)==101 && activity_count(a,0,2,2)==0
+    assert activity_count(a,0,3,3)==1 && activity_count(a,0,3,1)==0
+    let f=agent_frame(a,200000200)
+    let t=Node {detail:1,format:2,..node(AGENT_TOOLS,0.0,0.0)}
+    assert (agent_sample(f,t).age-0.2).abs()<0.001
+    assert agent_sample(f,Node {format:1,..t}).age>30.0
+    assert agent_sample(f,Node {format:3,..t}).level==0.0
+    assert agent_sample(f,Node {format:3,detail:2,..t}).level>0.0
+    assert agent_sample(f,Node {format:4,..t}).level==0.0
+    assert !std.json.encode(f).contains("office")
+    activity_apply(mut a,ActivitySample {event:.Stop,..sample},200000300,1)
+    forget_mac(mut a,3)
+    assert activity_update(mut a,200000301,0.5)
+    assert activity_count(a,1,0)==1 && activity_count(a,0,1)==1 && activity_count(a,0,2)==0 && activity_count(a,0,3)==0
+    assert activity_count(a,1,0,2)==1
+}
+
+test "Mac links drop malformed activity as a unit and never grant graph access" {
+    for packet in [r#"[{"source":1,"session":7,"event":"Tool"},{"source":2,"session":7,"event":"Tool","prompt":"secret"}]"#,
+                  r#"[{"source":7,"session":1,"event":"Work"}]"#,r#"[{"source":1,"session":2,"event":"Tool","tokens":512}]"#,
+                  r#"{"name":"vessel_apply_patch","arguments":"{}"}"#,"hello", "[{}]"] {
+        let a=Activity {enabled:true,links:[AgentMac {key:7,name:"studio",slot:2,status:.Connecting}]}
+        let line=std.bytes.Bytes.new()
+        assert !mac_receive(mut a,0,mut line,"$ACTIVITY_HELLO\n$packet\n",500)
+        assert a.links[0].status==.Invalid && a.sessions.len()==0 && a.recent.len()==0 && a.last_event==NONE
+    }
+    let line=std.bytes.Bytes.new()
+    let s=State {patch:starter()}
+    add_mac(mut s,"studio")
+    s.activity.links[0].status=.Connecting
+    assert !mac_receive(mut s.activity,0,mut line,"vessel-activity/busy\n",0)
+    assert s.activity.links[0].status==.Busy
+    let text=std.bytes.Bytes.new()
+    for _ in 0..ACTIVITY_PACKET_MAX {text.push_byte(32)}
+    assert !mac_receive(mut s.activity,0,mut line,text.view_of(),0)
+    assert line.len()<ACTIVITY_PACKET_MAX
+}
+
+test "Mac slots survive save, duplicate and undo without storing or silently contacting a host" {
+    let s=State {patch:Patch {nodes:[node(AGENT_WORK,0.0,0.0)]}}
+    add_mac(mut s,"unshared@private.test")
+    add_mac(mut s,"other")
+    let pos=point(75.0,METER_END+SOURCE_H+ROW_SPACE+7.0)
+    for slot in 1..=3 {
+        let _=start(mut s,pos,false,1)
+        assert s.menu==MAC_SCOPE_MENU && s.macs.picking==0
+        let _=on(mut s,.MacLink(.Pick(slot)),ui.Cmds.new<Msg>())
+        assert s.menu==0
+        assert agent_machine(s.patch.nodes[0])==slot && s.patch.nodes[0].detail==0
+    }
+    let b=s.activity.links[1].key
+    let a=s.activity.links[0].key
+    handle_mac(mut s,.Remove(a))
+    assert mac_index(s.activity,b)==0 && s.activity.links[0].slot==3 && next_mac(s.activity)==2
+    assert tile_detail(s,0)=="Mac B" && machine_title(0)=="All Macs" && machine_title(1)=="This Mac"
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert agent_machine(s.patch.nodes[0])==2
+    let saved=encode_patch(s.patch)
+    assert !saved.contains("private") && !saved.contains("other") && saved.contains("\"machine\"")
+    let .Some(p)=decode_patch(saved) else {assert false;return}
+    assert agent_machine(p.nodes[0])==2 && agent_sample(AgentFrame {},p.nodes[0]).level==0.0
+    p.nodes[0].selected=true
+    let copy=State {patch:move p}
+    edit_selection(mut copy,true)
+    assert copy.patch.nodes.len()==2 && agent_machine(copy.patch.nodes[1])==2
+    assert copy.activity.links.len()==0 && !copy.activity.enabled
+    let _=on(mut s,.AgentMode(0),ui.Cmds.new<Msg>())
+    assert s.activity.links.len()==1 && s.activity.links[0].status==.Saved && !s.activity.enabled
+    handle_mac(mut s,.Remove(b))
+    assert s.activity.links.is_empty() && s.macs.save
+}
+
+test "Mac routing is editable in MCP and can be rehearsed off line" {
+    let p=Patch {nodes:[node(AGENT_TOOLS,0.0,0.0),node(CPU,0.0,0.0)]}
+    let op=std.json.decode<McpOp>(r#"{"op":"set_param","id":0,"parameter":"machine","value":2}"#) ?? {assert false;return}
+    assert mcp_param(mut p,0,op).is_empty() && agent_machine(p.nodes[0])==2
+    assert !mcp_param(mut p,1,op).is_empty()
+    for v in [-1.0f32,2.5,10.0] {assert !mcp_param(mut p,0,McpOp {value:.Some(v),..op.clone()}).is_empty()}
+    let macs=r#"{"agent_macs":[{"machine":2,"tools":0.8},{"machine":1,"tools":0.1,"attention":1}]}"#
+    let .Ok(live)=mcp_simulated(p,macs) else {assert false;return}
+    assert agent_sample(live.agents,p.nodes[0]).level==0.8
+    assert agent_sample(live.agents,Node {format:1,..p.nodes[0]}).level==0.1
+    assert agent_sample(live.agents,Node {format:3,..p.nodes[0]}).level==0.0
+    for bad in [r#"{"agent_macs":[{"machine":2,"host":"do-not-connect"}]}"#,
+                r#"{"agent_macs":[{"machine":2},{"machine":2}]}"#,r#"{"agent_macs":[{"machine":0}]}"#,
+                r#"{"agent_macs":[{"machine":2,"tokens":2}]}"#,r#"{"agent_macs":[],"tokens":1}"#] {
+        assert mcp_simulated(p,bad) is .Err
+    }
+}
+
+test "Mac list restores stable slots without reconnecting or copying a destination to the board" {
+    provide {std.sys.Host} {
+        let dir=std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root=dir.join("Vessel")?
+        let s=State {projects:projects_at(root.clone(),0)}
+        let before=encode_patch(s.patch)
+        add_mac(mut s,"mini")
+        add_mac(mut s,"guest@studio.local")
+        let first=s.activity.links[0].key
+        let second=s.activity.links[1].key
+        handle_mac(mut s,.Remove(first))
+        s.activity.links[0].status=.Receiving
+        s.activity.links[0].linked=true
+        mac_book_save(mut s)
+        let file=project_read("$root/Agent Macs",2048) ?? ""
+        assert file.contains("guest@studio.local") && !file.contains("mini") && !file.contains("Receiving")
+        assert (std.sys.Fs.lstat("$root/Agent Macs")?).mode==0o100600
+        assert encode_patch(s.patch)==before
+        let editor=State {projects:projects_at(root.clone(),0)}
+        editor.activity.links=mac_book_open(root)
+        assert editor.activity.links.len()==1 && !editor.activity.enabled
+        assert editor.activity.links[0].slot==3 && editor.activity.links[0].status==.Saved
+        assert mac_selector(editor,3)=="B · studio.local"
+        choose_activity(mut editor,2)
+        assert editor.activity.links[0].status==.Saved
+        assert machine_choices(editor).len()==3 && machine_choices(editor)[2]==3
+        handle_mac(mut editor,.Retry(second))
+        assert editor.activity.links[0].status==.Pending
+        handle_mac(mut editor,.Stop(second))
+        assert editor.activity.links[0].status==.Saved && editor.activity.enabled
+        add_mac(mut editor,"laptop")
+        assert editor.activity.links[1].slot==2 && machine_choices(editor)[2]==2 && machine_choices(editor)[3]==3
+        choose_activity(mut editor,0)
+        handle_mac(mut editor,.All)
+        assert editor.activity.enabled && editor.activity.links[0].status==.Pending && editor.activity.links[1].status==.Pending
+        choose_activity(mut editor,1)
+        for link in editor.activity.links {assert link.status==.Saved && !link.linked}
+        for bad in [r#"[{"slot":1,"name":"x"}]"#,r#"[{"slot":2,"name":"-F"}]"#,
+            r#"[{"slot":2,"name":"host","linked":true}]"#, r#"[{"slot":2,"name":"host"},{"slot":2,"name":"host2"}]"#,
+            r#"[{"slot":2,"name":"host"},{"slot":3,"name":"HOST"}]"#] {
+            assert mac_book(bad).len()==0
+        }
+    }
+}

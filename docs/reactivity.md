@@ -62,7 +62,7 @@ Adjust **Attack** for how quickly a sound changes the motion and **Release** for
 - **CPU Load** is the fraction of non-idle CPU ticks, sampled four times a second and smoothed. **RAM Load** uses active, wired and compressed pages as a fraction of physical memory.
 - **CPU History** and **RAM History** keep independent sequences of 1,024 readings. Index zero is newest. Connect one to **Value** on Map Range in [Spheres](../examples/archive/Spheres.vessel) to see about 19 seconds across 77 sites.
 - **Typing** converts bursts of key presses into a pulse with a short attack and fading tail. In [Keystroke](../examples/Keystroke.vessel), choose **Count typing… → Enable for this board**. You can keep typing in another app. Vessel samples the [session’s aggregate key-down counter](https://developer.apple.com/documentation/coregraphics/cgeventsource/counterforeventtype%28_%3Aeventtype%3A%29), up to 30 times per second. It reads no characters, key codes or app names. The animation can reveal when and how rapidly you type. Click **Typing on ×** to stop. Switching boards or removing the last Typing node turns it off.
-- **Agent Work**, **Tool Calls**, **Output Tokens** and **Attention** respond to opted-in Claude Code and Codex events. See [agent activity](agent-activity.md) for live setup and the offline demo.
+- **Agent Work**, **Tool Calls**, **Output Tokens** and **Attention** respond to opted-in Claude Code and Codex events. Choose **All Macs**, **This Mac** or a [linked Mac](agent-activity.md#connect-another-mac) independently on every node. Start with [Relay](../examples/inputs/Relay.vessel) and **Agent activity → Try demo** to test two simulated machines.
 
 ## Shape a response
 

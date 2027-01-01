@@ -89,7 +89,7 @@ The server rereads the file on each graph request and rechecks the contents unde
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. The artist can press **E** in [Output](scene.md#one-editing-view) to adjust them live. |
-| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 17 visualizers and 14 modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 18 visualizers and 14 modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
@@ -176,6 +176,26 @@ Caustics emits a Texture. Use `vessel_describe_node` to inspect its Ripples and 
 Appearance mode `value=0` follows the Mac. Audition `simulate.appearance` at 0 for Light, 1 for Dark, or any intermediate value. Mode 1 forces Light and mode 2 forces Dark. When a board follows the Mac, a file render defaults to light. [Blue Hour](reference/Blue-Hour.vessel) is an editable example.
 
 A WebSocket node selects a channel with `value=1..8`. Use `{"simulate":{"socket_1":0.2,"socket_2":0.8}}` to test two lanes. The MCP server has no control over the listener and receives neither the session URL nor live socket readings. [Local sender example](reactivity.md#send-live-data-over-websocket)
+
+## Stir a wake and switch its source
+
+Start with [Night Swim](../examples/Night%20Swim.vessel) or connect Plankton straight to Output. In the example, follow Fluid Flow → Agitation → Bioluminescence → Particle Advection → Plankton. The first four nodes have transparent outputs for compositing. A direct wire between water stages passes the simulation settings too. Keep effects after the last water node on a branch. See [controls and limits](preview-23.md).
+
+Agent Work, Tool Calls, Output Tokens and Attention have two independent choices. Set `detail` to 0 for both clients, 1 for Codex or 2 for Claude. Set `machine` to 0 for All Macs, 1 for This Mac, or 2–9 for A–H. Use a separate signal node per source if each machine should drive its own effect. Only people using the editor can [add a Mac](agent-activity.md#connect-another-mac) or start a link. A board references a slot, never an SSH destination.
+
+Try these `vessel_render_frame` arguments on [Relay](../examples/inputs/Relay.vessel). To check isolation, swap the two machine numbers and compare the result with `{"time":0.4,"simulate":{}}`. Both should show the same untriggered sweep.
+
+```json
+{
+  "time": 0.4,
+  "simulate": {
+    "agent_macs": [
+      {"machine": 2, "tools": 1},
+      {"machine": 1, "tokens": 1}
+    ]
+  }
+}
+```
 
 ## Play a set with MIDI
 
@@ -283,7 +303,8 @@ A board preview includes a `layout` report. `close_pairs` counts card pairs with
 The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted levels in a simulation are zero. The clock defaults to 17:00. Simulated inputs, `time`, `view` and `review` never carry over to another request.
 
 - Numbers from 0 to 1 are valid for `cpu`, `gpu`, `ram`, `audio`, `microphone`, `bass`, `mid`, `treble`, `beat`, `typing`, `cursor_x`, `cursor_y`, `cursor_speed`, `cursor_acceleration`, `github`, `data`, `work`, `tools`, `tokens` and `attention`.
-- `spectrum` takes exactly 12 levels in order from low to high. Without it, each broad band supplies four bins. Synthetic agent levels apply to any host selection.
+- `spectrum` takes exactly 12 levels in order from low to high. Without it, each broad band supplies four bins. Synthetic agent levels apply to either client. Top-level agent levels reach This Mac and All Macs.
+- For [per-machine levels](#stir-a-wake-and-switch-its-source), supply `agent_macs` instead of top-level `work`, `tools`, `tokens` or `attention`. Use each machine 1–9 at most once. All Macs takes the highest synthetic level in each channel. Live activity combines the underlying counts before scaling.
 
 ### Illustrations and pointer inputs
 

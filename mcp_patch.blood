@@ -76,6 +76,7 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     if tuned_node(k) { for slot in tuning_slots(k) { keys.push(tuning_key(k,slot)) } }
     let (_,hi) = detail_bounds(k)
     if hi > 0 { keys.push("detail") }
+    if agent_source(k) {keys.push("machine")}
     if colour_control(k) { keys.push("colour") }
     if ramp_stops(k) { keys.push("middle_colour"); keys.push("end_colour") }
     if k == TORUS || k == FLOW { keys.push("tube") }
@@ -130,6 +131,7 @@ priv fn mcp_integer_bounds(k: u64, key: str) -> (f32,f32) {
         return (lo.to_f32(),hi.to_f32())
     }
     if key == "preview" { return (288.0,1080.0) }
+    if key == "machine" {return (0.0,(MAC_LIMIT+1).to_f32())}
     bounds(k)
 }
 
@@ -197,6 +199,10 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
             row.initial = .Some(if key == "detail" { n.detail.to_f32() } else if key == "preview" { n.preview.to_f32() } else { n.value.to_f32() })
             if key == "value" { row.label = parameter(k) }
             else if key == "preview" { row.label = "Preview width" }
+            else if key == "machine" {
+                row.initial=.Some(0.0)
+                row.label="0 All Macs, 1 This Mac, 2–9 Mac A–H. Selects a slot only. Links require user setup."
+            }
             else {
                 row.label = detail_name(k)
                 if k == VOLUME_MATERIAL { row.label = "Anisotropy (90 + 100 × g)" }
@@ -274,7 +280,7 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
         trim_write(mut p,id,lane,v)
         return ""
     }
-    if key == "value" || key == "detail" || key == "preview" {
+    if key == "value" || key == "detail" || key == "preview" || key == "machine" {
         let (min,max) = mcp_integer_bounds(n.kind,key)
         if !(v >= min && v <= max && std.f32.floor(v) == v) { return "Expected a whole number in $min to $max." }
         if key=="detail" && n.kind==SVG_LAYER && !valid_art_node(p,Node {detail:v.to_u16(),..n}) {
@@ -282,6 +288,7 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
         }
         p.nodes[id] = if key == "value" { Node { value: v.to_u32(), ..n } }
             else if key == "detail" { Node { detail: v.to_u16(), ..n } }
+            else if key == "machine" {Node {format:v.to_u8(),..n}}
             else { Node { preview: v.to_u16(), ..n } }
         return ""
     }

@@ -352,7 +352,13 @@ priv fn expand_to_edit(s:State) -> bool {
 // Looking around to reach a control must not change the saved camera,
 // other outputs or the image returned to an agent.
 priv fn editor_plan(s:State) -> Plan {
-    if !guide_camera_active(s) {return live_plan(s.patch,s.live.seconds,s.live,s.curves)}
+    if !guide_camera_active(s) {
+        let plan=live_plan(s.patch,s.live.seconds,s.live,s.curves)
+        if plan.tide is .Some(tide) && s.touch.source==tide.node && s.touch.output==s.patch.active {
+            plan.tide=.Some(TideProgram {touch:s.touch,..tide})
+        }
+        return move plan
+    }
     output_plan(s.patch,s.patch.active,s.live,s.curves,false,.Some(s.edit3d.view.clone()))
 }
 priv fn close_scene_edit(mut s:State) {

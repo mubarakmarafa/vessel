@@ -1,0 +1,222 @@
+namespace vessel
+
+priv fn tide_waves() -> str {
+    """
+#include <metal_stdlib>
+using namespace metal;
+
+// Adapted for Metal from Glowing Plankton (c) 2027 Lumaris, MIT.
+// Distances are metres, Y is up. World Z increases towards the viewer.
+// Keep Fourier and state textures in their native grid coordinates.
+struct Sea {
+    float4 frame;        // seconds, radiance scale, seed, reset
+    float4 eye;          // camera origin + vertical tan(fov/2)
+    float4 right;        // world right + aspect
+    float4 up;           // world up + water stage (zero for the bay)
+    float4 forward;      // world look direction + fixed delta
+    float4 wake;         // old and new world XZ, for physics only
+    float4 pen;          // radius, prior & new pressure, contact
+    float4 impact;       // centre x,z, radius and energy
+    float4 ring[4];
+    float4 size;         // mirroring sign, width, height
+    float4 reserved;     // seconds since the last impulse
+    float4 response;     // force, sensitivity, afterglow time, density
+    float4 accents;      // transient shimmer
+};
+#define SEA constant Sea& f [[buffer(0)]]
+#define CELL uint2 p [[thread_position_in_grid]], uint2 dim [[threads_per_grid]]
+#define READ(name,i) texture2d<float> name [[texture(i)]]
+#define WRITE(name,i) texture2d<float,access::write> name [[texture(i)]]
+
+constexpr sampler edge(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
+constexpr sampler tile(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
+constexpr sampler dome(coord::normalized,filter::linear,mip_filter::linear,s_address::repeat,t_address::clamp_to_edge);
+constant float2 bayCentre(0,-5.2);
+constant float2 pondCentre(0,-4.6);
+constant float span=12.0, patchWidth=7.2, tideLength=4.6;
+constant float2 X(1,0), Y(0,1);
+constant float3 blue(.004,.235,.98);
+
+float2 bay(float2 pos) {return (pos-bayCentre)/span+.5;}
+float2 pond(float2 pos) {return (pos-pondCentre)/patchWidth+.5;}
+bool on(float2 q) {return all(q>=0.0) && all(q<1.0);}
+float boundary(float2 uv,float size) {
+    float2 d=min(uv,1.-uv);return smoothstep(0.,size,min(d.x,d.y));
+}
+float square(float a){return a*a;}
+float l2(float2 a){return dot(a,a);}
+float gauss(float value){return exp(-value*value);}
+uint permuteSea(uint h) {
+    h^=h>>16; h*=0x7feb352du; h^=h>>15; h*=0x846ca68bu; return h^(h>>16);
+}
+float rnd(uint v) {return float(permuteSea(v)>>8)*(1.f/16777216.f);}
+float n2(float2 p) {
+    int2 ip=int2(floor(p));
+    uint i=uint(ip.x)+uint(ip.y)*19373u;
+    float2 u=fract(p);u=u*u*(3.-2.*u);
+    return mix(mix(rnd(i),rnd(i+1u),u.x),mix(rnd(i+19373u),rnd(i+19374u),u.x),u.y);
+}
+float clouds(float2 p) {
+    float v=0.,a=.5;
+    for(int i=0;i<4;++i) {
+        v+=a*n2(p);
+        p=float2(.8*p.x+.6*p.y,.8*p.y-.6*p.x)*2.03+17.1;
+        a*=.5;
+    }
+    return v;
+}
+float beach(texture2d<float> shore,float2 uv){return (shore.sample(edge,uv,level(0)).x-.5)*1.2;}
+float2 cmul(float2 a,float2 b){return float2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
+float2 cis(float t){return float2(cos(t),sin(t));}
+
+// Seed a directional capillary / gravity spectrum with Gaussian phase.
+// Pre-normalised slope variance for this particular 256 / 4.6 m spectrum.
+float4 spectrum(uint2 p) {
+    float2 k=(float2(p)-step(128.f,float2(p))*256.f)*(2.f*M_PI_F/tideLength);
+    float r=length(k);
+    if (r<.00001f) return 0.;
+    float q=r/(2.*M_PI_F/.78);
+    float s=exp(-.5*square(log(q)/.42))+.7*exp(-.5*square(log(q*(1.9/.78))/.32))
+            +.03*exp(-1./(q*q)-square(r*.05/(2.*M_PI_F)));
+    float c=dot(k,float2(.28,.96))/r;
+    float e=s*(.25+.75*c*c)*select(1.f,.3f,c<0.f)/square(r*r);
+    uint h=2761u+p.x+256u*p.y;
+    float2 H=.028956*sqrt(-e*log(max(1.e-7f,rnd(2u*h))))*cis(2.*M_PI_F*rnd(h*2u+1u));
+    float stepT=2.f*M_PI_F/60.f;
+    float w=floor(sqrt(9.81*r+7.4e-5*r*r*r)/stepT)*stepT;
+    return float4(H,w,0.);
+}
+kernel void tideSeed(WRITE(initial,0),WRITE(wave,1),WRITE(flow,2),WRITE(press,3),
+                     WRITE(light,4),WRITE(motes,5),WRITE(normal,6),SEA,CELL) {
+    if(f.frame.w>.5 && all(p<initial.get_width())) initial.write(spectrum(p),p);
+    normal.write(float4(0.),p);
+    wave.write(float4(0.),p);
+    if(all(p<flow.get_width())) {flow.write(float4(0.),p);press.write(float4(0.),p);}
+    if(f.frame.w>.5 && all(p<light.get_width())) light.write(float4(0.),p);
+    if(all(p<motes.get_width())) motes.write(float4(0.),p);
+}
+float4 butterfly(float4 a,float4 b,float2 w) {
+    return a+float4(cmul(w,b.xy),cmul(w,b.zw));
+}
+// One complete row or column per threadgroup. Stockham autosort makes the
+// two global writes coalesced without a separate bit reversal pass.
+float4 inverse256(float4 value,uint j,threadgroup float4 *sm) {
+    sm[j]=value;
+    for (uint i=0,m=1;i<8;++i,m<<=1) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint start=(i&1u)<<8;
+        uint k=j&(m-1u);
+        uint a=start+((j & ~(2u*m-1u))>>1)+k;
+        float2 w=cis(float(k)*M_PI_F/float(m));
+        if(j&m) w=-w;
+        value=butterfly(sm[a],sm[a+128u],w);
+        sm[256u-start+j]=value;
+    }
+    return value;
+}
+kernel void tideRow(READ(seed,0),WRITE(tmp,1),SEA,CELL) {
+    threadgroup float4 scratch[512];
+    float4 a=seed.read(p), b=seed.read((256u-p)&255u);
+    float2 w=cis(a.z*(f.frame.x*.92));
+    float2 hk=cmul(a.xy,w)+cmul(float2(b.x,-b.y),float2(w.x,-w.y));
+    float2 k=(float2(p)-step(128.f,float2(p))*256.f)*(2.*M_PI_F/tideLength);
+    float4 value=float4(hk*(1.-k.x),float2(-hk.y,hk.x)*k.y);
+    tmp.write(inverse256(value,p.x,scratch),p.yx);
+}
+kernel void tideColumn(READ(src,0),WRITE(dst,1),CELL) {
+    threadgroup float4 scratch[512];
+    float4 w=inverse256(src.read(p),p.x,scratch);
+    dst.write(float4(w.xyz,dot(w.yz,w.yz)),p.yx);
+}
+
+// Cubic B-spline in four bilinear reads. Smooth changes of resolution keep
+// the dispersive force from stamping a visible grid pattern onto the water.
+float4 spline(texture2d<float> t,float2 uv,uint mip=0) {
+    float2 size=float2(t.get_width(mip),t.get_height(mip));
+    float2 k=uv*size-.5;
+    float2 u=fract(k),v=1.-u;
+    float2 a=v*v*v/6.,d=u*u*u/6.;
+    float2 b=(4.+u*u*(3.*u-6.))/6.;
+    float2 c=1.-a-b-d;
+    float2 lo=a+b,hi=c+d;
+    float2 x=(floor(k)-.5+b/lo)/size,y=(floor(k)+1.5+d/hi)/size;
+    return lo.y*(lo.x*t.sample(edge,x,level(float(mip)))+hi.x*t.sample(edge,float2(y.x,x.y),level(float(mip))))
+          +hi.y*(lo.x*t.sample(edge,float2(x.x,y.y),level(float(mip)))+hi.x*t.sample(edge,y,level(float(mip))));
+}
+// Wide bands of the square-root Laplacian. Weights for a 768^2 patch.
+kernel void tideBands(READ(src,0),WRITE(low,1),CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float a=45.58*spline(src,uv,2).x-42.20*spline(src,uv,3).x
+           +4.26*spline(src,uv,4).x-5.62*spline(src,uv,5).x+.16*spline(src,uv,6).x;
+    low.write(float4(a,0.,0.,0.),p);
+}
+float curlAt(texture2d<float> field,float2 q) {
+    float px=1./float(field.get_width());
+    return field.sample(edge,q+X*px,level(0)).y-field.sample(edge,q-X*px,level(0)).y
+         + field.sample(edge,q-Y*px,level(0)).x-field.sample(edge,q+Y*px,level(0)).x;
+}
+float depression(float2 d,float r) {
+    float rr=dot(d,d)/(r*r);
+    return (1.-rr)*exp(-rr);
+}
+float2 along(float2 d,float2 n,float s) {
+    return float2(dot(d,n)/s,dot(d,float2(-n.y,n.x)));
+}
+kernel void tideRipple(READ(src,0),READ(low,1),READ(shore,2),READ(vel,3),READ(swell,4),WRITE(dst,5),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float2 xz=pondCentre+patchWidth*(uv-.5);
+    float2 su=bay(xz);
+    float sh=f.up.w>.5?-.6:beach(shore,su);
+    float2 c=src.read(p).xy;
+    float dt=f.forward.w;
+    float accel=222.16*(c.x-spline(src,uv,1).x)+spline(low,uv).x;
+    float dx=1./float(dim.x);
+    float vm=.25*(src.sample(edge,uv+X*dx,level(0)).y+src.sample(edge,uv-X*dx,level(0)).y
+                 +src.sample(edge,uv+Y*dx,level(0)).y+src.sample(edge,uv-Y*dx,level(0)).y);
+    float curl=curlAt(vel,su)*float(vel.get_width())/(2.*span);
+    float rate=(mix(c.y,vm,.045)-dt*(9.81*accel+min(.012*curl*curl,2.)))*exp(-dt*.75);
+    float h=c.x+rate*dt;
+    if (max(f.pen.z,f.pen.y)>0.) {
+        float2 a=xz-f.wake.xy, b=xz-f.wake.zw;
+        float r=f.pen.x;
+        float2 d=f.wake.zw-f.wake.xy;
+        float stepSize=length(d);
+        if (stepSize<.0001) h+=.52*r*(f.pen.y-f.pen.z)*depression(b,r);
+        else {
+            float2 dir=d/stepSize;
+            float scale=1.+min(stepSize*14.,.9);
+            h+=.52*r*(f.pen.y*depression(along(a,dir,scale),r)-f.pen.z*depression(along(b,dir,scale),r));
+            h+=min(stepSize,.05)*.16*f.pen.z*exp(-l2(b-dir*r*1.1)/(.8*r*r));
+            h+=stepSize*.1*f.pen.z*(n2(xz*34.+f.wake.zw*60.)-.5)*exp(-l2(b)/(1.4*r*r));
+        }
+    }
+    if(f.impact.w>0.) {
+        float2 d=xz-f.impact.xy;
+        float warp=1.+.42*(n2(normalize(d+1.e-5)*2.6+f.impact.xy*17.)-.5);
+        h-=f.impact.w*depression(d*warp,f.impact.z);
+    }
+    // The falling lip of the crater meets in the middle. The rebound
+    // enters the height solver once and sends a second wave on its way.
+    for (int k=0; k<4; ++k) {
+        float4 r=f.ring[k];
+        float age=r.z-(.23+.05*r.w);
+        if (r.w>0. && age>=0. && age<dt) {
+            float2 d=xz-r.xy;
+            h+=.107*r.w*depression(d,.046);
+            rate+=1.05*r.w*exp(-l2(d)/.0019);
+        }
+    }
+    if(f.up.w<.5)rate+=.8*dt*smoothstep(-.16,-.03,sh)*(1.-smoothstep(-.02,.02,sh))*swell.sample(tile,xz/tideLength,level(0)).x;
+    float damp=mix(.9,1.,boundary(uv,.06))*select(1.f,.8f,sh>.02f);
+    dst.write(float4(clamp(h*damp,-.16,.16),clamp(rate*damp,-3.,3.),0,1),p);
+}
+kernel void tideSlope(READ(src,0),WRITE(dst,1),CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float dx=1./float(dim.x);
+    float2 q=src.read(p).rg;
+    float hx=src.sample(edge,uv+dx*X,level(0)).x-src.sample(edge,uv-dx*X,level(0)).x;
+    float hy=src.sample(edge,uv+dx*Y,level(0)).x-src.sample(edge,uv-dx*Y,level(0)).x;
+    dst.write(float4(q.x,float2(hx,hy)/(.0000001+2.*dx*patchWidth),q.y),p);
+}
+"""
+}

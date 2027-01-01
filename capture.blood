@@ -22,6 +22,7 @@ priv fn snapshot_pixels(p: Patch, time: f32, live: Signals) -> Option<image.Imag
     let .Some(gpu) = open_gpu() else { return .None }
     defer close_gpu(move gpu)
     let empty = std.buf.filled<f32>(1024,0.0)
+    if !tide_preroll(mut gpu,p,plan,live) {return .None}
     if frame(mut gpu,plan,empty,empty,true,0,p.art) == 0 { return .None }
     captured_pixels(gpu,plan,proof_size(picture_ratio(p)))
 }
@@ -90,6 +91,7 @@ priv fn mcp_board_png(p: Patch,time: f32,live: Signals) -> Option<str> needs { M
     s.no_frame = plan.count == 0 && !plan.emitter
     fit(mut s,w,h)
     if plan.count > 0 || plan.emitter {
+        if !tide_preroll(mut gpu,p,plan,s.live) {return .None}
         let tex = frame(mut gpu,plan,zero,zero,true,preview_pixels(s,2.0),p.art)
         if tex == 0 || !sh.bind_external(STUDY,.MetalTexture,tex,true) { return .None }
     }

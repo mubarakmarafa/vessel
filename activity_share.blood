@@ -1,0 +1,76 @@
+namespace vessel
+
+// The remote command is only a Unix socket and a stdout stream. OpenSSH
+// supplies transport and authentication. There is no Vessel TCP listener.
+priv const ACTIVITY_HELLO: str = "vessel-activity/1"
+priv const ACTIVITY_KEEPALIVE: u64 = 3000000000
+
+priv fn activity_outbox(path: str) -> str { "$path.out" }
+
+priv fn activity_batch(data: [u8]) -> Option<Vec<ActivitySample>> {
+    if data.len == 0 || data.len > ACTIVITY_PACKET_MAX { return .None }
+    let samples = std.json.decode_bytes<Vec<ActivitySample>>(data) ?? return .None
+    if samples.len() > ACTIVITY_BATCH { return .None }
+    for sample in samples { if !activity_valid(sample) { return .None } }
+    .Some(move samples)
+}
+
+// A local account can send to this socket. Never forward its bytes verbatim.
+// Validate and re-encode only the same narrow projection the editor accepts.
+priv fn share_read(fd: std.os.Fd, mut io: McpExchange) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if std.u64.saturating_sub(std.sys.Clock.now(),io.start) >= ACTIVITY_PEER_NS { return true }
+    let n = std.sys.Net.recv_upto(fd,mut io.rx,ACTIVITY_PACKET_MAX+1-io.rx.len())?
+    if n == 0 || io.rx.len() > ACTIVITY_PACKET_MAX { return true }
+    if io.rx.byte(io.rx.len()-1) != '\n' { return false }
+    if activity_batch(io.rx.view_of()) is .Some(samples) && !samples.is_empty() {
+        io.tx.push_str(std.json.encode(samples))
+        io.tx.push_byte('\n')
+    }
+    true
+}
+
+priv fn activity_share() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.os.Libc } {
+    if std.sys.Env.arg(2).is_some() || std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.eprintln("Use Agent activity → Other Macs → Add Mac on the receiving Mac.")
+        return 2
+    }
+    let .Some(path) = activity_endpoint() else { return 2 }
+    let dir = std.path.parent(path) ?? return 2
+    std.sys.Fs.make_dir_all(dir) ?? return 2
+    let bridge = McpBridge {}
+    defer mcp_close(move bridge)
+    if !mcp_bind(mut bridge,activity_outbox(path)) {
+        std.sys.Stdio.write_out_no_sigpipe("vessel-activity/busy\n") ?? ()
+        return 3
+    }
+    std.sys.Stdio.write_out_no_sigpipe("$ACTIVITY_HELLO\n") ?? return 0
+    let last = std.sys.Clock.now()
+    loop {
+        let now = std.sys.Clock.now()
+        if std.u64.saturating_sub(now,last) >= ACTIVITY_KEEPALIVE {
+            std.sys.Stdio.write_out_no_sigpipe("[]\n") ?? return 0
+            last = now
+        }
+        // Block on only the helper socket. Heartbeats detect a closed
+        // pipe even if all the agent sessions have gone quiet.
+        let .Some(socket) = bridge.listener else { return 2 }
+        let raw = if bridge.peer is .Some(fd) {fd.borrow().raw_fd()} else {socket.borrow().raw_fd()}
+        let wait = std.os.poll_batch(raw,std.os.POLLIN)
+        let timeout:i32 = if bridge.peer.is_some() { 150 } else { 1000 }
+        let _ = std.os.Libc.poll(mut wait,std.ffi.CNfds.from_u64(1),timeout) ?? return 0
+        if bridge.peer.is_none() && !mcp_accept(mut bridge) { continue }
+        let done = if bridge.peer is .Some(fd) {
+            match try share_read(fd,mut bridge.io) {
+                .Ok(complete) => complete
+                .Err(e) => !(e.kind is .WouldBlock)
+            }
+        } else { true }
+        if !done { continue }
+        mcp_drop_fd(bridge.peer.take())
+        if bridge.io.tx.len() > 0 {
+            std.sys.Stdio.write_out_no_sigpipe(bridge.io.tx.view_of()) ?? return 0
+            last = now
+        }
+        bridge.io = McpExchange {}
+    }
+}

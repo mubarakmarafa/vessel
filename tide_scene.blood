@@ -1,0 +1,240 @@
+namespace vessel
+
+priv fn tide_scene() -> str {
+    """
+// Screen rays intersect the moving height surface. Reflection includes
+// a second mirrored rock pass. Refraction reaches a separate textured bed.
+float reflectionCoefficient(float cos0) {
+    float ci=saturate(cos0);
+    float ct=sqrt(1.-(1.-ci*ci)/(1.335*1.335));
+    float s=(ci-1.335*ct)/(ci+1.335*ct);
+    float p=(1.335*ci-ct)/(1.335*ci+ct);
+    return .5*(s*s+p*p);
+}
+float bottomDepth(float2 xz) {
+    return .46+.095*clamp(-xz.y-1.2,0.,16.)+.22*(n2(xz*.42+3.)-.5)+.07*(n2(xz*1.3+7.)-.5);
+}
+float3 stones(float2 pos,float path,float footprint,texture2d<float> d,texture2d<float> n,
+              texture2d<float> light,float power) {
+    float k=n2(pos*.75)*8.;
+    float2 uv=pos/1.15;
+    float2 a=uv+sin(float2(3.,7.)*floor(k)),b=uv+sin(float2(3.,7.)*(floor(k)+1.));
+    float mip=clamp(log2(footprint*float(d.get_width())/1.15),0.,7.);
+    float fraction=smoothstep(.25,.75,fract(k));
+    float3 albedo=mix(d.sample(tile,a,level(mip)),d.sample(tile,b,level(mip)),fraction).rgb;
+    float3 bump=mix(n.sample(tile,a,level(mip)),n.sample(tile,b,level(mip)),fraction).rgb*2.-1.;
+    albedo*=albedo*mix(.55,1.15,n2(pos*.6+2.));
+    albedo=mix(albedo,albedo*float3(.35,.5,.38),.8*smoothstep(.55,.8,n2(pos*.5+11.)));
+    float3 normal=normalize(float3(bump.x,1.1*bump.z,-bump.y));
+    float2 grad;
+    float H=max(bottomDepth(pos)-.08,.1);
+    float3 received=power*irradiance(light,pos,H,grad);
+    float3 L=normalize(float3(grad.x*1.20,1.,grad.y*1.20));
+    float nl=square(saturate(dot(normal,L)))*1.15;
+    float3 ambient=float3(.0125,.0255,.05)*(.04+1.15*pow(max(.0f,normal.y),3.))*(1.-smoothstep(.45,1.7,path));
+    return albedo*(received*nl*exp(-H*.65)*2.45+ambient);
+}
+
+// Filaments are shallow, not a homogeneous fog or a flat emissive decal.
+// Five stratified samples stop at the first submerged obstacle.
+float3 planktonLight(float3 P,float3 T,float depth,float2 slope,float t,
+                     texture2d<float> light,constant Sea &f) {
+    if(!on(bay(P.xz)))return float3(0.);
+    float glow=0.;
+    float halo=intensity(light,P.xz+T.xz*.12,3.2)*.03+intensity(light,P.xz+T.xz*.20,4.8)*.024;
+    float limit=depth*max(-T.y,.05f);
+    for(int j=0;j<5;j++){
+        float i=float(j);
+        float h=.018+.062*i+.012*i*i;
+        if(h>limit)break;
+        float2 q=P.xz+T.xz*(h/max(-T.y,.2f));
+        float2 cells=light.sample(edge,bay(q),level(0)).rg;
+        if(cells.x+cells.y<.0002)continue;
+        float2 u=q*9.+i*3.7;
+        float2 warp=float2(n2(q*3.1+f.frame.x*.06),n2(q*3.1+9.-f.frame.x*.05));
+        float a=clouds(u+2.8*warp);
+        float b=1.-abs(2.*n2(u*2.6+3.*a)-1.);
+        float density=mix(.05,1.75,smoothstep(.34,.76,a))*(.35+1.25*b*b*b);
+        float grain=n2(q*95.+i*13.);
+        float cluster=n2(q*41.-i*7.);
+        density*=mix(.45+1.9*grain*grain*(.5+cluster),1.,smoothstep(2.5,7.,t));
+        density=mix(density,1.,smoothstep(.012,.05,t*.0024));
+        glow+=exp(-h*6.5)*(cells.x*density+cells.y*.85*density*density);
+    }
+    float variation=mix(.62+.62*smoothstep(.03,.40,length(slope)),1.,smoothstep(5.,11.,t));
+    float g=.187*variation*glow*f.frame.y;
+    g=g/(1.+g*.265);
+    float3 e=blue*(.85*g+halo*f.frame.y)+float3(.02,.50,1.08)*g*g*.50+float3(.55,.85,1.)*g*g*g*.14;
+    return e*(1.-.30*smoothstep(.9,2.4,g));
+}
+
+kernel void tideWater(READ(swell,0),READ(ripple,1),READ(field,2),READ(sky,3),
+                      READ(rocks,4),READ(mirror,5),READ(pebble,6),READ(rough,7),
+                      READ(flow,8),WRITE(hdr,9),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    // A tap, an input signal and a drag feed the same domain. The four
+    // intermediate texture outputs deliberately omit the bay and the sky.
+    if(f.up.w>.5){
+        float2 pos=(uv-.5)*float2(6.4,4.)+float2(0,-3.1);
+        float2 q=bay(pos);
+        float3 light=0.;
+        if (f.up.w<1.5) {
+            // The pressure solve propagates tiny velocities across the whole
+            // domain. Suppress only the far-field tail in the exported mask.
+            float speed=length(flow.sample(edge,q,level(0)).xy);
+            light=float3(speed*smoothstep(.008,.045,speed));
+        }
+        else if (f.up.w<2.5) light=float3(.8*field.sample(edge,q,level(0)).a);
+        else if (f.up.w<3.5) light=planktonLight(float3(pos.x,0,pos.y),
+            float3(0,-1,0),1.,ripple.sample(edge,pond(pos),level(0)).yz,0.,field,f);
+        hdr.write(float4(light,1.),p);
+        return;
+    }
+    float2 xy=(uv*2.-1.)*float2(f.right.w,-1.)*f.eye.w;
+    float3 ray=normalize(f.forward.xyz+f.right.xyz*xy.x+f.up.xyz*xy.y);
+    float above=smoothstep(-.0006,.0012,ray.y);
+    if(above>=1.){hdr.write(float4(skyView(sky,ray,f),1.),p);return;}
+    float3 eye=f.eye.xyz;
+    float3 dir=normalize(float3(ray.x,min(ray.y,-.0012f),ray.z));
+    float3 view=-dir;
+    float4 rk=rocks.read(p);
+    float t=-eye.y/dir.y;
+    float area=2.*f.eye.w*float(swell.get_width())/(tideLength*f.size.z);
+    float lod=clamp(log2(area*t*sqrt(1./max(.035f,-dir.y))),0.,7.);
+    float2x2 tilt=float2x2(float2(.8,-.6),float2(.6,.8));
+    float2x2 fine=float2x2(float2(.28,.96),float2(-.96,.28));
+    if(t<9.)t=(.07-eye.y)/dir.y;
+    float4 A=0.,B=0.,R=0.;
+    for(int i=0;i<6;i++){
+        float2 pos=eye.xz+t*dir.xz;
+        A=swell.sample(tile,pos/tideLength,level(lod));
+        B=swell.sample(tile,(tilt*pos)/(tideLength*.41)+.37,level(lod+1.));
+        float2 wu=pond(pos);
+        R=on(wu)?(i<2?ripple.sample(edge,wu,level(0)):spline(ripple,wu)):float4(0.);
+        float dst=(A.x+.0492*B.x+R.x-eye.y)/dir.y;
+        float prev=t;
+        t=mix(prev,max(dst,.05f),i<2?.6:.8);
+        if(i>1 && abs(t-prev)<.002)break;
+    }
+    float3 P=eye+t*dir;
+    if(rk.a>0. && rk.a<=t-.05) {hdr.write(float4(rk.rgb,1),p);return;}
+    float2 su=bay(P.xz),wu=pond(P.xz);
+    A=swell.sample(tile,P.xz/tideLength,level(lod));
+    B=swell.sample(tile,(tilt*P.xz)/(tideLength*.41)+.37,level(lod+1.));
+    R=on(wu)?spline(ripple,wu):float4(0.);
+    float4 C=swell.sample(tile,(fine*P.xz)/(tideLength*.13)+.71,level(lod+2.));
+    float gust=.55+.9*clouds(P.xz*.16+float2(.03,.05)*f.frame.x);
+    float wave=length(R.yz);
+    float2 slope=R.yz+gust*(A.yz+.12*(transpose(tilt)*B.yz))+
+        .11*gust*(1.+2.6*smoothstep(.03,.35,wave))*exp(-.16*t)*(transpose(fine)*C.yz);
+    float variance=(max(0.,A.w-dot(A.yz,A.yz))+.0144*max(0.,B.w-dot(B.yz,B.yz)))*gust*gust;
+    variance+=.045*smoothstep(.12,.7,wave);
+    float3 n=normalize(float3(-slope.x,1.,-slope.y));
+    float nv=dot(n,view);
+    if(nv<.03){n=normalize(n+view*(.03-nv));nv=dot(n,view);}
+    float F=reflectionCoefficient(nv)*(1.-.28*smoothstep(.002,.02,variance));
+    float3 reflectDir=reflect(dir,n);
+    reflectDir.y=abs(reflectDir.y)+sqrt(variance)*.55;
+    reflectDir=normalize(reflectDir);
+    float mip=clamp(log2(1.+sqrt(variance+1.e-5)*70.),0.,5.);
+    float ang=atan2(reflectDir.x,-reflectDir.z);
+    float3 refl=skyAt(sky,ang,reflectDir.y,mip);
+    float2 bend=float2(dot(slope,f.right.xz),-dot(slope,f.forward.xz));
+    float2 mirrored=uv+bend*float2(.55/f.right.w,.75)*clamp(1.6/t,.05,.6);
+    float4 mr=mirror.sample(edge,mirrored,level(0));
+    if(mr.a>.5) refl=mix(refl,mr.rgb,saturate(mr.a));
+    float3 spec=0.;
+    for (int i=0;i<6;i++) {
+        float a=lanterns[i].x;
+        float3 L=normalize(float3(sin(a),lanterns[i].y+.004,-cos(a)));
+        float3 h=normalize(view+L);
+        float a2=.00035+1.4*variance,nh=max(dot(n,h),.001f);
+        float c2=nh*nh;
+        float D=exp(-(1.-c2)/c2/a2)/(M_PI_F*a2*c2*c2);
+        spec+=lampTint(i)*min(D*reflectionCoefficient(dot(h,view))*.25/max(nv,.08f),900.)*.0105*lanterns[i].z;
+    }
+    float3 T=refract(dir,n,1./1.335);
+    float3 Q=P;
+    float path=0.;
+    for(int j=0;j<3;j++){
+        path=max(.001f,(bottomDepth(Q.xz)+P.y)/max(-T.y,.05f));
+        Q=P+T*path;
+    }
+    float3 bed=0.;
+    if(t<15.) {
+        float dist=rk.a>t?min(rk.a-t,path):.6*path;
+        float4 un=projectSea(f,P+T*dist);
+        float2 loc=screen(un);
+        float4 waterRock=un.w>.01 && on(loc)?rocks.read(uint2(float2(dim)*loc)):float4(0.);
+        if(waterRock.a<=t && rk.a>t)waterRock=rk;
+        if(waterRock.a>t && waterRock.a-t<path*1.02) {
+            bed=waterRock.rgb;
+            path=waterRock.a-t;
+        } else if(path<1.8) {
+            float foot=(t+path)*2.*f.eye.w/f.size.z*sqrt(1./max(.1f,-dir.y));
+            bed=stones(Q.xz,path,foot,pebble,rough,field,f.frame.y)*(1.-smoothstep(1.48,1.8,path));
+        }
+    }
+    float3 emitted=planktonLight(P,T,path,slope,t,field,f);
+    float3 absorb=exp(-float3(.42,.105,.075)*path);
+    float3 scatter=float3(.0011,.0042,.0085)*(1.-exp(-path*1.3));
+    float3 under=bed*absorb+scatter+emitted;
+    float3 rim=0.;
+    if (wave>.02 && on(su)) {
+        float2 grad;
+        float3 light=irradiance(field,P.xz,.1,grad)*f.frame.y;
+        float k=saturate(.5+.5*dot(R.yz/wave,grad/max(length(grad),.001f)));
+        rim=light*.16*smoothstep(0.,.45,wave)*k;
+    }
+    float rI=1.25*mix(1.,.25+1.1*smoothstep(.3,.75,n2(P.xz*float2(9.,13.)+f.frame.x*.4)),smoothstep(.04,.25,wave));
+    float3 c=saturate(F*rI+.012)*refl+(1.-F)*under+rim+spec;
+    float3 haze=skyAt(sky,atan2(dir.x,-dir.z),.012,2.)*.75;
+    c=mix(c,haze,(1.-exp(-t*.0055))*.75);
+    if(rk.a>0. && rk.a<=t) c=mix(rk.rgb*.55+c*.35,rk.rgb,smoothstep(0.,.05,t-rk.a));
+    if(above>0.)c=mix(c,skyView(sky,ray,f),above);
+    hdr.write(float4(max(0.,c),1),p);
+}
+
+float3 film(float3 x){return saturate((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14));}
+kernel void tideFinish(READ(src,0),WRITE(dst,1),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float2 px=1./float2(dim);
+    float3 c=src.read(p).rgb;
+    if(f.up.w>.5){
+        if(f.up.w<2.5) {
+            float amount=1.-exp(-c.x*1.5);
+            dst.write(float4(float3(amount),amount),p);
+        } else {
+            c+=.13*src.sample(edge,uv,level(2)).rgb+.07*src.sample(edge,uv,level(4)).rgb;
+            dst.write(float4(c,1.-exp(-max(c.r,max(c.g,c.b)))),p);
+        }
+        return;
+    }
+    float3 lum=float3(.3,.59,.11);
+    float m=dot(lum,film(c*1.75));
+    float a=dot(lum,film(src.sample(edge,uv-px,level(0)).rgb*1.75));
+    float b=dot(lum,film(src.sample(edge,uv+px*float2(1,-1),level(0)).rgb*1.75));
+    float d=dot(lum,film(src.sample(edge,uv+px*float2(-1,1),level(0)).rgb*1.75));
+    float e=dot(lum,film(src.sample(edge,uv+px,level(0)).rgb*1.75));
+    float mn=min(m,min(min(a,b),min(d,e))),mx=max(m,max(max(a,b),max(d,e)));
+    if(mx-mn>.03 && m<mx*.98) {
+        float2 axis=float2(-((a+b)-(d+e)),(a+d)-(b+e));
+        float2 stepUV=clamp(axis/(min(abs(axis.x),abs(axis.y))+.03),-4.,4.)*px*.17;
+        c=.5*(src.sample(edge,uv-stepUV,level(0)).rgb+src.sample(edge,uv+stepUV,level(0)).rgb);
+    }
+    for(int i=1;i<=6;i++){
+        float3 veil=src.sample(edge,uv,level(float(i)+.5)).rgb;
+        c+=veil*(.060-.005*float(i));
+    }
+    c*=1.-.55*l2(uv-.5);
+    c=film(1.75*c);
+    c=max(0.,mix(float3(dot(c,lum)),c,1.06));
+    // Vessel applies 1-exp(-light) once after the compositor, then sRGB.
+    // Preserve colour headroom and a low toe in the dark water.
+    float grain=rnd(p.x+p.y*dim.x+uint(f.frame.z)*1048573u)-.5;
+    c+=grain*(.00048+.01*min(.36f,dot(lum,c)));
+    float3 display=pow(saturate(c),float3(.949));
+    dst.write(float4(-log(max(1.-display,.0005f)),1.),p);
+}
+"""
+}

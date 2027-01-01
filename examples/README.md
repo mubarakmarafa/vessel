@@ -1,11 +1,14 @@
 # Editable examples
 
-Open **Examples** in Vessel. **Visuals** contains the 17 boards below. **[Modelling](modeling/)** adds 14 editable 3D scenes. Start with [the six motion studies](../docs/preview-21.md) to move a lamp through water, play with wind and cloth, or grow a sculpture from a tide of pigment. Scroll or use the arrow keys to browse. Hover over a tile to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Look for the notes and live Output on the board.
+Open **Examples** in Vessel. **Visuals** contains the 18 boards below. **[Modelling](modeling/)** adds 14 editable 3D scenes. Start with [the six motion studies](../docs/preview-21.md) to move a lamp through water, play with wind and cloth, or grow a sculpture from a tide of pigment. Scroll or use the arrow keys to browse. Hover over a tile to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Look for the notes and live Output on the board.
+
+**[Relay](inputs/Relay.vessel)** is an extra variation on Night Swim. Open it with **⌘O**, then choose **☰ → Agent activity → Try demo**. Mac A’s tool calls disturb the water. This Mac’s output tokens brighten the particles. [Connect real agents](../docs/agent-activity.md#connect-another-mac) when you’re ready.
 
 Try [Blue Hour](../docs/reference/Blue-Hour.vessel) as a bonus board. This remix of After Hours follows the Mac’s Light and Dark appearance. Open the file with **⌘O** and click Mode to try both looks.
 
 | Board | What to look for |
 | --- | --- |
+| [Night Swim](Night%20Swim.vessel) | Draw a wake through [bioluminescent water](../docs/preview-23.md). Unplug the LFO for a still cove that responds to touch and sound. |
 | [Crossfade](Crossfade.vessel) | Press **E** to blend Indigo into Ember. [Learn a fader and a pad](../docs/preview-22.md) to play it from a MIDI controller. |
 | [Fireworks](Fireworks.vessel) | Let a beat send a single rocket over a mountain lake. Watch the sparks fade independently. |
 | [Weather](Weather.vessel) | CPU load grows a cloud and GPU load brings rain and lightning. |

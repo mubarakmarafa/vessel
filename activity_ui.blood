@@ -3,9 +3,11 @@ namespace vessel
 priv fn activity_readout(s: State, n: Node) -> str {
     if s.agent_demo { return "Demo ${level_text(agent_sample(s.live.agents,n).level)}" }
     if !s.activity.enabled { return "Off" }
+    let slot=agent_machine(n)
+    if slot>1 && !linked_mac(s.activity,slot) {return "Unlinked"}
     if s.activity.last_event == NONE { return "Listening" }
     if s.paused { return "Paused" }
-    let count = activity_count(s.activity,n.detail,n.kind-AGENT_WORK)
+    let count = activity_count(s.activity,n.detail,n.kind-AGENT_WORK,slot)
     if n.kind == AGENT_WORK { return "$count working" }
     if n.kind == AGENT_ATTENTION { return if count == 0 { "Clear" } else { "$count waiting" } }
     if count >= 1000000 { return "${count/1000000}M / 5s" }
@@ -15,17 +17,22 @@ priv fn activity_readout(s: State, n: Node) -> str {
 
 priv fn activity_row(mut v: ui.View<Msg>, s: State, n: Node, z: f32) {
     let host = detail_value(n.kind,n.detail)
-    let state = if s.agent_demo { "Demo" } else if s.activity.enabled { "Input" } else { "Setup" }
     let style = v.style(ui.Style { bg: .Some(rgb(53,53,55)) })
     v.row("activity",ui.Box { h: .Fixed(SOURCE_H*z),gap: ROW_SPACE*z }) { v =>
-        v.row("host",ui.Box { w: .Fixed((INNER-ROW_SPACE)*0.5*z),style,align: .Center,justify: .Center }) { v =>
+        v.row("host",ui.Box { w: .Fixed((INNER-ROW_SPACE)*0.5*z),h:.Fixed(SOURCE_H*z),style,align: .Center,justify: .Center }) { v =>
             label(mut v,"pick","$host  ›",ink(),11.5*type_scale(z))
         }
-        v.row("edit",ui.Box { w: .Fixed((INNER-ROW_SPACE)*0.5*z),style,align: .Center,justify: .Center }) { v =>
-            label(mut v,"state","$state…",ink(),11.5*type_scale(z))
+        v.row("edit",ui.Box { w: .Fixed((INNER-ROW_SPACE)*0.5*z),h:.Fixed(SOURCE_H*z),style,align: .Center,justify: .Center }) { v =>
+            label(mut v,"state","Setup…",ink(),11.5*type_scale(z))
         }
     }
     v.rect("gap",ui.Box { h: .Fixed(ROW_SPACE*z) })
+    v.row("machine",ui.Box {h:.Fixed(SOURCE_H*z),style,align:.Center,justify:.Center}) {v =>
+        let font=ui.Font {size_pt:11.5*type_scale(z)}
+        let mac=fitted_caption(mut v,mac_selector(s,agent_machine(n)),INNER*z-v.measure_text("  ▾",font)-8.0,font)
+        label(mut v,"which","$mac  ▾",ink(),font.size_pt)
+    }
+    v.rect("after-device",ui.Box {h:.Fixed(ROW_SPACE*z)})
 }
 
 priv fn activity_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
@@ -34,7 +41,7 @@ priv fn activity_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     let shade = v.style(ui.Style { bg: .Some(rgb(6,6,7).with_alpha(0.67)) })
     let panel = v.style(ui.Style { bg: .Some(rgb(28,28,30)),border: .Some(rgb(72,72,76)),border_w: 1.0 })
     v.col("activity",ui.Box { w: .Fixed(w),h: .Fixed(h),style: shade,align: .Center,justify: .Center }) { v =>
-        v.col("panel",ui.Box { w: .Fixed(468.0),h: .Hug,style: panel,pad: ui.Insets.all(22.0),gap: 11.0 }) { v =>
+        v.col("panel",ui.Box { w: .Fixed(468.0),h: .Hug,style: panel,pad:ui.Insets.all(if h<540.0 {15.0} else {22.0}),gap:if h<533.0 {6.0} else if h<596.0 {7.0} else {11.0} }) { v =>
             v.row("head",ui.Box { h: .Fixed(26.0),align: .Center,justify: .SpaceBetween }) { v =>
                 heading(mut v,"name","Agent activity",17.0)
                 label(mut v,"status",state,muted(),12.0)
@@ -42,9 +49,9 @@ priv fn activity_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             v.row("choice",ui.Box { gap: 4.0 }) { v =>
                 button(mut v,"off","Off",104.0,.AgentMode(0),!a.enabled && !s.agent_demo)
                 button(mut v,"demo","Try demo",132.0,.AgentMode(1),s.agent_demo)
-                button(mut v,"live","Listen on this Mac",178.0,.AgentMode(2),a.enabled)
+                button(mut v,"live","Listen",178.0,.AgentMode(2),a.enabled)
             }
-            label(mut v,"privacy","Listen until you switch off or quit. MCP access stays separate.",ink(),13.0)
+            if h>=545.0 {label(mut v,"privacy","Listening stops when you switch off or quit.",ink(),13.0)}
             label(mut v,"wire","Only activity and counts reach the board. No prompts or code.",muted(),12.5)
             rule(mut v,"meters")
             for kind in AGENT_WORK..=AGENT_ATTENTION {
@@ -63,20 +70,29 @@ priv fn activity_panel(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 }
             }
             rule(mut v,"setup")
-            heading(mut v,"integration","Send activity",14.0)
-            label(mut v,"usage","Copy a terminal example for one run, or merge hooks for a project.",muted(),12.5)
-            for i in 0..2 {
-                v.row("host$i",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
-                    v.row("name",ui.Box { w: .Fixed(122.0) }) { v =>
-                        label(mut v,"label",if i == 0 { "Codex" } else { "Claude Code" },ink(),13.0)
-                    }
-                    button(mut v,"cmd","Copy command",146.0,.CopyPrompt(if i == 0 { 6 } else { 5 }),false)
-                    button(mut v,"hooks","Copy hooks",140.0,.CopyPrompt(if i == 0 { 4 } else { 3 }),false)
-                }
+            v.row("where",ui.Box {gap:4.0}) {v =>
+                button(mut v,"this","This Mac",209.0,.MacLink(.Local),!s.macs.other)
+                let count=a.links.len()
+                let others=if count==0 {"Other Macs"} else {"Other Macs  ·  $count"}
+                button(mut v,"other",others,209.0,.MacLink(.Others),s.macs.other)
             }
-            label(mut v,"hint","Token counts arrive in batches. For Claude tokens use a command.",muted(),12.0)
+            if s.macs.other {mac_panel(s,mut v)}
+            else {
+                label(mut v,"usage","Copy a terminal example for one run, or merge hooks for a project.",muted(),12.5)
+                for i in 0..2 {
+                    v.row("host$i",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
+                        v.row("name",ui.Box { w: .Fixed(122.0) }) { v =>
+                            label(mut v,"label",if i == 0 { "Codex" } else { "Claude Code" },ink(),13.0)
+                        }
+                        button(mut v,"cmd","Copy command",146.0,.CopyPrompt(if i == 0 { 6 } else { 5 }),false)
+                        button(mut v,"hooks","Copy hooks",140.0,.CopyPrompt(if i == 0 { 4 } else { 3 }),false)
+                    }
+                }
+                label(mut v,"hint","Token counts arrive in batches. For Claude tokens use a command.",muted(),12.0)
+            }
             v.row("end",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
-                label(mut v,"add","Add an input with Tab or open the Loom example.",muted(),12.0)
+                let hint=if s.macs.other {"Pick a Mac on each agent node, or use All Macs."} else {"Press Tab to add inputs, or try Topograph."}
+                label(mut v,"add",hint,muted(),12.0)
                 button(mut v,"close","Done",78.0,.Menu(9),true)
             }
         }

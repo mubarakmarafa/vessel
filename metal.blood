@@ -22,6 +22,7 @@ priv shareable extern service Metal {
     @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn upload(tex: Obj,move area: Region,mip: u64,@ptr data: [u8],stride: u64)
     @objc("setClearColor:") fn clear(color: Obj, move rgba: ClearColor)
     @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn readback(tex: Obj, @ptr mut pixels: [u8], stride: u64, move area: Region, mip: u64)
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn tideNumbers(tex:Obj,@ptr mut values:[f32],stride:u64,move area:Region,mip:u64)
     fn report(error: u64) = "CFShow"
     @objc("width") fn imageWidth(tex:Obj) -> u64
     @objc("error") fn error(cb: Obj) -> Option<Obj>
@@ -88,6 +89,7 @@ priv shareable extern service Metal {
     @objc("setRenderPipelineState:") fn setRender(enc: Obj, pipeline: Obj)
     @objc("setVertexBytes:length:atIndex:") fn vertexParams(enc: Obj, uniforms: Uniforms, length: u64, index: u64)
     @objc("drawPrimitives:vertexStart:vertexCount:instanceCount:") fn draw(enc: Obj, primitive: u64, start: u64, vertices: u64, instances: u64)
+    @objc("newBufferWithBytes:length:options:") fn tideBytes(device:Obj,@ptr data:[u8],length:u64,options:u64) -> Option<Obj>
     @objc("newBufferWithBytes:length:options:") fn indexBuffer(device: Obj, @ptr data: [u16], length: u64, options: u64) -> Option<Obj>
     @objc("newBufferWithBytes:length:options:") fn drawBuffer(device: Obj, @ptr data: [f32], length: u64, options: u64) -> Option<Obj>
     @objc("setVertexBuffer:offset:atIndex:") fn vertexBuffer(enc: Obj, data: Obj, offset: u64, index: u64)
@@ -130,6 +132,7 @@ priv linear struct Renderer {
     face_scan: Option<Obj> = .None
     spacing: Option<Obj> = .None
     models: Option<ModelPipelines> = .None
+    sea:Option<TideGPU> = .None
     caustics: Option<CausticGPU> = .None
     art: Illustrator = Illustrator {}
     paint:PaintPipes = PaintPipes {}
@@ -374,7 +377,7 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, marks, dynamics, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, marks, dynamics, face_scan, spacing, models, sea, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if paint.plain is .Some(pipe) {Metal.release(pipe)}
     if paint.placed is .Some(pipe) {Metal.release(pipe)}
     if skinner is .Some(pipe) {Metal.release(pipe)}
@@ -386,6 +389,7 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     if face_scan is .Some(pipe) { Metal.release(pipe) }
     if spacing is .Some(pipe) { Metal.release(pipe) }
     if models is .Some(m) { close_models(m) }
+    if sea is .Some(ocean) {tide_close(ocean)}
     if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
     if maps is .Some(m) { close_maps(m) }
@@ -611,9 +615,13 @@ priv struct LayerHistory {
     cage_key: Vec<f32> = []
     placements: Vec<PlacementStamp> = []
     sim:Option<Progression> = .None
+    water:Option<TidePool> = .None
 }
 priv fn release_layers(images: Vec<LayerHistory>) needs { Metal } {
-    for entry in images { Metal.release(entry.texture) }
+    for entry in images {
+        if entry.water is .Some(pool) {tide_free(pool.owns)}
+        Metal.release(entry.texture)
+    }
 }
 priv fn prior_texture(gpu: Renderer,path: u64) -> Option<Obj> {
     if path == 1 { return gpu.previous }
@@ -648,6 +656,9 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
     if shared is .Some(source) {
         input = source
         if total == 0 { direct = false }
+    } else if plan.tide is .Some(tide) {
+        input=if direct && total==0 {image} else {gpu.pong}
+        if !encode_tide(mut gpu,cb,tide,input,reset,mut next) {return false}
     } else if plan.caustics is .Some(light) {
         input = if direct && total == 0 { image } else { gpu.pong }
         if !encode_caustics(mut gpu,cb,light,history,ram,input) { return false }

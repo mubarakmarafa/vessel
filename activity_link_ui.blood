@@ -1,0 +1,233 @@
+namespace vessel
+
+priv const MAC_SCOPE_MENU:u8=17
+priv const ADD_MAC:u64=17
+priv const MAC_ROWS:u64=3
+
+priv struct MacPanel {
+    other:bool=false
+    page:u64=0
+    problem:str=""
+    save:bool=false
+    picking:u64=NONE
+}
+
+@derive(Copy)
+priv enum MacAction { Local, Others, Add, All, Manage, Pick(u64), Stop(u64), Remove(u64), Retry(u64), Next, Previous }
+
+priv fn handle_mac(mut s:State,action:MacAction) {
+    s.macs.problem=""
+    match action {
+        .Local => s.macs.other=false
+        .Others => s.macs.other=true
+        .Manage => {s.menu=9;s.macs.other=true}
+        .Pick(slot) => {
+            let id=s.macs.picking
+            if s.menu!=MAC_SCOPE_MENU {return}
+            s.menu=0
+            s.macs.picking=NONE
+            if id>=s.patch.nodes.len() || slot>MAC_LIMIT+1 {return}
+            let n=s.patch.nodes[id]
+            if !agent_source(n.kind) || agent_machine(n)==slot || !machine_choices(s).contains(slot) {return}
+            checkpoint(mut s)
+            s.patch.nodes[id]=Node {format:slot.to_u8(),..n}
+            trace(mut s,id,NONE)
+        }
+        .Add => {if s.activity.links.len()<MAC_LIMIT {s.io=ADD_MAC}}
+        .Remove(key) => {
+            let i=mac_index(s.activity,key)
+            if i==NONE {return}
+            let slot=s.activity.links[i].slot
+            forget_mac(mut s.activity,slot)
+            s.macs.save=true
+            s.activity.links.retain(|mac:AgentMac| -> bool {mac.key!=key})
+            if s.macs.page>0 && s.macs.page*MAC_ROWS>=s.activity.links.len() {s.macs.page-=1}
+        }
+        .Stop(key) => {
+            let i=mac_index(s.activity,key)
+            if i==NONE {return}
+            let slot=s.activity.links[i].slot
+            forget_mac(mut s.activity,slot)
+            saved_mac(mut s.activity.links[i])
+        }
+        .Retry(key) => {
+            let i=mac_index(s.activity,key)
+            if i==NONE {return}
+            if !s.activity.enabled {choose_activity(mut s,2)}
+            s.macs.page=i/MAC_ROWS
+            s.activity.links[i].status=.Pending
+        }
+        .All => {
+            if !s.activity.enabled {choose_activity(mut s,2)}
+            for i in 0..s.activity.links.len() {
+                if s.activity.links[i].status==.Saved {s.activity.links[i].status=.Pending}
+            }
+        }
+        .Next => {if (s.macs.page+1)*MAC_ROWS<s.activity.links.len() {s.macs.page+=1}}
+        .Previous => {if s.macs.page>0 {s.macs.page-=1}}
+    }
+}
+
+priv fn add_mac(mut s:State,name:str) {
+    if !valid_mac_name(name) {
+        s.macs.problem="Enter an SSH alias or user@host. No ports or spaces."
+        return
+    }
+    let key=activity_hash(std.text.ascii_lower_str(name))
+    if key==0 || mac_index(s.activity,key)!=NONE {
+        s.macs.problem="This Mac is already on your list."
+        return
+    }
+    if s.activity.links.len()>=MAC_LIMIT {return}
+    if !s.activity.enabled {choose_activity(mut s,2)}
+    s.macs=MacPanel {other:true,save:true,page:s.activity.links.len()/MAC_ROWS}
+    let slot=next_mac(s.activity)
+    s.activity.links.push(AgentMac {name:name.clone(),key,slot})
+}
+
+priv fn next_mac(a:Activity) -> u64 {
+    for slot in 2..=MAC_LIMIT+1 {
+        if !a.links.any(|m:AgentMac| -> bool {m.slot==slot}) {return slot}
+    }
+    NONE
+}
+priv fn mac_letter(slot:u64) -> str {
+    if slot<2 || slot>MAC_LIMIT+1 {return ""}
+    ["A","B","C","D","E","F","G","H"][slot-2].clone()
+}
+
+priv fn mac_dialog(mut s:State) needs {Metal,Files,DataHost} {
+    s.io=0
+    let name=ask_source(c"Listen to another Mac",c"Enter a trusted SSH name, like me@mini.local. Vessel saves this name on this Mac and starts its activity helper on the other Mac over SSH. Off or quit disconnects. Use Forget to remove the name.")
+    if name is .Some(value) {add_mac(mut s,value.trim())}
+}
+
+priv fn mac_label(status:MacStatus) -> str {
+    match status {
+        .Saved => "Saved"
+        .Pending | .Connecting => "Connecting…"
+        .Ready => "Waiting"
+        .Receiving => "Linked"
+        .Reconnecting => "Reconnecting…"
+        .Unreachable => "Check SSH / app"
+        .OldVersion => "Install Vessel"
+        .Busy => "Already sharing"
+        .Invalid => "Check helper"
+    }
+}
+
+priv fn mac_problem(status:MacStatus) -> bool {
+    status==.Unreachable || status==.OldVersion || status==.Busy || status==.Invalid
+}
+
+priv fn mac_panel(s:State,mut v:ui.View<Msg>) {
+    let links=s.activity.links
+    if links.is_empty() {
+        label(mut v,"link","Connect a Mac over SSH. Set up Vessel and agent hooks there.",ink(),12.5)
+        label(mut v,"info","The other editor can stay closed. Off or quit ends every link.",muted(),12.5)
+    }
+    let start=s.macs.page*MAC_ROWS
+    for i in start..start+MAC_ROWS {
+        if i>=links.len() {break}
+        let link=links[i]
+        let prefix=mac_letter(link.slot)
+        let compact=short_title(link.name,16)
+        v.row("mac$i",ui.Box {h:.Fixed(28.0),align:.Center,justify:.SpaceBetween}) {v =>
+            v.row("name",ui.Box {w:.Fixed(139.0)}) {v =>
+                label(mut v,"device","$prefix  ·  $compact",ink(),12.5)
+            }
+            v.row("state",ui.Box {w:.Fixed(107.0),justify:.Center}) {v =>
+                label(mut v,"status",mac_label(link.status),muted(),12.0)
+            }
+            if mac_problem(link.status) || link.status==.Saved {
+                let caption=if link.status==.Saved {"Connect"} else {"Retry"}
+                button(mut v,"retry",caption,92.0,.MacLink(.Retry(link.key)),true)
+            } else {
+                button(mut v,"stop","Disconnect",92.0,.MacLink(.Stop(link.key)),false)
+            }
+            button(mut v,"unlink","Forget",62.0,.MacLink(.Remove(link.key)),false)
+        }
+    }
+    if !s.macs.problem.is_empty() {label(mut v,"issue",s.macs.problem,ink(),12.0)}
+    v.row("add",ui.Box {gap:6.0,align:.Center}) {v =>
+        if links.len()<MAC_LIMIT {
+            let letter=mac_letter(next_mac(s.activity))
+            button(mut v,"connect","Add Mac $letter…",114.0,.MacLink(.Add),true)
+        }
+        if links.len()>1 && links.any(|m:AgentMac| -> bool {m.status==.Saved}) {
+            button(mut v,"all","Link all",68.0,.MacLink(.All),false)
+        }
+        button(mut v,"setup","Copy setup prompt",145.0,.CopyPrompt(7),false)
+        if start>0 {button(mut v,"prev","←",32.0,.MacLink(.Previous),false)}
+        if start+MAC_ROWS<links.len() {button(mut v,"next","→",32.0,.MacLink(.Next),false)}
+    }
+}
+
+priv const MAC_SETUP:str="""
+Help me send Codex or Claude Code activity from another Mac to this Mac's Vessel editor. Ask which Mac, SSH alias, agent host and trusted project to use. Check the target is my own Mac before connecting. Use existing trusted key-based SSH. If trust, Remote Login or account setup is missing, explain the smallest steps for me to complete. Never bypass a host-key check, copy a private key, request a password in chat or change login settings.
+
+Check Vessel Preview 23 or later is in /Applications or ~/Applications on the sending Mac. Use that Mac's Vessel → Agent activity → This Mac → Copy hooks for the chosen client, or its documented activity command for a single run. Review and merge the hooks in the chosen trusted project only with my approval. Keep my existing hooks, don't double-send the same session and don't copy prompts, code or transcripts. See https://github.com/mubarakmarafa/vessel/blob/main/docs/agent-activity.md for details.
+
+Give me the exact SSH destination for Agent activity → Other Macs → Add Mac on this Mac. Vessel launches the helper itself. The other editor can stay closed. With the link open, verify a harmless sample event from the sender and check the Tool Calls meter. Confirm how to disconnect and remove the hooks.
+"""
+
+priv fn linked_mac(a:Activity,slot:u64) -> bool {
+    for link in a.links {
+        if link.slot==slot {return link.status==.Receiving || link.status==.Ready}
+    }
+    false
+}
+
+// Keep the slot visible at fit-to-board zoom, including in an MCP
+// board preview where saved SSH names are intentionally unavailable.
+priv fn machine_title(slot:u64) -> str {
+    if slot==0 {return "All Macs"}
+    if slot==1 {return "This Mac"}
+    "Mac ${mac_letter(slot)}"
+}
+
+priv fn mac_selector(s:State,slot:u64) -> str {
+    if slot<2 {return machine_title(slot)}
+    let letter=mac_letter(slot)
+    if s.agent_demo && slot==2 {return "Mac A · Demo"}
+    for link in s.activity.links {
+        if link.slot==slot {
+            let parts=link.name.split("@")
+            let name=short_title(parts[parts.len()-1],16)
+            return "$letter · $name"
+        }
+    }
+    "Mac $letter · Unlinked"
+}
+
+priv fn machine_choices(s:State) -> Vec<u64> {
+    let slots:Vec<u64>=[0,1]
+    for slot in 2..=MAC_LIMIT+1 {
+        if (s.agent_demo && slot==2) || s.activity.links.any(|m:AgentMac| -> bool {m.slot==slot}) {slots.push(slot)}
+    }
+    move slots
+}
+
+// The project keeps the letter. Names only appear here, on the local board.
+// Keep the chosen node in view and put the popover above a low card.
+priv fn machine_menu(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
+    let id=s.macs.picking
+    if id>=s.patch.nodes.len() || !agent_source(s.patch.nodes[id].kind) {return}
+    let n=s.patch.nodes[id]
+    let at=screen(s,n.x+GUTTER,n.y+METER_END+SOURCE_H+ROW_SPACE)
+    let slots=machine_choices(s)
+    let size=(slots.len()+1).to_f32()*34.0+16.0
+    let down=at.y+SOURCE_H*s.scale+5.0
+    let y=clamp(if down+size<=h-8.0 {down} else {at.y-size-5.0},8.0,h-size-8.0)
+    let x=clamp(at.x,8.0,w-248.0)
+    let style=v.style(ui.Style {bg:.Some(rgb(28,28,30)),border:.Some(rgb(72,72,76)),border_w:1.0})
+    v.col("choose-mac",ui.Box {w:.Fixed(w),h:.Fixed(h),pad:ui.Insets {left:x,top:y,right:0.0,bottom:0.0}}) {v =>
+        v.col("mac-list",ui.Box {w:.Fixed(240.0),h:.Hug,pad:ui.Insets.all(10.0),gap:4.0,style}) {v =>
+            for slot in slots {
+                let caption=mac_selector(s,slot)
+                button(mut v,"mac$slot",caption,220.0,.MacLink(.Pick(slot)),agent_machine(n)==slot)
+            }
+            button(mut v,"configure","Manage Macs…",220.0,.MacLink(.Manage),false)
+        }
+    }
+}

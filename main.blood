@@ -33,6 +33,8 @@ pub fn main() -> u8 {
         defer midi_finish(move midi)
         let sockets = SocketListener {}
         defer socket_close(move sockets)
+        let connections:Vec<AgentPipe> = []
+        defer end_links(move connections)
         let activity_bridge = McpBridge {}
         defer mcp_close(move activity_bridge)
         let feeds = Feeds {}
@@ -46,6 +48,7 @@ pub fn main() -> u8 {
         app.reduced_motion = Gestures.reduced(Gestures.workspace(Gestures.workspaceClass()))
         projects_start(mut app)
         app.playback.mode=playback_start(app.projects.root)
+        app.activity.links=mac_book_open(app.projects.root)
         defer projects_finish(mut app)
         let updates = updates_start()
         defer { if updates is .Some(menu) && menu.controller is .Some(controller) { Metal.release(controller) } }
@@ -117,6 +120,7 @@ pub fn main() -> u8 {
                 if app.keys.enabled { app.keys.previous = .None }
                 app.mouse.previous=.None
                 if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) }
+                else if app.io == ADD_MAC { mac_dialog(mut app) }
                 else if app.io == SAVE_PLAYER { player_dialog(mut app,binary) }
                 else { file_dialog(mut app) }
                 scene.invalidate()
@@ -148,6 +152,8 @@ pub fn main() -> u8 {
             feed_tick(mut feeds,mut app,now,dt)
             typing_tick(mut app,dt)
             cursor_tick(mut app,dt)
+            mac_book_save(mut app)
+            if update_links(mut connections,mut app.activity,now) { scene.invalidate() }
             if sample_agents(mut app,mut activity_bridge,now,dt) { scene.invalidate() }
             let phase = app.audio.phase
             let mic_phase = app.mic.phase
@@ -190,11 +196,12 @@ pub fn main() -> u8 {
                 // Limit the picture only. The picker and overlays keep the
                 // graph's original mesh, camera and point coordinates.
                 let small = !app.full && !app.popped && !on_canvas(app) && !scene_enabled(app) &&
-                    (has_surface(plan) || media>0 || plan.emitter || app.monitors.len()>0)
+                    (has_surface(plan) || media>0 || plan.tide.is_some() || plan.emitter || app.monitors.len()>0)
                 let compact=small && display_width>0 && display_width<=BOARD_GRID.width*4/5
                 let target=preview_width(preview_level(app.playback,compact))
                 prepare_world(mut gpu.dynamics,app)
                 let tex = board_frame(mut monitors,mut gpu,plan,history,ram_history,app.dirty,display_width,small,app.patch.art,target)
+                finish_contact(mut app,gpu)
                 let actual=if monitors.program is .Some(aux) {aux.grid.width} else {gpu.grid.width}
                 let cost=if app.paused || app.dirty {0u64} else {gpu.measured_ns.unwrap_or(0)}
                 adapt_detail(mut app.playback,compact,actual,cost)

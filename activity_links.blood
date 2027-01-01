@@ -1,0 +1,220 @@
+namespace vessel
+
+// A link can only be created in the native activity sheet. SSH destinations
+// and process handles are never part of Signals, projects, MCP or players.
+priv const MAC_LIMIT:u64 = 8
+priv const MAC_TIMEOUT:u64 = 16000000000
+priv const MAC_RETRY:u64 = 10000000000
+
+@derive(Copy, Eq)
+priv enum MacStatus { Saved, Pending, Connecting, Ready, Receiving, Reconnecting, Unreachable, Busy, OldVersion, Invalid }
+priv struct AgentMac {
+    name:str
+    key:u64
+    slot:u64
+    status:MacStatus = .Pending
+    last:u64 = 0
+    linked:bool = false
+}
+
+priv struct AgentPipe {
+    key:u64
+    child:std.sys.IoChild
+    line:std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+// These preferences belong to this editor. Reading a list never starts
+// any connections. Only an explicit action in Agent activity can do that.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SavedMac { name:str, slot:u64 }
+
+priv fn mac_book(text:str) -> Vec<AgentMac> {
+    let records=std.json.decode<Vec<SavedMac>>(text) ?? return []
+    if records.len()>MAC_LIMIT {return []}
+    let entries:Vec<AgentMac>=[]
+    for r in records {
+        if r.slot<2 || r.slot>MAC_LIMIT+1 || !valid_mac_name(r.name) {return []}
+        let key=activity_hash(std.text.ascii_lower_str(r.name))
+        if key==0 || entries.any(|m:AgentMac| -> bool {m.key==key || m.slot==r.slot}) {return []}
+        entries.push(AgentMac {name:r.name.clone(),key,slot:r.slot,status:.Saved})
+    }
+    move entries
+}
+
+priv fn mac_book_text(links:Vec<AgentMac>) -> str {
+    let records:Vec<SavedMac>=[]
+    for link in links {records.push(SavedMac {name:link.name.clone(),slot:link.slot})}
+    std.json.encode(records)
+}
+
+priv fn mac_book_open(root:str) -> Vec<AgentMac> needs {std.sys.Fs} {
+    if root.is_empty() {return []}
+    let .Some(text)=project_read("$root/Agent Macs",2048) else {return []}
+    mac_book(text)
+}
+
+priv fn mac_book_save(mut s:State) needs {std.sys.Fs} {
+    if !s.macs.save {return}
+    s.macs.save=false
+    let root=s.projects.root
+    if !project_directory(root) || !project_write("$root/Agent Macs",mac_book_text(s.activity.links)) {
+        s.macs.problem="Couldn’t save Mac names. Changes last until you quit."
+    }
+}
+
+priv fn saved_mac(mut link:AgentMac) {
+    link.status=.Saved
+    link.linked=false
+    link.last=0
+}
+
+priv fn reset_activity(mut a:Activity,enabled:bool) {
+    let known=std.mem.replace(mut a.links,[])
+    for i in 0..known.len() {saved_mac(mut known[i])}
+    a=Activity {links:move known,enabled}
+}
+
+// Pass one destination argument to the system SSH client. Leave ports,
+// jump hosts and IPv6 literals to the user's existing SSH aliases.
+priv fn valid_mac_name(name:str) -> bool {
+    if name.len == 0 || name.len > 128 { return false }
+    let parts=name.split("@")
+    if parts.len()>2 {return false}
+    for part in parts {
+        if part.is_empty() || part.starts_with("-") || part.starts_with(".") || part.contains("..") {return false}
+        for i in 0..part.len {
+            let c=std.text.ascii_lower(part.byte(i))
+            if !(c>='a' && c<='z') && !(c>='0' && c<='9') && c!='-' && c!='_' && c!='.' {return false}
+        }
+    }
+    let host=std.text.ascii_lower_str(parts[parts.len()-1])
+    host!="localhost" && host!="localhost." && !host.starts_with("127.") && host!="0.0.0.0"
+}
+
+priv fn mac_command(name:str) -> Option<std.sys.Command> {
+    if !valid_mac_name(name) { return .None }
+    let cmd=std.sys.command("/usr/bin/ssh")
+    // Batch mode never asks for passwords. The user has to establish
+    // trust and sign-in separately. Do not inherit tunnels or login shells.
+    for arg in ["-nTxa","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oUpdateHostKeys=no",
+                "-oClearAllForwardings=yes","-oPermitLocalCommand=no","-oControlPath=none",
+                "-oControlMaster=no","-oRemoteCommand=none","-oConnectTimeout=8",
+                "-oServerAliveInterval=5","-oServerAliveCountMax=2","--"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    std.sys.arg(mut cmd,name)
+    std.sys.arg(mut cmd,r#"if [ -x /Applications/Vessel.app/Contents/MacOS/vessel ]; then exec /Applications/Vessel.app/Contents/MacOS/vessel activity share; elif [ -x "$HOME/Applications/Vessel.app/Contents/MacOS/vessel" ]; then exec "$HOME/Applications/Vessel.app/Contents/MacOS/vessel" activity share; else echo vessel-activity/install; fi"#)
+    .Some(move cmd)
+}
+
+priv fn mac_open(cmd:std.sys.Command,key:u64) -> Option<AgentPipe> needs {std.sys.Process} {
+    let child=std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin:.Null,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true
+    }) ?? return .None
+    .Some(AgentPipe {key,child:move child})
+}
+
+priv fn mac_index(a:Activity,key:u64) -> u64 {
+    for i in 0..a.links.len() {if a.links[i].key==key {return i}}
+    NONE
+}
+
+priv fn forget_mac(mut a:Activity,slot:u64) {
+    if slot<a.meters.len() {a.meters[slot]=ActivityMeter {}}
+    a.sessions.retain(|s:ActivitySession| -> bool {s.machine!=slot})
+    a.recent.retain(|pulse:ActivityPulse| -> bool {pulse.machine!=slot})
+}
+
+// Reject the entire packet before applying any part. Dead connections
+// cannot leave Work or Attention stuck on for the normal local timeouts.
+priv fn mac_receive(mut a:Activity,i:u64,mut line:std.bytes.Bytes,bytes:[u8],now:u64) -> bool {
+    if !a.enabled || i>=a.links.len() {return false}
+    for byte in bytes {
+        if byte!='\n' {
+            if line.len()>=ACTIVITY_PACKET_MAX-1 {a.links[i].status=.Invalid;return false}
+            line.push_byte(byte)
+            continue
+        }
+        if a.links[i].status==.Connecting {
+            let hello=line.to_str() ?? ""
+            if hello!=ACTIVITY_HELLO {
+                a.links[i].status=if hello=="vessel-activity/busy" {.Busy}
+                    else if hello=="vessel-activity/install" {.OldVersion} else {.Invalid}
+                return false
+            }
+            a.links[i].status=.Ready
+            a.links[i].linked=true
+        } else {
+            let .Some(samples)=activity_batch(line.view_of()) else {
+                a.links[i].status=.Invalid
+                return false
+            }
+            let slot=a.links[i].slot
+            for sample in samples {activity_apply(mut a,sample,now,slot)}
+            if !samples.is_empty() {a.links[i].status=.Receiving}
+        }
+        a.links[i].last=now
+        line.clear()
+    }
+    true
+}
+
+priv fn mac_read(mut pipe:AgentPipe,mut a:Activity,i:u64,now:u64) -> bool {
+    if std.u64.saturating_sub(now,a.links[i].last)>MAC_TIMEOUT {return false}
+    let chunk=std.bytes.Bytes.new()
+    // Exactly one non-blocking read per Mac per draw. Splits, back-to-back
+    // batches and a quiet host with no events all use the same parser.
+    match try pipe.child.read_stdout_within(mut chunk,0) {
+        .Err(e) => e.kind is .TimedOut || e.kind is .WouldBlock
+        .Ok(n) => n>0 && mac_receive(mut a,i,mut pipe.line,chunk.view_of(),now)
+    }
+}
+
+priv fn end_links(move links:Vec<AgentPipe>) needs {std.sys.Process} {
+    for link in move links {link.child.abort()}
+}
+
+priv fn update_links(mut pipes:Vec<AgentPipe>,mut a:Activity,now:u64) -> bool needs {std.sys.Process} {
+    if pipes.is_empty() && (!a.enabled || a.links.is_empty()) {return false}
+    let changed=false
+    let previous=std.mem.replace(mut pipes,[])
+    for item in move previous {
+        let pipe=move item
+        let i=mac_index(a,pipe.key)
+        if !a.enabled || i==NONE || a.links[i].status==.Pending || a.links[i].status==.Saved {
+            pipe.child.abort()
+            continue
+        }
+        let old=a.links[i].status
+        if mac_read(mut pipe,mut a,i,now) {pipes.push(move pipe)}
+        else {
+            let slot=a.links[i].slot
+            forget_mac(mut a,slot)
+            pipe.child.abort()
+            if a.links[i].status!=.Busy && a.links[i].status!=.OldVersion && a.links[i].status!=.Invalid {
+                a.links[i].status=if a.links[i].linked {.Reconnecting} else {.Unreachable}
+            }
+            a.links[i].last=now
+        }
+        if a.links[i].status!=old {changed=true}
+    }
+    if a.enabled {
+        for i in 0..a.links.len() {
+            let link=a.links[i]
+            if link.status!=.Pending && !(link.status==.Reconnecting &&
+                std.u64.saturating_sub(now,link.last)>=MAC_RETRY) {continue}
+            let next=mac_command(link.name)
+            let key=link.key
+            a.links[i].status=.Unreachable
+            if next is .Some(cmd) && mac_open(cmd,key) is .Some(pipe) {
+                pipes.push(move pipe)
+                a.links[i].last=now
+                a.links[i].status=.Connecting
+            }
+            changed=true
+            break
+        }
+    }
+    changed
+}

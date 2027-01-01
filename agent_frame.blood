@@ -14,7 +14,16 @@ priv struct AgentChannels {
 }
 
 @derive(std.Json)
+priv struct AgentDevice {
+    both:AgentChannels=AgentChannels {}
+    codex:AgentChannels=AgentChannels {}
+    claude:AgentChannels=AgentChannels {}
+}
+
+@derive(std.Json)
 priv struct AgentFrame {
+    // Numeric readings in patch slot order. No identity crosses into MCP.
+    devices:Vec<AgentDevice> = []
     enabled: bool = false
     both: AgentChannels = AgentChannels {}
     codex: AgentChannels = AgentChannels {}
@@ -23,7 +32,13 @@ priv struct AgentFrame {
 
 priv fn agent_sample(frame: AgentFrame, n: Node) -> AgentSample {
     if !frame.enabled { return AgentSample {} }
+    let machine=agent_machine(n)
     let host = match n.detail { 1 => frame.codex, 2 => frame.claude, _ => frame.both }
+    if machine!=0 {
+        if machine>frame.devices.len() {return AgentSample {}}
+        let m=frame.devices[machine-1]
+        host=match n.detail {1 => m.codex, 2 => m.claude, _ => m.both}
+    }
     match n.kind {
         76 => host.work
         77 => host.tools
@@ -33,20 +48,34 @@ priv fn agent_sample(frame: AgentFrame, n: Node) -> AgentSample {
     }
 }
 
-priv fn agent_channel(a: Activity, source: u16, lane: u64, now: u64) -> AgentSample {
-    let stamp = a.triggered[source.to_u64()*4+lane]
-    let age = if stamp == NONE { 100.0 } else { std.u64.saturating_sub(now,stamp).to_f32()*0.000000001 }
-    AgentSample { level: activity_level(a,source,lane), age }
+// Output, Switcher and agent nodes use the compact format byte for
+// mutually exclusive choices. Device numbers are exported as 'machine'.
+priv fn agent_machine(n:Node) -> u64 {
+    if agent_source(n.kind) {n.format.to_u64()} else {0}
 }
 
-priv fn agent_channels(a: Activity, source: u16, now: u64) -> AgentChannels {
-    AgentChannels { work: agent_channel(a,source,0,now), tools: agent_channel(a,source,1,now),
-        tokens: agent_channel(a,source,2,now), attention: agent_channel(a,source,3,now) }
+priv fn agent_channel(m:ActivityMeter,source:u16,lane:u64,now:u64) -> AgentSample {
+    let index=source.to_u64()*4+lane
+    let stamp=m.triggered[index]
+    let age=if stamp==NONE {100.0} else {std.u64.saturating_sub(now,stamp).to_f32()*0.000000001}
+    AgentSample {level:m.levels[index],age}
 }
 
-priv fn agent_frame(a: Activity, now: u64) -> AgentFrame {
-    if !a.enabled { return AgentFrame {} }
-    AgentFrame { enabled: true, both: agent_channels(a,0,now), codex: agent_channels(a,1,now), claude: agent_channels(a,2,now) }
+priv fn agent_channels(m:ActivityMeter,source:u16,now:u64) -> AgentChannels {
+    AgentChannels {work:agent_channel(m,source,0,now),tools:agent_channel(m,source,1,now),
+        tokens:agent_channel(m,source,2,now),attention:agent_channel(m,source,3,now)}
+}
+
+priv fn agent_frame(a:Activity,now:u64) -> AgentFrame {
+    if !a.enabled {return AgentFrame {}}
+    let all=a.meters[0]
+    let frame=AgentFrame {enabled:true,both:agent_channels(all,0,now),
+        codex:agent_channels(all,1,now),claude:agent_channels(all,2,now)}
+    for i in 1..a.meters.len() {
+        let m=a.meters[i]
+        frame.devices.push(AgentDevice {both:agent_channels(m,0,now),codex:agent_channels(m,1,now),claude:agent_channels(m,2,now)})
+    }
+    move frame
 }
 
 priv fn sample_agents(mut s: State, mut bridge: McpBridge, now: u64, dt: f32) -> bool needs { std.sys.Unix, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env } {
@@ -92,12 +121,19 @@ priv fn demo_agents(time: f32) -> AgentFrame {
     let b = demo_channel(phase,2.15,6.58,7.3)
     let both = AgentChannels { work: mixed_channel(a.work,b.work), tools: mixed_channel(a.tools,b.tools),
         tokens: mixed_channel(a.tokens,b.tokens), attention: mixed_channel(a.attention,b.attention) }
-    AgentFrame { enabled: true, both, codex: a, claude: b }
+    // Demo separates the two clients so the Mac selector can be tried offline.
+    AgentFrame { enabled:true,both,codex:a,claude:b,devices:[
+        AgentDevice {both:a,codex:a,claude:AgentChannels {}},
+        AgentDevice {both:b,codex:AgentChannels {},claude:b}
+    ] }
 }
 
 priv fn choose_activity(mut s: State, mode: u8) {
+    if mode == 2 && s.activity.enabled { return }
+    s.macs.page=0
+    s.macs.problem=""
     s.agent_demo = mode == 1
-    s.activity = Activity { enabled: mode == 2 }
+    reset_activity(mut s.activity,mode==2)
     s.live.agents = if s.agent_demo { demo_agents(s.live.seconds) } else { AgentFrame {} }
     s.dirty = true
 }

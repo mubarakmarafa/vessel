@@ -6,13 +6,23 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **[Explore the board gallery](https://mubarakmarafa.github.io/vessel/#boards)** · [Build from source](#build-from-source) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Release notes](https://github.com/mubarakmarafa/vessel/releases/latest)
 
-**Apple Silicon · macOS 15 or later.** Vessel includes 164 node types, 31 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md). Official builds are Developer ID signed and notarized by Apple.
+**Apple Silicon · macOS 15 or later.** Vessel includes 169 node types, 32 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md). Official builds are Developer ID signed and notarized by Apple.
 
 **Already have Vessel?** Choose **Vessel → Check for Updates…** in the Mac menu bar. If macOS says the app is still in Downloads even though you moved it, [repair the installation in Finder](docs/updates.md#finish-installing-vessel). Preview 12 and earlier need a [manual update](docs/updates.md#coming-from-an-earlier-build).
 
 **Making a heavy scene?** Open the top-left menu and choose **Timing & quality**. Auto adjusts the live picture for smoother motion. Choose Full for the finest detail or Eco for 30 fps. [How playback works](docs/preview-20.md)
 
-## New in Preview 22 · Crossfade
+## New in Preview 23 · Night Swim
+
+[![A wake of luminous blue plankton circles a rock in a moonlit cove.](docs/night-swim.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.mp4)
+
+[Watch 15 seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.mp4) · [Download Night Swim](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.vessel) · [How the water works](docs/preview-23.md)
+
+Open **Examples → Visuals → Night Swim**. Drag through the water in Output, then lift your finger. The current carries the light around the rock. Bass makes rings and treble lights individual sparks. Press **E** to tune the wake. Adapted from [Glowing Plankton](https://github.com/Aureliengmz/Glowing-plankton) by Lumaris.
+
+**Two Macs, one tide.** Open [Relay](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Relay.vessel) and choose **☰ → Agent activity → Try demo**. One Mac sends a ripple for each tool call. The other lights the sparks with output tokens. For live activity, [connect your Macs](docs/agent-activity.md#connect-another-mac) and pick a machine on each node. Only the receiving Mac needs a board open.
+
+## Preview 22 · Crossfade
 
 [![Light reflected through water at three fader positions. A blue flower dissolves into a seven-point amber star.](docs/crossfade.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.22/Crossfade.mp4)
 
@@ -128,7 +138,7 @@ make run
 
 ## Pick something to watch
 
-Click **Examples**. Choose **Visuals** for 17 visualizers or **[Modelling](examples/modeling/)** for 14 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **E** to play the controls or **F** to present in the same window.
+Click **Examples**. Choose **Visuals** for 18 visualizers or **[Modelling](examples/modeling/)** for 14 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **E** to play the controls or **F** to present in the same window.
 
 ![The Visuals gallery with Spectrum, Fireworks, Quill, Lightwell and Nebula Flight.](docs/examples.png)
 
@@ -143,6 +153,7 @@ Click **Examples**. Choose **Visuals** for 17 visualizers or **[Modelling](examp
 | [Viaduct](examples/modeling/Viaduct.vessel) | Choose **Audio → Test bands** for a silent dance. Drag a handle in **Edit** and the train, rails, sleepers and bridge all take the new route. |
 | [Cartoon Viaduct](examples/modeling/Cartoon%20Viaduct.vessel) | Drag **Look** to Gouache. Open **Three renders** and rotate the brush grain. |
 | [Overtime](examples/modeling/Overtime.vessel) | Switch Standby to Hello. CPU Load blends a wave into a slump and closes the robot's eyelids. |
+| [Night Swim](examples/Night%20Swim.vessel) | Stir the water with your pointer or send a beat into a glowing wake. |
 | [Crossfade](examples/Crossfade.vessel) | Mix indigo and amber light with a fader, turn the amber pattern with a knob and launch sparks with a pad. |
 | [Spectrum](examples/Spectrum.vessel) | Press **E** to tune Bass lift, Mid lift, High scatter and Settle together. |
 | [Fireworks](examples/Fireworks.vessel) | Change Tempo and Delay in Cues. Use Reflection in Lake to take the ripples from a faint glint to a second show on the water. |
@@ -263,7 +274,7 @@ Ask the agent to benchmark complex drafts before applying them. It can compare t
 
 ## Under the hood
 
-- **164 node types** cover cloth, water, particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **169 node types** cover cloth, water, particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
 - Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertex or index entries, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.

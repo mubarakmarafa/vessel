@@ -154,7 +154,12 @@ priv const RIPPLE_SURFACE:u64=160
 priv const CLOTH:u64=161
 priv const MIDI_CC:u64=162
 priv const MIDI_NOTE:u64=163
-priv const KINDS: u64 = 164
+priv const PLANKTON:u64 = 164
+priv const FLUID_FLOW:u64 = 165
+priv const AGITATION:u64 = 166
+priv const BIOLUMINESCENCE:u64 = 167
+priv const PARTICLE_ADVECTION:u64 = 168
+priv const KINDS: u64 = 169
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -164,7 +169,7 @@ priv fn output_type(id: u64) -> Port {
     if light_node(id) {return .Lights}
     if animation_kind(id) {return .Animation}
     if id == CAMERA { return .Camera }
-    if artwork_source(id) || id == PATH_LIGHTS || id == CAUSTICS { return .Texture }
+    if artwork_source(id) || id == PATH_LIGHTS || id == CAUSTICS || water_kind(id) { return .Texture }
     if id == VOLUME_NOISE || id == CURL_NOISE { return .Field }
     if id == RAMP || id == SURFACE_TEXTURE || id == PBR_TEXTURE { return .Colour }
     if source_kind(id) { return .Signal }
@@ -177,7 +182,7 @@ priv fn source_kind(k: u64) -> bool { midi_kind(k) || trigger_node(k) || k == SM
 priv fn effect(k: u64) -> bool { (k>=INK_OUTLINE && k<=PAINTERLY) || k==MOTION_TRACE || k==GRADIENT_MAP || k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { simulation_node(k) || k==LIQUID_SURFACE || k==PEEL_FACES || k==HULL_OUTLINE || k==BRUSH_STROKES || k==CEL_SHADE || light_node(k) || rig_kind(k) || k == PBR_TEXTURE || cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SIGNAL_RANGE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { simulation_node(k) || k==LIQUID_SURFACE || k==PEEL_FACES || k==HULL_OUTLINE || k==BRUSH_STROKES || k==CEL_SHADE || light_node(k) || rig_kind(k) || k == PBR_TEXTURE || cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SIGNAL_RANGE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || water_kind(k) || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -204,6 +209,7 @@ priv struct Plan {
     emitter:bool=false
     routes:Vec<u16> = []
     lights:SceneLights=SceneLights {}
+    tide:Option<TideProgram> = .None
     caustics: Option<CausticLight> = .None
     art: Vec<ArtTile> = []
     map_sources:Vec<MapSource> = []
@@ -318,6 +324,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         88 => 16
         162 => 1
         163 => MIDI_ANY
+        164 | 165 | 166 | 167 | 168 => 100
         155 => DISK_LIVE
         90 => LOCAL_CLOCK
         111 => 0
@@ -392,6 +399,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
     if from == OUTPUT || from == NOTE || from == NONE || depends_on(p,src,dst) { return false }
+    if water_kind(to) {return tide_accepts(from,to,field)}
     if light_node(to) {return if field {trim_input(from)} else {to!=WORLD && light_node(from)}}
     if light_node(from) {return false}
     if to==BLEND_ANIMATIONS {return animation_kind(from)}
@@ -521,6 +529,7 @@ priv fn peak(p: Patch,n: Node) -> f32 {
 }
 
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
+    if water_kind(n.kind) && n.signal!=NONE { return clamp(n.value.to_f32()*medium_input(p,n.signal,live),0.0,250.0) }
     if n.kind==ANIMATION_CLIP && n.signal!=NONE {return n.value.to_f32()+100.0*rig_input(p,n.signal,live)}
     if simulation_node(n.kind) || n.kind==MOTION_TRACE || n.kind==LIQUID_SURFACE || n.kind==PEEL_FACES || rig_kind(n.kind) || light_node(n.kind) {return n.value.to_f32()*rig_input(p,n.signal,live)}
     if n.kind == CAMERA { return camera_zoom_level(p,n,live) }
@@ -667,6 +676,12 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
             continue
         }
         let value = driven(p,n,live)
+        if water_kind(n.kind) {
+            let warning=focus_conflict(passes,false)
+            if !warning.is_empty() {return Plan {count:0,uniforms:u,warning}}
+            let tide=tide_program(p,cursor,live,view)
+            return Plan {count:1,tide:.Some(tide),uniforms:u,passes:move passes}
+        }
         if n.kind == CAUSTICS {
             let warning=focus_conflict(passes,false)
             if !warning.is_empty() {return Plan {count:0,uniforms:u,warning}}

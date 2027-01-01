@@ -2,9 +2,45 @@
 
 Open [Beacon](../examples/archive/Beacon.vessel) with **⌘O**, then **☰ → Agent activity → Try demo**. The outer mechanism turns as sessions work. Tools and generated tokens move separate parts. The red center lights up when an agent needs attention. [Cardinal](../examples/Cardinal.vessel) makes a stream of particles react to tools. [Loom](../examples/archive/Loom.vessel) weaves work and token activity into waves.
 
-The demo runs on a repeatable eight-second clock. It opens no listener. To connect a real session choose **Listen on this Mac**, then use one of the methods below. The default is **Off**. The listener lasts until you turn it off or quit.
+The demo runs on a repeatable eight-second clock. It opens no listener. To connect a real session choose **Listen → This Mac**, then use one of the methods below. The default is **Off**. The listener lasts until you turn it off or quit.
 
 ![Beacon receiving example events in the native Agent activity panel](agent-inputs.png)
+
+## Connect another Mac
+
+Run the board on just one Mac. For example, let a MacBook draw the water while a Mac mini runs Codex. Both need Vessel Preview 23 or later. On the mini you can quit the editor after setup. A small command inside Vessel handles the events while the link is open.
+
+1. **On the sending Mac**, put Vessel in `/Applications` or `~/Applications`. Use **☰ → Agent activity → This Mac → Copy hooks** for a [trusted project](#follow-an-interactive-project) or the [one-command method](#connect-one-command) with that Mac’s copy of Vessel. Repeat for each client you use. A link alone cannot see agent activity.
+2. Make sure your account can sign in over SSH from the receiving Mac. If needed, [enable Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac) on the sending Mac for only the intended account. Use a trusted network. Verify the host identity with the owner before first use. Sign-in must work without a prompt. A quick check from the receiver is `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes me@mini.local true` using your own destination. Vessel uses [OpenSSH](https://man.openbsd.org/ssh_config) and requires an already trusted host.
+3. **On the receiving Mac**, choose **☰ → Agent activity → Other Macs → Add Mac A…**. Enter an SSH alias or `user@host`. For a custom port, use a configured SSH alias. **Copy setup prompt** gives your agent these steps. Credentials never belong in a board or chat.
+4. **Waiting** means the helper has connected. Start a fresh agent turn on the mini. Look for **Linked** and a change on the meters. To check the connection without spending any tokens, send this sample on the mini while the link is open.
+
+```sh
+printf '%s\n' '{"session_id":"vessel-test","hook_event_name":"PreToolUse"}' | /Applications/Vessel.app/Contents/MacOS/vessel activity codex
+printf '%s\n' '{"session_id":"vessel-test","hook_event_name":"Stop"}' | /Applications/Vessel.app/Contents/MacOS/vessel activity codex
+```
+
+Look for one **Tool Calls** event in the next five seconds. This tests the route. An actual agent turn checks the host’s hook configuration too.
+
+### Pick a Mac on each node
+
+Open [Relay](../examples/inputs/Relay.vessel) with **⌘O**. Try **Agent activity → Try demo** first. The demo simulates Codex on This Mac and Claude on Mac A. In live mode any connected client can drive these two nodes.
+
+| Node | Machine | What moves |
+| --- | --- | --- |
+| Tool Calls | Mac A | Each pulse hits Strike in the Current group and creates a ring. |
+| Output Tokens | This Mac | A burst increases Shimmer in the Living light group. |
+
+For one shared motion, leave **All Macs** selected. It counts activity from this Mac and all linked Macs, including when two machines happen to report the same session ID. For separate reactions, duplicate the node and pick a different machine on each copy. Choose **Both**, **Codex** or **Claude** independently of the machine. The editor shows the host name next to its letter. The board stores only the slot. If you share a board, Mac A refers to the recipient’s A.
+
+![The computer menu on a Tool Calls node with illustrative host names](mac-picker.png)
+
+### Manage links
+
+- Add up to eight senders, A–H. A sender can serve one receiving Mac at a time. Each sender needs its own hooks. Local hooks can feed a local editor and the remote one at once. Events from other links are never forwarded.
+- **Disconnect** keeps the name. **Forget** frees the letter, so assigning another Mac to that letter will also redirect boards using it. **Off**, **Try demo** and quitting the receiver end all links. After a restart use **Connect** or **Link all**. Opening a board cannot start SSH.
+- **Check SSH / app** means to check the address, login and sender installation. **Install Vessel** means the command was missing. **Check helper** can mean an older app or extra text from a shell startup file. **Already sharing** means a receiver is still connected. Quit the old receiver or disconnect there and retry.
+- A lost connection clears that machine’s readings. The receiver retries a previously successful link while listening. There is no replay of events from before the connection. If a remote session starts mid-turn, the next event updates the board.
 
 ## Connect one command
 
@@ -50,4 +86,6 @@ This is a visual meter. It observes sessions that explicitly send events. It can
 
 Agent activity and [MCP editing](mcp.md) have independent switches. You can run Beacon with MCP off. The receiver accepts same-user connections on `~/Library/Caches/vessel-activity.sock`. The board gets an event type, host number, derived session identifier and counts. It receives no prompts, source text, tool arguments or transcripts. It has no background reader for your agent directories.
 
-Your patch stores wiring, sensitivity and host selection. Real typing and agent readings are excluded from MCP snapshots and pinned values. Agents can preview synthetic levels explicitly. For implementation details see the [receiver](../activity.blood), [signal mapping](../agent_frame.blood) and [Codex event format](https://developers.openai.com/codex/noninteractive).
+The list of SSH destinations lives on the receiver in `~/Library/Application Support/Vessel/Agent Macs`. The helper on each sender accepts the same narrow records over `vessel-activity.sock.out` and emits only a client number, event type, numeric session digest and optional token count. These events can reveal work patterns and when someone needs your attention. The link carries no graph commands. See the [sender](../activity_share.blood) and [link manager](../activity_links.blood).
+
+Your patch stores wiring, sensitivity, client and machine slot. Real typing and agent readings are excluded from MCP snapshots and pinned values. Agents can preview synthetic levels explicitly. For implementation details see the [receiver](../activity.blood), [signal mapping](../agent_frame.blood) and [Codex event format](https://developers.openai.com/codex/noninteractive).

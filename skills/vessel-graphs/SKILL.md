@@ -144,6 +144,13 @@ Appearance in mode `value=0` follows macOS. The signal is 0 in Light Mode, 1 in 
 
 WebSocket channel `value=1..8` takes normalized local data. Audition `simulate.socket_1` through `simulate.socket_8` at 0 and 1 and explain **Start & copy URL**. The user enables listening and gives the fresh URL to a trusted local sender. Keep that URL and actual feed values out of prompts and boards.
 
+## Stir water with different Macs
+
+- Start with **Night Swim** for a moving cove or put Plankton directly into Output for touch alone. Sweep (0) takes a 0–1 path position. Strike (1) reacts to a rising level. Force, Sensitivity, Afterglow and Sparks accept signals through lane 2 on their respective nodes.
+- Keep Fluid Flow → Agitation → Bioluminescence → Particle Advection → Plankton in order. Each step is optional. A direct link carries the simulation, while a side branch can use a transparent stage image. Put colour effects or Composite after the final water stage on each branch. Leave a direct path to Output when touch matters.
+- For **Agent Work**, **Tool Calls**, **Output Tokens** and **Attention**, read both `detail` (0 both clients, 1 Codex, 2 Claude) and `machine` (0 All Macs, 1 This Mac, 2–9 slots A–H). Preserve existing choices. Use one node per machine when they drive different things. Never invent a mapping from a computer name. The user manages links under **Agent activity → Other Macs**.
+- On **Relay**, test at time 0.4 with `simulate={"agent_macs":[{"machine":2,"tools":1},{"machine":1,"tokens":1}]}`. Swap the machine numbers. The swapped picture should match `simulate={}`. This is a routing check. Only claim a live connection after the user sees activity on their machine.
+
 ## Play a board from MIDI
 
 - Start with **Crossfade** for a two-scene mix. Inspect both sides of the Mixer group, then ask `vessel_describe_node` for MIDI CC, MIDI Note and Composite. Keep the user’s mappings on a remix. Each input is a normal Signal that can also drive a camera, colour, field strength or geometry.

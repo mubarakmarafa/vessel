@@ -1,0 +1,110 @@
+namespace vessel
+
+// This GPU probe is compiled only by the regression tests.
+// 256 independent reductions cover the entire native grids. No pixels and
+// no per-cell state cross the GPU boundary in normal playback.
+priv fn meter_source() -> str {
+    """
+kernel void tideMeasure(READ(field,0),READ(cells,1),READ(vel,2),WRITE(data,3),CELL) {
+    float4 population=0.,motion=0.,transport=0.;
+    uint w=field.get_width();
+    for (uint i=p.x;i<w*w;i+=dim.x) {
+        uint2 q=uint2(i%w,i/w);
+        float4 f=field.read(q);
+        population+=f;
+        float2 loc=bayCentre+span*((float2(q)+.5)/float(w)-.5);
+        transport.xy+=loc*f.y;
+    }
+    w=cells.get_width();
+    for (uint i=p.x;i<w*w;i+=dim.x) {
+        float4 cell=cells.read(uint2(i%w,i/w));
+        if (cell.w>0.) {
+            motion.x+=1.;
+            transport.zw+=cell.xy;
+        }
+    }
+    w=vel.get_width();
+    for (uint i=p.x;i<w*w;i+=dim.x) {
+        float2 u=vel.read(uint2(i%w,i/w)).xy;
+        motion.y+=dot(u,u);
+        motion.z=max(motion.z,length(u));
+    }
+    data.write(population,p);
+    data.write(motion,p+uint2(0,1));
+    data.write(transport,p+uint2(0,2));
+}
+"""
+}
+
+@derive(Copy)
+priv struct TideMeasure {
+    flash:f32=0.0
+    afterglow:f32=0.0
+    spent:f32=0.0
+    new_light:f32=0.0
+    count:f32=0.0
+    energy:f32=0.0
+    speed:f32=0.0
+    cx:f32=0.0
+    cz:f32=0.0
+    px:f32=0.0
+    pz:f32=0.0
+}
+
+priv fn tide_measure(gpu:Renderer) -> Option<TideMeasure> needs {Metal} {
+    let found:Option<TidePool>=for h in gpu.trails {
+        if h.water is .Some(result) {break .Some(result.clone())}
+    } else {.None}
+    let .Some(o)=found else {return .None}
+    let code=provide {std.mem.Arena} {
+        let text=std.ffi.CStr.from_str("${tide_waves()}\n${meter_source()}") ?? c""
+        Metal.string(Metal.stringClass(),text)
+    }
+    let error:u64=0
+    let .Some(lib)=Metal.library(gpu.device,code,0,mut error) else {return .None}
+    defer Metal.release(lib)
+    let .Some(pipe)=compute_pipeline(gpu.device,lib,c"tideMeasure") else {return .None}
+    defer Metal.release(pipe)
+    let d=Metal.descriptor(Metal.textureClass(),125,256,3,false)
+    Metal.usage(d,SHADER_WRITE)
+    Metal.storage(d,0)
+    let .Some(tex)=Metal.texture(gpu.device,d) else {return .None}
+    defer Metal.release(tex)
+    let cb=Metal.buffer(gpu.queue)
+    let enc=Metal.compute(cb)
+    Metal.setCompute(enc,pipe)
+    Metal.bind(enc,o.light,0)
+    Metal.bind(enc,o.cells,1)
+    Metal.bind(enc,o.current,2)
+    Metal.bind(enc,tex,3)
+    Metal.dispatch(enc,Size3 {width:256,height:1},Size3 {width:128,height:1})
+    Metal.end(enc)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb)!=4 {return .None}
+    let data=std.buf.filled<f32>(3072,0.0)
+    let target=std.buf.slice_mut<f32>(mut data,0,3072)
+    Metal.tideNumbers(tex,mut target,4096,Region {width:256,height:3},0)
+    let a=TideMeasure {}
+    for i in 0..256 {
+        let j=i*4
+        a.flash+=std.buf.get(data,j)
+        a.afterglow+=std.buf.get(data,j+1)
+        a.spent+=std.buf.get(data,j+2)
+        a.new_light+=std.buf.get(data,j+3)
+        a.count+=std.buf.get(data,j+1024)
+        a.energy+=std.buf.get(data,j+1025)
+        a.speed=std.f32.max(a.speed,std.buf.get(data,j+1026))
+        a.cx+=std.buf.get(data,j+2048)
+        a.cz+=std.buf.get(data,j+2049)
+        a.px+=std.buf.get(data,j+2050)
+        a.pz+=std.buf.get(data,j+2051)
+    }
+    if a.afterglow>0.0 {a.cx/=a.afterglow;a.cz/=a.afterglow}
+    if a.count>0.0 {a.px/=a.count;a.pz/=a.count}
+    .Some(a)
+}
+
+priv fn tide_row(i:u64,a:TideMeasure) -> str {
+    "${i} ${a.flash} ${a.afterglow} ${a.spent} ${a.new_light} ${a.count} ${a.energy} ${a.speed} ${a.cx} ${a.cz} ${a.px} ${a.pz}\n"
+}

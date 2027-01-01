@@ -1,0 +1,417 @@
+namespace vessel
+
+priv fn tide_shader() -> str {
+    "${tide_waves()}\n${tide_life()}\n${tide_optics()}\n${tide_scene()}\n"
+}
+
+// Adapted from Glowing Plankton by Lumaris (MIT).
+// The surface solver, current, population and particle pool have independent
+// resolutions. Only the actual ray frame scales with the Output resolution.
+priv const TIDE_FFT:Size3=Size3 {width:256,height:256}
+priv const TIDE_SURFACE:Size3=Size3 {width:768,height:768}
+priv const TIDE_LOW:Size3=Size3 {width:192,height:192}
+priv const TIDE_FLOW:Size3=Size3 {width:224,height:224}
+priv const TIDE_GLOW:Size3=Size3 {width:640,height:640}
+priv const TIDE_CELLS:Size3=Size3 {width:256,height:256}
+priv const TIDE_SKY:Size3=Size3 {width:1024,height:256}
+priv const TIDE_GROUP:Size3=Size3 {width:16,height:16}
+priv const TIDE_SLOT:u64=64
+
+// Switching between a card and a full-size Output must keep the wake alive.
+// Reflection is sampled through a disturbed normal, so it is safe to use
+// half linear resolution there. Primary coast, depth, water and light stay full.
+priv struct TideTargets {
+    owns:Vec<Obj>
+    coast:Obj, reflection:Obj, depth:Obj, reflect_depth:Obj, hdr:Obj
+    extent:Size3
+}
+priv fn tide_targets(device:Obj,extent:Size3) -> Option<TideTargets> needs {Metal} {
+    let owned:Vec<Obj>=[]
+    defer tide_free(owned)
+    let mirror=Size3 {width:(extent.width+1)/2,height:(extent.height+1)/2}
+    let .Some(coast)=tide_keep(mut owned,tide_image(device,extent,false,115,true)) else {return .None}
+    let .Some(reflection)=tide_keep(mut owned,tide_image(device,mirror,false,115,true)) else {return .None}
+    let .Some(reflect_depth)=tide_keep(mut owned,tide_image(device,mirror,false,252,true)) else {return .None}
+    let .Some(depth)=tide_keep(mut owned,tide_image(device,extent,false,252,true)) else {return .None}
+    let .Some(hdr)=tide_keep(mut owned,tide_image(device,extent,true,115,true)) else {return .None}
+    .Some(TideTargets {coast,reflection,depth,reflect_depth,hdr,extent,owns:std.mem.replace(mut owned,[])})
+}
+
+priv struct TideGPU {
+    pipes:Vec<Obj>
+    photos:Vec<Obj>
+    resources:Vec<Obj>
+    rocks:Obj, stone:Obj, sparks:Obj
+    kernel:Obj, scratch:Obj, swell:Obj
+    low:Obj, drift:Obj, divergence:Obj, relax:Obj
+    sky:Obj
+    screen:TideTargets
+}
+
+// The scene is shared, but each node owns its evolving state. Moving these
+// handles with the renderer's other histories also isolates gallery, agent
+// previews, composition branches and secondary Outputs.
+priv struct TidePool {
+    owns:Vec<Obj>
+    session:u64, stage:u64
+    wave:Obj, back:Obj, normal:Obj, current:Obj, pressure:Obj
+    light:Obj, trail:Obj, cells:Obj, spores:Obj
+    state:TideClock=TideClock {}
+}
+
+priv fn tide_free(handles:Vec<Obj>) needs {Metal} {
+    for handle in handles {Metal.release(handle)}
+}
+priv fn tide_close(o:TideGPU) needs {Metal} {tide_free(o.resources);tide_free(o.screen.owns)}
+priv fn tide_keep(mut owned:Vec<Obj>,o:Option<Obj>) -> Option<Obj> {
+    if o is .Some(handle) {owned.push(handle)}
+    o
+}
+
+priv fn tide_image(device:Obj,size:Size3,mips:bool=false,format:u64=115,target:bool=false) -> Option<Obj> needs {Metal} {
+    let desc=Metal.descriptor(Metal.textureClass(),format,size.width,size.height,mips)
+    Metal.usage(desc,if format==252 {RENDER_TARGET} else if target {RENDER_TARGET|SHADER_READ|SHADER_WRITE} else {SHADER_READ|SHADER_WRITE})
+    Metal.storage(desc,2)
+    Metal.texture(device,desc)
+}
+priv fn tide_mips(cb:Obj,tex:Obj) needs {Metal} {
+    let b=Metal.blit(cb)
+    Metal.generateMips(b,tex)
+    Metal.end(b)
+}
+priv fn tide_photo(device:Obj,cb:Obj,index:u64) -> Option<Obj> needs {Metal} {
+    let bytes=std.enc.base64_decode_vec(tide_asset(index),.Standard) ?? return .None
+    let img=image.decode(bytes.view_range(0,bytes.len()),image.Caps {max_pixels:4200000}) ?? return .None
+    let w=img.w.to_u64()
+    let h=img.h.to_u64()
+    let desc=Metal.descriptor(Metal.textureClass(),70,w,h,true)
+    Metal.storage(desc,0)
+    Metal.usage(desc,SHADER_READ)
+    let .Some(tex)=Metal.texture(device,desc) else {return .None}
+    Metal.upload(tex,Region {width:w,height:h},0,img.pixels.view_range(0,img.pixels.len()),4*w)
+    tide_mips(cb,tex)
+    .Some(tex)
+}
+
+// Packed signed 16-bit vertices and triangle indices from the reference.
+priv fn tide_mesh(device:Obj) -> Option<Obj> needs {Metal} {
+    let bytes=std.enc.base64_decode_vec(tide_asset(10),.Standard) ?? return .None
+    if bytes.len()!=499700+110982*4 {return .None}
+    Metal.tideBytes(device,bytes.slice(0,bytes.len()),bytes.len(),0)
+}
+
+priv fn tide_stone(device:Obj,lib:Obj) -> Option<Obj> needs {Metal} {
+    let cls=Metal.stringClass()
+    let .Some(v)=Metal.function(lib,Metal.string(cls,c"tideStone")) else {return .None}
+    defer Metal.release(v)
+    let .Some(f)=Metal.function(lib,Metal.string(cls,c"tideBasalt")) else {return .None}
+    defer Metal.release(f)
+    let desc=Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc,v)
+    Metal.fragment(desc,f)
+    Metal.format(Metal.item(Metal.colors(desc),0),RGBA16_FLOAT)
+    Metal.depthFormat(desc,252)
+    let error:u64=0
+    let result=Metal.renderPipeline(device,desc,mut error)
+    if result.is_none() && error!=0 {Metal.report(error)}
+    result
+}
+
+priv fn tide_library(device:Obj) -> Option<Obj> needs {Metal} {
+    let error:u64=0
+    let code=provide {std.mem.Arena} {
+        let text=std.ffi.CStr.from_str(tide_shader()) ?? c""
+        Metal.string(Metal.stringClass(),text)
+    }
+    let lib=Metal.library(device,code,0,mut error)
+    if lib.is_none() && error!=0 {Metal.report(error)}
+    lib
+}
+
+priv fn tide_open(device:Obj,cb:Obj,extent:Size3) -> Option<TideGPU> needs {Metal} {
+    let owned:Vec<Obj>=[]
+    defer tide_free(owned)
+    let .Some(lib)=tide_library(device) else {return .None}
+    defer Metal.release(lib)
+    let pipes:Vec<Obj>=[]
+    for name in [c"tideSeed",c"tideRow",c"tideColumn",c"tideBands",c"tideRipple",
+                 c"tideSlope",c"tideDrift",c"tideDivergence",c"tidePressure",c"tideProject",
+                 c"tideFlash",c"tideAdvance",c"tideSky",c"tideWater",c"tideFinish"] {
+        let .Some(pipe)=tide_keep(mut owned,compute_pipeline(device,lib,name)) else {return .None}
+        pipes.push(pipe)
+    }
+    let .Some(rocks)=tide_keep(mut owned,tide_mesh(device)) else {return .None}
+    let .Some(stone)=tide_keep(mut owned,tide_stone(device,lib)) else {return .None}
+    let .Some(sparks)=tide_keep(mut owned,caustic_pass(device,lib,c"tideCell",c"tidePoint")) else {return .None}
+    let photos:Vec<Obj>=[]
+    for i in 0..10 {
+        let .Some(photo)=tide_keep(mut owned,tide_photo(device,cb,i)) else {return .None}
+        photos.push(photo)
+    }
+    let .Some(kernel)=tide_keep(mut owned,tide_image(device,TIDE_FFT,false,125)) else {return .None}
+    let .Some(scratch)=tide_keep(mut owned,tide_image(device,TIDE_FFT,false,125)) else {return .None}
+    let .Some(swell)=tide_keep(mut owned,tide_image(device,TIDE_FFT,true)) else {return .None}
+    let .Some(low)=tide_keep(mut owned,tide_image(device,TIDE_LOW,false,25)) else {return .None}
+    let .Some(drift)=tide_keep(mut owned,tide_image(device,TIDE_FLOW,false,65)) else {return .None}
+    let .Some(divergence)=tide_keep(mut owned,tide_image(device,TIDE_FLOW,false,25)) else {return .None}
+    let .Some(relax)=tide_keep(mut owned,tide_image(device,TIDE_FLOW,false,25)) else {return .None}
+    let .Some(sky)=tide_keep(mut owned,tide_image(device,TIDE_SKY,true)) else {return .None}
+    let .Some(screen)=tide_targets(device,extent) else {return .None}
+    .Some(TideGPU {pipes:move pipes,photos:move photos,resources:std.mem.replace(mut owned,[]),
+        rocks,stone,sparks,kernel,scratch,swell,low,drift,divergence,relax,sky,screen:move screen})
+}
+
+priv fn tide_pool(device:Obj,session:u64,stage:u64) -> Option<TidePool> needs {Metal} {
+    let owned:Vec<Obj>=[]
+    defer tide_free(owned)
+    let .Some(wave)=tide_keep(mut owned,tide_image(device,TIDE_SURFACE,true,65)) else {return .None}
+    let .Some(back)=tide_keep(mut owned,tide_image(device,TIDE_SURFACE,true,65)) else {return .None}
+    let .Some(normal)=tide_keep(mut owned,tide_image(device,TIDE_SURFACE)) else {return .None}
+    let .Some(current)=tide_keep(mut owned,tide_image(device,TIDE_FLOW,false,65)) else {return .None}
+    let .Some(pressure)=tide_keep(mut owned,tide_image(device,TIDE_FLOW,false,25)) else {return .None}
+    let .Some(light)=tide_keep(mut owned,tide_image(device,TIDE_GLOW,true)) else {return .None}
+    let .Some(trail)=tide_keep(mut owned,tide_image(device,TIDE_GLOW,true)) else {return .None}
+    let .Some(cells)=tide_keep(mut owned,tide_image(device,TIDE_CELLS,false,125)) else {return .None}
+    let .Some(spores)=tide_keep(mut owned,tide_image(device,TIDE_CELLS,false,125)) else {return .None}
+    .Some(TidePool {owns:std.mem.replace(mut owned,[]),session,stage,
+        wave,back,normal,current,pressure,light,trail,cells,spores})
+}
+
+// Transfer ownership rather than copying a previous frame's particle and
+// wave textures. A repeated wire in a composite consumes the same step.
+priv fn take_pool(mut layers:Vec<LayerHistory>,program:TideProgram,session:u64) -> Option<TidePool> {
+    for i in 0..layers.len() {
+        if layers[i].slot==program.node && layers[i].water is .Some(pool) &&
+           pool.session==session && pool.stage==program.stage {
+            return layers[i].water.take()
+        }
+    }
+    .None
+}
+priv fn store_pool(mut layers:Vec<LayerHistory>,move pool:TidePool) needs {Metal} {
+    // Path zero is reserved for data buffers and never sampled as Feedback.
+    let slot=pool.state.id
+    let texture=Metal.retain(pool.normal)
+    layers.push(LayerHistory {path:0,slot,texture,water:.Some(move pool)})
+}
+
+priv fn tide_grid(o:TideGPU,cb:Obj,which:u64,params:buf<f32>,size:Size3,slots:Vec<Obj>) needs {Metal} {
+    let e=Metal.compute(cb)
+    Metal.setCompute(e,o.pipes[which])
+    Metal.computeValues(e,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    for i in 0..slots.len() {Metal.bind(e,slots[i],i)}
+    Metal.dispatch(e,size,if which==1 || which==2 {Size3 {width:256,height:1}} else {TIDE_GROUP})
+    Metal.end(e)
+}
+
+priv fn tide_rocks(o:TideGPU,water:TidePool,cb:Obj,depth_state:Obj,params:buf<f32>,mirror:bool) needs {Metal} {
+    let pass=Metal.pass(Metal.passClass())
+    let color=Metal.item(Metal.colors(pass),0)
+    Metal.target(color,if mirror {o.screen.reflection} else {o.screen.coast})
+    Metal.clear(color,ClearColor {})
+    Metal.load(color,2)
+    Metal.store(color,1)
+    let z=Metal.depthTarget(pass)
+    Metal.target(z,if mirror {o.screen.reflect_depth} else {o.screen.depth})
+    Metal.load(z,2)
+    Metal.store(z,0)
+    let r=Metal.render(cb,pass)
+    Metal.setRender(r,o.stone)
+    Metal.setDepth(r,depth_state)
+    Metal.vertexBuffer(r,o.rocks,0,0)
+    Metal.values(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,1)
+    Metal.fragmentValues(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,1)
+    Metal.fragmentTexture(r,water.light,2)
+    let starts=[0u64,41991,83988,110982]
+    for i in 0..3 {
+        Metal.fragmentTexture(r,o.photos[3+2*i],0)
+        Metal.fragmentTexture(r,o.photos[4+2*i],1)
+        Metal.indexed(r,3,starts[i+1]-starts[i],1,o.rocks,499700+starts[i]*4,1)
+    }
+    Metal.end(r)
+}
+
+priv fn tide_points(o:TideGPU,water:TidePool,cb:Obj,params:buf<f32>) needs {Metal} {
+    let pass=Metal.pass(Metal.passClass())
+    let color=Metal.item(Metal.colors(pass),0)
+    Metal.target(color,o.screen.hdr)
+    Metal.load(color,1)
+    Metal.store(color,1)
+    let r=Metal.render(cb,pass)
+    Metal.setRender(r,o.sparks)
+    Metal.values(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    Metal.vertexTexture(r,water.cells,0)
+    Metal.vertexTexture(r,o.swell,1)
+    Metal.vertexTexture(r,water.normal,2)
+    Metal.vertexTexture(r,water.light,3)
+    Metal.fragmentTexture(r,o.screen.coast,0)
+    let spray=if water.stage==PLANKTON {4u64*40} else {0u64}
+    Metal.draw(r,0,0,TIDE_CELLS.width*TIDE_CELLS.height+spray,1)
+    Metal.end(r)
+}
+
+priv fn tide_swell(o:TideGPU,cb:Obj,params:buf<f32>) needs {Metal} {
+    // The two Stockham transforms run in threadgroup memory. Only the
+    // transposed intermediate and resolved swell leave the threadgroup.
+    tide_grid(o,cb,1,params,TIDE_FFT,[o.kernel,o.scratch])
+    tide_grid(o,cb,2,params,TIDE_FFT,[o.scratch,o.swell])
+    tide_mips(cb,o.swell)
+}
+
+priv fn tide_current(o:TideGPU,water:TidePool,cb:Obj,params:buf<f32>) needs {Metal} {
+    tide_grid(o,cb,6,params,TIDE_FLOW,[water.current,o.photos[0],o.drift])
+    tide_grid(o,cb,7,params,TIDE_FLOW,[o.drift,o.divergence])
+    // 18 pressure iterations. Paired so pressure always holds the result.
+    for _ in 0..9 {
+        tide_grid(o,cb,8,params,TIDE_FLOW,[water.pressure,o.divergence,o.relax])
+        tide_grid(o,cb,8,params,TIDE_FLOW,[o.relax,o.divergence,water.pressure])
+    }
+    tide_grid(o,cb,9,params,TIDE_FLOW,[o.drift,water.pressure,o.photos[0],water.current])
+}
+
+priv fn tide_tick(o:TideGPU,mut water:TidePool,cb:Obj,params:buf<f32>) needs {Metal} {
+    if water.stage==PLANKTON {tide_swell(o,cb,params)}
+    if !water.state.disturbed {return}
+    let age=water.state.tick-water.state.since
+    if age>=420 {
+        // A motionless sea has no small waves or live sparks. Let the
+        // reserve replenish without continuing to project a current.
+        if age==420 {
+            tide_grid(o,cb,0,params,TIDE_SURFACE,[o.kernel,water.wave,water.current,water.pressure,water.light,water.cells,water.normal])
+        }
+        if water.stage==FLUID_FLOW {return}
+        tide_grid(o,cb,10,params,TIDE_GLOW,[water.light,water.current,water.normal,o.photos[0],water.trail])
+        let old=water.light
+        water.light=water.trail
+        water.trail=old
+        return
+    }
+    // A standalone velocity mask does not need a wave or light solve.
+    if water.stage==FLUID_FLOW {tide_current(o,water,cb,params);return}
+    tide_mips(cb,water.wave)
+    tide_grid(o,cb,3,params,TIDE_LOW,[water.wave,o.low])
+    tide_grid(o,cb,4,params,TIDE_SURFACE,[water.wave,o.low,o.photos[0],water.current,o.swell,water.back])
+    let surface=water.wave
+    water.wave=water.back
+    water.back=surface
+    tide_grid(o,cb,5,params,TIDE_SURFACE,[water.wave,water.normal])
+    tide_current(o,water,cb,params)
+    tide_grid(o,cb,10,params,TIDE_GLOW,[water.light,water.current,water.normal,o.photos[0],water.trail])
+    let ink=water.light
+    water.light=water.trail
+    water.trail=ink
+    if water.stage!=PLANKTON && water.stage!=PARTICLE_ADVECTION {return}
+    tide_grid(o,cb,11,params,TIDE_CELLS,[water.cells,water.current,water.light,water.spores])
+    let seeds=water.cells
+    water.cells=water.spores
+    water.spores=seeds
+}
+
+priv fn tide_physics(o:TideGPU,mut water:TidePool,cb:Obj,program:TideProgram,mut params:buf<f32>,reset:bool) needs {Metal} {
+    tide_view(program,mut params)
+    let tick=(program.time*60.0+0.5).to_u64()
+    let fresh=(reset && program.time<=0.0) || water.state.id!=program.node || tick<water.state.tick || tick>water.state.tick+16
+    if fresh {
+        let serial=if program.touch.down {0u32} else {water.state.serial}
+        water.state=TideClock {id:program.node,tick,serial}
+        tide_put(mut params,0,program.time,program.gain,(tick%65536).to_f32(),1.0)
+        tide_grid(o,cb,0,params,TIDE_SURFACE,[o.kernel,water.wave,water.current,water.pressure,water.light,water.cells,water.normal])
+    }
+    let advance=if fresh {1} else {tick-water.state.tick}
+    for _ in 0..advance {
+        if !fresh {water.state.tick+=1}
+        tide_step(mut water.state,program,mut params,fresh)
+        tide_tick(o,mut water,cb,params)
+    }
+    tide_put(mut params,0,program.time,program.gain,(tick%65536).to_f32(),0.0)
+    if (program.stage==PLANKTON || program.stage==BIOLUMINESCENCE) && (fresh || (advance>0 && water.state.disturbed)) {
+        tide_mips(cb,water.light)
+    }
+    if advance==0 && program.stage==PLANKTON {
+        // Resizing while paused may follow a gallery frame at another time.
+        tide_swell(o,cb,params)
+        tide_rings(water.state,mut params)
+    }
+    if program.stage==PLANKTON && (fresh || advance==0 || tick%20<advance) {
+        tide_grid(o,cb,12,params,TIDE_SKY,[o.photos[9],o.sky])
+        tide_mips(cb,o.sky)
+    }
+}
+
+// File-mode previews have their own renderer. Replay programmable controls
+// for at most two seconds with a fixed sensor snapshot. No synthetic touch.
+priv fn tide_preroll(mut gpu:Renderer,p:Patch,plan:Plan,snapshot:Signals) -> bool needs {Metal} {
+    let saved:Vec<LayerHistory>=[]
+    if !warm_water(mut gpu,mut saved,p,plan,snapshot,120) {
+        release_layers(saved)
+        return false
+    }
+    while saved.try_pop() is .Some(h) {gpu.trails.push(move h)}
+    true
+}
+
+priv fn warm_water(mut gpu:Renderer,mut saved:Vec<LayerHistory>,p:Patch,plan:Plan,snapshot:Signals,steps:u64) -> bool needs {Metal} {
+    for branch in plan.branches {
+        if !warm_water(mut gpu,mut saved,p,branch,snapshot,steps) {return false}
+    }
+    let .Some(scene)=plan.tide else {return true}
+    if scene.time<=0.0 || scene.node>=p.nodes.len() {return true}
+    let seed=p.nodes[scene.node]
+    if seed.src==NONE && seed.field==NONE {return true}
+    for h in saved {if h.slot==scene.node && h.water.is_some() {return true}}
+    let end=(scene.time*60.0+0.5).to_u64()
+    if end==0 {return true}
+    let first=if end>steps {end-steps} else {0u64}
+    let cb=Metal.buffer(gpu.queue)
+    if gpu.sea.is_none() {gpu.sea=tide_open(gpu.device,cb,gpu.grid)}
+    let .Some(o)=gpu.sea else {return false}
+    let .Some(water)=tide_pool(gpu.device,gpu.dynamics.session,scene.stage) else {return false}
+    let live=snapshot.clone()
+    let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    for j in first..end {
+        live.seconds=j.to_f32()/60.0
+        let program=tide_program(p,scene.node,live,Settings {})
+        tide_physics(o,mut water,cb,program,mut params,j==first)
+        if j+1==end || (j+1-first)%12==0 {
+            Metal.commit(cb)
+            Metal.wait(cb)
+            if Metal.status(cb)!=4 {tide_free(water.owns);return false}
+            if j+1<end {cb=Metal.buffer(gpu.queue)}
+        }
+    }
+    store_pool(mut saved,move water)
+    true
+}
+
+priv fn encode_tide(mut gpu:Renderer,cb:Obj,program:TideProgram,dst:Obj,reset:bool,mut layers:Vec<LayerHistory>) -> bool needs {Metal} {
+    let size=gpu.grid
+    if gpu.sea.is_none() {gpu.sea=tide_open(gpu.device,cb,size)}
+    let .Some(o)=std.mem.replace(mut gpu.sea,.None) else {return false}
+    if o.screen.extent.width!=size.width || o.screen.extent.height!=size.height {
+        let .Some(next)=tide_targets(gpu.device,size) else {gpu.sea=.Some(move o);return false}
+        tide_free(o.screen.owns)
+        o.screen=move next
+    }
+    let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    let session=gpu.dynamics.session
+    let existing=take_pool(mut layers,program,session)
+    if existing.is_none() {existing=take_pool(mut gpu.trails,program,session)}
+    if existing.is_none() {existing=tide_pool(gpu.device,session,program.stage)}
+    let .Some(water)=move existing else {gpu.sea=.Some(move o);return false}
+    tide_physics(o,mut water,cb,program,mut params,reset)
+    tide_put(mut params,12,1.0,size.width.to_f32(),size.height.to_f32(),0.0)
+    if program.stage==PLANKTON {
+        tide_rocks(o,water,cb,gpu.state,params,false)
+        tide_put(mut params,12,-1.0,size.width.to_f32(),size.height.to_f32(),0.0)
+        tide_rocks(o,water,cb,gpu.state,params,true)
+    }
+    tide_grid(o,cb,13,params,size,[o.swell,water.normal,water.light,o.sky,o.screen.coast,o.screen.reflection,o.photos[1],o.photos[2],water.current,o.screen.hdr])
+    if (program.stage==PLANKTON || program.stage==PARTICLE_ADVECTION) && water.state.disturbed &&
+        water.state.tick-water.state.since<420 {tide_points(o,water,cb,params)}
+    if program.stage!=FLUID_FLOW && program.stage!=AGITATION {tide_mips(cb,o.screen.hdr)}
+    tide_grid(o,cb,14,params,size,[o.screen.hdr,dst])
+    store_pool(mut layers,move water)
+    gpu.sea=.Some(move o)
+    true
+}

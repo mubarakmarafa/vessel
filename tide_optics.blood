@@ -1,0 +1,203 @@
+namespace vessel
+
+priv fn tide_optics() -> str {
+    """
+// Spectral lighting from the population. Blurred mip levels act as
+// increasingly broad pools of light on surfaces away from the cells.
+float intensity(texture2d<float> lamp,float2 pos,float mip) {
+    float2 u=bay(pos);
+    // Let the clamp sampler continue smoothly beyond the light domain.
+    return dot(lamp.sample(edge,u,level(mip)).xy,float2(1.,.55));
+}
+float3 irradiance(texture2d<float> glow,float2 pos,float h,thread float2& grad) {
+    float m=log2(max(h,.03f)*float(glow.get_width())/span)+.9;
+    float offset=.0125*exp2(m);
+    float nearLight=intensity(glow,pos,m);
+    float wide=intensity(glow,pos,m+1.10);
+    // Keep weak regions from becoming a hard light boundary. Estimate a
+    // direction over the receiver's footprint, with distance falloff.
+    grad=float2(intensity(glow,pos+X*offset,m)-intensity(glow,pos-X*offset,m),
+                intensity(glow,pos+Y*offset,m)-intensity(glow,pos-Y*offset,m))/(nearLight+.45*wide+.045f);
+    return blue*(nearLight*.82+wide*.18)*1.68;
+}
+float4 projectSea(constant Sea &f,float3 world) {
+    float3 d=world-f.eye.xyz;
+    float w=dot(d,f.forward.xyz);
+    return float4(dot(d,f.right.xyz)/(f.eye.w*f.right.w),dot(d,f.up.xyz)/f.eye.w,
+                  (w-.1)*(200./199.9),w);
+}
+float2 screen(float4 q) {return q.xy/q.w*float2(.5,-.5)+.5;}
+
+struct Basalt {
+    float4 clip [[position]];
+    float3 pos,normal;
+    float2 uv;
+    float ambient;
+};
+vertex Basalt tideStone(device const short *mesh [[buffer(0)]],constant Sea& f [[buffer(1)]],
+                        uint i [[vertex_id]]) {
+    device const short *v=mesh+10*i;
+    Basalt b;
+    b.pos=float3(v[0],v[1],v[2])*(12./32767.);
+    b.normal=float3(v[4],v[5],v[6])*(1./32767.);
+    b.ambient=float(v[3])/32767.;
+    b.uv=float2(v[8],v[9])*(1./32767.);
+    b.clip=projectSea(f,b.pos*float3(1,f.size.x,1));
+    return b;
+}
+fragment half4 tideBasalt(Basalt s [[stage_in]],READ(albedo,0),READ(norm,1),READ(glow,2),
+                         constant Sea &f [[buffer(1)]]) {
+    if (f.size.x<0. && s.pos.y<-.01) discard_fragment();
+    float3 n=normalize(s.normal),view=normalize(f.eye.xyz-s.pos);
+    float3 pigment=albedo.sample(tile,s.uv).rgb;
+    pigment*=pigment;
+    float3 bump=norm.sample(tile,s.uv).rgb*2.-1.;
+    float3 a=cross(dfdy(s.pos),n),b=cross(n,dfdx(s.pos));
+    float2 du=dfdx(s.uv),dv=dfdy(s.uv);
+    float3 t=a*du.x+b*dv.x,bin=a*du.y+b*dv.y;
+    float inv=rsqrt(max(dot(t,t),dot(bin,bin))+1.e-16);
+    float3 nn=normalize((t*bump.x+bin*bump.y)*inv+n*bump.z);
+    float wet=1.-smoothstep(.02,.13,s.pos.y+.07*(n2(s.pos.xz*9.)-.5));
+    pigment=mix(dot(pigment,float3(.3,.5,.2)),pigment,.75)*mix(1.,.26,wet);
+    float ao=.1+.9*square(s.ambient);
+    float sky=saturate(nn.y*.5+.5);
+    float3 ambient=mix(float3(.030,.052,.090),float3(.014,.030,.075),sky)*(.35+.65*sky);
+    ambient+=float3(.16,.075,.026)*pow(saturate(dot(nn,normalize(float3(-.3,.1,-.95)))*.5+.5),4.);
+    float3 c=1.9*pigment*ambient*ao;
+    float2 g;
+    float h=abs(s.pos.y);
+    float3 light=f.frame.y*irradiance(glow,s.pos.xz+n.xz*.1,.12+.8*h,g);
+    float3 L=normalize(float3(g.x*1.2+n.x*.7,-sign(s.pos.y+.02)*(h+.08)*3.,g.y*1.2+n.z*.7));
+    float nl=dot(nn,L);
+    c+=pigment*light*(.35+.65*saturate(nl*.6+.4))*(.4+.6*ao)*exp(-3.4*h)*1.7*smoothstep(-.15,.75,nl);
+    float F=.02+.98*pow(1.-saturate(dot(nn,view)),5.);
+    float3 r=reflect(-view,nn);
+    c+=(.12+1.5*wet)*F*(mix(float3(.05,.08,.12),float3(.012,.028,.07),saturate(r.y))*.8*step(-.2,r.y)
+                          +light*.35*saturate(-r.y+.5))*ao;
+    return half4(half3(max(c,0.)),half(distance(s.pos,f.eye.xyz)));
+}
+
+// Cell vertices sample two physical surfaces. Sparks fade independently,
+// move with the current and are seen at a refracted apparent depth.
+struct Fleck {
+    float4 clip [[position]];
+    float radius [[point_size]];
+    float3 ink;
+    float range;
+};
+// A handful of ballistic droplets leave the surface on impact. Their
+// colour comes from the actual plankton below, then they fall into the sea.
+Fleck spray(constant Sea& f,uint slot,texture2d<float> sea,texture2d<float> light) {
+    float4 ring=f.ring[slot/40u];
+    Fleck hidden={float4(3,3,0,1),1.,0.,0.};
+    if (ring.w<=0. || ring.z>.56 || f.up.w>.5) return hidden;
+    uint id=(slot%40u)+permuteSea(uint((ring.x+ring.y+18.)*1077.1));
+    float angle=rnd(id)*6.283185;
+    float2 dir=float2(cos(angle),sin(angle));
+    float t=ring.z-.012-rnd(id+101u)*.065;
+    float up=(1.0+1.44*rnd(id+151u))*sqrt(ring.w);
+    float h=.018+t*(up-4.905*t);
+    if (t<0. || h<.0) return hidden;
+    float2 pos=ring.xy+dir*(.034+t*(.17+.69*rnd(id+201u))*ring.w);
+    float3 world=float3(pos.x,sea.sample(tile,pos/tideLength,level(1.)).x+h,pos.y);
+    float4 clip=projectSea(f,world);
+    float strength=intensity(light,ring.xy+dir*.11,2.7);
+    float size=.0024+.005*pow(rnd(id+320u),4.);
+    float rad=clamp(size*f.size.z/(2.*f.eye.w*max(.05f,clip.w)),1.f,5.f);
+    float3 c=float3(.06,.11,.18)+mix(float3(.14,.67,1.),float3(.58,.93,1.),rnd(id+461u))
+              *f.frame.y*min(3.f,strength)*smoothstep(.0,.039,h);
+    return {clip,rad*2.,c,distance(f.eye.xyz,world)};
+}
+vertex Fleck tideCell(READ(cells,0),READ(sea,1),READ(wave,2),READ(field,3),SEA,uint id [[vertex_id]]) {
+    uint w=cells.get_width();
+    if (id>=w*w) return spray(f,id-w*w,sea,field);
+    float4 s=cells.read(uint2(id%w,id/w));
+    if(s.w<=0.)return {float4(3,3,0,1),1.,float3(0),0.};
+    float3 h=float3(rnd(id+31337u),rnd(id+57u),rnd(id+647u));
+    if (f.up.w>3.5) {
+        // Flat layers and the touch surface share a 6.4 x 4 metre window.
+        float2 clip=float2(s.x/3.2,-(s.y+3.1)*.5);
+        float radius=clamp((.0028+.009*pow(h.z,4.))*f.size.z*.25,1.25,8.);
+        float spark=pow(s.w,1.5)*(.32+6.4*pow(h.y,10.));
+        float3 colour=mix(float3(.05,.52,1.),float3(.88,1.,1.),h.x);
+        return {float4(clip,0.,1.),2.*radius,colour*spark*(1.+3.*f.accents.x),0.};
+    }
+    float4 a=sea.sample(tile,s.xy/tideLength,level(1));
+    float4 b=wave.sample(edge,pond(s.xy),level(0));
+    float3 eye=f.eye.xyz-float3(s.x,0,s.y);
+    float cs=eye.y/length(eye);
+    float3 p=float3(s.x,a.x+b.x-s.z*mix(.42,.75,cs),s.y);
+    p.xz+=(a.yz+b.yz)*s.z*.33;
+    float4 clip=projectSea(f,p);
+    float projected=f.size.z/(2.*f.eye.w*max(clip.w,.05f));
+    float size=(.00195+.0058*square(h.z*h.z))*(1.+s.z*1.5)*projected;
+    float radius=clamp(size,1.3,7.);
+    float twinkle=.7+.5*sin(f.frame.x*(9.+20.*h.y)+40.*h.x);
+    twinkle*=1.+f.accents.x*(1.+4.*h.z);
+    float pulse=(1.-smoothstep(.93,1.,s.w))*pow(s.w,1.6)*twinkle;
+    float b0=(.24+6.75*pow(h.y,13.))*pulse*saturate(square(size/radius))*exp(-2.6*s.z);
+    float3 color=mix(float3(.05,.62,1.),float3(.35,.95,1.),h.x);
+    return {clip,radius*2.,color*(f.frame.y*b0*3.6*(1.-pow(1.-cs,5.))),distance(f.eye.xyz,p)};
+}
+fragment half4 tidePoint(Fleck v [[stage_in]],float2 xy [[point_coord]],READ(rocks,0)) {
+    float r=2.*length(xy-.5);
+    float z=v.range>0.?rocks.read(uint2(v.clip.xy)).a:0.;
+    if (r>1. || (z>0. && z<v.range-.04)) discard_fragment();
+    return half4(half3(v.ink*(exp(-r*r*7.)+.1*square(1.-r))),0.h);
+}
+
+constant float3 lanterns[6]={float3(-.545,.0085,.75),float3(-.505,.0065,.35),
+    float3(-.178,.0080,1.05),float3(-.150,.006,.4),float3(.085,.007,.55),float3(.46,.010,.85)};
+float3 lampTint(int i){return i==2?float3(.9,.95,1.):float3(1.,.62,.26);}
+float headland(float a) {
+    float k=(1.-smoothstep(-.35,.55,a))*smoothstep(-2.4,-.7,a)
+            +.8*smoothstep(.5,1.3,a)*(1.-smoothstep(1.8,3.,a));
+    float h=.022+.012*sin(7.*a+.6)+.007*sin(17.*a+2.)+.003*sin(41.*a);
+    return .004+k*(h+.0022*(n2(float2(240.*a,0.))-.5)+.0012*(n2(float2(800.*a,3.))-.5));
+}
+float3 ridge(float3 sky,float a,float e,float width) {
+    float3 land=float3(.0032,.005,.009)+float3(.020,.0095,.004)*exp(-square(a+.30)*3.-e*30.);
+    land+=float3(.01,.014,.02)*exp(-e*180.);
+    float h=headland(a);
+    float3 c=mix(land,sky,smoothstep(h-width,h+width,e));
+    for (int i=0;i<6;i++) {
+        float s2=1.1e-6+.5*width*width;
+        float2 d=float2(a,e)-lanterns[i].xy;
+        c+=lampTint(i)*lanterns[i].z*exp(-dot(d,d)/s2)*2.*min(2.86e-6/s2,2.6f);
+    }
+    return c;
+}
+kernel void tideSky(READ(milky,0),WRITE(sky,1),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float a=(uv.x-.5)*2.*M_PI_F,el=uv.y*uv.y*M_PI_F*.5,e=sin(el);
+    float3 c=mix(float3(.0044,.0150,.0440),float3(.0024,.0068,.0215),smoothstep(.05,.8,e));
+    c=mix(c,float3(.019,.043,.076),exp(-e*8.5));
+    float warm=exp(-square(a+.30)*5.5);
+    c+=float3(.30,.125,.032)*warm*exp(-e*27.)+float3(.03,.017,.016)*exp(-square(a+.3)*1.6-e*8.);
+    float3 dust=milky.sample(dome,float2(uv.x,1.-uv.y*uv.y),level(0.)).rgb;
+    c+=max(pow(dust,float3(1.65))-.07,0.)*float3(.05,.06,.084)*smoothstep(.02,.35,e);
+    float2 q=float2(a*2.6+f.frame.x*.0016,e*15.);
+    float n=.78*clouds(q+clouds(q*2.3)*.55)+.22*clouds(q*float2(5,6)+4.);
+    float bank=smoothstep(.50,.74,n)*smoothstep(.015,.07,e)*(1.-smoothstep(.12,.36,e));
+    c=mix(c,mix(float3(.012,.019,.036),float3(.19,.088,.040),warm*exp(-e*9.)),bank*.58);
+    sky.write(float4(c*.7,1.),p);
+}
+float3 skyAt(texture2d<float> sky,float a,float e,float mip) {
+    float2 uv=float2(a/(2.*M_PI_F)+.5,sqrt(asin(saturate(e))*(2./M_PI_F)));
+    return sky.sample(dome,uv,level(mip)).rgb;
+}
+float3 skyView(texture2d<float> sky,float3 d,constant Sea& f) {
+    float a=atan2(d.x,-d.z),e=max(0.f,d.y);
+    float3 c=skyAt(sky,a,e,0.);
+    float2 q=float2(a,asin(e))*52.;
+    int2 bin=int2(floor(q));
+    uint h=permuteSea(uint(bin.y)*17993u+uint(bin.x));
+    float2 offset=float2(rnd(h+1u),rnd(h+2u))*.8+.1;
+    float w=f.size.z/(2.*f.eye.w*52.);
+    float rad=length(fract(q)-offset)*w;
+    float intensity=pow(rnd(h+3u),13.)*.41*(.85+.15*sin(f.frame.x*1.8+float(h%876u)));
+    c+=float3(.88,.92,1.)*intensity*exp(-rad*rad*1.3)*smoothstep(.025,.20,e);
+    return ridge(c,a,e,max(.0007f,1./f.size.z));
+}
+"""
+}

@@ -63,7 +63,9 @@ priv fn study_frame(mut gpu:Renderer,zero:buf<f32>,plan:Plan,width:u64,art:Vec<A
     let _ = frame(mut gpu,plan,zero,zero,true,width,art)
     let result = displayed_image(gpu)
     if gpu.shown.is_some() && gpu.previous is .Some(source) { Metal.release(source) }
-    for h in gpu.trails {
+    for i in 0..gpu.trails.len() {
+        if gpu.trails[i].water.take() is .Some(water) {store_pool(mut simulation,move water)}
+        let h=gpu.trails[i]
         if h.sim is .Some(prior) {
             simulation.push(LayerHistory {path:h.path,slot:h.slot,texture:Metal.retain(h.texture),motion:h.motion.clone(),
                 sim:.Some(Progression {session:0,input:prior.input})})
@@ -113,6 +115,10 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
         let day = 17.0/24.0 + elapsed/32.0
         live.local_seconds = ((day-std.f32.floor(day))*86400.0).to_u32()
         live.cpu = 0.25+0.54*ease(0.5-0.5*std.f32.cos(elapsed*1.8))
+    } else if name == "Night Swim" {
+        live.listening=true
+        live.bass=0.51*std.f32.pow(std.f32.max(0.0,std.f32.cos(elapsed*4.5)),7.0)
+        live.treble=0.16*(1.0+std.f32.sin(elapsed*7.0))
     } else if name == "Crossfade" {
         live.midi=MidiFrame {ready:true,simulated:true}
         let mix=0.5-0.5*std.f32.cos(1.48*elapsed+1.34)
@@ -151,7 +157,24 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
 priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width: u64,library:StudyLibrary = StudyLibrary {}) -> Option<Obj> needs { Metal } {
     let .Some(patch) = study_copy(name,library) else { return .None }
     let live = gallery_sample(name,time)
-    isolated_frame(mut gpu,zero,live_plan(patch,time,live),width,patch.art)
+    let plan=live_plan(patch,time,live)
+    if plan.tide.is_some() {
+        let wake:Vec<LayerHistory>=[]
+        defer release_layers(wake)
+        if !gallery_water(mut gpu,mut wake,patch,plan,live) {return .None}
+        return study_frame(mut gpu,zero,plan,width,patch.art,mut wake)
+    }
+    isolated_frame(mut gpu,zero,plan,width,patch.art)
+}
+
+// A short rolling start gives the gallery a visible wake without simulating
+// the whole graph or borrowing a single frame from the playing board.
+priv fn gallery_water(mut gpu:Renderer,mut wake:Vec<LayerHistory>,p:Patch,plan:Plan,live:Signals) -> bool needs {Metal} {
+    let session=gpu.dynamics.session
+    gpu.dynamics.session=0
+    let ok=warm_water(mut gpu,mut wake,p,plan,live,23)
+    gpu.dynamics.session=session
+    ok
 }
 
 priv fn gallery_time(name: str) -> f32 {
@@ -160,6 +183,7 @@ priv fn gallery_time(name: str) -> f32 {
         "Stillwater" => 0.25, "Sirocco" => 0.3
         "Armillary" => 1.2, "Overtime" => 1.15, "Conservatory" => 1.54, "Gilt" => 0.16, "Lacquer" => 5.4, "Anthesis" => 10.35
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
+        "Night Swim" => 2.28
         "Crossfade" => 1.2
         "Fireworks" => 1.03
         "After Hours" => 3.4
@@ -229,6 +253,8 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     cache.curves.last=(time.to_f64()*1000000000.0).to_u64()
     let plan=live_plan(active,time,sample,cache.curves)
     cache.curves.last=saved
+    if plan.tide.is_some() && cache.simulation.is_empty() &&
+        !gallery_water(mut gpu,mut cache.simulation,active,plan,sample) {return false}
     let .Some(img)=study_frame(mut gpu,cache.zero,plan,width,active.art,mut cache.simulation) else {return false}
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
     if cache.preview is .Some(old) { Metal.release(old) }
@@ -361,6 +387,7 @@ priv fn example_hint(name: str) -> str {
         "Loom" => "Agents"
         "Cardinal" => "Tool calls"
         "After Hours" => "SVG + audio"
+        "Night Swim" => "Touch + bass + treble"
         "Crossfade" => "MIDI faders + pad"
         "Fireworks" => "Beat + treble"
         "Weather" => "CPU + GPU"

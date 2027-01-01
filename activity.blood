@@ -28,6 +28,13 @@ priv fn activity_endpoint() -> Option<str> needs { std.sys.Env } {
 
 priv fn activity_send(path: str, samples: Vec<ActivitySample>) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.os.Libc } {
     if samples.len() == 0 || samples.len() > ACTIVITY_BATCH { return }
+    // Local delivery and the optional SSH sender are independent. A link
+    // cannot feed events back into another link or see the MCP socket.
+    activity_deliver(path,samples)
+    activity_deliver(activity_outbox(path),samples)
+}
+
+priv fn activity_deliver(path: str, samples: Vec<ActivitySample>) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.os.Libc } {
     let st = std.sys.Fs.lstat(path) ?? return
     if st.mode != 0o140600 { return }
     let fd = std.os.unix_connect_nonblocking(path) ?? return
@@ -226,6 +233,7 @@ priv fn activity_record(source: u16, mut stream: ActivityStream, bytes: [u8]) ->
 // a caller leaves the pipe open. Neither mode waits for an editor response.
 priv fn activity_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.os.Libc } {
     let .Some(name) = std.sys.Env.arg(1) else { return 0 }
+    if name == "share" { return activity_share() }
     let source: u16 = match name { "codex" => 1, "claude" => 2, _ => return 0 }
     let streaming = std.sys.Env.arg(2) is .Some(flag) && flag == "--stream"
     if (!streaming && std.sys.Env.arg(2).is_some()) || std.sys.Env.arg(3).is_some() || std.sys.Stdio.is_tty(0) { return 0 }
@@ -281,6 +289,7 @@ priv const ACTIVITY_PEER_NS: u64 = 150000000
 
 @derive(Copy)
 priv struct ActivitySession {
+    machine: u64 = 0
     source: u16
     session: u64
     state: ActivityEvent = .Stop
@@ -290,6 +299,7 @@ priv struct ActivitySession {
 
 @derive(Copy)
 priv struct ActivityPulse {
+    machine: u64 = 0
     source: u16
     time: u64
     tool: bool
@@ -299,32 +309,46 @@ priv struct ActivityPulse {
 // Opt-in state belongs to the process, outside the saved patch and Signals.
 // Four lanes for Both, then Codex, then Claude. Graph reads are constant time.
 priv struct Activity {
+    links: Vec<AgentMac> = []
     enabled: bool = false
     sessions: Vec<ActivitySession> = []
     recent: Vec<ActivityPulse> = []
+    last_event: u64 = NONE
+    // 0 is the aggregate, 1 this Mac and 2..9 the named A..H slots.
+    meters: Vec<ActivityMeter> = [ActivityMeter {}]
+}
+
+priv struct ActivityMeter {
     counts: [u64; 12] = [0; 12]
     levels: [f32; 12] = [0.0; 12]
     triggered: [u64; 12] = [NONE; 12]
-    last_event: u64 = NONE
 }
 
-priv fn activity_level(a: Activity, source: u16, lane: u64) -> f32 {
-    if !a.enabled || source > 2 || lane > 3 { return 0.0 }
-    a.levels[source.to_u64()*4+lane]
+priv fn activity_level(a: Activity, source: u16, lane: u64, machine:u64=0) -> f32 {
+    if !a.enabled || source > 2 || lane > 3 || machine>=a.meters.len() { return 0.0 }
+    a.meters[machine].levels[source.to_u64()*4+lane]
 }
 
-priv fn activity_count(a: Activity, source: u16, lane: u64) -> u64 {
-    if !a.enabled || source > 2 || lane > 3 { return 0 }
-    a.counts[source.to_u64()*4+lane]
+priv fn activity_count(a: Activity, source: u16, lane: u64, machine:u64=0) -> u64 {
+    if !a.enabled || source > 2 || lane > 3 || machine>=a.meters.len() { return 0 }
+    a.meters[machine].counts[source.to_u64()*4+lane]
+}
+
+priv fn activity_trigger(mut a:Activity,source:u16,lane:u64,now:u64,machine:u64) {
+    let host=source.to_u64()*4+lane
+    for slot in [0u64,machine] {
+        a.meters[slot].triggered[lane]=now
+        a.meters[slot].triggered[host]=now
+    }
 }
 
 // Keep completed sessions for repeated Claude status updates, but reuse an
 // idle slot first when the bounded set fills.
-priv fn activity_slot(mut a: Activity, sample: ActivitySample) -> Option<u64> {
+priv fn activity_slot(mut a: Activity, sample: ActivitySample, machine: u64) -> Option<u64> {
     let oldest: u64 = 0
     for i in 0..a.sessions.len() {
         let s = a.sessions[i]
-        if s.source == sample.source && s.session == sample.session { return .Some(i) }
+        if s.machine == machine && s.source == sample.source && s.session == sample.session { return .Some(i) }
         let prior = a.sessions[oldest]
         let idle = s.state == .Stop
         let prior_idle = prior.state == .Stop
@@ -332,7 +356,7 @@ priv fn activity_slot(mut a: Activity, sample: ActivitySample) -> Option<u64> {
     }
     // A late stop or usage report must never evict an active session.
     if sample.event == .Stop || sample.event == .Output { return .None }
-    let entry = ActivitySession { source: sample.source, session: sample.session }
+    let entry = ActivitySession { machine, source: sample.source, session: sample.session }
     if a.sessions.len() < ACTIVITY_SESSIONS {
         a.sessions.push(entry)
         return .Some(a.sessions.len()-1)
@@ -353,10 +377,14 @@ priv fn activity_valid(sample: ActivitySample) -> bool {
     }
 }
 
-priv fn activity_apply(mut a: Activity, sample: ActivitySample, now: u64) {
-    if !a.enabled || !activity_valid(sample) { return }
+priv fn activity_apply(mut a: Activity, sample: ActivitySample, now: u64, machine: u64 = 1) {
+    if !a.enabled || !activity_valid(sample) || machine==0 || machine>MAC_LIMIT+1 { return }
+    if a.meters.len()<=machine {
+        a.meters.reserve(machine+1-a.meters.len())
+        while a.meters.len()<=machine {a.meters.push(ActivityMeter {})}
+    }
     a.last_event = now
-    if activity_slot(mut a,sample) is .Some(i) {
+    if activity_slot(mut a,sample,machine) is .Some(i) {
         let current = a.sessions[i]
         match sample.event {
             .Snapshot => {
@@ -371,35 +399,48 @@ priv fn activity_apply(mut a: Activity, sample: ActivitySample, now: u64) {
         }
         if current.state != a.sessions[i].state && current.state != .Stop {
             let lane: u64 = if current.state == .Wait { 3 } else { 0 }
-            a.triggered[lane] = now
-            a.triggered[sample.source.to_u64()*4+lane] = now
+            activity_trigger(mut a,sample.source,lane,now,machine)
         }
         a.sessions[i] = current
     } else if sample.event == .Snapshot { return }
-    if sample.event == .Tool { a.triggered[1] = now; a.triggered[sample.source.to_u64()*4+1] = now }
-    if sample.tokens > 0 { a.triggered[2] = now; a.triggered[sample.source.to_u64()*4+2] = now }
+    if sample.event == .Tool { activity_trigger(mut a,sample.source,1,now,machine) }
+    if sample.tokens > 0 { activity_trigger(mut a,sample.source,2,now,machine) }
     if sample.event == .Tool || sample.tokens > 0 {
         if a.recent.len() >= ACTIVITY_PULSES { let _ = a.recent.remove(0) ?? return }
-        a.recent.push(ActivityPulse { source: sample.source, time: now, tool: sample.event == .Tool, tokens: sample.tokens })
+        a.recent.push(ActivityPulse { machine, source: sample.source, time: now, tool: sample.event == .Tool, tokens: sample.tokens })
     }
 }
 
 priv fn activity_update(mut a: Activity, now: u64, dt: f32) -> bool {
-    let counts: [u64; 12] = [0; 12]
-    let levels: [f32; 12] = [0.0; 12]
     for i in 0..a.sessions.len() {
         let s = a.sessions[i]
-        if s.state == .Stop { continue }
-        let waiting = s.state == .Wait
-        let timeout = if waiting { ACTIVITY_WAIT_NS } else { ACTIVITY_WORK_NS }
-        if std.u64.saturating_sub(now,s.last) >= timeout { a.sessions[i].state = .Stop; continue }
-        let lane: u64 = if waiting { 3 } else { 0 }
-        counts[s.source.to_u64()*4+lane] += 1
+        let timeout = if s.state == .Wait { ACTIVITY_WAIT_NS } else { ACTIVITY_WORK_NS }
+        if std.u64.saturating_sub(now,s.last) >= timeout { a.sessions[i].state = .Stop }
     }
     if a.recent.len() > 0 && std.u64.saturating_sub(now,a.recent[0].time) >= ACTIVITY_RECENT_NS {
         a.recent.retain(|pulse: ActivityPulse| -> bool { std.u64.saturating_sub(now,pulse.time) < ACTIVITY_RECENT_NS })
     }
-    for pulse in a.recent {
+    let changed=false
+    for slot in 0..a.meters.len() {
+        let meter=std.mem.replace(mut a.meters[slot],ActivityMeter {})
+        if measure_activity(mut meter,a.sessions,a.recent,slot,now,dt) {changed=true}
+        a.meters[slot]=move meter
+    }
+    changed
+}
+
+priv fn measure_activity(mut a:ActivityMeter,sessions:Vec<ActivitySession>,recent:Vec<ActivityPulse>,
+                         slot:u64,now:u64,dt:f32) -> bool {
+    let counts: [u64; 12] = [0; 12]
+    let levels: [f32; 12] = [0.0; 12]
+    for s in sessions {
+        if s.state == .Stop || (slot!=0 && s.machine!=slot) {continue}
+        let waiting = s.state == .Wait
+        let lane: u64 = if waiting { 3 } else { 0 }
+        counts[s.source.to_u64()*4+lane] += 1
+    }
+    for pulse in recent {
+        if slot!=0 && pulse.machine!=slot {continue}
         let age = std.u64.saturating_sub(now,pulse.time)
         let offset = pulse.source.to_u64()*4
         let seconds = age.to_f32()*0.000000001
@@ -442,10 +483,9 @@ priv fn activity_read(fd: std.os.Fd, mut io: McpExchange, mut a: Activity, now: 
     let n = std.sys.Net.recv_upto(fd,mut io.rx,ACTIVITY_PACKET_MAX+1-io.rx.len())?
     if n == 0 || io.rx.len() > ACTIVITY_PACKET_MAX { return true }
     if io.rx.byte(io.rx.len()-1) != '\n' { return false }
-    let samples = std.json.decode_bytes<Vec<ActivitySample>>(io.rx.view_of()) ?? return true
-    if samples.len() > ACTIVITY_BATCH { return true }
-    for sample in samples { if !activity_valid(sample) { return true } }
-    for sample in samples { activity_apply(mut a,sample,now) }
+    if activity_batch(io.rx.view_of()) is .Some(samples) {
+        for sample in samples { activity_apply(mut a,sample,now) }
+    }
     true
 }
 
@@ -453,14 +493,14 @@ priv fn activity_tick(mut bridge: McpBridge, mut a: Activity, now: u64, dt: f32)
     if !a.enabled {
         if bridge.listener.is_none() && a.sessions.len() == 0 && a.recent.len() == 0 { return false }
         mcp_close(std.mem.replace(mut bridge,McpBridge {}))
-        a = Activity {}
+        reset_activity(mut a,false)
         return true
     }
     let starting = bridge.listener.is_none()
     if starting {
         if !(activity_endpoint() is .Some(path) && (try std.path.parent(path)) is .Ok(dir) &&
              (try std.sys.Fs.make_dir_all(dir)) is .Ok && mcp_bind(mut bridge,path)) {
-            a = Activity {}
+            reset_activity(mut a,false)
             return true
         }
     }
