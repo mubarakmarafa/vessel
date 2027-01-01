@@ -25,7 +25,7 @@ Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and 
 
 ## Design with the installed library
 
-Call `vessel_get_guide` for the installed shelves. Ask for `topic` **trim**, **illustrations**, **volumes**, **beads**, **trails** or **fireworks** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
+Call `vessel_get_guide` for the installed shelves. Ask for `topic` **modeling**, **trim**, **illustrations**, **volumes**, **beads**, **trails** or **fireworks** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
@@ -70,6 +70,15 @@ Trace the existing Output before adding a branch. On a duplicate of Cumulus, ins
 - If the points still jump, put **Smooth Motion** on the last geometry wire going into **Render**. Start at 320 ms for moving beads. Preserve point count and order. It follows sites and mesh vertices in 3D, so you can still orbit the camera. For clouds, use Smooth on the input instead.
 - The **Spectrum** preset already has Smooth Motion between Pearls and Studio. Look for **Settle** in `vessel_get_controls` and adjust it in milliseconds. Check older boards before adding a filter. Changing the preset replaces the whole board.
 - Settle is milliseconds to travel 95% of a step. Zero bypasses the filter. Compare actual playback through several transients. A single isolated frame has no previous pose. Changing topology or seeking resets motion history.
+
+## Model a scene
+
+Ask `vessel_get_guide` for `{"topic":"modeling"}` to get Glacier, a procedural metal ring you can build on a blank canvas with no assets. Inspect the two groups. Inlay shapes one fin. Orbit distributes and twists copies while a smoothed bass signal turns them. When adapting it to existing work, remap all IDs, including group members and ports.
+
+- **Along a guide** · Branch a Bézier Segment to Curve Tube and Curve to Points. Feed the latter into Instance on Points (0). Put a prototype at its local origin into Instance (1). Join Geometry combines both branches. Count includes both ends of a stationary open path. Positive Spacing overrides Count. Use Frame span for two wheel contacts. Open Viaduct to study the train, Hawser for Offset Curve and taper.
+- **Living surfaces** · Displace a ground mesh, then use that same mesh for the visible ground and Distribute Points on Faces. Limit slope for grass. Bend a blade from its root and instance it. Grow branches by nesting assemblies, as in Daisybank and Equinox. Keep count modest at each level because nested counts multiply.
+- **Architecture** · Shape a mesh with Extrude Faces, Mesh Bevel or Subdivision Surface. Use Mesh to Points for repeated details. Join parts with their materials before instancing the whole assembly. Check Headland for a lighthouse and a flock. Armillary uses real image maps on an animated object.
+- Build at modest resolution, check the silhouette from two angles, inspect diagnostics and benchmark at the final resolution. Use `vessel_list_presets` to discover available templates. Only load a preset when the user wants to replace the current board.
 
 ## Motion along a path
 
