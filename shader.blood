@@ -980,6 +980,7 @@ struct Surface {
     float3 pattern [[sample_perspective]];
     float2 siteTime [[flat]];
     float3 centroid [[centroid_perspective]];
+    float3 objectNormal;
 };
 struct Site { float3 center; float fit, scale, spin, radius; bool visible; };
 Site placement(uint id,constant Params &u,constant float *d,constant float *samples,
@@ -1042,12 +1043,13 @@ Site placement(uint id,constant Params &u,constant float *d,constant float *samp
 
 float3 surfaceTarget(uint v,uint id,Site site,constant Params &u,constant float *d,constant float *samples,
                      constant float *ram,constant float *shot,texture3d<half> lattice,
-                     thread float3 &normal,thread float3 &localPoint,thread float3 &pattern) {
+                     thread float3 &normal,thread float3 &localPoint,thread float3 &pattern,thread float3 &objectNormal) {
     float3 center=site.center;
     localPoint=unitMesh(v,d,normal,shot);
     // Object space is the prototype before the instance and its modifiers.
     // Perspective-correct interpolation keeps the ink glued to the shape.
     pattern=localPoint;
+    objectNormal=normal;
     localPoint=transformPosition(d+320,localPoint*site.radius);
     normal=transformVector(d+320,normal);
     localPoint=deform(localPoint,normal,center,true,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram,lattice);
@@ -1077,9 +1079,9 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
         site=placement(id,u,d,samples,ram,lattice);
     }
     if(!site.visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
-    float3 normal,localPoint,pattern;
+    float3 normal,localPoint,pattern,objectNormal;
     float3 center=site.center;
-    float3 p=surfaceTarget(v,id,site,u,d,samples,ram,shot,lattice,normal,localPoint,pattern)+offset;
+    float3 p=surfaceTarget(v,id,site,u,d,samples,ram,shot,lattice,normal,localPoint,pattern,objectNormal)+offset;
     if(mode==$SURFACE) p=motion[2*v].xyz;
     if(d[$PAINT+1]==1) pattern+=11.*float3(fieldRandom(id,1783),fieldRandom(id,1999),fieldRandom(id,9011));
     if(d[$PAINT+1]==2) pattern=p;
@@ -1121,7 +1123,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
             float4(d[354],d[355],d[349],d[350]),float4(shadow,softness),
-            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal};
+            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal,objectNormal};
 }
 
 // Integrate a smooth, separable footprint. The hardware performs each
@@ -1308,6 +1310,8 @@ fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[textu
     }
     return litSurface(s,shadowMap,count>0,h);
 }
+
+${pbr_shader()}
 
 // One compute dispatch per pass. Blur runs once per axis. Distances on the 864 × 540
 // output are doubled here because the linear working textures are 1728 × 1080.

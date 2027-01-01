@@ -94,6 +94,7 @@ priv fn mcp_kind(name: str) -> u64 {
 }
 
 priv fn mcp_output(k: u64) -> Option<str> {
+    if k == PBR_TEXTURE { return .Some("Surface") }
     if k == OUTPUT || k == NOTE { return .None }
     if k == CURL_NOISE { return .Some("Curl") }
     if k == VOLUME_NOISE { return .Some("Density") }
@@ -109,6 +110,7 @@ priv fn mcp_output(k: u64) -> Option<str> {
 }
 
 priv fn mcp_unit(k: u64) -> str {
+    if k == PBR_TEXTURE { return "hundredths of a repeat per object unit" }
     if k==BURST { return "particles per event" }
     if k==TRIGGER_DELAY { return "milliseconds in free timing" }
     if k==SAMPLE_HOLD { return "percent of full signal" }
@@ -135,6 +137,9 @@ priv fn mcp_unit(k: u64) -> str {
 }
 
 priv fn node_usage(k: u64) -> str {
+    if k == PBR_TEXTURE {
+        return "Project a material across mesh surfaces without UVs. Connect to Set Material lane 1. Lane 0 takes an sRGB Image (PNG), ramp or scalar. Roughness (1) and Metallic (3) take linear PNG red, a field or a signal. Lane 2 scales the pattern. Normal (4) takes tangent-space PNG. Detail 0 separate, 1 packed ORM (lane 1 RGB = occlusion, roughness, metallic), 2 separate DX, 3 ORM DX. DX reverses green. A metallic input overrides blue. Unwired properties inherit Set Material. Use set_artwork on Image nodes. Their Opacity mixes a map over the original value and Pixel selects nearest sampling."
+    }
     if k==BURST { return "A rising trigger launches value particles. An unconnected or silent trigger draws nothing. Position X/Y/Z add a bipolar offset (0.5 centres each). Velocity and Spread scale by the input. Hue adds a full turn per unit of signal. All six values are captured at launch. Velocity and gravity use scene units, life uses seconds, direction is degrees from up, flight is the rise in ms before bursting, fade is percent of life. Feed Point Sprites, Particle Trails, Set Material or Emission." }
     if k==SAMPLE_HOLD { return "Each trigger draws a new signal between Minimum and Maximum (value), in percent. Seed 0 picks a stream per node. Smoothing eases to the held sample over milliseconds. Connect to position, hue or another signal socket." }
     if k==TRIGGER_DELAY { return "Queue a pulse per rising edge, even when several are waiting. Probability is percent, cooldown and delay are ms. Sync overrides delay with a beat fraction. BPM 0 follows detected tempo or 120. Use seed for reproducible chance." }
@@ -331,12 +336,13 @@ priv fn mcp_diagnostics(app: State) -> McpAnswer {
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
         if n.kind == NONE { continue }
-        let optional = n.kind == CAMERA || n.kind == CAUSTICS || n.kind == VOLUME || n.kind == CURL_NOISE || n.kind == VOLUME_NOISE || n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
+        let optional = n.kind == PBR_TEXTURE || n.kind == CAMERA || n.kind == CAUSTICS || n.kind == VOLUME || n.kind == CURL_NOISE || n.kind == VOLUME_NOISE || n.kind == CONTROL || n.kind == PROXIMITY || n.kind == ENVELOPE || n.kind == WAVE || n.kind == RANDOM_VALUE || n.kind == NOISE_TEXTURE || n.kind == FRACTAL || n.kind == VORONOI || n.kind == RAMP || (n.kind == JOIN && n.field != NONE)
         if n.kind==SWITCHER {
             if scene_count(bank_at(p,i))==0 { missing.push("$i Switcher needs a scene texture.") }
         } else if n.src == NONE && has_input(n.kind) && !optional {
             missing.push("$i ${title(n.kind)} needs ${port_name(n.kind,0)}.")
         }
+        if n.kind == PNG_IMAGE && n.asset == 0 { missing.push("$i Image needs a PNG.") }
         if n.kind == FIELD_MASK && n.field==NONE { missing.push("$i Field Mask needs Profile.") }
         if n.kind == COMPOSITE && n.field == NONE { missing.push("$i Composite needs Foreground.") }
         if n.kind == SMOOTH_UNION && n.field == NONE { missing.push("$i Smooth Union needs Volume B.") }

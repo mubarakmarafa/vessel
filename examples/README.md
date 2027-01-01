@@ -1,11 +1,14 @@
-# The thirteen examples
+# Editable examples
 
-Open **Examples** in Vessel. Scroll or use the arrow keys to browse. Hover over any of the thirteen tiles to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Each board has two notes and a live Output.
+Open **Examples** in Vessel. Scroll or use the arrow keys to browse. Hover over a tile to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Look for the notes and live Output on the board.
 
 Try [Blue Hour](../docs/reference/Blue-Hour.vessel) as a bonus board. This remix of After Hours follows the Mac’s Light and Dark appearance. Open the file with **⌘O** and click Mode to try both looks.
 
 | Board | What to look for |
 | --- | --- |
+| [Fireworks](Fireworks.vessel) | Let a beat send a single rocket over a mountain lake. Watch the sparks fade independently. |
+| [Weather](Weather.vessel) | CPU load grows a cloud and GPU load brings rain and lightning. |
+| [Nebula Flight](Nebula%20Flight.vessel) | Bass accelerates the camera through a field of stars. |
 | [Vellum](Vellum.vessel) | A strip of paper folds into bands of plum, vermilion and cream. Try the ribbon width before adding bass. |
 | [Quill](Quill.vessel) | Follow 22 strips of paper around five curls. **Test bands** change how quickly the strips travel. Open Marigold to edit a single Bézier path. |
 | [Lightwell](Lightwell.vessel) | Move the pointer sideways to aim refracted light. Bass ripples the surface. Raise Halo to soften the caustics. |

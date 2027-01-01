@@ -71,6 +71,8 @@ priv extern service Metal {
     @objc("setStorageMode:") fn storage(desc: Obj, mode: u64)
     @objc("newTextureWithDescriptor:") fn texture(device: Obj, desc: Obj) -> Option<Obj>
     @objc("commandBuffer") fn buffer(queue: Obj) -> Obj
+    @objc("blitCommandEncoder") fn blit(cb:Obj) -> Obj
+    @objc("generateMipmapsForTexture:") fn generateMips(enc:Obj,tex:Obj)
     @objc_class("MTLRenderPassDescriptor") fn passClass() -> Obj
     @objc("renderPassDescriptor") fn pass(cls: Obj) -> Obj
     @objc("setTexture:") fn target(color: Obj, tex: Obj)
@@ -114,6 +116,7 @@ priv linear struct Renderer {
     follower: Option<Obj> = .None
     caustics: Option<CausticGPU> = .None
     art: Illustrator = Illustrator {}
+    maps:Option<MapPipeline> = .None
     media: Option<MediumGPU> = .None
     device: Obj
     queue: Obj
@@ -351,10 +354,11 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _, library, follower, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _, library, follower, caustics, art, maps, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if follower is .Some(pipe) { Metal.release(pipe) }
     if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
+    if maps is .Some(m) { Metal.release(m.pipe); Metal.release(m.empty) }
     if media is .Some(resources) { close_medium(resources) }
     Metal.release(library)
     if shown is .Some(tile) { Metal.release(tile) }
@@ -406,7 +410,9 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     Metal.values(r,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     let height = std.buf.get(mesh.data,PAINT+3).to_u64()
     let mapped = !shadow && (height > 0 || std.buf.get(mesh.data,PAINT) > 0.0)
-    if !shadow && mesh.vertices > 0 {
+    if !shadow && mesh.coat is .Some(coat) {
+        if !bind_maps(gpu,r,coat) { return false }
+    } else if !shadow && mesh.vertices > 0 {
         let gas = mapped && std.buf.get(mesh.data,379) == 4.0 && std.buf.get(mesh.data,PAINT) > 0.0 && std.buf.get(mesh.data,356) > 0.0
         if gpu.coverage is .Some(aa) {
             let diffuse = std.buf.get(mesh.data,354) >= 0.88 && std.buf.get(mesh.data,355) <= 0.03
@@ -570,6 +576,7 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
         if direct && total == 0 { input = image }
         let has_mesh = plan.medium.is_none() || plan.count > 1
         let surface = if plan.medium.is_some() { gpu.field } else { input }
+        if has_mesh && !prepare_maps(mut gpu,cb,plan) { return false }
         if has_mesh && !track_scene(mut gpu,cb,plan,history,ram,path,reset,mut next) { return false }
         if has_mesh && ((plan.shadows && !render_scene(gpu,cb,plan,history,ram,true,false,surface,path,next)) ||
             !render_scene(gpu,cb,plan,history,ram,false,do_focus || plan.medium.is_some(),surface,path,next)) { return false }

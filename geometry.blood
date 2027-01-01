@@ -9,6 +9,7 @@ priv fn unpack(id: u16) -> u64 { if id == 0 { NONE } else { id.to_u64()-1 } }
 priv fn remap(id: u16, ids: Vec<u64>) -> u16 { if id == 0 { 0 } else { packed(ids[unpack(id)]) } }
 priv fn surviving(id: u16, nodes: Vec<Node>) -> u16 { if id != 0 && nodes[unpack(id)].selected { 0 } else { id } }
 priv fn inlet(k: u64, lane: u64) -> bool {
+    if k==PBR_TEXTURE { return lane<=4 }
     if k==SWITCHER { return lane<LANE_END && lane!=OUTLET }
     if k == BURST { return lane <= 8 && lane != OUTLET }
     if k == TRIM || k == CAMERA { return lane <= 8 && lane != OUTLET }
@@ -30,6 +31,7 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
     if lane >= 3 {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind
+        if p.nodes[dst].kind == PBR_TEXTURE { return k == PNG_IMAGE || (lane == 3 && (source_kind(k) || scalar(k))) }
         if p.nodes[dst].kind == BURST { return source_kind(k) }
         if p.nodes[dst].kind == TRIM || p.nodes[dst].kind == CAMERA { return trim_input(k) }
         return p.nodes[dst].kind == SCATTER && (if lane == 4 { k == LESS } else { scalar(k) || source_kind(k) })
@@ -54,6 +56,7 @@ priv fn spheres() -> Patch {
 }
 
 priv struct Mesh {
+    coat:Option<Coating> = .None
     motion: Motion = Motion {}
     shot: Shot = Shot {}
     vertices: u64 = 0

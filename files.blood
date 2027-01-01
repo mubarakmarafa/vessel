@@ -28,6 +28,8 @@ priv struct Record {
     @std.Json(omit_empty: true) detail: Option<u16>
     @std.Json(omit_empty: true) trim: Option<Trim> = .None
     @std.Json(omit_empty: true) camera: Option<Camera> = .None
+    @std.Json(omit_empty: true) metallic_map: Option<u64> = .None
+    @std.Json(omit_empty: true) normal_map: Option<u64> = .None
     @std.Json(omit_empty: true) rotation: Option<u64>
     @std.Json(omit_empty: true) selection: Option<u64>
     @std.Json(omit_empty: true) instance: Option<u64>
@@ -68,7 +70,11 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
             detail: if n.kind==BURST || (n.kind == MAP_RANGE && n.detail == 7) || (n.kind != MAP_RANGE && n.detail == 0 && n.kind != STORM && n.kind!=FIELD_MASK && n.kind != CONTROL && n.kind != SPLINE && n.kind != RIBBON && n.kind != MATH && n.kind != VOLUME_NOISE && n.kind != CURL_NOISE && n.kind != VOLUME_MATERIAL) { .None } else { .Some(n.detail) }
             camera: if n.kind == CAMERA { .Some(camera_at(p,i)) } else { .None }
             trim: if n.kind == TRIM { .Some(trim_at(p,i)) } else { .None }
-            rotation: optional_id(unpack(n.rotation)), selection: optional_id(unpack(n.selection))
+            // Compact in memory, semantic in the document and MCP graph.
+            rotation: if n.kind == PBR_TEXTURE { .None } else { optional_id(unpack(n.rotation)) }
+            selection: if n.kind == PBR_TEXTURE { .None } else { optional_id(unpack(n.selection)) }
+            metallic_map: if n.kind == PBR_TEXTURE { optional_id(unpack(n.rotation)) } else { .None }
+            normal_map: if n.kind == PBR_TEXTURE { optional_id(unpack(n.selection)) } else { .None }
             mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
             instance: if n.kind == SCATTER { optional_id(n.field) } else { .None }
             scale: if n.kind == SCATTER { optional_id(n.signal) } else { .None }
@@ -158,8 +164,10 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         if !mesh && (r.instance is .Some || r.scale is .Some || r.mesh_inputs is .Some) { return .None }
         let field = if mesh { resolve(r.instance) } else { resolve(r.field) }
         let signal = if mesh { resolve(r.scale) } else { resolve(r.signal) }
-        let rotation = resolve(r.rotation)
-        let selection = resolve(r.selection)
+        let pbr = p.nodes[r.id].kind == PBR_TEXTURE
+        if !pbr && (r.metallic_map.is_some() || r.normal_map.is_some()) { return .None }
+        let rotation = resolve(if pbr { r.metallic_map } else { r.rotation })
+        let selection = resolve(if pbr { r.normal_map } else { r.selection })
         if !mesh && (r.rotation.is_some() || r.selection.is_some()) { return .None }
         if p.nodes[r.id].kind==SWITCHER && (src!=NONE || field!=NONE) { return .None }
         if r.scenes is .Some(scenes) && !restore_scenes(mut p,r.id,scenes) { return .None }

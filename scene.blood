@@ -185,7 +185,12 @@ priv fn set_surface(p: Patch,id: u64,live: Signals,mut u: Uniforms,mut data: buf
     u.tint = render_colour(n)
     let pattern = n.field
     if pattern == NONE { return true }
-    if p.nodes[pattern].kind == SURFACE_TEXTURE {
+    if p.nodes[pattern].kind == PBR_TEXTURE {
+        let mapping = p.nodes[pattern]
+        std.buf.set(mut data,PAINT,driven(p,mapping,live)*0.01)
+        if mapping.src == NONE || p.nodes[mapping.src].kind == PNG_IMAGE { return true }
+        pattern = mapping.src
+    } else if p.nodes[pattern].kind == SURFACE_TEXTURE {
         let mapping = p.nodes[pattern]
         if mapping.src == NONE { return true }
         std.buf.set(mut data,PAINT,driven(p,mapping,live)*0.01)
@@ -269,6 +274,7 @@ priv fn flow_path(p: Patch,id: u64,mut data: buf<f32>,live: Signals = Signals {}
 priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {},compact:bool = false) -> Plan {
     let stack: Vec<Branch> = [Branch { id: start }]
     let layers: Vec<Draw> = []
+    let maps:Vec<MapSource> = []
     let emitter=false
     let events=clock.events.tracks.len()>0
     let trim_space = for entry in p.nodes { if entry.kind == TRIM { break true } } else { false }
@@ -446,10 +452,16 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             std.buf.set(mut data,379,light.detail.to_f32())
             if !field_program(p,light.field,live,u.time,mut data,LIGHT_SLOT,life_channel(p,emission,1)) { warning = "Limit the emission field to 32 nodes."; continue }
         }
+        let coating = pbr_id(p,material)
+        let coat:Option<Coating> = .None
+        if coating != NONE && vertices != 0 {
+            coat = coat_mesh(p,coating,live,u.time,mut maps)
+            if coat.is_none() { warning = "Limit each material field to 32 nodes."; continue }
+        }
         if !set_surface(p,material,live,mut u,mut data) { warning = "Limit the colour field to 32 nodes."; continue }
         if !set_bump(p,bump,live,u.time,mut data) { warning = "Bump height exceeds the field limit."; continue }
         if vertices == 0 && (std.buf.get(data,PAINT) > 0.0 || bump != NONE) {
-            warning = "Surface Texture and Bump need a mesh. Use a Colour Ramp on sprites."
+            warning = "Surface Texture, PBR Texture and Bump need a mesh. Use a Colour Ramp on sprites."
             continue
         }
         if vertices==0 {
@@ -481,11 +493,11 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
         }
         count += sites
-        layers.push(Draw { mesh: Mesh { vertices, motion, data: move data,shot }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { vertices, motion, data: move data,shot,coat:move coat }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single
-        return Plan { count, emitter, medium: move medium, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
+        return Plan { count, emitter, map_sources: move maps, medium: move medium, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
     }
-    Plan { count, emitter, medium: move medium, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
+    Plan { count, emitter, map_sources: move maps, medium: move medium, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
 }

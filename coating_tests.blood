@@ -1,0 +1,184 @@
+namespace vessel
+
+priv fn coating_fixture() -> Patch {
+    Patch { active:7,nodes:[
+        node(PNG_IMAGE,0.0,0.0),node(PNG_IMAGE,0.0,312.0),node(PNG_IMAGE,0.0,624.0),
+        Node {src:0,field:1,detail:1,selection:packed(2),..node(PBR_TEXTURE,340.0,302.0)},
+        Node {detail:4,..node(ICO,340.0,0.0)},
+        Node {src:4,field:3,..node(MATERIAL,664.0,66.0)},
+        Node {src:5,..node(RENDER,988.0,66.0)},
+        Node {src:6,..node(OUTPUT,1312.0,11.0)},
+        node(AUDIO,0.0,-250.0),node(FRACTAL,0.0,-510.0)
+    ] }
+}
+
+test "PBR material maps use ordinary Image assets, five ports and named saved links" {
+    let p = coating_fixture()
+    for lane in [0u64,1,3,4] {
+        assert compatible(p,0,3,lane)
+        assert !compatible(p,6,3,lane) && !compatible(p,5,3,lane)
+        assert compatible(p,8,3,lane) == (lane!=4)
+        assert compatible(p,9,3,lane) == (lane!=4)
+    }
+    assert compatible(p,8,3,2) && !compatible(p,0,3,2)
+    assert !compatible(p,3,7,0) && compatible(p,3,5,1)
+    plug(mut p,9,3,3)
+    plug(mut p,8,3,2)
+    let src = encode_patch(p)
+    assert src.contains("metallic_map") && src.contains("normal_map")
+    assert !src.contains("rotation") && !src.contains("selection")
+    let .Some(q) = decode_patch(src) else {assert false;return}
+    assert encode_patch(q) == src && wire_source(q,3,4)==2 && wire_source(q,3,3)==9
+    assert decode_patch(src.replace("metallic_map","rotation")).is_none()
+    assert decode_patch(src.replace("normal_map","selection")).is_none()
+    assert evaluate(q,0.0).mesh.coat.is_some()
+}
+
+test "PBR does not change topology and composes with ramp, independent fields, bump, live scale and instancing" {
+    let p = coating_fixture()
+    let bump = put(mut p,Node {src:5,field:9,..node(BUMP,0.0,0.0)})
+    let points = put(mut p,node(MESH_GRID,0.0,0.0))
+    let id = put(mut p,Node {src:points,field:bump,..node(SCATTER,0.0,0.0)})
+    p.nodes[6].src = id
+    p.nodes[5].field = NONE
+    let base = evaluate(p,0.0)
+    assert base.count > 1 && base.mesh.coat.is_none()
+    p.nodes[5].field = 3
+    let ramp = put(mut p,Node {src:9,..node(RAMP,0.0,0.0)})
+    plug(mut p,ramp,3,0)
+    plug(mut p,9,3,1)
+    plug(mut p,8,3,3)
+    plug(mut p,8,3,2)
+    let loud = live_plan(p,0.0,Signals { audio:1.0,listening:true })
+    let quiet = live_plan(p,0.0,Signals { audio:0.0,listening:true })
+    assert loud.warning.is_empty() && loud.count == base.count && loud.mesh.vertices == base.mesh.vertices
+    assert std.buf.get(loud.mesh.data,PAINT)>std.buf.get(quiet.mesh.data,PAINT)
+    assert std.buf.get(loud.mesh.data,356)>0.0 && std.buf.get(loud.mesh.data,PAINT+3)>0.0
+    let .Some(a) = loud.mesh.coat else {assert false;return}
+    let .Some(b) = quiet.mesh.coat else {assert false;return}
+    assert std.buf.get(a.data,4) == -1.0 && std.buf.get(a.data,5) == 1.0
+    assert std.buf.get(a.data,MAP_FIELDS+MAP_PROGRAM+1)>std.buf.get(b.data,MAP_FIELDS+MAP_PROGRAM+1)
+    assert loud.map_sources.len()==0
+}
+
+test "MCP authors PBR maps, groups and exposes scale in one reversible transaction" {
+    let s = State {patch:coating_fixture(),mcp_mode:2,revision:3}
+    let before = encode_patch(s.patch)
+    let reply = mcp_apply(mut s,r#"{"base_revision":3,"ops":[
+        {"op":"add_node","id":20,"kind":"PBR Texture"},
+        {"op":"connect","source":0,"id":20,"lane":0},
+        {"op":"connect","source":8,"id":20,"lane":1},
+        {"op":"connect","source":9,"id":20,"lane":3},
+        {"op":"connect","source":2,"id":20,"lane":4},
+        {"op":"set_param","id":20,"parameter":"detail","value":3},
+        {"op":"set_param","id":20,"parameter":"pinned","enabled":true},
+        {"op":"connect","source":20,"id":5,"lane":1},
+        {"op":"set_group","group":{"id":1,"name":"Skin","members":[0,2,20],"collapsed":true,"ports":[{"node":20,"lane":2,"label":"Repeat"}]}}
+    ]}"#)
+    assert !reply.failed && s.patch.nodes[20].pinned
+    assert s.patch.nodes[20].detail == 3 && wire_source(s.patch,20,4) == 2
+    assert folded_group(s.patch,1) && s.patch.groups[0].ports[0].lane==2
+    assert s.undo.len()==1
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==before
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[5].field==20
+}
+
+@timeout(ms: 30000)
+test "Metal evaluates packed and separate maps equivalently and preserves a flat normal" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let p = coating_fixture()
+        // A 2x2 fixture exercises mip generation. All texels have one value
+        // so any difference is a channel, colour space or blending mistake.
+        for rgb in [[181u8,93,37],[255u8,74,178],[128u8,128,255],[74u8,0,0],[178u8,0,0],[128u8,169,247]] {
+            let data:Vec<u8> = []
+            for k in 0..4 { data.push(rgb[0]); data.push(rgb[1]); data.push(rgb[2]); data.push(255) }
+            let png = image.png_encode(image.Image {w:2,h:2,pixels:move data})?
+            let .Some(img) = png_source("test.png",png.view_range(0,png.len())) else {assert false;return}
+            p.art.push(move img)
+        }
+        p.nodes[0].asset=1
+        p.nodes[1].asset=2
+        p.nodes[2].asset=3
+        let metal = put(mut p,Node {asset:5,..node(PNG_IMAGE,0.0,0.0)})
+        let .Some(packed_png) = mcp_image(p,0.0,Signals {}) else {assert false;return}
+        p.nodes[1].asset=4
+        p.nodes[3].detail=0
+        plug(mut p,metal,3,3)
+        let .Some(separate) = mcp_image(p,0.0,Signals {}) else {assert false;return}
+        assert separate==packed_png
+        plug(mut p,NONE,3,4)
+        let .Some(plain) = mcp_image(p,0.0,Signals {}) else {assert false;return}
+        assert plain==separate
+        p.nodes[2].asset=6
+        plug(mut p,2,3,4)
+        let .Some(relief) = mcp_image(p,0.0,Signals {}) else {assert false;return}
+        assert relief!=plain
+        p.nodes[3].detail=2
+        let .Some(flipped) = mcp_image(p,0.0,Signals {}) else {assert false;return}
+        assert flipped!=relief
+        p.nodes[2].value=0
+        let .Some(faded) = mcp_image(p,0.0,Signals {}) else {assert false;return}
+        assert faded==plain
+    }
+}
+
+
+test "identical GPU maps count once across composites and sampler colour spaces stay separate" {
+    let p = coating_fixture()
+    let sources:Vec<MapSource> = []
+    for k in 0..3 {
+        p.art.push(Artwork {name:"map",payload:"",png:true,w:4096,h:2048})
+        let i=(k+1).to_u8()
+        assert map_source(p,i,false,mut sources)==k.to_u16()+1
+    }
+    assert map_source(p,1,false,mut sources)==1
+    assert map_source(p,1,true,mut sources)==4
+    let budget = ImageBudget {}
+    assert map_budget(p,sources,mut budget) && map_budget(p,sources,mut budget)
+    assert budget.map_pixels == 33554432
+    assert map_source(p,3,true,mut sources)==5
+    assert !map_budget(p,sources,mut budget)
+}
+test "Metal reuses PBR channels across frames and invalidates the changed asset by content" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(gpu) = open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let p = coating_fixture()
+        let zero = std.buf.filled<f32>(1024,0.0)
+        for r in [120u8,208] {
+            let png = image.png_encode(image.Image {w:1,h:1,pixels:[r,190,230,255]})?
+            let .Some(img) = png_source("finish.png",png.view_range(0,png.len())) else {assert false;return}
+            p.art.push(move img)
+        }
+        p.nodes[0].asset=1
+        p.nodes[1].asset=1
+        p.nodes[2].asset=1
+        assert frame(mut gpu,evaluate(p,0.0),zero,zero,true,256) != 0
+        assert gpu.art.tiles.len()==2 && gpu.maps.is_some()
+        let rgb=gpu.art.tiles[0].texture.raw
+        let data=gpu.art.tiles[1].texture.raw
+        assert data!=rgb
+        p.nodes[3].value=85
+        assert frame(mut gpu,evaluate(p,0.2),zero,zero,false,256) != 0
+        assert gpu.art.tiles.len()==2 && gpu.art.tiles[0].texture.raw==rgb && gpu.art.tiles[1].texture.raw==data
+        // Same asset index and filename. Only the payload has changed.
+        p.art[0]=p.art[1].clone()
+        assert frame(mut gpu,evaluate(p,0.5),zero,zero,false,256) != 0
+        let .Some(refreshed) = gpu.maps else {assert false;return}
+        assert refreshed.slots.len()==2
+        assert gpu.art.tiles[refreshed.slots[0]].texture.raw!=rgb
+        assert gpu.art.tiles[refreshed.slots[1]].texture.raw!=data
+        for k in 0..14 { trim_illustrator(mut gpu.art) }
+        assert gpu.art.tiles.is_empty()
+        assert frame(mut gpu,evaluate(p,0.9),zero,zero,true,256) != 0
+        assert gpu.art.tiles.len()==2
+    }
+}

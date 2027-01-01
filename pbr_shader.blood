@@ -1,0 +1,142 @@
+namespace vessel
+
+// The source is compiled into the same Metal library as solid(). Read
+// object coordinates before the modelling stack so the material travels
+// with a mesh. Work in linear RGB through the last compositing stage.
+priv fn pbr_shader() -> str {
+    """
+struct BoxUV {
+    float2 x,y,z;
+    float3 weight,side;
+};
+BoxUV boxUV(float3 p,float3 normal) {
+    float3 side=select(float3(-1),float3(1),normal>=0);
+    float3 w=normal*normal;
+    w*=w;
+    w=dot(w,float3(1))>1.e-9 ? w/dot(w,float3(1)) : float3(0,0,1);
+    return {float2(-p.z*side.x,-p.y)+.5,
+            float2(p.x,p.z*side.y)+.5,
+            float2(p.x*side.z,-p.y)+.5,w,side};
+}
+constexpr sampler tiles(coord::normalized,address::repeat,filter::linear,mip_filter::linear);
+constexpr sampler pixels(coord::normalized,address::repeat,filter::nearest);
+float3 mapSample(texture2d<float> image,float2 uv,float strength) {
+    return strength<0 ? image.sample(pixels,uv).rgb : image.sample(tiles,uv).rgb;
+}
+float3 mapRGB(texture2d<float> image,BoxUV uv,float strength) {
+    return mapSample(image,uv.x,strength)*uv.weight.x+
+           mapSample(image,uv.y,strength)*uv.weight.y+
+           mapSample(image,uv.z,strength)*uv.weight.z;
+}
+float2 reliefXY(float3 rgb,float green) {
+    // The normalized texture unit may return a value just off 128/255.
+    // Ignore less than one eighth of a byte around neutral.
+    float2 v=rgb.xy*255.-128.;
+    v=select(v/127.,float2(0),abs(v)<.125);
+    return v*float2(1,green)/max(.14,2.*rgb.b-1.);
+}
+// Project tangent-space slopes, rather than blending three unit normals.
+// A flat normal map then contributes exactly zero even along the seams.
+float3 mapSlope(texture2d<float> image,BoxUV uv,float green,float strength) {
+    float2 x=reliefXY(mapSample(image,uv.x,strength),green)*uv.weight.x;
+    float2 y=reliefXY(mapSample(image,uv.y,strength),green)*uv.weight.y;
+    float2 z=reliefXY(mapSample(image,uv.z,strength),green)*uv.weight.z;
+    return float3(y.x+z.x*uv.side.z,x.y+z.y,-x.x*uv.side.x-y.y*uv.side.y);
+}
+float coatingField(float count,uint base,Surface s,constant float *info,constant float *samples,
+                   constant float *ram,texture3d<half> lattice) {
+    float f=fieldValueAt(base,uint(abs(count)),uint(s.siteTime.x),s.siteTime.y,s.pattern,info,samples,ram,lattice);
+    return saturate(count<0 ? .5+.5*f : f);
+}
+float fresnelWeight(float cosine) {
+    float x=1.-saturate(cosine);
+    return x*x*x*x*x;
+}
+// GGX normal distribution, height-correlated Smith visibility and Schlick
+// Fresnel. Roughness is perceptual. Only the ambient term receives AO.
+float3 reflectance(Surface s,float3 N,float3 V,float3 base,float r,float metal,float ao,float power) {
+    const float invPi=.31830988618;
+    float3 L=normalize(s.key);
+    float3 H=normalize(L+V+float3(1e-7));
+    float nv=max(.001,saturate(dot(N,V)));
+    float nl=saturate(dot(N,L)), nh=saturate(dot(N,H));
+    float alpha=r*r, a2=alpha*alpha;
+    float f=(1.-nh*nh)+nh*nh*a2;
+    float D=invPi*a2/max(f*f,1e-10);
+    float vl=nl*sqrt(nv*nv*(1.-a2)+a2);
+    float vv=nv*sqrt(nl*nl*(1.-a2)+a2);
+    float G=.5/max(1e-6,vl+vv);
+    float3 f0=mix(float3(.04),base,metal);
+    float3 F=mix(f0,float3(1),fresnelWeight(dot(V,H)));
+    float3 pigment=(1.-metal)*base;
+    float3 direct=((1.-F)*pigment*invPi+D*G*F)*nl*power*4.2;
+    // Use Vessel's studio cards for broad highlights. This approximation
+    // lets metal reflect its surroundings without an external HDRI.
+    float3 ambient=studio(reflect(-V,N),r);
+    float3 envF=f0+(max(float3(1.-r),f0)-f0)*fresnelWeight(nv);
+    float3 sky=mix(float3(.13,.108,.098),float3(.36,.40,.47),saturate(.5+.5*N.y));
+    return direct+ao*((1.-envF)*pigment*sky+ambient*envF*(1.-.42*r));
+}
+fragment float4 paintPBR(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+    constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
+    constant float* ram [[buffer(3)]],constant float* info [[buffer(4)]],
+    texture3d<half> lattice [[texture(1)]],texture2d<float> pigment [[texture(2)]],
+    texture2d<float> finish [[texture(3)]],texture2d<float> metallic [[texture(4)]],
+    texture2d<float> normals [[texture(5)]]) {
+    uint id=uint(s.siteTime.x);
+    float time=s.siteTime.y;
+    BoxUV uv=boxUV(s.pattern,s.objectNormal);
+    float3 base=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram,lattice);
+    if(s.emission.y==4. && d[356]>0)
+        return float4(contourLight(s.albedo,time,s.pattern,id,d,samples,ram,lattice),1.);
+    if(info[0]!=0) base=mix(base,mapRGB(pigment,uv,info[0]),abs(info[0]));
+    float ao=1.,rough=s.finish.x,metal=s.finish.y;
+    if(info[1]!=0) {
+        float3 factors=mapRGB(finish,uv,info[1]);
+        if(info[6]>0) {
+            ao=mix(1.,factors.r,abs(info[1]));
+            rough=mix(rough,factors.g,abs(info[1]));
+            metal=mix(metal,factors.b,abs(info[1]));
+        } else rough=mix(rough,factors.r,abs(info[1]));
+    }
+    if(info[2]!=0) metal=mix(metal,mapRGB(metallic,uv,info[2]).r,abs(info[2]));
+    if(info[4]!=0) rough=coatingField(info[4],$MAP_FIELDS,s,info,samples,ram,lattice);
+    if(info[5]!=0) metal=coatingField(info[5],${MAP_FIELDS+MAP_PROGRAM},s,info,samples,ram,lattice);
+
+    float3 dx=dfdx(s.view),dy=dfdy(s.view);
+    float3 V=normalize(float3(0,0,4.5)-s.view);
+    float3 face=cross(dx,dy);
+    float3 N=dot(face,face)>1e-20 ? normalize(face) : normalize(s.normal);
+    if(dot(N,V)<0) N=-N;
+    if(s.smoothness>0) N=normalize(mix(N,normalize(s.normal),s.smoothness));
+    if(dot(N,V)<0) N=-N;
+    uint count=uint(d[$PAINT+3]);
+    if(count!=0 || info[3]!=0) {
+        float3 sx=dfdx(s.pattern),sy=dfdy(s.pattern);
+        float3 a=cross(dy,N),b=cross(N,dx);
+        float det=dot(dx,a);
+        float scale=(length(dx)+length(dy))/max(1.e-6,length(sx)+length(sy));
+        float2 slope=0;
+        if(info[3]!=0) {
+            float3 h=mapSlope(normals,uv,info[7],info[3])*abs(info[3]);
+            slope=float2(dot(h,sx),dot(h,sy));
+        }
+        if(count>0) {
+            uint start=$MODIFIERS+uint(d[374])*$WARP_FLOATS;
+            float height=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice);
+            slope-=float2(dfdx(height),dfdy(height));
+        }
+        if(abs(det)>1.e-12 && any(slope!=0)) N=normalize(N+(a*slope.x+b*slope.y)*scale/det);
+    }
+    // Widen specular highlights on small, rapidly changing normals.
+    float3 nx=dfdx(N),ny=dfdy(N);
+    rough=sqrt(clamp(rough*rough+min(.10,.16*(dot(nx,nx)+dot(ny,ny))),.008,1.));
+    float power=s.finish.z*visibility(s.shadow.xyz,s.finish.w,shadowMap,s.shadow.w,s.pos.xy);
+    float3 lit=reflectance(s,N,V,base,rough,saturate(metal),ao,power);
+    uint mode=uint(s.emission.y+.5);
+    float front=saturate(dot(N,V));
+    float profile=mode==1 ? pow(1.-front,3.) : mode==2 ? front : 1.;
+    return float4((mode>=3 ? float3(0) : lit)+base*s.emission.x*profile,1.);
+}
+"""
+}

@@ -33,6 +33,7 @@ priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
 }
 
 priv fn title(id: u64) -> str {
+    if id == PBR_TEXTURE { return "PBR Texture" }
     if id == BURST { return "Particle Burst" }
     if id == SAMPLE_HOLD { return "Sample and Hold" }
     if id == TRIGGER_DELAY { return "Trigger Delay" }
@@ -164,6 +165,7 @@ priv fn title(id: u64) -> str {
 }
 
 priv fn parameter(id: u64) -> str {
+    if id == PBR_TEXTURE { return "Scale" }
     if id == BURST { return "Particles" }
     if id == SAMPLE_HOLD { return "Maximum" }
     if id == TRIGGER_DELAY { return "Delay" }
@@ -260,6 +262,7 @@ priv fn parameter(id: u64) -> str {
 }
 
 priv fn bounds(id: u64) -> (f32, f32) {
+    if id == PBR_TEXTURE { return (1.0,1000.0) }
     if id == BURST { return (1.0,4096.0) }
     if id == SAMPLE_HOLD || id == FLOAT_CURVE { return (0.0,100.0) }
     if id == TRIGGER_DELAY { return (0.0,8000.0) }
@@ -358,6 +361,7 @@ priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT && n.preview == 0 { 370.0 } e
 @derive(Copy, Eq)
 priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Detail, Secondary, Instances, Colour, Viewer }
 priv fn body(k: u64) -> Body {
+    if k == PBR_TEXTURE { return .Instances }
     match k {
         5 => .Viewer
         86 | 90 | 111 | 115 => .Plain
@@ -393,7 +397,7 @@ priv fn tall(n: Node) -> f32 {
     if n.kind == TRIM { return trim_row(2)+ROW_H+GUTTER }
     match node_body(n) {
         .Viewer => if n.preview == 0 { BODY_START+4.0 } else { BODY_START+card_picture(n)+FOOT }
-        .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER
+        .Instances => SECOND_START+SOCKET_ROW*2.0+ROW_H+GUTTER+if n.kind == PBR_TEXTURE { STRIDE } else { 0.0 }
         .Plain | .Colour => MAIN_H+if artwork_source(n.kind) || n.kind == SVG_PATH {STRIDE*2.0} else {0.0}
         .Meter => MAIN_H+STRIP+if n.kind == GPU_LOAD { STRIDE } else { 0.0 }
         .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE
@@ -1001,7 +1005,8 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         }
         s.pin = id
         s.action = if has_value(n.kind) && row_hit(y,tall(n)-GUTTER-ROW_H) { .Scrub } else { .Move }
-        if (node_body(n) == .Detail && row_hit(y,BODY_START)) ||
+        if (n.kind == PBR_TEXTURE && row_hit(y,SECOND_START+SOCKET_ROW*2.0)) ||
+           (node_body(n) == .Detail && row_hit(y,BODY_START)) ||
            (n.kind == GPU_LOAD && row_hit(y,METER_END)) ||
            (body(n.kind) == .Deform && row_hit(y,SECOND_START)) { s.action = .Detail }
         s.before = .Some(s.patch.clone())

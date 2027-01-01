@@ -1,0 +1,105 @@
+namespace vessel
+
+// Material maps are never premultiplied or cropped. A pigment map uses
+// Metal's sRGB transfer function, data maps always stay linear. Generate
+// filtered mip levels exactly once, before a draw can use a new image.
+priv fn upload_map(device:Obj,cb:Obj,src:MapSource) -> Option<ArtBitmap> needs {Metal} {
+    let bytes = std.enc.base64_decode_vec(src.payload,.Standard) ?? return .None
+    let .Some(img) = decode_art_png(bytes.view_range(0,bytes.len())) else {return .None}
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let mip = w>1 || h>1
+    let desc = Metal.descriptor(Metal.textureClass(),if src.srgb { 71 } else { 70 },w,h,mip)
+    Metal.storage(desc,0)
+    Metal.usage(desc,SHADER_READ)
+    let .Some(tex) = Metal.texture(device,desc) else {return .None}
+    Metal.upload(tex,Region {width:w,height:h},0,img.pixels.view_range(0,img.pixels.len()),w*4)
+    if mip {
+        let blit = Metal.blit(cb)
+        Metal.generateMips(blit,tex)
+        Metal.end(blit)
+    }
+    .Some(ArtBitmap {payload:src.payload.clone(),part:if src.srgb { 1 } else { 0 },kind:PBR_TEXTURE,
+        texture:tex,bytes:w*h*6+src.payload.len,left:0.0,top:0.0,w:1.0,h:1.0})
+}
+
+priv fn map_tile(device:Obj,cb:Obj,mut cache:Illustrator,src:MapSource) -> u64 needs {Metal} {
+    let part:u16 = if src.srgb { 1 } else { 0 }
+    for i in 0..cache.tiles.len() {
+        let tile = cache.tiles[i]
+        if tile.kind == PBR_TEXTURE && tile.part == part && tile.payload == src.payload {
+            cache.tiles[i].age = 0
+            return i
+        }
+    }
+    let .Some(item) = upload_map(device,cb,src) else { return NONE }
+    cache.tiles.push(move item)
+    cache.tiles.len()-1
+}
+
+// Create a dedicated fragment pipeline only for renderers that encounter
+// this material. It uses exactly the same vertex, coverage and depth state
+// as the ordinary surface. No extra pass or CPU readback.
+priv struct MapPipeline {
+    pipe:Obj
+    empty:Obj
+    slots:Vec<u64> = []
+}
+
+priv fn open_maps(device:Obj,lib:Obj,count:u64) -> Option<MapPipeline> needs {Metal} {
+    let strings = Metal.stringClass()
+    let .Some(v) = Metal.function(lib,Metal.string(strings,c"solid")) else { return .None }
+    defer Metal.release(v)
+    let .Some(f) = Metal.function(lib,Metal.string(strings,c"paintPBR")) else { return .None }
+    defer Metal.release(f)
+    let desc = Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc,v)
+    Metal.fragment(desc,f)
+    Metal.depthFormat(desc,252)
+    Metal.rasterSamples(desc,count)
+    Metal.format(Metal.item(Metal.colors(desc),0),RGBA16_FLOAT)
+    let error:u64 = 0
+    let .Some(pipe) = Metal.renderPipeline(device,desc,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    let spec = Metal.descriptor(Metal.textureClass(),70,1,1,false)
+    Metal.usage(spec,SHADER_READ)
+    let .Some(empty) = Metal.texture(device,spec) else { Metal.release(pipe); return .None }
+    // A valid binding for optional maps. Shader flags guard all reads.
+    .Some(MapPipeline { pipe,empty })
+}
+
+priv fn prepare_maps(mut gpu:Renderer,cb:Obj,plan:Plan) -> bool needs {Metal} {
+    let any = plan.mesh.coat.is_some() || for layer in plan.layers {
+        if layer.mesh.coat.is_some() { break true }
+    } else { false }
+    if !any { return true }
+    if gpu.maps.is_none() {
+        let samples = if gpu.coverage is .Some(aa) { aa.count } else { 1 }
+        gpu.maps = open_maps(gpu.device,gpu.library,samples)
+    }
+    let .Some(pipe) = gpu.maps else { return false }
+    let slots:Vec<u64> = []
+    for src in plan.map_sources {
+        let slot = map_tile(gpu.device,cb,mut gpu.art,src)
+        if slot == NONE { return false }
+        slots.push(slot)
+    }
+    gpu.maps = .Some(MapPipeline { pipe:pipe.pipe,empty:pipe.empty,slots:move slots })
+    true
+}
+
+priv fn bind_maps(gpu:Renderer,r:Obj,coat:Coating) -> bool needs {Metal} {
+    let .Some(material) = gpu.maps else { return false }
+    Metal.setRender(r,material.pipe)
+    for j in 0..4 {
+        let slot = coat.maps[j].to_u64()
+        if slot > material.slots.len() { return false }
+        let tex = if slot == 0 { material.empty } else { gpu.art.tiles[material.slots[slot-1]].texture }
+        Metal.fragmentTexture(r,tex,j+2)
+    }
+    Metal.fragmentValues(r,std.buf.slice<f32>(coat.data,0,MAP_FLOATS),MAP_FLOATS*4,4)
+    true
+}

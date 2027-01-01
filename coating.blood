@@ -1,0 +1,84 @@
+namespace vessel
+
+// A mesh stores small, plan-local references. Several copies of a material
+// (including copies made by Join) share one image and one upload per space.
+priv struct MapSource {
+    asset:u8
+    srgb:bool
+    payload:str
+}
+
+priv struct Coating {
+    // Base colour, roughness/ORM, metallic, normal. Zero means unconnected.
+    maps:[u16;4] = [0;4]
+    data:buf<f32> = std.buf.new<f32>()
+}
+
+priv const MAP_FIELDS:u64 = 8
+priv const MAP_PROGRAM:u64 = 96
+priv const MAP_FLOATS:u64 = MAP_FIELDS+2*MAP_PROGRAM
+
+// Highly compressible images may fit the board file yet allocate hundreds
+// of megabytes once decoded. Count unique GPU allocations across all
+// composited branches, including the two colour spaces of a shared asset.
+priv fn map_budget(p:Patch,sources:Vec<MapSource>,mut budget:ImageBudget) -> bool {
+    for src in sources {
+        let key = src.asset.to_u16()*2+if src.srgb { 1 } else { 0 }
+        if budget.maps.contains(key) { continue }
+        budget.maps.push(key)
+        let img = p.art[src.asset.to_u64()-1]
+        budget.map_pixels += img.w*img.h
+        if budget.map_pixels > 33554432 { return false }
+    }
+    true
+}
+
+priv fn pbr_id(p:Patch,material:u64) -> u64 {
+    if material == NONE { return NONE }
+    let id = p.nodes[material].field
+    if id != NONE && p.nodes[id].kind == PBR_TEXTURE { id } else { NONE }
+}
+
+priv fn map_source(p:Patch,asset:u8,srgb:bool,mut sources:Vec<MapSource>) -> u16 {
+    if asset == 0 || asset.to_u64() > p.art.len() { return 0 }
+    for j in 0..sources.len() {
+        if sources[j].asset == asset && sources[j].srgb == srgb { return (j+1).to_u16() }
+    }
+    let img = p.art[asset.to_u64()-1]
+    if !img.png { return 0 }
+    sources.push(MapSource { asset,srgb,payload:img.payload.clone() })
+    sources.len().to_u16()
+}
+
+priv fn coat_mesh(p:Patch,id:u64,live:Signals,time:f32,mut sources:Vec<MapSource>) -> Option<Coating> {
+    let n = p.nodes[id]
+    let layer = Coating { data:std.buf.filled<f32>(MAP_FLOATS,0.0) }
+    let lanes = [0u64,1,3,4]
+    for slot in 0..4 {
+        let lane = lanes[slot]
+        let driver = link(n,lane)
+        if driver == NONE { continue }
+        if p.nodes[driver].kind == PNG_IMAGE {
+            let index = map_source(p,p.nodes[driver].asset,slot==0,mut sources)
+            if index != 0 {
+                layer.maps[slot] = index
+                let image = p.nodes[driver]
+                // The sign selects Pixel sampling. Opacity controls map
+                // strength and follows the same live driver as a flat layer.
+                let opacity = clamp(driven(p,image,live)*0.01,0.0,1.0)
+                std.buf.set(mut layer.data,slot,if image.detail == 1 { -opacity } else { opacity })
+            }
+        } else if slot == 1 || slot == 2 {
+            // Each scalar has its own instruction budget, independent of
+            // the surface ramp, bump program and any mesh modifiers.
+            let length:u64 = 0
+            let start = MAP_FIELDS+(slot-1)*MAP_PROGRAM
+            if !write_field(p,driver,live,time,mut layer.data,start,mut length,0,NONE,life_channel(p,id,lane)) { return .None }
+            let sign:f32 = if colour_interval(p,driver,live) > 0.0 { -1.0 } else { 1.0 }
+            std.buf.set(mut layer.data,slot+3,length.to_f32()*sign)
+        }
+    }
+    std.buf.set(mut layer.data,6,(n.detail%2).to_f32())
+    std.buf.set(mut layer.data,7,if n.detail>=2 { -1.0 } else { 1.0 })
+    .Some(move layer)
+}

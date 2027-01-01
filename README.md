@@ -10,6 +10,8 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **Already have Vessel?** Choose **Vessel → Check for Updates…** in the Mac menu bar. If macOS says the app is still in Downloads even though you moved it, [repair the installation in Finder](docs/updates.md#finish-installing-vessel). Preview 12 and earlier need a [manual update](docs/updates.md#coming-from-an-earlier-build).
 
+**[Materials](docs/materials.md)** · Open [Armillary](examples/modeling/Armillary.vessel) to examine patinated copper on a bass-driven sculpture. Wrap PNG maps around a generated mesh or build a surface from noise and live signals.
+
 **[Preview 15 · Fireworks](docs/fireworks.md)** · Open **Examples → Fireworks** to play a call and response over a mountain lake. Each rocket picks a place and a colour. Turn on **Audio → System audio** to launch low shells on the beat and brighten the sparks with treble.
 
 [![Gold and turquoise fireworks reflected below a crescent moon, a mountain and a lakeside gate.](docs/fireworks.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.15/Fireworks.mp4)
