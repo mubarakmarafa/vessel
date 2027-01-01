@@ -4,7 +4,7 @@ namespace vessel
 // indices and the Trim Curve cut. Even animated source sweeps coincide.
 priv struct MeshShape { proto: Node,vertices: u64,size: f32,thickness: f32,cage: PackedMesh = PackedMesh {} }
 priv fn prepare_surface(p: Patch,id: u64,live: Signals,clock: CurveClock,flat: bool,compact: bool,instanced: bool,mut data: buf<f32>) -> Result<MeshShape,str> {
-    if id < p.nodes.len() && (cage_node(p.nodes[id].kind) || p.nodes[id].kind == JOIN) {
+    if id < p.nodes.len() && (cage_node(p.nodes[id].kind) || custom_tube(p.nodes[id]) || p.nodes[id].kind == JOIN) {
         let m = match prepared_cage(p,id,live,clock) {
             .Err(reason) => return .Err(move reason)
             .Ok(x) => x
@@ -13,7 +13,9 @@ priv fn prepare_surface(p: Patch,id: u64,live: Signals,clock: CurveClock,flat: b
         let count = if m.points == 0 { NONE } else { m.data.len()-m.points*8 }
         std.buf.set(mut data,0,n.kind.to_f32())
         std.buf.set(mut data,1,1.0)
-        std.buf.set(mut data,2,m.shading)
+        // Native tubes store a nonnegative path parameter in detail.
+        // A negative detail marks a packed profile and encodes smoothness.
+        std.buf.set(mut data,2,if n.kind == CURVE_TUBE { -1.0-m.shading } else { m.shading })
         std.buf.set(mut data,11,m.points.to_f32())
         std.buf.set(mut data,300,m.fit)
         return .Ok(MeshShape { proto: n,vertices: count,size: 1.0,thickness: 0.0,cage: move m })

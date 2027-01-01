@@ -16,7 +16,7 @@ priv fn section_point(row: Section,i: u64,top: bool = false) -> u64 {
     row.base+(if row.tip { 0 } else { k })+(if top == row.flipped { 0 } else if row.tip { 1 } else { row.count })
 }
 
-priv fn sweep_section(mut m: Cage,s: Sweep,map: ArcMap,distance: f32,second: bool) -> Section {
+priv fn sweep_section(mut m: Cage,s: Sweep,map: ArcMap,distance: f32,second: bool,profile: Vec<V3>) -> Section {
     let t = distance
     if s.cropped {
         let u = s.cut.start+distance
@@ -39,7 +39,15 @@ priv fn sweep_section(mut m: Cage,s: Sweep,map: ArcMap,distance: f32,second: boo
     let count = if s.tube { s.strips } else { s.strips+1 }
     let row = Section { base: m.points.len(),count,tip }
     let tangent = v_unit(f.velocity,V3 { x: 1.0 })
-    if s.tube {
+    if s.custom {
+        let up = v_cross(tangent,f.side)
+        for i in 0..(if tip { 1u64 } else { count }) {
+            let q = profile[i]
+            let across = v_add(v_mul(f.side,q.x),v_mul(up,q.y))
+            let offset = v_add(across,v_mul(tangent,q.z))
+            m.points.push(v_add(f.at,v_mul(offset,size)))
+        }
+    } else if s.tube {
         let up = v_cross(tangent,f.side)
         for i in 0..(if tip { 1u64 } else { count }) {
             let angle = TAU_PATH*i.to_f32()/count.to_f32()
@@ -99,10 +107,10 @@ priv fn sweep_band(mut m: Cage,s: Sweep,start: Section,b: Section) {
     }
     for i in 0..s.strips {
         let j = (i+1)%a.count
-        if s.tube || solid {
+        if s.tube || s.custom || solid {
             sweep_panel(mut m,section_point(a,i),section_point(a,j),section_point(b,j),section_point(b,i))
         }
-        if !s.tube {
+        if !s.tube && !s.custom {
             sweep_panel(mut m,section_point(a,j,solid),section_point(a,i,solid),section_point(b,i,solid),section_point(b,j,solid))
         }
     }
@@ -112,7 +120,7 @@ priv fn sweep_band(mut m: Cage,s: Sweep,start: Section,b: Section) {
         quad(mut m,section_point(a,j),section_point(a,j,true),section_point(b,j,true),section_point(b,j))
     }
 }
-priv fn sweep_piece(mut m: Cage,s: Sweep,map: ArcMap,start: f32,span: f32,closed: bool) -> bool {
+priv fn sweep_piece(mut m: Cage,s: Sweep,map: ArcMap,start: f32,span: f32,closed: bool,profile: Vec<V3> = []) -> bool {
     if span <= 0.0 { return true }
     let count = if s.cropped { trim_steps(s.segments,span,s.cut.feather) } else { s.segments }
     let solid = s.thickness > 0.0
@@ -124,12 +132,12 @@ priv fn sweep_piece(mut m: Cage,s: Sweep,map: ArcMap,start: f32,span: f32,closed
     if points+m.points.len() > CAGE_POINTS || corners+m.corners.len() > CAGE_CORNERS { return false }
     m.points.reserve(points)
     m.corners.reserve(corners)
-    let first = sweep_section(mut m,s,map,start,start > 0.0)
+    let first = sweep_section(mut m,s,map,start,start > 0.0,profile)
     let prev = first
     let tapered = first.tip
     for i in 1..rows {
         let distance = start+span*(i.to_f32()/count.to_f32())
-        let next = sweep_section(mut m,s,map,distance,start > 0.0)
+        let next = sweep_section(mut m,s,map,distance,start > 0.0,profile)
         if next.tip { tapered = true }
         sweep_band(mut m,s,prev,next)
         prev = next
@@ -158,7 +166,18 @@ priv fn sweep_cage(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Result<M
     // A wrapped trim on an open guide produces two separate solids.
     let first = if !map.closed && s.cut.start+s.cut.span > 1.0 { 1.0-s.cut.start } else { s.cut.span }
     let cage = Cage {}
-    if !sweep_piece(mut cage,s,map,0.0,first,closed) ||
-       !sweep_piece(mut cage,s,map,first,s.cut.span-first,false) { return .Err(CAGE_LIMIT) }
-    .Ok(MeshModel { cage: move cage,shading: if s.thickness > 0.0 { 0.0 } else { 1.0 } })
+    let section = CrossSection {}
+    if custom_tube(p.nodes[id]) {
+        section = match cross_section(p,p.nodes[id].field,s.strips,live,clock) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(outline) => move outline
+        }
+        if section.points.is_empty() { return .Ok(MeshModel { cage: move cage }) }
+        s.custom = true
+        s.tube = section.closed
+        s.strips = section.points.len()-if section.closed { 0 } else { 1 }
+    }
+    if !sweep_piece(mut cage,s,map,0.0,first,closed,section.points) ||
+       !sweep_piece(mut cage,s,map,first,s.cut.span-first,false,section.points) { return .Err(CAGE_LIMIT) }
+    .Ok(MeshModel { cage: move cage,shading: if s.thickness > 0.0 { 0.0 } else { section.shading } })
 }

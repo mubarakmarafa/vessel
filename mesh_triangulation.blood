@@ -12,20 +12,20 @@ priv fn fan_folds(m: Cage,f: Polygon,normal: V3,epsilon: f32) -> bool {
     let b = m.points[m.corners[f.start+1]]
     for i in 2..f.size {
         let c = m.points[m.corners[f.start+i]]
-        if face_turn(a,b,c,normal) < -epsilon { return true }
+        if face_turn(a,b,c,normal) <= epsilon { return true }
         b = c
     }
     false
 }
 
-// Only use ear clipping when the fast fan would fold back over the face.
+// Clip ears when the fast fan would fold over or create empty triangles.
 // All editable cross sections have at most 32 sides. Bound the slower path
 // on larger generated n-gons too, especially around highly beveled corners.
 priv fn clip_face(m: Cage,f: Polygon,mut data: Vec<f32>) -> bool {
     if f.size < 4 || f.size > 128 { return false }
     let axis = poly_area(m,f)
     let epsilon = v_dot(axis,axis)*0.0000001
-    if !fan_folds(m,f,axis,epsilon) { return false }
+    if epsilon == 0.0 || !fan_folds(m,f,axis,epsilon) { return false }
     // A deformed quad can fold across its own diagonal. Replacing that
     // diagonal would change its shape. Resolve only planar concavities.
     let origin = m.points[m.corners[f.start]]

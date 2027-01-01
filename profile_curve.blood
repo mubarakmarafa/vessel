@@ -1,0 +1,123 @@
+namespace vessel
+
+// The existing circular tube remains procedural. A second curve supplies
+// an explicit cross section that can have open edges, corners and depth.
+priv fn custom_tube(n: Node) -> bool { n.kind == CURVE_TUBE && n.field != NONE }
+
+@derive(Copy)
+priv struct SectionPath {
+    path: u64
+    rebased: bool = false
+    cut: Cut = Cut { span: 1.0 }
+}
+priv fn section_path(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Option<SectionPath> {
+    if id >= p.nodes.len() { return .None }
+    let n = p.nodes[id]
+    if original_path(n.kind) { return .Some(SectionPath { path: id }) }
+    if n.kind != TRIM || n.src >= p.nodes.len() || !original_path(p.nodes[n.src].kind) { return .None }
+    let cut = trim_cut(p,id,live,clock) ?? return .None
+    .Some(SectionPath { path: n.src,rebased: true,cut })
+}
+
+priv struct CrossSection {
+    points: Vec<V3> = []
+    closed: bool = false
+    shading: f32 = 1.0
+}
+
+// Test the projected outline only. The third coordinate gives a tooth
+// or flange a lead along the rail, but can't rescue a crossing end cap.
+priv fn section_crosses(a: V3,b: V3,c: V3,d: V3) -> bool {
+    if std.f32.max(a.x,b.x) < std.f32.min(c.x,d.x) || std.f32.max(c.x,d.x) < std.f32.min(a.x,b.x) ||
+       std.f32.max(a.y,b.y) < std.f32.min(c.y,d.y) || std.f32.max(c.y,d.y) < std.f32.min(a.y,b.y) { return false }
+    let z = V3 { z: 1.0 }
+    face_turn(a,b,c,z)*face_turn(a,b,d,z) <= 0.0 && face_turn(c,d,a,z)*face_turn(c,d,b,z) <= 0.0
+}
+priv fn orient_section(mut points: Vec<V3>) -> bool {
+    let count = points.len()
+    let area: f32 = 0.0
+    for i in 0..count {
+        let a = points[i]
+        let b = points[(i+1)%count]
+        area += a.x*b.y-a.y*b.x
+        for j in (i+2)..count {
+            if i == 0 && j+1 == count { continue }
+            if section_crosses(a,b,points[j],points[(j+1)%count]) { return false }
+        }
+    }
+    if std.f32.abs(area) < 0.00000001 { return false }
+    if area < 0.0 {
+        // Keep the first anchor at the seam and reverse the other samples.
+        for i in 1..((count+1)/2) {
+            let q = points[i]
+            points[i] = points[count-i]
+            points[count-i] = q
+        }
+    }
+    true
+}
+
+// Give each authored SVG span a side before spending extra samples on
+// the longest remaining pieces. Raising Sides then retains sharp anchors.
+priv fn section_parameters(map: ArcMap,steps: u64) -> Vec<f32> {
+    if map.kind != SVG_PATH || map.spans == 0 || map.spans > steps { return [] }
+    let count = (map.distance.len()-1)/map.spans
+    let pieces = std.Vec.filled<u64>(map.spans,1)
+    for _ in map.spans..steps {
+        let longest: f32 = -1.0
+        let candidate: u64 = 0
+        for i in 0..map.spans {
+            let length = map.distance[(i+1)*count]-map.distance[i*count]
+            let interval = length/pieces[i].to_f32()
+            if interval > longest { longest = interval; candidate = i }
+        }
+        pieces[candidate] += 1
+    }
+    let params = std.Vec.with_capacity<f32>(steps+1)
+    for i in 0..map.spans {
+        for j in 0..pieces[i] {
+            params.push((i.to_f32()+j.to_f32()/pieces[i].to_f32())/map.spans.to_f32())
+        }
+    }
+    params.push(1.0)
+    move params
+}
+
+priv fn cross_section(p: Patch,id: u64,steps: u64,live: Signals,clock: CurveClock) -> Result<CrossSection,str> {
+    let .Some(spec) = section_path(p,id,live,clock) else { return .Err("Connect one curve to Profile Curve.") }
+    let map = arc_map(p,spec.path,live)
+    if !original_path(map.kind) { return .Err("Choose a profile curve with nonzero length.") }
+    let cut = spec.cut
+    if cut.span <= 0.0 { return .Ok(CrossSection {}) }
+    if !map.closed && cut.start+cut.span > 1.000001 {
+        return .Err("A profile needs one continuous section. Clamp its Trim or use a closed curve.")
+    }
+    let closed = map.closed && cut.span >= 1.0 && cut.feather == 0.0
+    let count = if closed { steps } else { steps+1 }
+    let points = std.Vec.with_capacity<V3>(count)
+    let samples = if spec.rebased { [] } else { section_parameters(map,steps) }
+    for i in 0..count {
+        let u = i.to_f32()/steps.to_f32()
+        let t = if samples.is_empty() { u } else { samples[i] }
+        if spec.rebased {
+            let distance = cut.start+u*cut.span
+            if map.closed { distance -= std.f32.floor(distance) }
+            t = arc_parameter(map,distance)
+        }
+        let f = sampled_frame(map,t)
+        let scale = f.radius
+        if cut.feather > 0.0 {
+            let w = clamp(std.f32.min(u,1.0-u)/cut.feather,0.0,1.0)
+            scale *= w*w*(3.0-2.0*w)
+        }
+        let q = v_mul(f.at,scale)
+        if !points.is_empty() && v_length(v_sub(q,points[points.len()-1])) < 0.0000001 { continue }
+        points.push(q)
+    }
+    if points.len() < 2 { return .Ok(CrossSection {}) }
+    if closed && (points.len() < 3 || !orient_section(mut points)) {
+        return .Err("Use a single closed profile without crossings in XY. Adjust Profile sides to preserve its corners.")
+    }
+    let angular = map.kind == SVG_PATH || (closed && steps <= 8)
+    .Ok(CrossSection { points: move points,closed,shading: if angular { 0.0 } else { 1.0 } })
+}
