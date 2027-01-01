@@ -1,0 +1,80 @@
+namespace vessel
+
+// On the first launch of a new shader library the driver can spend several
+// seconds compiling pipelines. The worker owns every encoder and buffer it
+// touches. AppKit and the editor stay on the main thread. The renderer moves
+// across once, after the worker has joined.
+priv fn needs_special_pipeline(p: Patch) -> bool {
+    for n in p.nodes {
+        if model_kind(n.kind) || n.kind == PBR_TEXTURE || n.kind == VOLUME || n.kind == CAUSTICS { return true }
+    }
+    false
+}
+
+priv fn prepare_editor_gpu(initial: Patch) -> Option<Renderer> needs { Metal } {
+    let .Some(gpu) = open_gpu() else { return .None }
+    // A saved board may need a specialised vertex or fragment pipeline too.
+    // Prime only those paths, with no live inputs or saved frame history.
+    if initial.active != NONE {
+        let zero = std.buf.filled<f32>(1024,0.0)
+        if isolated_frame(mut gpu,zero,evaluate(initial,0.0),216) is .Some(image) { Metal.release(image) }
+    }
+    .Some(move gpu)
+}
+
+priv fn ready_editor(mut sh:ui.Window,mut scene:ui.Scene<Msg>,mut app:State) -> Option<Renderer> needs {std.tasks.Tasks,Metal,ui.WindowHost,ui.MacUnsafeHost} {
+    let start=std.perf.now_ns()
+    let initial = if needs_special_pipeline(app.patch) { app.patch.clone() } else { Patch {} }
+    let result:Option<Renderer> = scope {
+        let work = fork { prepare_editor_gpu(initial) }
+        let ev=std.buf.filled<ui.engine.HostEvent>(64,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+        let quitting=false
+        let shown=false
+        // A trapped task may never signal is_finished. Always join it.
+        while !std.tasks.Task.is_finished(work) && std.perf.now_ns()-start<45000000000 {
+            let events=std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,64)
+            if !sh.poll_inputs_with(if app.reduced_motion && shown { 65 } else { 16 },mut events,mut scene,mut app,ui.OutlineText {},warm_draw,warm_on) {
+                quitting=true
+                break
+            }
+            if std.perf.now_ns()-start<220000000 { continue }
+            if !app.reduced_motion || !shown { scene.invalidate() }
+            let kind=scene.step_host_with(app,mut sh,warm_draw)
+            let _=sh.present(mut scene,kind,!app.reduced_motion)
+            shown=true
+        }
+        let gpu=std.tasks.Task.join_ok(move work)
+        if quitting {
+            if (move gpu) is .Some(item) { close_gpu(move item) }
+            .None
+        } else { move gpu }
+    }
+    scene.invalidate()
+    move result
+}
+
+priv fn warm_on(mut _s:State,move _msg:Msg,move cmds:ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    move cmds
+}
+
+priv fn warm_draw(s:State,mut v:ui.View<Msg>) {
+    let t=(std.perf.now_ns()%1900000000).to_f32()/1900000000.0
+    let position=if s.reduced_motion { 0.0 } else { ease(t) }
+    let light=if s.reduced_motion { 0.0 } else { ease(t*5.0)*ease((1.0-t)*5.0) }
+    v.col("warming",ui.Box { w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(rgb(14,15,18))}),align:.Center,justify:.Center,gap:9.0 }) { v =>
+        v.canvas("cable",ui.Size { w:180.0,h:54.0 }) { mut c,_ =>
+            let path=Cable { a:point(18.0,32.0),b:point(162.0,16.0),bend:69.0,bow:point(0.0,9.0) }
+            wire(mut c,path,cable_ink(),1.0)
+            let head=along(path,position)
+            for i in 0..5 {
+                let r=1.0+0.77*i.to_f32()
+                let glow=rgb(222,47,61).with_alpha(light*0.19)
+                c.ring(ui.canvas.Pt.new(head.x,head.y),r,0.0,6.284,1.0,ui.canvas.StrokeStyle {width:r*2.0,ink:glow})
+            }
+            wire(mut c,path,rgb(238,76,85).with_alpha(light),1.0,position)
+            jack(mut c,path.a,ink(),true,1.0)
+            jack(mut c,path.b,ink(),true,1.0)
+        }
+        label(mut v,"status","Preparing Metal shaders…",muted(),13.0)
+    }
+}

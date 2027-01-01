@@ -1,0 +1,20 @@
+namespace vessel
+
+@timeout(ms: 45000)
+test "a prepared Metal renderer moves to the editor without consuming the first frame" {
+    provide { Metal,std.tasks.PoolTasks } {
+        if !surface_test_device() {return}
+        let initial = path_train()
+        assert needs_special_pipeline(initial) && !needs_special_pipeline(Patch {})
+        let ready:Option<Renderer> = scope {
+            let work = fork { prepare_editor_gpu(initial) }
+            std.tasks.Task.join_ok(move work)
+        }
+        let .Some(gpu) = (move ready) else {assert false;return}
+        defer close_gpu(move gpu)
+        assert gpu.models.is_some() && gpu.previous.is_none() && gpu.shown.is_none()
+        assert gpu.trails.is_empty() && gpu.routes.is_empty()
+        let zero = std.buf.filled<f32>(1024,0.0)
+        assert frame(mut gpu,evaluate(path_train(),0.25),zero,zero,true,320)!=0
+    }
+}
