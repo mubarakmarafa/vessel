@@ -65,7 +65,7 @@ priv fn selected_art(s:State) -> u64 {
     for j in 0..s.patch.nodes.len() {
         let n=s.patch.nodes[j]
         if !n.selected {continue}
-        if id!=NONE || !(n.kind==SVG_PATH || artwork_source(n.kind)) || folded(s,j) {return NONE}
+        if id!=NONE || !(n.kind==SVG_PATH || n.kind==WORLD || rig_source(n.kind) || artwork_source(n.kind)) || folded(s,j) {return NONE}
         id=j
     }
     id
@@ -73,11 +73,12 @@ priv fn selected_art(s:State) -> u64 {
 
 priv fn show_art(mut s:State,id:u64) {
     let n=s.patch.nodes[id]
+    if n.kind==ANIMATION_CLIP {let at=s.pointer;open_rig_picker(mut s,id,PICK_FILE,at);return}
     if n.kind==SVG_PATH {
         let path=ink_path(s.patch,id)
         s.art_pad=ArtPad {id,page:.Knots,draft:path.clone(),original:move path}
         s.menu=ART_MENU
-    } else if n.asset==0 {s.art_pad=ArtPad {id};s.io=ART_FILE}
+    } else if n.asset==0 || n.kind==WORLD || rig_source(n.kind) {s.art_pad=ArtPad {id};s.io=ART_FILE}
     else if n.kind==PNG_IMAGE {
         checkpoint(mut s)
         s.patch.nodes[id]=Node {detail:1-n.detail,..n}
@@ -98,16 +99,17 @@ priv fn art_position(p:Patch,k:u64) -> Option<Point> {
 priv fn attach_art(mut s:State,id:u64,art:Artwork) {
     let fresh=id==NONE
     if !fresh && id>=s.patch.nodes.len() {return}
-    let k=if art.png {PNG_IMAGE} else {SVG_LAYER}
-    if !fresh && s.patch.nodes[id].kind==SVG_PATH && !art.png {
+    if art.rig.is_some() {import_model(mut s,id,art);return}
+    let k=if art.sky {WORLD} else if art.png {PNG_IMAGE} else {SVG_LAYER}
+    if !fresh && s.patch.nodes[id].kind==SVG_PATH && !art.png && !art.sky {
         show_paths(mut s,id,art,0)
         return
     }
     if !fresh && s.patch.nodes[id].kind!=k {
-        s.note=if s.patch.nodes[id].kind==PNG_IMAGE {"Choose a PNG file."} else {"Choose an SVG file."}
+        s.note=if art.sky {"Add HDR panoramas to a World node."} else if s.patch.nodes[id].kind==PNG_IMAGE {"Choose a PNG file."} else {"Choose an SVG file."}
         return
     }
-    let blank=empty_patch(s.patch)
+    let blank=!art.sky && empty_patch(s.patch)
     let board=s.patch.clone()
     let target=id
     if fresh {
@@ -120,7 +122,7 @@ priv fn attach_art(mut s:State,id:u64,art:Artwork) {
     let n=board.nodes[target]
     board.nodes[target]=Node {asset:key,detail:if k==PNG_IMAGE {n.detail} else {0},..n}
     prune_art(mut board)
-    if !art_budget(board) {s.note="Keep embedded artwork below 8 MiB and 64 files.";return}
+    if !art_budget(board) {s.note=if art.sky {"Keep GLBs and HDRs below 16 MiB combined."} else {"Keep embedded artwork below 8 MiB and 64 files."};return}
     if blank {
         let doc=working_project(s.projects)
         if doc.key=="" && doc.title=="Untitled" && illustration_path(art.name) {
@@ -136,7 +138,7 @@ priv fn attach_art(mut s:State,id:u64,art:Artwork) {
         }
         let out=put(mut board,Node {src,preview:620,..node(OUTPUT,if src==target {304.0} else {608.0},0.0)})
         board.active=out
-    } else if board.active<board.nodes.len() && board.nodes[board.active].src==NONE {
+    } else if !art.sky && board.active<board.nodes.len() && board.nodes[board.active].src==NONE {
         board.nodes[board.active].src=target
     }
     checkpoint(mut s)
@@ -146,8 +148,20 @@ priv fn attach_art(mut s:State,id:u64,art:Artwork) {
 }
 
 priv fn import_art(mut s:State,path:str,id:u64) needs {std.sys.Fs} {
+    if hdr_file(path) || (id<s.patch.nodes.len() && s.patch.nodes[id].kind==WORLD) {
+        let raw=std.sys.Fs.read_regular_bounded_nofollow(path,HDR_BYTES) ?? {s.note=HDR_HELP;return}
+        match hdr_source(path,raw.view_range(0,raw.len())) {
+            .Ok(file)=>attach_art(mut s,id,file)
+            .Err(note)=>s.note=move note
+        }
+        return
+    }
+    if model_file(path) || (id<s.patch.nodes.len() && rig_source(s.patch.nodes[id].kind)) {
+        open_glb(mut s,path,id)
+        return
+    }
     let .Some(art)=art_file(path) else {
-        s.note="Choose a readable SVG (1 MiB) or PNG (4 MiB, up to 8 MP)."
+        s.note="Choose a GLB or HDR (16 MiB), SVG (1 MiB) or PNG (4 MiB, up to 8 MP)."
         return
     }
     attach_art(mut s,id,art)

@@ -1,0 +1,146 @@
+namespace vessel
+
+priv fn light_shader() -> str {
+    """
+// All values here are in linear RGB. The same world-space lighting drives
+// generated geometry, texture-mapped surfaces and animated GLB models.
+struct Lighting {
+    float4 config; // custom lights, lamp count, environment type, yaw
+    float4 ambient; // tint * strength and optional background coverage
+    float4 right, up, back, origin;
+    float4 lamps[16];
+};
+float2 skyUV(float3 d) {
+    return float2(atan2(d.x,-d.z)*.15915494309+.5,acos(clamp(d.y,-1.,1.))*.31830988618);
+}
+float3 skyRay(float2 uv) {
+    float a=(uv.x-.5)*6.28318530718, b=uv.y*3.14159265359;
+    return float3(sin(a)*sin(b),cos(b),-cos(a)*sin(b));
+}
+constexpr sampler panorama(coord::normalized,filter::linear,mip_filter::linear,
+                           s_address::repeat,t_address::clamp_to_edge);
+
+// Decode before interpolation. Linear filtering directly on RGBE bytes
+// would blend exponents and turn a bright edge into a dark fringe.
+kernel void unpackSky(texture2d<float,access::read> file [[texture(0)]],
+                      texture2d<half,access::write> sky [[texture(1)]],
+                      uint2 p [[thread_position_in_grid]]) {
+    float4 b=round(file.read(p)*255.);
+    float3 light=b.w==0. ? float3(0) : b.xyz*exp2(min(b.w,152.)-136.);
+    sky.write(half4(half3(min(light,float3(60000.))),1.h),p);
+}
+
+// Precompute the lighting once per new panorama. Levels 0..5 are a GGX
+// reflection at increasing roughness. Level 6 is cosine-weighted irradiance
+// divided by pi. Mip-filter the source according to each sample's solid
+// angle to keep compact, intense light sources stable during a rotation.
+kernel void prefilterSky(texture2d<float> src [[texture(0)]],
+                         texture2d<half,access::write> atlas [[texture(1)]],
+                         constant float4 &info [[buffer(0)]],
+                         uint2 p [[thread_position_in_grid]]) {
+    uint k=uint(info.z);
+    float2 uv=(float2(p)+.5)/info.xy;
+    if(k==0) {
+        float lod=max(0.,log2(float(src.get_width())/info.x));
+        atlas.write(half4(src.sample(panorama,uv,level(lod))),p,0);
+        return;
+    }
+    float3 N=skyRay(uv);
+    float3 U=normalize(cross(abs(N.y)<.995 ? float3(0,1,0) : float3(0,0,1),N));
+    float3 V=cross(N,U);
+    float3 total=0;
+    float weight=0.;
+    uint samples=uint(info.w);
+    float r=float(k)*.2;
+    float a2=r*r*r*r;
+    float pixels=float(src.get_width()*src.get_height());
+    for(uint i=0;i<samples;i++) {
+        float phi=6.28318530718*float(reverse_bits(i))*2.32830643654e-10;
+        float x=(float(i)+.5)/float(samples);
+        float h=(1.-x)/(1.+(a2-1.)*x);
+        float z=k==6 ? sqrt(1.-x) : 2.*h-1.;
+        if(z<=0.) continue;
+        float3 L=z*N+sqrt(max(0.,1.-z*z))*(cos(phi)*U+sin(phi)*V);
+        float f=1.-h+h*a2;
+        float pdf=k==6 ? .31830988618*z : .07957747*a2/(f*f);
+        float latitude=sqrt(max(.0001,1.-L.y*L.y));
+        float lod=.5*log2(max(1.,pixels/(19.73921*float(samples)*pdf*latitude)));
+        float w=k==6 ? 1. : z;
+        total+=w*src.sample(panorama,skyUV(L),level(lod)).rgb;
+        weight+=w;
+    }
+    atlas.write(half4(half3(total/max(weight,1e-6)),1.h),p,k);
+}
+float3 rotatedSky(float3 ray,float yaw) {
+    ray.xz=turn(ray.xz,yaw);
+    return ray;
+}
+struct BackRay {float4 pos [[position]];float2 plane;};
+vertex BackRay skyTriangle(uint index [[vertex_id]]) {
+    float2 p=float2(index==1 ? 3. : -1.,index==2 ? 3. : -1.);
+    return {float4(p,.999,1.),p};
+}
+fragment float4 environmentBackground(BackRay b [[stage_in]],
+                                      constant Lighting &l [[buffer(5)]],texture2d<float> env [[texture(10)]]) {
+    float2 offset=(b.plane-float2(l.up.w,l.back.w))*float2(1.6,1.)/(4.5*l.right.w);
+    float3 ray=rotatedSky(normalize(l.right.xyz*offset.x+l.up.xyz*offset.y-l.back.xyz),l.config.w);
+    float3 sky=l.config.z>1. ? env.sample(panorama,skyUV(ray),level(0.)).rgb : float3(1.);
+    return float4(l.ambient.rgb*sky*l.ambient.a,l.ambient.a);
+}
+
+float3 directLight(float3 N,float3 V,float3 L,float3 pigment,float3 f0,float r,float nv) {
+    const float invPi=.31830988618;
+    float3 H=normalize(L+V+float3(1e-7));
+    float nl=saturate(dot(N,L)), nh=saturate(dot(N,H));
+    float alpha=r*r, a2=alpha*alpha;
+    float f=(1.-nh*nh)+nh*nh*a2;
+    float D=invPi*a2/max(f*f,1e-10);
+    float vl=nl*sqrt(nv*nv*(1.-a2)+a2);
+    float vv=nv*sqrt(nl*nl*(1.-a2)+a2);
+    float G=.5/max(1e-6,vl+vv);
+    float grazing=1.-saturate(dot(V,H));
+    float3 F=mix(f0,float3(1),grazing*grazing*grazing*grazing*grazing);
+    return ((1.-F)*pigment*invPi+D*G*F)*nl;
+}
+
+float3 illuminate(float3 point,float3 normal,float3 eye,float3 base,float r,float metal,float ao,float shadow,
+                  constant Lighting &l,texture2d<float> env) {
+    float3x3 camera=float3x3(l.right.xyz,l.up.xyz,l.back.xyz);
+    float3 P=camera*(point-float3(0,0,4.5))+l.origin.xyz;
+    float3 N=camera*normal, V=camera*eye;
+    float nv=max(.001,saturate(dot(N,V)));
+    float3 f0=mix(float3(.04),base,metal);
+    float3 pigment=(1.-metal)*base;
+    float3 result=0.;
+    if(l.config.z>0.) {
+        float3 R=rotatedSky(reflect(-V,N),l.config.w);
+        float3 diffuse=float3(.24);
+        float3 spec=0.;
+        if(l.config.z>1.) {
+            diffuse=env.sample(panorama,skyUV(rotatedSky(N,l.config.w)),level(6.)).rgb;
+            spec=env.sample(panorama,skyUV(R),level(5.*r)).rgb;
+        } else {
+            spec=studio(R,r);
+        }
+        float3 F=f0+(max(float3(1.-r),f0)-f0)*pow(1.-nv,5.);
+        result=ao*l.ambient.rgb*((1.-F)*pigment*diffuse+F*spec*(1.-.42*r));
+    }
+    for(uint i=0;i<uint(l.config.y);i++) {
+        float4 target=l.lamps[2*i],radiance=l.lamps[2*i+1];
+        float power=radiance.w>0. ? shadow : 1.;
+        float rough=r;
+        float3 L=target.xyz;
+        if(target.w>0.) {
+            L-=P;
+            float d2=max(1e-7,dot(L,L));
+            float spread=target.w*target.w;
+            power*=4./(d2+spread);
+            rough=min(1.,sqrt(r*r+.4*spread/(d2+spread)));
+            L*=rsqrt(d2);
+        }
+        result+=4.2*power*radiance.rgb*directLight(N,V,L,pigment,f0,rough,nv);
+    }
+    return min(result,float3(60000.));
+}
+"""
+}

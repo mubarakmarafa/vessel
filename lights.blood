@@ -1,0 +1,141 @@
+namespace vessel
+
+// A light connection carries one environment and a list of lamps.
+// The lamps travel with each Render branch, independently of geometry.
+priv const LIGHT_LIMIT:u64=8
+priv fn light_node(k:u64) -> bool { k==WORLD || k==POINT_LIGHT || k==SUN_LIGHT }
+priv fn light_usage(k:u64) -> str {
+    if k==WORLD {return "Start a Lights chain with ambient colour or an embedded Radiance HDR panorama. Rotate reflections and raise Background to see the sky. Connect to another light or Render.Lights."}
+    if k==SUN_LIGHT {return "Add a distant key or rim light. Aim with Azimuth and Elevation. The directional light nearest Render casts the shadow when enabled on Render. Chain up to eight lamps into Render.Lights."}
+    "Add a coloured lamp with inverse-square falloff. Position in world coordinates and use Radius to soften the brightest region. Chain up to eight lamps into Render.Lights."
+}
+priv fn lamp_dial(k:u64,slot:u64) -> ModelDial {
+    if k==WORLD {
+        if slot==1 {return ModelDial {key:"rotation",label:"Rotation",lo: -180.0,hi:180.0}}
+        return ModelDial {key:"background",label:"Background",lo:0.0,hi:100.0}
+    }
+    if k==SUN_LIGHT {
+        if slot==1 {return ModelDial {key:"azimuth",label:"Azimuth",lo: -180.0,hi:180.0,initial: -37.0}}
+        return ModelDial {key:"elevation",label:"Elevation",lo: -90.0,hi:90.0,initial:42.0}
+    }
+    match slot {
+        1=>ModelDial {key:"x",label:"X",lo: -20.0,hi:20.0,initial:1.0}
+        3=>ModelDial {key:"y",label:"Y",lo: -20.0,hi:20.0,initial:1.4}
+        4=>ModelDial {key:"z",label:"Z",lo: -20.0,hi:20.0,initial:1.5}
+        _=>ModelDial {key:"radius",label:"Radius",lo:0.01,hi:5.0,initial:0.12}
+    }
+}
+priv fn lamp_hint(k:u64,lane:u64) -> str {
+    if lane==OUTLET {return "Send the combined lighting to another lamp or to Render → Lights."}
+    if lane==0 {return "Optional upstream World or lamp. An empty socket starts a new chain."}
+    if lane==2 {return if k==WORLD {"Modulate ambient light and reflection strength."} else {"Modulate this lamp’s brightness."}}
+    if k==WORLD {return if lane==1 {"Spin the environment around the vertical axis."} else {"Reveal the environment behind the objects. Zero keeps the background clear."}}
+    if k==POINT_LIGHT && lane==6 {return "Soften the falloff and highlights close to the centre of the lamp."}
+    if k==POINT_LIGHT {return "Move the lamp along the ${tuning_label(k,lane)} axis in world space."}
+    if lane==1 {"Turn the sun around the vertical axis."} else {"Raise the sun above the horizon. Negative angles light from below."}
+}
+
+// Fragment slot 5. A header, world tint, camera basis, origin and up to
+// eight pairs of (vector,radius) and (linear colour, receives shadows).
+priv const LAMP_FLOATS:u64=24+8*LIGHT_LIMIT
+priv struct SceneLights {
+    data:buf<f32>=std.buf.new<f32>()
+    hdr:u8=0
+    sun:bool=false
+    azimuth:f32=0.0
+    elevation:f32=0.0
+    backdrop:bool=false
+}
+priv fn lamp_linear(code:u8) -> f32 {
+    let x=code.to_f32()/255.0
+    if x<0.04045 {x/12.92} else {std.f32.pow((x+0.055)/1.055,2.4)}
+}
+priv fn lamp_colour(n:Node,power:f32) -> V3 {
+    let c=colour_of(n)
+    v_mul(V3 {x:lamp_linear(channel(c,0.0)),y:lamp_linear(channel(c,4.0)),z:lamp_linear(channel(c,2.0))},power)
+}
+priv fn lamp_vector(p:Patch,id:u64,live:Signals) -> V3 {
+    let t=tuning(p,id)
+    let a=rig_amount(p,id,t,1,live)
+    let b=rig_amount(p,id,t,3,live)
+    if p.nodes[id].kind==POINT_LIGHT {return V3 {x:a,y:b,z:rig_amount(p,id,t,4,live)}}
+    let k=std.f32.cos(b*RAD)
+    V3 {x:k*std.f32.sin(a*RAD),y:std.f32.sin(b*RAD),z:k*std.f32.cos(a*RAD)}
+}
+// When a Lights input is connected, the original studio controls have
+// no effect. Show only the shadow settings of the nearest directional.
+priv fn studio_rows(p:Patch,id:u64) -> u64 {
+    let lamp=unpack(p.nodes[id].rotation)
+    if lamp==NONE {return 5}
+    for _ in 0..LIGHT_LIMIT {
+        if lamp>=p.nodes.len() {return 0}
+        let n=p.nodes[lamp]
+        if n.kind==SUN_LIGHT {return 2}
+        if n.kind!=POINT_LIGHT {return 0}
+        lamp=n.src
+    }
+    0
+}
+priv fn studio_height(rows:u64) -> f32 {
+    if rows==5 {LIGHT_H} else if rows==2 {40.0+2.0*STRIDE+52.0} else {128.0}
+}
+priv fn collect_lights(p:Patch,end:u64,live:Signals) -> Result<SceneLights,str> {
+    if end==NONE {return .Ok(SceneLights {})}
+    let data=std.buf.filled<f32>(LAMP_FLOATS,0.0)
+    std.buf.set(mut data,0,1.0)
+    let state=SceneLights {}
+    let id=end
+    let count:u64=0
+    while id<p.nodes.len() {
+        let n=p.nodes[id]
+        if !light_node(n.kind) {return .Err("Use a Lights output on Render.")}
+        let t=tuning(p,id)
+        let tint=lamp_colour(n,driven(p,n,live)*0.01)
+        if n.kind==WORLD {
+            if n.asset!=0 {
+                if !valid_art_node(p,n) {return .Err(HDR_HELP)}
+                state.hdr=n.asset
+            }
+            let strength=rig_amount(p,id,t,3,live)*0.01
+            state.backdrop=strength>0.0
+            std.buf.set(mut data,2,if state.hdr==0 {1.0} else {2.0})
+            std.buf.set(mut data,3,rig_amount(p,id,t,1,live)*RAD)
+            store_v3(mut data,4,tint)
+            std.buf.set(mut data,7,strength)
+            break
+        }
+        if count>=LIGHT_LIMIT {return .Err("Use one World and up to eight lamps per Render.")}
+        let at=24+count*8
+        store_v3(mut data,at,lamp_vector(p,id,live))
+        if n.kind==POINT_LIGHT {
+            std.buf.set(mut data,at+3,clamp(rig_amount(p,id,t,6,live),0.01,5.0))
+        } else if !state.sun {
+            state.sun=true
+            state.azimuth=rig_amount(p,id,t,1,live)*RAD
+            state.elevation=rig_amount(p,id,t,3,live)*RAD
+            std.buf.set(mut data,at+7,1.0)
+        }
+        store_v3(mut data,at+4,tint)
+        count+=1
+        id=n.src
+    }
+    std.buf.set(mut data,1,count.to_f32())
+    state.data=move data
+    .Ok(move state)
+}
+// The first solid defines the legacy camera preset. Joined surfaces and
+// explicit cameras always use a common eye and a single world space.
+priv fn lighting_view(mut lights:SceneLights,data:buf<f32>,shot:Shot,view:Settings) {
+    let single=std.buf.get(data,353)<=0.0
+    let model=single && std.buf.get(data,4)<1.0 && std.buf.get(data,0)==MODEL_3D.to_f32()
+    let grid=single && std.buf.get(data,4)==17.0
+    let basis=guide_camera(shot,view,model,grid)
+    store_v3(mut lights.data,8,basis.right)
+    store_v3(mut lights.data,12,basis.up)
+    store_v3(mut lights.data,16,basis.out)
+    store_v3(mut lights.data,20,basis.origin)
+    let lens=if shot.data[12]>0.0 {shot.data[12]} else {1.0}
+    std.buf.set(mut lights.data,11,lens*std.buf.get(data,346))
+    std.buf.set(mut lights.data,15,view.x)
+    std.buf.set(mut lights.data,19,view.y)
+}

@@ -27,16 +27,17 @@ priv fn same_motion(a:Motion,b:Motion) -> bool {
 }
 
 priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>,ram:buf<f32>,
-                   path:u64,slot:u64,reset:bool,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
+                   path:u64,slot:u64,reset:bool,art:Vec<Artwork>,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
     let m = mesh.motion
     // Index buffers also accelerate ordinary single-level instance
     // draws. They can use the existing solid program without model sites.
-    if !upload_cage(gpu,mesh.cage,mut next) { return false }
+    if !upload_cage(gpu,mesh.cage,art,mut next) { return false }
     if packed_draw(mesh) {
         if gpu.models.is_none() { gpu.models = open_models(gpu) }
         if gpu.models.is_none() { return false }
-        for layer in mesh.instances { if !upload_cage(gpu,layer.cage,mut next) { return false } }
+        for layer in mesh.instances { if !upload_cage(gpu,layer.cage,art,mut next) { return false } }
     }
+    if !pose_draw(mut gpu,cb,mesh.cage,path,slot,mut next) {return false}
     if m.mode == 0 || m.items == 0 { return true }
     if m.mode == MODEL_SITES {
         // All leaves of the same joined prototype use identical placements.
@@ -83,7 +84,7 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     Metal.dataBuffer(c,storage,0,5)
     Metal.bind(c,gpu.lattice,1)
     if mesh.cage.points > 0 && m.mode == SURFACE {
-        let .Some(data) = cage_storage(next,mesh.cage) else { return false }
+        let .Some(data) = posed_cage(next,mesh.cage,path,slot) else { return false }
         Metal.dataBuffer(c,data,0,7)
     } else { Metal.dataBuffer(c,gpu.bevel,0,7) }
     if m.mode == MODEL_SITES { return prepare_model_sites(gpu,c,pipe,storage,mesh,dt,next,reuse) }
@@ -101,13 +102,13 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
 }
 
 priv fn track_scene(mut gpu:Renderer,cb:Obj,plan:Plan,history:buf<f32>,ram:buf<f32>,
-                    path:u64,reset:bool,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
+                    path:u64,reset:bool,art:Vec<Artwork>,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
     if plan.layers.is_empty() {
-        return track_draw(mut gpu,cb,plan.mesh,plan.uniforms,history,ram,path,0,reset,mut next)
+        return track_draw(mut gpu,cb,plan.mesh,plan.uniforms,history,ram,path,0,reset,art,mut next)
     }
     for slot in 0..plan.layers.len() {
         let layer = plan.layers[slot]
-        if !track_draw(mut gpu,cb,layer.mesh,layer.uniforms,history,ram,path,slot,reset,mut next) { return false }
+        if !track_draw(mut gpu,cb,layer.mesh,layer.uniforms,history,ram,path,slot,reset,art,mut next) { return false }
     }
     true
 }

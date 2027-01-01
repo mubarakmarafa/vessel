@@ -18,7 +18,7 @@ priv fn inlet(k: u64, lane: u64) -> bool {
         0 => has_input(k)
         1 => k == CURVE_TUBE || k == FIELD_MASK || k == INSTANCE || k == RENDER || k == CAUSTICS || k == PATH_LIGHTS || k == LAYER_TRANSFORM || volume_shape(k) || k == VOLUME_MATERIAL || k == VOLUME_LIGHT || deformation(k) || k == PROXIMITY || k == EMISSION || k == POSITION || k == SCATTER || k == SINE || k == JOIN || k == COMPOSITE || k == MATERIAL || k == MIX_FIELDS || k == BUMP
         2 => has_value(k) && k != ASPECT && !source_kind(k)
-        3 | 4 => k == SCATTER
+        3 | 4 => k == SCATTER || (k==RENDER && lane==3)
         _ => false
     }
 }
@@ -32,6 +32,8 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
     if lane >= 3 {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind
+        if p.nodes[dst].kind==RENDER {return lane==3 && light_node(k)}
+        if light_node(p.nodes[dst].kind) {return trim_input(k)}
         if p.nodes[dst].kind == PBR_TEXTURE { return k == PNG_IMAGE || (lane == 3 && (source_kind(k) || scalar(k))) }
         if p.nodes[dst].kind == EXTRUDE_FACES && lane == 3 { return mesh_field(k) }
         if cage_node(p.nodes[dst].kind) { return source_kind(k) }
@@ -39,7 +41,7 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
         if curve_profile(p.nodes[dst].kind) { return source_kind(k) }
         if p.nodes[dst].kind == CURVE_POINTS && lane == 3 { return scalar(k) || source_kind(k) }
         if p.nodes[dst].kind == BURST || model_points(p.nodes[dst].kind) || p.nodes[dst].kind == BEZIER_SEGMENT { return source_kind(k) }
-        if p.nodes[dst].kind == TRIM || p.nodes[dst].kind == CAMERA { return trim_input(k) }
+        if p.nodes[dst].kind == TRIM || p.nodes[dst].kind == CAMERA || rig_kind(p.nodes[dst].kind) { return trim_input(k) }
         return p.nodes[dst].kind == SCATTER && (if lane == 4 { k == LESS } else { scalar(k) || source_kind(k) })
     }
     accepts(p,src,dst,lane == 1)
@@ -57,11 +59,12 @@ priv fn spheres() -> Patch {
         Node { src: 6, ..node(RENDER,876.0,422.0) },
         Node { src: 10, preview: 580, ..node(OUTPUT,1168.0,154.0) },
         node(HISTORY,584.0,742.0),
-        Node { src: 7, ..node(COLOUR,876.0,626.0) }
+        Node { src: 7, ..node(COLOUR,876.0,688.0) }
     ], active: 8 }
 }
 
 priv struct Mesh {
+    edit_edge:u64=NONE
     coat:Option<Coating> = .None
     cage: PackedMesh = PackedMesh {}
     instances: Vec<InstanceLayer> = []

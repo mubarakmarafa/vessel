@@ -11,6 +11,8 @@ priv fn accent(kind: Port) -> ui.Color {
         .Field => rgb(189,191,196)
         .Texture => rgb(245,245,246)
         .Camera => rgb(208,213,222)
+        .Lights => rgb(241,217,173)
+        .Animation => rgb(215,217,224)
     }
 }
 priv fn tone(id: u64) -> ui.Color { accent(if id == OUTPUT { .Texture } else { output_type(id) }) }
@@ -289,9 +291,26 @@ priv fn heading(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
     v.text(key,name,v.style(ui.Style { font: ui.Font { size_pt: font_stop(size), face: ui.FACE_SEMIBOLD }, color: .Some(ink()) }))
 }
 
+priv fn scene_button(mut v:ui.View<Msg>,editing:bool,hover:bool,z:f32,size:f32) {
+    let compact=z<0.65
+    let caption=if editing {"Done"} else if compact {"Edit"} else {"Edit scene   E"}
+    let bg=if editing {rgb(126,35,42)} else if hover {rgb(75,76,80)} else {rgb(52,53,57)}
+    let height=if z<OVERVIEW_ZOOM {clamp(BODY_START*z-6.0,13.0,21.0)} else {clamp(PORTS*z-6.0,12.0,28.0*z+5.0)}
+    let width=if compact {if z<OVERVIEW_ZOOM {42.0} else {clamp(89.0*z,36.0,52.0)}} else {106.0*z}
+    v.row("edit",ui.Box {w:.Fixed(width),h:.Fixed(height),align:.Center,justify:.Center,style:v.style(ui.Style {bg:.Some(bg)})}) {v =>
+        label(mut v,"title",caption,ink(),if compact {clamp(size,9.0,11.5)} else {11.8*z})
+    }
+}
 priv fn output_surface(s: State,width: f32,mut v: ui.View<Msg>) {
     let ratio = picture_ratio(s.patch)
     if s.popped && !s.proof { popped_tile(width,width/ratio,mut v); return }
+    if scene_enabled(s) {
+        v.stack("interactive",ui.Box {w:.Fixed(width),h:.Fixed(width/ratio)}) {v =>
+            picture(mut v,width,ratio,SLOT,output_alpha(s))
+            guide_overlay(s,scene_box(width,width/ratio,false,ratio),mut v)
+        }
+        return
+    }
     // The live image has no socket text. Reveal the cable where it crosses
     // the picture, clipping its stroke precisely at the picture's frame.
     if s.nav.dragged && (s.action == .FromInput || s.action == .FromOutput) && !s.proof &&
@@ -353,7 +372,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     }
                     if k == RENDER && editable {
                         v.rect("space",ui.Box { h: .Fixed(1.0) })
-                        label(mut v,"studio",if z < 0.73 { "↗" } else { "Light  ↗" },if hovered == i || s.studio == i { ink() } else { muted() },11.5*text)
+                        label(mut v,"studio",if z < 0.73 { "↗" } else if n.rotation!=0 { "Lights  ↗" } else { "Light  ↗" },if hovered == i || s.studio == i { ink() } else { muted() },11.5*text)
                     }
                     if k == OUTPUT && editable {
                         v.rect("space", ui.Box { h: .Fixed(1.0) })
@@ -405,6 +424,10 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         if k == OUTPUT && i == s.patch.active && editable {
                             let mouse = world(s,s.pointer)
                             let hot = hovered == i && mouse.x > n.x+wide(n)-118.0 && mouse.y >= n.y+CAP && mouse.y < n.y+BODY_START
+                            if scene_enabled(s) || edit_available(s) {
+                                let target=hovered==i && mouse.y>=n.y+CAP && mouse.y<n.y+BODY_START && std.f32.abs(mouse.x-n.x-wide(n)*0.5)<53.0
+                                scene_button(mut v,scene_enabled(s),target,z,12.0*line)
+                            }
                             let copy = if on_canvas(s) { if hot { "In node    B" } else { "✓  Canvas    B" } } else { "Canvas    B" }
                             label(mut v,"canvas",copy,if hot || on_canvas(s) { ink() } else { muted() },12.0*line)
                         } else { label(mut v,"out",if clear { "" } else { right },color,12.0*line) }
@@ -426,7 +449,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     if !editable { v.rect("foot",ui.Box { h: .Fixed(FOOT*z) }) }
                     else {
                         v.row("resize",ui.Box { h: .Fixed(FOOT*z),align: .Center,justify: .SpaceBetween }) { v =>
-                            label(mut v,"tip",if z >= 0.9 && !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
+                            label(mut v,"tip",if scene_enabled(s) && z>=0.7 {"Click to select    ⇧ pan    Esc done"} else if z >= 0.9 && !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
                             v.canvas("grip",ui.Size { w: 16.0*z,h: 16.0*z }) { mut c,_ =>
                                 for j in 0..3 {
                                     let offset = (2.0+5.0*j.to_f32())*z
@@ -472,6 +495,11 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             }
                         }
                         if part == .Instances || part == .Deform || part == .Secondary || part == .Join || part == .Surface { label(mut v,"input",if k == PBR_TEXTURE && n.detail%2 == 1 { "Roughness / ORM" } else { port_name(k,1) },muted(),12.0*line) }
+                    }
+                }
+                if k==RENDER {
+                    v.row("lights",ui.Box {h:.Fixed(SOCKET_ROW*z),pad:ui.Insets.xy(port_pad(z),0.0),align:.Center}) {v =>
+                        label(mut v,"input","Lights",muted(),12.0*line)
                     }
                 }
                 if part == .Deform || part == .Secondary || part == .Surface { v.rect("fieldGap",ui.Box { h: .Fixed(6.0*z) }) }
@@ -657,6 +685,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Char { ch: 112 }, ui.Mods { cmd: true }, .Toggle)
         if !s.palette && s.menu == 0 && s.picker == NONE && s.studio == NONE && !s.nav.find.open { v.key(.Char { ch: 102 },ui.Mods {},.Screen) }
+        if !s.palette && s.menu==0 && s.picker==NONE && s.studio==NONE && !s.nav.find.open && !s.nav.panel {
+            v.key(.Char {ch:101},ui.Mods {},.SceneEditMode)
+            if scene_enabled(s) {
+                v.key(.Char {ch:91},ui.Mods {},.GuideStep(false))
+                v.key(.Char {ch:93},ui.Mods {},.GuideStep(true))
+                v.key(.Char {ch:103},ui.Mods {},.GuideTool(0))
+                v.key(.Char {ch:114},ui.Mods {},.GuideTool(1))
+                v.key(.Char {ch:115},ui.Mods {},.GuideTool(2))
+            }
+        }
         if !s.palette && s.menu != 8 { v.key(.Char { ch: 105 },ui.Mods { cmd: true },.Controls) }
         if s.full {
             v.key(.Tab,ui.Mods {},.Controls)
@@ -664,10 +702,11 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 122 },ui.Mods { cmd: true },.Undo)
             v.key(.Char { ch: 122 },ui.Mods { cmd: true,shift: true },.Redo)
             v.key(.Char { ch: 102 },ui.Mods { shift: true },.FrameFit)
-            v.col("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: v.style(ui.Style { clip_children: true }) }) { v =>
+            v.stack("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: v.style(ui.Style { clip_children: true }) }) { v =>
                 let ratio = picture_ratio(s.patch)
                 let size = viewer_size(w,height,!s.stage_fit,ratio)
                 picture(mut v,size.w,ratio,if s.proof { STUDY } else { SLOT })
+                if scene_enabled(s) {guide_overlay(s,scene_box(w,height,!s.stage_fit,ratio),mut v)}
                 v.on_input_masked(ui.InputMask.pointer().with(.Wheel),|move ev| {
                     if ev.kind is .Down { clicks,.. } && clicks > 1 { return .Send(.Screen) }
                     .Send(.Pointer(move ev,w,height))

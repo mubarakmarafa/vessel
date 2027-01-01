@@ -1,0 +1,251 @@
+namespace vessel
+
+// Eight float4 records per vertex, followed by sparse position/normal
+// deltas and UInt32 triangle indices. Bind data is immutable on the GPU.
+// The skinning kernel produces the same two-float4 stream as packed cages.
+priv const RIG_WORDS:u64=32
+priv struct RigGeometry {
+    masked:bool=false
+    data:Vec<f32>=[]
+    images:Vec<RigImage>=[]
+    points:u64=0
+    indices:u64=0
+    key:Vec<f32>=[]
+}
+priv struct Rig { tree:Skeleton, geometry:RigGeometry }
+priv struct RigBuild {
+    model:RigGeometry=RigGeometry {}
+    morphs:Vec<f32>=[]
+    indices:Vec<f32>=[]
+    visits:u64=0
+    parts:u64=0
+    lo:V3=V3 {x:1.0e20,y:1.0e20,z:1.0e20}
+    hi:V3=V3 {x: -1.0e20,y: -1.0e20,z: -1.0e20}
+}
+@derive(Copy)
+priv struct SkinSet { ids:GlbStream=GlbStream {},weights:GlbStream=GlbStream {} }
+priv struct SkinInputs {
+    sets:[SkinSet;2]=[SkinSet {};2]
+    base:u64
+    joints:u64=0
+}
+priv fn glb_influences(d:GlbData,a:GlbAttributes,base:u64,count:u64,vertices:u64) -> Result<SkinInputs,str> {
+    let skin=SkinInputs {base,joints:count}
+    if count==0 {return .Ok(move skin)}
+    if a.joints.is_none() || a.weights.is_none() || a.joints1.is_some()!=a.weights1.is_some() {
+        return .Err("Include JOINTS_0 and WEIGHTS_0 on every skinned primitive.")
+    }
+    if a.joints2.is_some() {return .Err("Use at most eight bone weights per vertex.")}
+    for j in 0..2 {
+        if j==1 && a.joints1.is_none() {break}
+        let ids=glb_stream(d,resolve(if j==0 {a.joints} else {a.joints1}),4,vertices)?
+        if ids.normalized || (ids.format!=5121 && ids.format!=5123) {return .Err(GLB_SHAPE)}
+        let weights=glb_attribute(d,if j==0 {a.weights} else {a.weights1},4,vertices)?
+        skin.sets[j]=SkinSet {ids,weights}
+    }
+    .Ok(move skin)
+}
+priv fn glb_weights(d:GlbData,skin:SkinInputs,i:u64,bind:Vec<Pose>,p:V3,mut data:Vec<f32>) -> Result<V3,str> {
+    let ids:[u64;8]=[0;8]
+    let weights:[f32;8]=[0.0;8]
+    let sum:f32=0.0
+    if skin.joints==0 {
+        ids[0]=skin.base
+        weights[0]=1.0
+        sum=1.0
+    } else {
+        for set in 0..2 {
+            let streams=skin.sets[set]
+            if streams.ids.count==0 {break}
+            for j in 0..4 {
+                let id=glb_integer(d,streams.ids,i,j)
+                let w=glb_float(d,streams.weights,i,j)
+                if id>=skin.joints || !(w>=0.0 && w<=1.0001) {return .Err("Check the bone indices and skin weights in this GLB.")}
+                ids[set*4+j]=skin.base+id
+                weights[set*4+j]=w
+                sum+=w
+            }
+        }
+        if !(sum>1.0e-8) {return .Err("A skinned vertex has no weights. Bind it to a joint before exporting.")}
+    }
+    for j in 0..4 {data.push(std.f32.from_bits((ids[j]|(ids[j+4]<<16)).to_u32()))}
+    let real=V3 {}
+    for j in 0..8 {
+        let weight=weights[j]/sum
+        data.push(weight)
+        if weight>0.0 {
+            let m=bind[ids[j]]
+            real=v_add(real,v_mul(projected(m,p,m.origin),weight))
+        }
+    }
+    .Ok(real)
+}
+
+priv fn glb_faces(d:GlbData,prim:GlbPrimitive,start:u64,count:u64,mut indices:Vec<f32>) -> Result<bool,str> {
+    if prim.mode<4 || prim.mode>6 {return .Err("Export the GLB surface as triangles, strips or fans.")}
+    let accessor=GlbStream {}
+    if prim.indices is .Some(id) {
+        accessor=glb_stream(d,id,1)?
+        if !glb_indices(accessor.format.to_u64()) || accessor.normalized {return .Err(GLB_SHAPE)}
+    }
+    let n=if accessor.count==0 {count} else {accessor.count}
+    if n<3 || (prim.mode==4 && n%3!=0) {return .Err(GLB_SHAPE)}
+    let required=if prim.mode==4 {n} else {(n-2)*3}
+    if indices.len()+required>GLB_INDICES {return .Err("Reduce the GLB to 524,288 triangles.")}
+    indices.reserve(required)
+    let first:u64=0
+    let last:u64=0
+    for i in 0..n {
+        let j=if accessor.count==0 {i} else {glb_integer(d,accessor,i)}
+        if j>=count {return .Err("A GLB triangle refers to a missing vertex.")}
+        let id=j+start
+        if prim.mode==4 {indices.push(std.f32.from_bits(id.to_u32()));continue}
+        if i>=2 {
+            let odd=prim.mode==5 && i%2==1
+            indices.push(std.f32.from_bits((if odd {last} else {first}).to_u32()))
+            indices.push(std.f32.from_bits((if odd {first} else {last}).to_u32()))
+            indices.push(std.f32.from_bits(id.to_u32()))
+        }
+        if i==0 {first=id} else if prim.mode==5 {first=last}
+        last=id
+    }
+    .Ok(true)
+}
+
+@derive(Copy)
+priv struct RigDelta { offset:GlbStream=GlbStream {},normal:GlbStream=GlbStream {} }
+priv fn glb_deltas(d:GlbData,prim:GlbPrimitive,count:u64) -> Result<Vec<RigDelta>,str> {
+    let delta:Vec<RigDelta>=[]
+    for target in prim.targets {
+        let pair=RigDelta {}
+        if target.points is .Some(j) {pair.offset=glb_floats(d,j,3,count)?}
+        if target.normals is .Some(j) {pair.normal=glb_floats(d,j,3,count)?}
+        delta.push(pair)
+    }
+    .Ok(move delta)
+}
+priv fn glb_primitive(doc:GlbDocument,d:GlbData,tree:Skeleton,bind:Vec<Pose>,id:u64,base:u64,joints:u64,prim:GlbPrimitive,mut b:RigBuild) -> Result<bool,str> {
+    let positions=glb_floats(d,resolve(prim.attributes.points),3)?
+    let count=positions.count
+    b.parts+=1
+    if count+b.model.points>GLB_GEOMETRY || b.parts>4096 {return .Err("Use up to 262,144 GLB vertices across 4096 mesh parts.")}
+    let normals=if prim.attributes.normals is .Some(n) {glb_floats(d,n,3,count)?} else {GlbStream {}}
+    let _=glb_faces(d,prim,b.model.points,count,mut b.indices)?
+    let part=tree.nodes[id]
+    b.visits+=count*part.morphs
+    if part.morphs!=prim.targets.len() || b.visits>4194304 {return .Err("Reduce the morph targets or the vertex count.")}
+    let deltas=glb_deltas(d,prim,count)?
+    let skin=glb_influences(d,prim.attributes,base,joints,count)?
+    let mat=glb_material(doc,d,prim.material,mut b.model.images)?
+    if mat.cutoff>0.0 {b.model.masked=true}
+    let paint=glb_paint(d,mat,prim.attributes,count)?
+    b.model.data.reserve(RIG_WORDS*count)
+    for i in 0..count {
+        let point=glb_vec(d,positions,i)
+        let normal=if normals.count!=0 {glb_vec(d,normals,i)} else {V3 {}}
+        if !(v_dot(point,point)<1.0e16 && v_dot(normal,normal)<1.0e8) {return .Err(GLB_SHAPE)}
+        let start=b.morphs.len()/8
+        let rest=point
+        for j in 0..deltas.len() {
+            let change=deltas[j]
+            let dp=if change.offset.count!=0 {glb_vec(d,change.offset,i)} else {V3 {}}
+            let dn=if change.normal.count!=0 {glb_vec(d,change.normal,i)} else {V3 {}}
+            if (dp==V3 {} && dn==V3 {}) {continue}
+            if !(v_dot(dp,dp)<1.0e16 && v_dot(dn,dn)<1.0e8) {return .Err(GLB_SHAPE)}
+            if b.morphs.len()>=4194304 {return .Err("Reduce the number of nonzero morph deltas.")}
+            b.morphs.push(dp.x);b.morphs.push(dp.y);b.morphs.push(dp.z);b.morphs.push((part.first+j).to_f32())
+            b.morphs.push(dn.x);b.morphs.push(dn.y);b.morphs.push(dn.z);b.morphs.push(0.0)
+            rest=v_add(rest,v_mul(dp,tree.weights[part.first+j]))
+        }
+        b.model.data.push(point.x);b.model.data.push(point.y);b.model.data.push(point.z);b.model.data.push(start.to_f32())
+        b.model.data.push(normal.x);b.model.data.push(normal.y);b.model.data.push(normal.z);b.model.data.push((b.morphs.len()/8-start).to_f32())
+        let p=glb_weights(d,skin,i,bind,rest,mut b.model.data)?
+        if !glb_rgba(d,paint,i,mut b.model.data) {return .Err(GLB_SHAPE)}
+        if !(v_dot(p,p)<1.0e16) {return .Err(GLB_SHAPE)}
+        b.lo=V3 {x:std.f32.min(b.lo.x,p.x),y:std.f32.min(b.lo.y,p.y),z:std.f32.min(b.lo.z,p.z)}
+        b.hi=V3 {x:std.f32.max(b.hi.x,p.x),y:std.f32.max(b.hi.y,p.y),z:std.f32.max(b.hi.z,p.z)}
+    }
+    b.model.points+=count
+    .Ok(true)
+}
+
+// Only the default scene is visible. Rigid pieces get a single palette
+// matrix, so a prop parented to a hand follows exactly the same animation.
+priv fn glb_build(doc:GlbDocument,d:GlbData) -> Result<Rig,str> {
+    let tree=glb_tree(doc)?
+    let _=glb_skins(doc,d,mut tree)?
+    let _=glb_clips(doc,d,mut tree)?
+    let starts=std.Vec.filled<u64>(tree.nodes.len(),NONE)
+    for i in tree.order {
+        if !tree.nodes[i].active || doc.nodes[i].mesh.is_none() { continue }
+        if doc.nodes[i].skin is .Some(s) {starts[i]=tree.skin_offsets[s]}
+        else {
+            starts[i]=tree.palette.len()
+            tree.palette.push(RigJoint {node:i})
+        }
+    }
+    let bind=rig_matrices(tree,rig_sample(tree,0,0.0),[])?
+    let b=RigBuild {}
+    for i in tree.order {
+        if starts[i]==NONE {continue}
+        let n=doc.nodes[i]
+        let count=if n.skin is .Some(s) {doc.skins[s].joints.len()} else {0u64}
+        for prim in doc.meshes[resolve(n.mesh)].primitives {
+            let _=glb_primitive(doc,d,tree,bind,i,starts[i],count,prim,mut b)?
+        }
+    }
+    if b.model.points==0 {
+        if !tree.clips.is_empty() {return .Ok(Rig {tree:move tree,geometry:move b.model})}
+        return .Err("The default GLB scene has no mesh or animation.")
+    }
+    // Frame once in the bind pose. A moving arm must never pump the zoom.
+    let span=v_sub(b.hi,b.lo)
+    let longest=std.f32.max(span.x,std.f32.max(span.y,span.z))
+    if !(longest>1.0e-8) {return .Err("The GLB has no visible extent.")}
+    // A deep box has a larger projected diagonal than a slender person.
+    let scale=1.48/std.f32.max(longest,0.74*std.f32.sqrt(v_dot(span,span)))
+    tree.fit=Pose {right:V3 {x:scale},up:V3 {y:scale},out:V3 {z:scale},origin:v_mul(v_add(b.lo,b.hi),-0.5*scale)}
+    b.model.indices=b.indices.len()
+    b.model.data.reserve(b.morphs.len()+b.indices.len())
+    for v in b.morphs {b.model.data.push(v)}
+    for v in b.indices {b.model.data.push(v)}
+    .Ok(Rig {tree:move tree,geometry:move b.model})
+}
+
+priv fn glb_target_name(root:std.json.DocNode,id:u64,key:u64) -> str {
+    let .Some(meshes)=root.get("meshes") else {return ""}
+    let .Some(mesh)=meshes.at(id) else {return ""}
+    let .Some(extra)=mesh.get("extras") else {return ""}
+    let .Some(names)=extra.get("targetNames") else {return ""}
+    let .Some(name)=names.at(key) else {return ""}
+    let text=name.as_str() ?? return ""
+    text.clone()
+}
+priv fn read_glb(bytes:[u8]) -> Result<Rig,str> {
+    let ix=glb_index(bytes)?
+    let d=glb_streams(ix.doc,bytes[ix.start..bytes.len])?
+    let rig=glb_build(ix.doc,d)?
+    if !rig.tree.weights.is_empty() {
+        // Blender exports names in optional extras, which may otherwise
+        // contain any JSON value. Only consume this one string list.
+        let json=std.json.Doc.parse_bytes_with(bytes[20..ix.start-8],std.json.ParseOptions {max_depth:48,surrogates:.Reject}) ?? return .Err(GLB_LAYOUT)
+        rig.tree.morph_names=std.Vec.filled<str>(rig.tree.weights.len(),"")
+        for i in 0..rig.tree.nodes.len() {
+            let part=rig.tree.nodes[i]
+            if !part.active || part.morphs==0 {continue}
+            for k in 0..part.morphs {
+                let label=glb_target_name(json.root(),resolve(ix.doc.nodes[i].mesh),k)
+                rig.tree.morph_names[part.first+k]=glb_label(label,"",k)
+                rig.tree.targets.push(RigLabel {node:part.first+k,name:glb_label(label,"Shape",part.first+k)})
+            }
+        }
+    }
+    // Keep the upload identity independent of a mutable filename or the
+    // board-local asset number. Float keys only contain exact integers.
+    let digest=std.hash.blake3(bytes)
+    rig.geometry.key.push(1000000.0)
+    for j in 0..16 {
+        rig.geometry.key.push((digest[2*j].to_u64()+digest[2*j+1].to_u64()*256).to_f32())
+    }
+    .Ok(move rig)
+}

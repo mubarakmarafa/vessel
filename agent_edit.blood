@@ -32,7 +32,7 @@ priv fn agent_checkpoint(mut s: State,client: u64) {
     if steps == 0 { before_agent(mut s) }
     // Even a long stream cannot evict its own starting point.
     if steps == UNDO_LIMIT {
-        let _ = s.undo.remove(1) ?? HistoryStep { patch: Patch {} }
+        discard_history(mut s.undo,1)
         steps -= 1
     }
     checkpoint(mut s)
@@ -50,7 +50,7 @@ priv fn revert_agent(mut s: State,rev: u64,gen: u64) {
     s.review = Review {}
     s.build = Assembly {}
     if undo {
-        for _ in 1..s.agent.steps { let _ = s.undo.try_pop() }
+        for _ in 1..s.agent.steps { discard_history(mut s.undo,s.undo.len()-1) }
         if s.undo.try_pop() is .Some(step) { project_history(mut s,move step,false) }
         s.agent = AgentChange {}
         s.note = "Agent changes reverted  ·  ⇧⌘Z to redo"

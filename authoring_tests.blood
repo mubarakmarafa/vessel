@@ -29,7 +29,7 @@ test "the agent guide follows the live shelves and the installed socket descript
 }
 
 test "worked guide patches assemble on a blank board with editable groups and clear cables" {
-    for topic in ["beads","trails","volumes","trim","fireworks","modeling"] {
+    for topic in ["beads","trails","volumes","trim","fireworks","modeling","lighting"] {
         let app = State { patch: Patch {},revision: 73,mcp_mode: 1 }
         let response = guide_answer("{\"topic\":\"$topic\"}")
         assert !response.failed
@@ -97,4 +97,22 @@ test "board review points out copy that may be elided, and leaves short notes al
     assert board_report(p).issues[0].contains("Note 0")
     store_note(mut p,0,Note { title: "Listen",text: "Bass raises the moon." })
     assert board_report(p).issues.len() == 0
+}
+
+test "the animation guide remixes a copy of Overtime using a take from each GLB" {
+    provide {std.sys.Host} {
+        let s=State {patch:Patch {},mcp_mode:2}
+        s.gallery.library.boards.push(StudyBoard {name:"Overtime",patch:overtime_board()})
+        let answer=guide_answer(r#"{"topic":"animation"}"#)
+        let lesson=std.json.decode<PatchLesson>(answer.text)?
+        let reply=mcp_apply(mut s,"{\"base_revision\":0,\"ops\":${lesson.ops}}")
+        assert !reply.failed
+        assert tuning(s.patch,1).values[9]==2.0 && tuning(s.patch,2).values[9]==2.0
+        assert tuning(s.gallery.library.boards[0].patch,1).values[9]==1.0
+        for x in [0.0f32,0.24,0.8] {
+            let plan=live_plan(s.patch,1.15,Signals {cpu:x})
+            assert plan.warning.is_empty() && plan.count==1
+        }
+        assert s.undo.len()==1
+    }
 }

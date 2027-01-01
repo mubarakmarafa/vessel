@@ -55,6 +55,7 @@ priv shareable extern service Metal {
     @objc("setFragmentBytes:length:atIndex:") fn fragmentValues(enc: Obj, @ptr data: [f32], length: u64, index: u64)
     @objc("setFragmentBuffer:offset:atIndex:") fn fragmentBuffer(enc: Obj, data: Obj, offset: u64, index: u64)
     @objc("setVertexBytes:length:atIndex:") fn values(enc: Obj, @ptr data: [f32], length: u64, index: u64)
+    @objc("setViewport:") fn pickViewport(enc:Obj,rect:GuideViewport)
     @objc("setVertexFunction:") fn vertex(desc: Obj, f: Obj)
     @objc("setFragmentFunction:") fn fragment(desc: Obj, f: Obj)
     @objc("colorAttachments") fn colors(desc: Obj) -> Obj
@@ -116,6 +117,7 @@ priv linear struct Renderer {
     grid: Size3 = GRID
     library: Obj
     follower: Option<Obj> = .None
+    skinner: Option<Obj> = .None
     face_scan: Option<Obj> = .None
     spacing: Option<Obj> = .None
     models: Option<ModelPipelines> = .None
@@ -359,7 +361,8 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _, library, follower, face_scan, spacing, models, caustics, art, maps, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _, library, follower, skinner, face_scan, spacing, models, caustics, art, maps, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    if skinner is .Some(pipe) {Metal.release(pipe)}
     if follower is .Some(pipe) { Metal.release(pipe) }
     if face_scan is .Some(pipe) { Metal.release(pipe) }
     if spacing is .Some(pipe) { Metal.release(pipe) }
@@ -397,7 +400,7 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
 }
 
 priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shadow: bool,
-               path:u64,slot:u64,next:Vec<LayerHistory>) -> bool needs { Metal } {
+               path:u64,slot:u64,next:Vec<LayerHistory>,picker:Option<Obj>=.None) -> bool needs { Metal } {
     if count == 0 || (shadow && mesh.vertices == 0) { return true }
     // Metal requires a bound buffer even in the branch that never reads it.
     let storage = gpu.bevel
@@ -412,7 +415,11 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
         let .Some(model) = cage_storage(next,mesh.cage) else { return false }
         shape = model
     }
-    if packed_draw(mesh) { Metal.vertexBuffer(r,shape,0,7) }
+    if packed_draw(mesh) {
+        let posed=if mesh.cage.rig.is_some() {posed_cage(next,mesh.cage,path,slot).unwrap_or(shape)} else {shape}
+        Metal.vertexBuffer(r,posed,0,7)
+        Metal.vertexBuffer(r,shape,0,8)
+    }
     Metal.vertexBuffer(r,storage,0,5)
     let domain:[f32;1] = [mesh.motion.mode.to_f32()]
     Metal.values(r,domain[0..1],4,6)
@@ -423,10 +430,17 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     // Independent of the compact modifier buffer so four warps still fit inline.
     Metal.values(r,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     let height = std.buf.get(mesh.data,PAINT+3).to_u64()
-    let mapped = !shadow && (height > 0 || std.buf.get(mesh.data,PAINT) > 0.0)
-    if shadow {
+    let mapped = !shadow && picker.is_none() && (height > 0 || std.buf.get(mesh.data,PAINT) > 0.0)
+    if picker is .Some(pipe) {
+        let key=if mesh.edit_edge==NONE {0u64} else {mesh.edit_edge+1}
+        let rgba:[f32;4]=[(key%256).to_f32()/255.0,(key/256).to_f32()/255.0,0.0,1.0]
+        Metal.fragmentValues(r,rgba[0..4],16,0)
+        Metal.setRender(r,pipe)
+    } else if shadow {
         if packed_draw(mesh) && gpu.models is .Some(m) { Metal.setRender(r,m.shadow) }
         else { Metal.setRender(r,gpu.shadow_pipe) }
+    } else if rig_finish(mesh) {
+        if !bind_rig(gpu,r,mesh) {return false}
     } else if mesh.coat is .Some(coat) {
         if !bind_maps(gpu,r,coat,packed_draw(mesh)) { return false }
     } else if mesh.vertices > 0 {
@@ -460,7 +474,8 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     // Point sprites need one vertex per sample. Keep trail layers in their original order.
     if mesh.vertices == 0 { Metal.draw(r,0,0,count,1) }
     else if indexed_mesh(mesh.cage) {
-        Metal.indexed(r,3,mesh.vertices,1,shape,mesh.cage.points*32,count)
+        let offset=if mesh.cage.rig is .Some(skin) {skin.indices} else {mesh.cage.points*32}
+        Metal.indexed(r,3,mesh.vertices,1,shape,offset,count)
     } else if std.buf.get(mesh.data,0) == CUBE.to_f32() && std.buf.get(mesh.data,2) > 0.0 {
         let steps = std.buf.get(mesh.data,11).to_u64()
         Metal.indexed(r,3,mesh.vertices,0,gpu.bevel,2*bevel_offset(steps),count)
@@ -508,6 +523,7 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
         Metal.fragmentTexture(r,gpu.shadow_map,0)
         Metal.fragmentTexture(r,gpu.lattice,1)
         if has_surface(plan) {
+            if !bind_lights(gpu,r,plan.lights) {return false}
             Metal.fragmentValues(r,std.buf.slice<f32>(history,0,1024),4096,2)
             Metal.fragmentValues(r,std.buf.slice<f32>(ram,0,1024),4096,3)
         }
@@ -569,7 +585,7 @@ priv fn filter_pass(gpu: Renderer,cb: Obj,input: Obj,auxiliary: Obj,target: Obj,
 }
 
 priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>,
-                     image: Obj, path: u64, reset: bool, mut next: Vec<LayerHistory>) -> bool needs { Metal } {
+                     image: Obj, path: u64, reset: bool, art:Vec<Artwork>, mut next: Vec<LayerHistory>) -> bool needs { Metal } {
     let uniforms = plan.uniforms
     let input = gpu.field
     let do_focus = focus_active(plan)
@@ -587,10 +603,10 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
     } else if plan.branches.len() == 2 {
         let .Some(back) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET,gpu.grid) else { return false }
         defer Metal.release(back)
-        if !encode_layer(mut gpu,cb,plan.branches[0],history,ram,back,path*2,reset,mut next) { return false }
+        if !encode_layer(mut gpu,cb,plan.branches[0],history,ram,back,path*2,reset,art,mut next) { return false }
         let .Some(front) = sized_texture(gpu.device,SHADER_READ | SHADER_WRITE | RENDER_TARGET,gpu.grid) else { return false }
         defer Metal.release(front)
-        if !encode_layer(mut gpu,cb,plan.branches[1],history,ram,front,path*2+1,reset,mut next) { return false }
+        if !encode_layer(mut gpu,cb,plan.branches[1],history,ram,front,path*2+1,reset,art,mut next) { return false }
         input = if direct && total == 0 { image } else { gpu.pong }
         filter_pass(gpu,cb,front,back,input,Uniforms {
             operation: COMPOSITE.to_f32(),strength: plan.blend.value,frequency: plan.blend.gamma,..uniforms
@@ -599,8 +615,8 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
         if direct && total == 0 { input = image }
         let has_mesh = plan.medium.is_none() || plan.count > 1
         let surface = if plan.medium.is_some() { gpu.field } else { input }
-        if has_mesh && !prepare_maps(mut gpu,cb,plan) { return false }
-        if has_mesh && !track_scene(mut gpu,cb,plan,history,ram,path,reset,mut next) { return false }
+        if has_mesh && !prepare_maps(mut gpu,cb,plan,art) { return false }
+        if has_mesh && !track_scene(mut gpu,cb,plan,history,ram,path,reset,art,mut next) { return false }
         if has_mesh && ((plan.shadows && !render_scene(gpu,cb,plan,history,ram,true,false,surface,path,next)) ||
             !render_scene(gpu,cb,plan,history,ram,false,do_focus || plan.medium.is_some(),surface,path,next)) { return false }
         if plan.medium is .Some(program) {
@@ -644,8 +660,8 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
                 auxiliary = fog
             }
             if op.kind==LAYER_TRANSFORM {
-                let art:Vec<ArtTile>=[ArtTile {kind:LAYER_TRANSFORM,motion:op.motion}]
-                if !encode_art(mut gpu,cb,art,.Some(input),target,uniforms.time) {return false}
+                let tiles:Vec<ArtTile>=[ArtTile {kind:LAYER_TRANSFORM,motion:op.motion}]
+                if !encode_art(mut gpu,cb,tiles,.Some(input),target,uniforms.time) {return false}
             } else {filter_pass(gpu,cb,input,auxiliary,target,uniforms,op.profile)}
             input = target
             ping = !ping
@@ -656,7 +672,7 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
     true
 }
 
-priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool, display_width: u64 = 0) -> u64 needs { Metal } {
+priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, reset: bool, display_width: u64 = 0,art:Vec<Artwork>=[]) -> u64 needs { Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     trim_illustrator(mut gpu.art)
@@ -664,7 +680,7 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
     let .Some(image) = sized_texture(gpu.device, SHADER_READ | SHADER_WRITE,gpu.grid) else { return 0 }
     let cb = Metal.buffer(gpu.queue)
     let next: Vec<LayerHistory> = []
-    if !encode_layer(mut gpu,cb,plan,history,ram,image,1,reset || plan.routes!=gpu.routes,mut next) {
+    if !encode_layer(mut gpu,cb,plan,history,ram,image,1,reset || plan.routes!=gpu.routes,art,mut next) {
         release_layers(next)
         Metal.release(image)
         return 0

@@ -1,0 +1,197 @@
+namespace vessel
+
+// Store only the visible IDs in the popover. Long armatures keep one
+// keyboard selection, and the canvas never grows with the bone count.
+priv const PICK_FILE:u64=22
+priv fn rig_picker(p:Patch,e:ValueEdit) -> bool {
+    e.id<p.nodes.len() && rig_kind(p.nodes[e.id].kind) && (e.tune==9 || e.tune==PICK_FILE)
+}
+priv fn rig_count(h:f32) -> u64 {
+    clamp(std.f32.floor((h-136.0)/34.0),1.0,9.0).to_u64()
+}
+priv fn rig_label(p:Patch,e:ValueEdit,pick:u64) -> str {
+    if e.tune==PICK_FILE {
+        if pick==0 {return "Import another GLB…"}
+        return p.art[pick-1].name.clone()
+    }
+    if pick==0 && p.nodes[e.id].kind!=ANIMATION_CLIP {return "None"}
+    model_pick_label(p,e.id,e.tune,pick)
+}
+priv fn filter_rig(p:Patch,mut e:ValueEdit,h:f32) {
+    let k=p.nodes[e.id].kind
+    let query=std.text.ascii_lower_str(e.text.trim())
+    let selected=if e.tune==PICK_FILE {p.nodes[e.id].asset.to_u64()} else {tuning(p,e.id).values[e.tune].to_u64()}
+    let size=p.art.len()
+    if e.tune!=PICK_FILE {
+        let a=rig_asset(p,e.id)
+        if a==NONE || p.art[a].rig.is_none() {return}
+        if p.art[a].rig is .Some(rig) {size=rig_options(rig.tree,k)}
+    }
+    e.matches.clear()
+    e.cursor=0
+    for pick in 0..(size+1) {
+        if e.tune==PICK_FILE && pick!=0 {
+            let .Some(file)=p.art[pick-1].rig else {continue}
+            if file.tree.clips.is_empty() {continue}
+        }
+        if !query.is_empty() && !std.text.ascii_lower_str(rig_label(p,e,pick)).contains(query) && query!="$pick" {continue}
+        if pick==selected && query.is_empty() {e.cursor=e.matches.len()}
+        e.matches.push(pick)
+    }
+    let rows=rig_count(h)
+    e.scroll=if e.cursor>=rows {(e.cursor+1-rows).to_f32()} else {0.0}
+}
+priv fn open_rig_picker(mut s:State,id:u64,slot:u64,at:Point) {
+    let k=s.patch.nodes[id].kind
+    let edit=ValueEdit {id,tune:slot,at}
+    if slot==9 {
+        let a=rig_asset(s.patch,id)
+        if a==NONE {
+            if k==ANIMATION_CLIP {open_rig_picker(mut s,id,PICK_FILE,at)}
+            else {s.note="Connect a 3D Model to choose ${tuning_label(k,9)}."}
+            return
+        }
+        let .Some(rig)=s.patch.art[a].rig else {return}
+        if rig_options(rig.tree,k)==0 {
+            s.note=if k==POSE_BONE {"No skeleton in this GLB."} else {"No shape keys in this GLB."}
+            return
+        }
+    }
+    filter_rig(s.patch,mut edit,s.viewport.y)
+    if slot==PICK_FILE && edit.matches.len()==1 {
+        s.art_pad=ArtPad {id}
+        s.io=ART_FILE
+        return
+    }
+    s.amount=move edit
+    s.menu=VALUE_MENU
+    s.before=.None
+    s.action=.Idle
+}
+priv fn select_rig(mut s:State,pick:u64) {
+    let id=s.amount.id
+    if !s.amount.matches.contains(pick) {return}
+    if s.amount.tune!=PICK_FILE {finish_tune(mut s,pick.to_f32());return}
+    s.amount=ValueEdit {}
+    s.menu=0
+    if pick==0 {s.art_pad=ArtPad {id};s.io=ART_FILE;return}
+    if pick>s.patch.art.len() || s.patch.nodes[id].asset.to_u64()==pick {return}
+    let item=s.patch.art[pick-1].clone()
+    import_model(mut s,id,item)
+}
+priv fn move_rig(mut e:ValueEdit,rows:u64,key:ui.KeyIn) {
+    let count=e.matches.len()
+    if count==0 {return}
+    let step=if key==.PageUp || key==.PageDown {rows} else {1u64}
+    if key==.Home {e.cursor=0}
+    else if key==.End {e.cursor=count-1}
+    else if key==.PageUp || key==.Up {e.cursor=if e.cursor>=step {e.cursor-step} else {0}}
+    else {e.cursor=if e.cursor+step<count {e.cursor+step} else {count-1}}
+    let first=e.scroll.to_u64()
+    if e.cursor<first {e.scroll=e.cursor.to_f32()}
+    if e.cursor>=first+rows {e.scroll=(e.cursor+1-rows).to_f32()}
+}
+priv fn rig_key(mut s:State,move msg:Msg) {
+    let rows=rig_count(s.viewport.y)
+    match move msg {
+        .Escape=>{s.menu=0;s.amount=ValueEdit {}}
+        .Amount(.Text(q))=>{s.amount.text=move q;filter_rig(s.patch,mut s.amount,s.viewport.y)}
+        .Amount(.Choose(i))=>select_rig(mut s,i)
+        .Amount(.Apply)=>if s.amount.cursor<s.amount.matches.len() {
+            let pick=s.amount.matches[s.amount.cursor]
+            select_rig(mut s,pick)
+        }
+        .Amount(.Move(key))=>move_rig(mut s.amount,rows,key)
+        .Amount(.Hover(i))=>if i<s.amount.matches.len() {s.amount.cursor=i}
+        .Amount(.Scroll(dy))=>{
+            let count=s.amount.matches.len()
+            if count>rows {
+                let prior=s.amount.scroll.to_u64()
+                s.amount.scroll=clamp(s.amount.scroll+dy,0.0,(count-rows).to_f32())
+                let index=if s.amount.cursor>=prior {s.amount.cursor-prior} else {0u64}
+                s.amount.cursor=s.amount.scroll.to_u64()+index
+            }
+        }
+        _=>()
+    }
+}
+
+priv fn pick_annotation(p:Patch,e:ValueEdit,pick:u64) -> str {
+    if pick==0 {return if e.tune==PICK_FILE {"↗"} else {""}}
+    if e.tune==PICK_FILE && p.art[pick-1].rig is .Some(r) {
+        let count=r.tree.clips.len()
+        return if count==1 {"1 clip"} else {"$count clips"}
+    }
+    let asset=rig_asset(p,e.id)
+    if p.nodes[e.id].kind==ANIMATION_CLIP && asset!=NONE && p.art[asset].rig is .Some(r) {
+        let t=r.tree.clips[pick-1].duration
+        return "${hundredths(t)} s"
+    }
+    "#$pick"
+}
+priv fn rig_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
+    let e=s.amount
+    let width=std.f32.min(322.0,w-20.0)
+    let k=s.patch.nodes[e.id].kind
+    let selected=if e.tune==PICK_FILE {s.patch.nodes[e.id].asset.to_u64()} else {tuning(s.patch,e.id).values[e.tune].to_u64()}
+    let count=e.matches.len()
+    let cap=rig_count(h)
+    let first=if count<=cap {0u64} else if e.scroll.to_u64()>count-cap {count-cap} else {e.scroll.to_u64()}
+    let end=if count<first+cap {count} else {first+cap}
+    let height=96.0+34.0*std.f32.max(1.0,(end-first).to_f32())
+    let x=clamp(e.at.x-width*0.5,8.0,w-width-8.0)
+    let y=clamp(e.at.y-57.0,8.0,h-height-8.0)
+    let prompt=if e.tune==PICK_FILE {"Animation source"} else {tuning_label(k,e.tune)}
+    let frame=v.style(ui.Style {bg:.Some(rgb(32,32,34)),border:.Some(rgb(83,83,87)),border_w:1.0,clip_children:true})
+    v.stack("amount",ui.Box {w:.Fill,h:.Fill}) { v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Enter,ui.Mods {},.Amount(.Apply))
+        canvas(s,w,h,mut v)
+        v.rect("shade",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(rgb(0,0,0).with_alpha(0.35))})})
+        v.on_click(.Escape)
+        v.col("place",ui.Box {w:.Fill,h:.Fill,pad:ui.Insets {left:x,top:y}}) {v =>
+            v.col("panel",ui.Box {w:.Fixed(width),h:.Fixed(height),pad:ui.Insets.all(12.0),style:frame}) {v =>
+                v.row("head",ui.Box {h:.Fixed(22.0),align:.Center,justify:.SpaceBetween}) {v =>
+                    heading(mut v,"name",prompt,13.0)
+                    if count>0 {label(mut v,"index","${e.cursor+1} / $count",muted(),11.0)}
+                }
+                v.row("entry",ui.Box {h:.Fixed(48.0),align:.Center}) {v =>
+                    v.field("value","Search by name",e.text,ui.FieldSpec {w:.Fill,h:.Fixed(32.0)},|move q| .Amount(.Text(move q)))
+                    v.describe_label("Search $prompt")
+                    for key in [ui.KeyIn.Down,.Up,.PageDown,.PageUp,.Home,.End] {
+                        v.on_key(key,ui.Mods {},.Amount(.Move(key)))
+                    }
+                }
+                if count==0 {label(mut v,"no","No matching names",muted(),12.0)}
+                for j in first..end {
+                    let pick=e.matches[j]
+                    let name=rig_label(s.patch,e,pick)
+                    let info=pick_annotation(s.patch,e,pick)
+                    let active=e.cursor==j
+                    let style=node_row_style(mut v,active,false,false)
+                    let chosen=pick==selected && (e.tune!=PICK_FILE || pick!=0)
+                    v.row("pick$j",ui.Box {h:.Fixed(34.0),align:.Center,pad:ui.Insets.xy(8.0,0.0),gap:5.0,style}) {v =>
+                        v.on_click(.Amount(.Choose(pick)))
+                        v.describe_click_label("$name  $info")
+                        label(mut v,"mark",if chosen {"✓"} else {"  "},ink(),12.0)
+                        let text=fitted_caption(mut v,name,width-142.0,ui.Font {size_pt:13.0})
+                        label(mut v,"title",text,ink(),13.0)
+                        v.spacer("gap",.Fill,.Fixed(1.0))
+                        label(mut v,"info",info,muted(),11.5)
+                    }
+                    v.on_input_masked(ui.InputMask.of(.Move),|move ev| {
+                        if ev.kind is .Move && !active {return .Send(.Amount(.Hover(j)))}
+                        .Pass
+                    })
+                }
+            }
+            v.on_input_masked(ui.InputMask.of(.Wheel),|move ev| {
+                if ev.kind is .Wheel {dy,precise,..} {
+                    let shift=if precise {dy/34.0} else if dy<0.0 {-1.0} else {1.0}
+                    return .Send(.Amount(.Scroll(shift)))
+                }
+                .Pass
+            })
+        }
+    }
+}

@@ -1,5 +1,7 @@
 # Materials that follow the mesh
 
+To change what a material reflects, connect a **World** to **Render → Lights**. Load a Radiance HDR panorama on World, then turn Rotation. Both the model and the light can move independently. [Try a lighting setup](scene.md#light-a-scene).
+
 ![Armillary, a patinated copper globe suspended inside brass rings over a star field](armillary.png)
 
 Open [Armillary](../examples/modeling/Armillary.vessel) in Vessel. Drag **Patina** in the Verdigris group to see the underlying metal. Turn on **Audio → Test bands** and watch the inner hoop turn with the low end. Open the group to see how three small, tileable PNGs make one surface. The maps are original procedural artwork embedded in the board.

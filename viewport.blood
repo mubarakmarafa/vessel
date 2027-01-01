@@ -40,6 +40,11 @@ priv fn camera_zoom(mut s: State, at: Point, amount: f32) -> bool {
 }
 
 priv fn zoom_output(mut s: State,id: u64,x: f32,y: f32,amount: f32) -> bool {
+    if scene_enabled(s) && id==s.edit3d.output {
+        s.edit3d.view=dolly(s.edit3d.view,x,y,amount)
+        s.dirty=true
+        return true
+    }
     let t = extra(s.patch,id)
     let next = dolly(t,x,y,amount)
     if t != next {
@@ -55,6 +60,12 @@ priv fn zoom_output(mut s: State,id: u64,x: f32,y: f32,amount: f32) -> bool {
 
 priv fn home_view(mut s: State, id: u64) {
     if id >= s.patch.nodes.len() || s.patch.nodes[id].kind != OUTPUT { return }
+    if scene_enabled(s) && id==s.edit3d.output {
+        s.edit3d.view=extra(s.patch,id)
+        frame_guide(mut s,true)
+        s.dirty=true
+        return
+    }
     if extra(s.patch,id) != (Settings {}) {
         checkpoint(mut s)
         set_extra(mut s.patch,id,Settings {})
@@ -164,10 +175,11 @@ priv fn begin_dial(mut s: State, id: u64, d: Dial, clicks: u32) {
 priv fn studio_down(mut s: State, p: Point, clicks: u32) -> bool {
     let x = p.x-s.pop.x
     let y = p.y-s.pop.y
-    if x < 0.0 || x > CARD || y < 0.0 || y > LIGHT_H { s.studio = NONE; return false }
+    let rows=studio_rows(s.patch,s.studio)
+    if x < 0.0 || x > CARD || y < 0.0 || y > studio_height(rows) { s.studio = NONE; return false }
     if y < 40.0 && x > CARD-44.0 { s.studio = NONE; return true }
-    if x >= GUTTER && x <= CARD-GUTTER && y >= 40.0 && y < LIGHT_H-8.0 {
-        let d = studio_dial(((y-40.0)/STRIDE).to_u64())
+    if x >= GUTTER && x <= CARD-GUTTER && y >= 40.0 && y < 40.0+rows.to_f32()*STRIDE {
+        let d = studio_dial(5-rows+((y-40.0)/STRIDE).to_u64())
         begin_dial(mut s,s.studio,d,clicks)
     }
     true

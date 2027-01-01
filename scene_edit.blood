@@ -1,0 +1,331 @@
+namespace vessel
+
+// Editor-only handles. Edits go back into the same nodes used for rendering,
+// undo, files and MCP. A bare mesh gets a Transform only after a real drag.
+@derive(Copy,Eq)
+priv enum SceneTool { Move, Rotate, Scale, Power }
+@derive(Copy,Eq)
+priv enum SceneAxis { Free, X, Y, Z }
+@derive(Copy,Eq)
+priv enum Subject { Path, Object, Bare, Lamp }
+@derive(Copy,Eq)
+priv struct SceneKey {
+    id:u64=NONE
+    kind:Subject=.Object
+    // The exact Render / Join inlet for a bare mesh. A shared source may
+    // occur in two different branches, only one of which is being moved.
+    edge:u64=NONE
+}
+priv struct SceneItem {
+    key:SceneKey
+    name:str
+    parent:Pose
+    camera:Pose
+    lens:f32
+    pan:Point
+    rank:u64=0
+}
+@derive(Copy)
+priv struct PickPoint { uv:Point,output:u64,revision:u64 }
+priv struct SceneLook { start:Point,origin:Settings,pan:bool }
+priv struct SceneEdit {
+    from_card:bool=false
+    view:Settings=Settings {}
+    look:Option<SceneLook>=.None
+    output:u64=NONE
+    chosen:SceneKey=SceneKey {}
+    tool:SceneTool=.Move
+    grip:u64=NONE
+    drag:Option<SceneDrag>=.None
+    tap:Option<PickPoint>=.None
+    down:Option<Point>=.None
+}
+priv fn scene_enabled(s:State) -> bool {
+    s.edit3d.output!=NONE && s.edit3d.output==s.patch.active && !s.proof && !watching(s) &&
+        (s.full || (!s.popped && !on_canvas(s))) && s.patch.active<s.patch.nodes.len()
+}
+priv fn scene_axis(i:u64) -> SceneAxis {match i {0=>.X,1=>.Y,_=>.Z}}
+priv fn axis_dir(a:SceneAxis) -> V3 {
+    match a {.X=>V3 {x:1.0},.Y=>V3 {y:1.0},.Z=>V3 {z:1.0},_=>V3 {}}
+}
+priv fn translation(t:Settings) -> V3 {V3 {x:t.x,y:t.y,z:t.z}}
+priv fn scene_fit(v:Pose,x:f32) -> Pose {
+    Pose {right:v_mul(v.right,x),up:v_mul(v.up,x),out:v_mul(v.out,x),origin:v.origin}
+}
+
+priv struct GuideLayer { id:u64,view:Settings }
+@derive(Copy)
+priv struct GuideBranch { edge:u64,pose:Pose,rank:u64=0 }
+priv fn edit_solid(k:u64) -> bool {
+    primitive(k) || model_points(k) || cage_node(k) || curve_sweep(k) || k==SOLIDIFY ||
+        k==SCATTER || k==SUBDIVIDE || (rig_kind(k) && !animation_kind(k))
+}
+priv fn edit_seed(p:Patch,i:u64) -> u64 {
+    let id=i
+    for _ in 0..40 {
+        if id>=p.nodes.len() {break}
+        let n=p.nodes[id]
+        if !wrapper(n.kind) && !deformation(n.kind) && n.kind!=SMOOTH_MOTION {return id}
+        id=n.src
+    }
+    NONE
+}
+priv fn scene_label(p:Patch,id:u64) -> str {
+    let src=edit_seed(p,id)
+    if src>=p.nodes.len() {return "Geometry"}
+    let n=p.nodes[src]
+    if n.kind==JOIN {return "Assembly"}
+    if rig_kind(n.kind) {return "3D Model"}
+    if n.kind==SCATTER && n.field<p.nodes.len() {
+        let proto=edit_seed(p,n.field)
+        if proto<p.nodes.len() {return "${title(p.nodes[proto].kind)} instances"}
+    }
+    title(n.kind)
+}
+
+// Follow the source of a path, never the profile of a sweep or the
+// prototype of an instance. Rank direct uses above an offset or a trim.
+priv fn guide_path(p:Patch,src:u64) -> (u64,u64) {
+    let id=src
+    let rank:u64=0
+    for _ in 0..32 {
+        if id>=p.nodes.len() {break}
+        let n=p.nodes[id]
+        if n.kind==BEZIER_SEGMENT {return (id,rank)}
+        if n.kind==OFFSET_CURVE {rank+=8}
+        else if !(n.kind==TRIM || n.kind==SCATTER || n.kind==CURVE_POINTS ||
+            n.kind==CURVE_RADIUS || curve_sweep(n.kind) || n.kind==SOLIDIFY) {break}
+        rank+=1
+        id=n.src
+    }
+    (NONE,NONE)
+}
+
+priv fn guide_scene(s:State,layer:GuideLayer,mut items:Vec<SceneItem>,one:bool) {
+    let p=s.patch
+    let render=p.nodes[layer.id]
+    let src=edit_seed(p,render.src)
+    if src==NONE {return}
+    let first=p.nodes[src]
+    let model=rig_kind(first.kind)
+    let grid=first.kind==SCATTER && edit_seed(p,first.src)<p.nodes.len() && p.nodes[edit_seed(p,first.src)].kind==MESH_GRID
+    let .Some(shot)=camera_shot(p,render.field,s.live,s.curves,layer.view) else {return}
+    let camera=guide_camera(shot,layer.view,model,grid)
+    let lens=std.f32.exp2(layer.view.z)*if shot.data[12]>0.0 {shot.data[12]} else {1.0}
+    let pan=point(layer.view.x,layer.view.y)
+    let stack:Vec<GuideBranch>=[GuideBranch {edge:layer.id*2,pose:Pose {}}]
+    let count:u64=0
+    while stack.try_pop() is .Some(branch) {
+        if count>=256 || items.len()>=256 {break}
+        count+=1
+        let start=link(p.nodes[branch.edge/2],branch.edge%2)
+        let root=edit_seed(p,start)
+        if root==NONE {continue}
+        let k=p.nodes[root].kind
+        if !edit_solid(k) && k!=JOIN {continue}
+        let pose=branch.pose
+        let rank=branch.rank
+        let id=start
+        let transformed=false
+        let warped=false
+        while id!=root {
+            let n=p.nodes[id]
+            if n.kind==TRANSFORM && !warped {
+                let key=SceneKey {id,edge:branch.edge}
+                items.push(SceneItem {key,name:scene_label(p,root),parent:pose,camera,lens,pan})
+                if one {return}
+                let t=extra(p,id)
+                pose=compose(pose,t,driven(p,n,s.live)*0.01,s.live.seconds)
+                transformed=true
+                rank+=4
+            }
+            if deformation(n.kind) {warped=true}
+            id=n.src
+        }
+        if k==JOIN && !warped {
+            for i in 0..2 {
+                stack.push(GuideBranch {edge:root*2+1-i,pose,rank})
+            }
+            continue
+        }
+        if !warped {
+            let (curve,penalty)=guide_path(p,root)
+            if curve!=NONE {
+                let key=SceneKey {id:curve,kind:.Path}
+                let item=SceneItem {key,name:"Bézier Segment",parent:scene_fit(pose,1.15),camera,lens,pan,rank:rank+penalty}
+                let j=for j in 0..items.len() {if items[j].key==key {break j}} else {NONE}
+                if j==NONE {items.push(move item)}
+                else if item.rank<items[j].rank {items[j]=move item}
+                if one {return}
+            }
+        }
+        if !transformed {
+            let key=SceneKey {id:start,kind:.Bare,edge:branch.edge}
+            items.push(SceneItem {key,name:scene_label(p,root),parent:branch.pose,camera,lens,pan})
+            if one {return}
+        }
+    }
+    let lamp=unpack(render.rotation)
+    for _ in 0..LIGHT_LIMIT {
+        if lamp>=p.nodes.len() || items.len()>=256 {break}
+        let n=p.nodes[lamp]
+        if n.kind!=SUN_LIGHT && n.kind!=POINT_LIGHT {break}
+        let key=SceneKey {id:lamp,kind:.Lamp}
+        let seen=for it in items {if it.key==key {break true}} else {false}
+        if !seen {
+            items.push(SceneItem {key,name:model_title(n.kind),parent:Pose {},camera,lens,pan})
+            if one {return}
+        }
+        lamp=n.src
+    }
+}
+
+// Follow the active route only. Post effects that bend screen coordinates
+// cannot be unprojected as one camera, so don't offer misleading handles.
+priv fn scene_choices(s:State,one:bool=false) -> Vec<SceneItem> {
+    let p=s.patch
+    let items:Vec<SceneItem>=[]
+    if p.active>=p.nodes.len() || p.nodes[p.active].kind!=OUTPUT {return move items}
+    let view=if scene_enabled(s) {s.edit3d.view.clone()} else {extra(p,p.active)}
+    let stack:Vec<GuideLayer>=[GuideLayer {id:p.nodes[p.active].src,view:move view}]
+    let visited:u64=0
+    while stack.try_pop() is .Some(layer) {
+        if layer.id>=p.nodes.len() {continue}
+        visited+=1
+        if visited>128 || items.len()>=256 {break}
+        let n=p.nodes[layer.id]
+        if n.kind==RENDER {
+            guide_scene(s,layer,mut items,one)
+            if one && !items.is_empty() {break}
+        } else if n.kind==SWITCHER {
+            let next=selected_scene(p,layer.id,s.live,s.curves)
+            if next!=NONE {
+                stack.push(GuideLayer {id:unpack(bank_at(p,layer.id).bank[next]),view:switch_view(p,layer.id,next,layer.view)})
+            }
+        } else if effect(n.kind) {
+            if (n.kind==KALEIDOSCOPE || n.kind==LENS || n.kind==FLUTED || n.kind==LAYER_TRANSFORM) && driven(p,n,s.live)>0.0 {continue}
+            if n.kind==COMPOSITE {stack.push(GuideLayer {id:n.src,view:layer.view.clone()})}
+            stack.push(GuideLayer {id:if n.kind==COMPOSITE {n.field} else {n.src},view:layer.view.clone()})
+        }
+    }
+    move items
+}
+priv fn current_guide(s:State,items:Vec<SceneItem>) -> u64 {
+    if items.is_empty() {return NONE}
+    for i in 0..items.len() {if items[i].key==s.edit3d.chosen {return i}}
+    for i in 0..items.len() {if s.patch.nodes[items[i].key.id].selected {return i}}
+    for i in 0..items.len() {if items[i].key.kind==.Path {return i}}
+    0
+}
+priv fn choose_scene(mut s:State,key:SceneKey) {
+    s.edit3d.chosen=key
+    s.edit3d.grip=NONE
+    s.edit3d.tool=.Move
+    s.edit3d.tap=.None
+}
+priv fn edit_available(s:State) -> bool {
+    !s.proof && !watching(s) && (s.full || (!s.popped && !on_canvas(s))) && !scene_choices(s,true).is_empty()
+}
+priv fn toggle_scene_edit(mut s:State) {
+    if scene_enabled(s) {close_scene_edit(mut s);return}
+    if !edit_available(s) {return}
+    let items=scene_choices(s)
+    let b=editor_box(s)
+    let from_card=!s.full && (b.w<340.0 || b.h<180.0)
+    if from_card {toggle_stage(mut s)}
+    s.edit3d=SceneEdit {from_card,output:s.patch.active,view:extra(s.patch,s.patch.active)}
+    let selected=items[current_guide(s,items)]
+    choose_scene(mut s,selected.key)
+    // A grazing view makes a flat rail almost impossible to drag along its
+    // bed. Open it from slightly above, without changing the saved camera.
+    if selected.key.kind==.Path {
+        let path=bezier_controls(s.patch,selected.key.id,s.live)
+        let level=for i in 1..4 {if std.f32.abs(path[i].y-path[0].y)>0.0001 {break false}} else {true}
+        let normal=v_unit(selected.parent.up,V3 {})
+        let angle=v_dot(selected.camera.out,normal)
+        if level && std.f32.abs(angle)<0.41 && std.f32.abs(v_dot(selected.camera.up,normal))>0.75 {
+            let direction:f32=if angle<0.0 {-1.0} else {1.0}
+            s.edit3d.view.rx+=(0.52-std.f32.abs(angle))*direction*v_dot(selected.camera.up,normal)/RAD
+        }
+    }
+    s.controls=false
+    frame_guide(mut s,true)
+    s.dirty=true
+}
+
+// Looking around to reach a control must not change the saved camera,
+// other outputs or the image returned to an agent.
+priv fn editor_plan(s:State) -> Plan {
+    if !scene_enabled(s) {return live_plan(s.patch,s.live.seconds,s.live,s.curves)}
+    output_plan(s.patch,s.patch.active,s.live,s.curves,false,.Some(s.edit3d.view.clone()))
+}
+priv fn close_scene_edit(mut s:State) {
+    if s.edit3d.output==NONE {return}
+    if s.action==.Manipulate || s.action==.Look {cancel(mut s)}
+    let back=s.full && s.edit3d.from_card
+    s.edit3d=SceneEdit {}
+    if back {toggle_stage(mut s)}
+    s.dirty=true
+}
+priv fn frame_guide(mut s:State,only_if_clipped:bool) {
+    if !scene_enabled(s) {return}
+    let items=scene_choices(s)
+    let index=current_guide(s,items)
+    if index==NONE {return}
+    let item=items[index]
+    let b=editor_box(s)
+    if b.w<140.0 || b.h<96.0 {return}
+    let path=item.key.kind==.Path
+    let vertices=if path {bezier_controls(s.patch,item.key.id,s.live)} else {[guide_anchor(s,item);4]}
+    let lamp=item.key.kind==.Lamp
+    if lamp {
+        // Include the subject and leave enough headroom to grab all three
+        // axes without running into the hint or the tool strip.
+        vertices[0]=v_mul(item.camera.up,0.95)
+        vertices[1]=v_mul(item.camera.up,-0.95)
+        vertices[2]=V3 {}
+    }
+    let lo=point(1e6,1e6)
+    let hi=point(-1e6,-1e6)
+    for p in vertices {
+        let .Some(q)=guide_project(b,item,p) else {return}
+        if q.x<lo.x {lo.x=q.x}
+        if q.y<lo.y {lo.y=q.y}
+        if q.x>hi.x {hi.x=q.x}
+        if q.y>hi.y {hi.y=q.y}
+    }
+    let room=if lamp {clamp((b.h-48.0)*0.21,15.0,118.0)} else if b.h<260.0 {18.0f32} else {36.0f32}
+    if only_if_clipped && lo.x>=room && hi.x<=b.w-room && lo.y>=room && hi.y<=b.h-40.0-room {return}
+    let t=s.edit3d.view.clone()
+    let span_x=(hi.x-lo.x)/(b.w-2.0*room)
+    let span_y=(hi.y-lo.y)/(b.h-2.0*room-40.0)
+    let span=if span_x>span_y {span_x} else {span_y}
+    let z=if span>1.0 || ((path || lamp) && !only_if_clipped && span>0.01) {clamp(t.z-std.f32.log2(span),-4.0,4.0)} else {t.z}
+    let ratio=std.f32.exp2(z-t.z)
+    let x=(hi.x+lo.x-b.w)/(1.6*b.sensor)
+    let y=(b.h-hi.y-lo.y)/b.sensor
+    s.edit3d.view=Settings {x:clamp((t.x-x)*ratio,-10.0,10.0),y:clamp((t.y-y)*ratio+40.0/b.sensor,-10.0,10.0),z,..t}
+    s.dirty=true
+}
+priv fn guide_look(mut s:State,p:Point,pan:bool) {
+    s.edit3d.look=.Some(SceneLook {start:p,pan,origin:s.edit3d.view.clone()})
+    s.edit3d.down=.Some(p)
+    s.action=.Look
+}
+priv fn move_look(mut s:State,p:Point,end:bool) {
+    let .Some(v)=s.edit3d.look.clone() else {cancel(mut s);return}
+    if !scene_enabled(s) {cancel(mut s);return}
+    let b=editor_box(s)
+    if scene_dist(v.start,p)>2.5 {s.edit3d.down=.None}
+    if s.edit3d.down.is_none() {
+        let dx=p.x-v.start.x
+        let dy=p.y-v.start.y
+        s.edit3d.view=if v.pan {
+            Settings {x:clamp(v.origin.x+1.25*dx/b.sensor,-10.0,10.0),y:clamp(v.origin.y-2.0*dy/b.sensor,-10.0,10.0),..v.origin}
+        } else {orbit(v.origin,dx,dy)}
+        s.dirty=true
+    } else if end && !v.pan {
+        s.edit3d.tap=.Some(PickPoint {uv:scene_uv(b,edit_point(s,b,p)),output:s.patch.active,revision:s.revision})
+    }
+    if end {s.edit3d.look=.None;s.edit3d.down=.None;s.action=.Idle}
+}

@@ -1,0 +1,115 @@
+namespace vessel
+
+// An on-demand, one-pixel solid pass. Reuse the rendered scene's vertex
+// program, deformed buffers, skinning result, instance placement and depth
+// test. No picking resources are needed until somebody clicks a surface.
+@derive(Copy)
+@repr(C)
+priv struct GuideViewport {
+    left:f64,top:f64,width:f64,height:f64,near:f64=0.0,far:f64=1.0
+}
+@derive(Copy)
+priv struct GuidePicking {
+    basic:Option<Obj>=.None
+    packed:Option<Obj>=.None
+}
+priv fn dispose_picking(move state:GuidePicking) needs {Metal} {
+    if state.basic is .Some(b) {Metal.release(b)}
+    if state.packed is .Some(m) {Metal.release(m)}
+}
+priv fn picking_pipe(gpu:Renderer,mut picking:GuidePicking,model:bool) -> Option<Obj> needs {Metal} {
+    if model && picking.packed is .Some(m) {return .Some(m)}
+    if !model && picking.basic is .Some(s) {return .Some(s)}
+    let cls=Metal.stringClass()
+    let .Some(v)=Metal.function(gpu.library,Metal.string(cls,if model {c"placedSolid"} else {c"solid"})) else {return .None}
+    defer Metal.release(v)
+    let .Some(f)=Metal.function(gpu.library,Metal.string(cls,c"hitSubject")) else {return .None}
+    defer Metal.release(f)
+    let desc=Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc,v)
+    Metal.fragment(desc,f)
+    Metal.format(Metal.item(Metal.colors(desc),0),70)
+    Metal.depthFormat(desc,252)
+    let error:u64=0
+    let pipeline=Metal.renderPipeline(gpu.device,desc,mut error)
+    if model {picking.packed=pipeline} else {picking.basic=pipeline}
+    pipeline
+}
+priv fn send_subjects(gpu:Renderer,mut picking:GuidePicking,plan:Plan,r:Obj,path:u64) -> bool needs {Metal} {
+    for i in 0..(if plan.layers.len()==0 {1u64} else {plan.layers.len()}) {
+        if plan.layers.len()==0 {
+            if plan.mesh.vertices==0 {continue}
+            let .Some(pipe)=picking_pipe(gpu,mut picking,packed_draw(plan.mesh)) else {return false}
+            let sites=plan.count-if plan.medium.is_some() {1} else {0}
+            if !submit(r,gpu,plan.mesh,sites,plan.uniforms,false,path,0,gpu.trails,.Some(pipe)) {return false}
+        } else {
+            let layer=plan.layers[i]
+            if layer.mesh.vertices==0 {continue}
+            let .Some(pipe)=picking_pipe(gpu,mut picking,packed_draw(layer.mesh)) else {return false}
+            if !submit(r,gpu,layer.mesh,layer.count,layer.uniforms,false,path,i,gpu.trails,.Some(pipe)) {return false}
+        }
+    }
+    true
+}
+priv fn pick_subject(gpu:Renderer,mut picking:GuidePicking,plan:Plan,history:buf<f32>,ram:buf<f32>,uv:Point,path:u64=1) -> u64 needs {Metal} {
+    if uv.x<0.0 || uv.y<0.0 || uv.x>=1.0 || uv.y>=1.0 {return NONE}
+    if plan.branches.len()==2 {
+        let front=pick_subject(gpu,mut picking,plan.branches[1],history,ram,uv,path*2+1)
+        if front!=NONE {return front}
+        return pick_subject(gpu,mut picking,plan.branches[0],history,ram,uv,path*2)
+    }
+    if !has_surface(plan) {return NONE}
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    let rgba=Metal.descriptor(Metal.textureClass(),70,1,1,false)
+    Metal.usage(rgba,RENDER_TARGET)
+    Metal.storage(rgba,0)
+    let .Some(hit)=Metal.texture(gpu.device,rgba) else {return NONE}
+    defer Metal.release(hit)
+    let depth=Metal.descriptor(Metal.textureClass(),252,1,1,false)
+    Metal.usage(depth,RENDER_TARGET)
+    Metal.storage(depth,2)
+    let .Some(z)=Metal.texture(gpu.device,depth) else {return NONE}
+    defer Metal.release(z)
+    let pass=Metal.pass(Metal.passClass())
+    let color=Metal.item(Metal.colors(pass),0)
+    Metal.target(color,hit)
+    Metal.load(color,2)
+    Metal.clear(color,ClearColor {})
+    Metal.store(color,1)
+    let field=Metal.depthTarget(pass)
+    Metal.target(field,z)
+    Metal.load(field,2)
+    Metal.store(field,0)
+    let cb=Metal.buffer(gpu.queue)
+    let r=Metal.render(cb,pass)
+    Metal.pickViewport(r,GuideViewport {left:0.5-uv.x.to_f64()*1728.0,top:0.5-uv.y.to_f64()*1080.0,width:1728.0,height:1080.0})
+    Metal.setDepth(r,gpu.state)
+    Metal.vertexTexture(r,gpu.lattice,1)
+    Metal.values(r,std.buf.slice<f32>(history,0,1024),4096,2)
+    Metal.values(r,std.buf.slice<f32>(ram,0,1024),4096,3)
+    let ok=send_subjects(gpu,mut picking,plan,r,path)
+    Metal.end(r)
+    if !ok {return NONE}
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb)!=4 {return NONE}
+    let raw=std.Vec.filled<u8>(4,0)
+    Metal.readback(hit,mut raw.slice_mut(0,4),4,Region {width:1,height:1},0)
+    let n=raw[0].to_u64()+256*raw[1].to_u64()
+    if n==0 {NONE} else {n-1}
+}
+priv fn pick_guide(mut s:State,gpu:Renderer,mut picking:GuidePicking,plan:Plan,history:buf<f32>,ram:buf<f32>) needs {Metal} {
+    let .Some(tap)=s.edit3d.tap.take() else {return}
+    if !scene_enabled(s) || s.action!=.Idle || tap.output!=s.patch.active || tap.revision!=s.revision {return}
+    let edge=pick_subject(gpu,mut picking,plan,history,ram,tap.uv)
+    if edge==NONE {return}
+    let items=scene_choices(s)
+    for item in items {
+        if item.key.edge!=edge {continue}
+        choose_scene(mut s,item.key)
+        frame_guide(mut s,true)
+        return
+    }
+}

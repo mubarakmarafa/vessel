@@ -1,0 +1,98 @@
+namespace vessel
+
+priv fn sky_scene(gpu:Renderer) -> Option<Obj> needs {Metal} {
+    let .Some(v)=Metal.function(gpu.library,Metal.string(Metal.stringClass(),c"skyTriangle")) else {return .None}
+    defer Metal.release(v)
+    let desc=Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc,v)
+    Metal.depthFormat(desc,252)
+    if gpu.coverage is .Some(aa) {Metal.rasterSamples(desc,aa.count)}
+    Metal.format(Metal.item(Metal.colors(desc),0),RGBA16_FLOAT)
+    model_pass(gpu,desc,c"environmentBackground")
+}
+
+// Attach decoding and both convolution stages to this frame's command
+// buffer. Only the filtered half-float atlas survives into later frames.
+priv fn upload_sky(device:Obj,lib:Obj,cb:Obj,payload:str) -> Option<ArtBitmap> needs {Metal} {
+    let raw=std.enc.base64_decode_vec(payload,.Standard) ?? return .None
+    let .Ok(img)=read_sky(raw.view_range(0,raw.len())) else {return .None}
+    let .Some(decode)=compute_pipeline(device,lib,c"unpackSky") else {return .None}
+    defer Metal.release(decode)
+    let .Some(filter)=compute_pipeline(device,lib,c"prefilterSky") else {return .None}
+    defer Metal.release(filter)
+    let spec=Metal.descriptor(Metal.textureClass(),70,img.w,img.h,false)
+    Metal.storage(spec,0)
+    Metal.usage(spec,SHADER_READ)
+    let .Some(file)=Metal.texture(device,spec) else {return .None}
+    defer Metal.release(file)
+    Metal.upload(file,Region {width:img.w,height:img.h},0,img.pixels.view_range(0,img.pixels.len()),img.w*4)
+    let desc=Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,img.w,img.h,true)
+    Metal.usage(desc,SHADER_READ | SHADER_WRITE)
+    Metal.storage(desc,2)
+    let .Some(linear)=Metal.texture(device,desc) else {return .None}
+    defer Metal.release(linear)
+    let width=if img.w>1024 {2048u64} else if img.w>512 {1024u64} else {512u64}
+    let tex=Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,width,width/2,true)
+    Metal.usage(tex,SHADER_READ | SHADER_WRITE)
+    Metal.storage(tex,2)
+    let .Some(atlas)=Metal.texture(device,tex) else {return .None}
+    let group=Size3 {width:8,height:8}
+    let c=Metal.compute(cb)
+    Metal.setCompute(c,decode)
+    Metal.bind(c,file,0)
+    Metal.bind(c,linear,1)
+    Metal.dispatch(c,Size3 {width:img.w,height:img.h},group)
+    Metal.end(c)
+    if img.w>1 || img.h>1 {
+        let b=Metal.blit(cb)
+        Metal.generateMips(b,linear)
+        Metal.end(b)
+    }
+    let e=Metal.compute(cb)
+    Metal.setCompute(e,filter)
+    Metal.bind(e,linear,0)
+    Metal.bind(e,atlas,1)
+    let side=width
+    for mip in 0..7 {
+        let samples:[f32;7]=[1.0,16.0,48.0,96.0,192.0,256.0,512.0]
+        let info=[side.to_f32(),(side/2).to_f32(),mip.to_f32(),samples[mip]]
+        Metal.computeValues(e,info[0..4],16,0)
+        Metal.dispatch(e,Size3 {width:side,height:side/2},group)
+        side/=2
+    }
+    Metal.end(e)
+    .Some(ArtBitmap {payload:payload.clone(),texture:atlas,kind:WORLD,part:0,
+        left:0.0,top:0.0,w:1.0,h:1.0,bytes:width*width*6+payload.len})
+}
+priv fn sky_texture(device:Obj,lib:Obj,cb:Obj,mut cache:Illustrator,payload:str) -> Option<Obj> needs {Metal} {
+    for i in 0..cache.tiles.len() {
+        let item=cache.tiles[i]
+        if item.kind==WORLD && item.payload==payload {
+            let tex=item.texture
+            cache.tiles[i].age=0
+            return .Some(tex)
+        }
+    }
+    let .Some(item)=upload_sky(device,lib,cb,payload) else {return .None}
+    let tex=item.texture
+    cache.tiles.push(move item)
+    .Some(tex)
+}
+
+priv fn bind_lights(gpu:Renderer,r:Obj,lights:SceneLights) -> bool needs {Metal} {
+    let .Some(pipes)=gpu.maps else {return false}
+    Metal.fragmentTexture(r,pipes.sky.unwrap_or(pipes.empty),10)
+    if std.buf.len(lights.data)==0 {
+        let empty:[f32;88]=[0.0;88]
+        Metal.fragmentValues(r,empty[0..LAMP_FLOATS],4*LAMP_FLOATS,5)
+    } else {
+        Metal.fragmentValues(r,std.buf.slice<f32>(lights.data,0,LAMP_FLOATS),4*LAMP_FLOATS,5)
+        if lights.backdrop {
+            let .Some(pipe)=pipes.background else {return false}
+            Metal.setRender(r,pipe)
+            Metal.draw(r,3,0,3,1)
+        }
+    }
+    true
+}

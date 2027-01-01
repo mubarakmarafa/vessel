@@ -172,6 +172,7 @@ priv fn node_explanation(s: State, option: u64) -> str {
 // When one cable can serve several purposes on the same node, explain what
 // this particular connection will do. Keep the general hint for a lone role.
 priv fn node_input_hint(k: u64, lane: u64) -> str {
+    if k==RENDER && lane==3 {return "Connect a World, Point Light or Directional Light chain to replace studio lighting."}
     if model_kind(k) { return modelling_hint(k,lane) }
     if k == CURVE_TUBE {
         if lane == 0 { return "Follow this path with a circle or the shape on Profile Curve." }
@@ -273,6 +274,26 @@ priv fn node_input_hint(k: u64, lane: u64) -> str {
 // These sockets often accept the very same source. Describe the visible
 // result of each choice while a cable is still attached to the pointer.
 priv fn modelling_hint(k:u64,lane:u64) -> str {
+    if light_node(k) { return lamp_hint(k,lane) }
+    if k==ANIMATION_CLIP {
+        return match lane {
+            1 => "Vary playback speed continuously. Zero holds the current frame."
+            2 => "Offset the clip by a fraction of its duration. Scrub follows this input alone."
+            _ => model_summary(k)
+        }
+    }
+    if k==MODEL_3D {return "Set the size of the model in the scene."}
+    if k==BLEND_ANIMATIONS {return if lane==2 {"Crossfade from Motion A to Motion B."} else {if lane==0 {"Play this motion at zero blend. An empty socket uses the rest pose."} else {"Play this motion at full blend. An empty socket uses the rest pose."}}}
+    if k==APPLY_ANIMATION {return match lane {
+        0=>"Connect a 3D Model or layer over another Apply Animation."
+        1=>"Apply an Animation Clip or Blend Animations result."
+        _=>"Control the influence of only the animated channels."
+    }}
+    if k==POSE_BONE && lane!=0 {
+        if lane==2 {return "Blend the bone from its animated pose to the rotation you set."}
+        return "Drive ${tuning_label(k,lane)} from zero to the angle you set in the bone’s local space."
+    }
+    if k==SHAPE_KEY && lane==2 {return "Set how much of this shape to apply, from zero to Weight."}
     if lane==0 { return model_summary(k) }
     if k==BEZIER_SEGMENT {
         if lane==2 { return "Adjust the number of segments used to draw the curve." }

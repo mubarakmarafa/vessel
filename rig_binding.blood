@@ -1,0 +1,91 @@
+namespace vessel
+
+// Cross-file playback is for compatible skeletons, with no dependency
+// on node or joint indices, the mesh's topology or the material library.
+priv fn rest_matches(a:Pose,b:Pose) -> bool {
+    for (u,v) in [(a.origin,b.origin),(a.right,b.right),(a.up,b.up),(a.out,b.out)] {
+        let d=v_sub(u,v)
+        if v_dot(d,d)>1.0e-8*(1.0+v_dot(u,u)) {return false}
+    }
+    true
+}
+priv fn rest_matrix(part:RigPart) -> Pose {
+    if part.matrix is .Some(m) {m} else {rig_matrix(part.local)}
+}
+priv fn bind_target(src:Skeleton,dst:Skeleton,id:u64,mut bindings:Vec<u64>) -> Result<u64,str> {
+    if bindings[id]!=NONE {return .Ok(bindings[id])}
+    let name=src.nodes[id].name
+    let target=dst.named.get_cloned(name).unwrap_or(NONE)
+    if target==NONE || src.named.get_cloned(name)!=.Some(id) {
+        let label=glb_label(name,"Node",id)
+        return .Err("Animation needs a unique matching node named “$label”. Export both files with the same rig.")
+    }
+    let a=id
+    let b=target
+    // Marking the full chain bounds lookup work on a deep armature.
+    while a!=NONE && b!=NONE {
+        if bindings[a]!=NONE {
+            if bindings[a]!=b {return .Err("The animation and model use different parent joints.")}
+            return .Ok(target)
+        }
+        let left=src.nodes[a]
+        let right=dst.nodes[b]
+        if !right.active || src.nodes[a].name!=dst.nodes[b].name || !rest_matches(rest_matrix(left),rest_matrix(right)) {
+            let label=glb_label(src.nodes[a].name,"node",a)
+            return .Err("Animation rig differs at “$label”. Match its parents and rest pose.")
+        }
+        bindings[a]=b
+        a=left.parent
+        b=right.parent
+    }
+    if a!=b {return .Err("Mismatched animation hierarchy. Export both files with the same root.")}
+    .Ok(target)
+}
+
+priv fn sample_external(src:Skeleton,dst:Skeleton,clip:u64,seconds:f32) -> Result<RigSample,str> {
+    let pose=rig_sample(dst,0,0.0)
+    let bindings=std.Vec.filled<u64>(src.nodes.len(),NONE)
+    let any=false
+    for track in src.clips[clip-1].tracks {
+        if !src.nodes[track.node].active {continue}
+        let id=bind_target(src,dst,track.node,mut bindings)?
+        let node=dst.nodes[id]
+        if track.kind==.Weights {
+            let a=src.nodes[track.node].first
+            if node.morphs!=track.components {return .Err("The clip and model have different numbers of shape keys.")}
+            for j in 0..node.morphs {
+                if src.morph_names[a+j]!=dst.morph_names[node.first+j] {
+                    return .Err("Use the same shape keys in the same order in both GLBs.")
+                }
+            }
+        } else if node.matrix.is_some() {
+            return .Err("Export animated GLB targets with local translation, rotation and scale.")
+        }
+        rig_channel(mut pose,dst,id,track,seconds)
+        any=true
+    }
+    if !any {return .Err("This clip has no tracks in the active scene.")}
+    .Ok(move pose)
+}
+
+// An Apply node writes just the animated components of its input.
+// A blink can play on top of a run without resetting the legs.
+priv fn layer_animation(tree:Skeleton,mut dst:RigSample,layer:RigSample,t:f32) {
+    if t<=0.0 {return}
+    for i in 0..dst.locals.len() {
+        let mask=layer.channels[i]
+        if mask==0 {continue}
+        let a=dst.locals[i]
+        let b=layer.locals[i]
+        if (mask&1)!=0 {dst.locals[i].offset=v_mix(a.offset,b.offset,t)}
+        if (mask&2)!=0 {dst.locals[i].scale=v_mix(a.scale,b.scale,t)}
+        if (mask&4)!=0 {dst.locals[i].rotation=rotor_mix(a.rotation,b.rotation,t)}
+        if (mask&8)!=0 {
+            let item=tree.nodes[i]
+            for j in item.first..(item.first+item.morphs) {
+                dst.weights[j]+=t*(layer.weights[j]-dst.weights[j])
+            }
+        }
+        dst.channels[i]|=mask
+    }
+}

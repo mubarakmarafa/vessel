@@ -1,0 +1,147 @@
+namespace vessel
+
+// Screen points live on the visible part of the picture. The projection
+// itself always uses the original 16:10 sensor, including in Fill mode.
+@derive(Copy)
+priv struct SceneBox {w:f32,h:f32,sensor:f32}
+priv fn scene_box(w:f32,h:f32,fill:bool,ratio:f32) -> SceneBox {
+    let size=viewer_size(w,h,fill,ratio)
+    SceneBox {w:clamp(size.w,0.0,w),h:clamp(size.h,0.0,h),sensor:source_size(size.w,ratio).h}
+}
+priv fn editor_box(s:State) -> SceneBox {
+    let ratio=picture_ratio(s.patch)
+    if s.full {return scene_box(s.viewport.x,s.viewport.y,!s.stage_fit,ratio)}
+    let w=s.patch.nodes[s.patch.active].preview.to_f32()*s.scale
+    scene_box(w,w/ratio,false,ratio)
+}
+priv fn scene_origin(s:State,b:SceneBox) -> Point {
+    if s.full {return point((s.viewport.x-b.w)*0.5,(s.viewport.y-b.h)*0.5)}
+    let n=s.patch.nodes[s.patch.active]
+    screen(s,n.x+GUTTER,n.y+BODY_START)
+}
+priv fn edit_point(s:State,b:SceneBox,p:Point) -> Point {
+    let o=scene_origin(s,b)
+    point(p.x-o.x,p.y-o.y)
+}
+priv fn scene_dist(a:Point,b:Point) -> f32 {
+    let dx=a.x-b.x
+    let dy=a.y-b.y
+    std.f32.sqrt(dx*dx+dy*dy)
+}
+priv fn scene_uv(b:SceneBox,p:Point) -> Point {
+    point(0.5+(p.x-b.w*0.5)/(b.sensor*1.6),0.5+(p.y-b.h*0.5)/b.sensor)
+}
+
+// Inverse basis of finishSurface in shader.blood. The camera is a rigid
+// transform. Nested Transform Geometry nodes add a uniform scale.
+priv fn guide_camera(shot:Shot,view:Settings,model:bool,grid:bool) -> Pose {
+    let a=shot.data
+    if a[12]>0.0 {
+        return Pose {
+            right:V3 {x:a[0],y:a[1],z:a[2]},up:V3 {x:a[3],y:a[4],z:a[5]}
+            out:V3 {x:a[6],y:a[7],z:a[8]},origin:V3 {x:a[9],y:a[10],z:a[11]}
+        }
+    }
+    let yaw=view.ry*RAD+if grid {-0.12} else if model {0.32} else {0.53}
+    let pitch=view.rx*RAD+if grid {-0.43} else if model {0.12} else {-0.46}
+    let sy=std.f32.sin(yaw)
+    let cy=std.f32.cos(yaw)
+    let sp=std.f32.sin(pitch)
+    let cp=std.f32.cos(pitch)
+    let back=V3 {x:sy*cp,y:sp,z:cy*cp}
+    Pose {right:V3 {x:cy,z: -sy},up:V3 {x: -sy*sp,y:cp,z: -cy*sp},out:back,origin:v_mul(back,4.5)}
+}
+priv fn scene_local(frame:Pose,v:V3) -> V3 {
+    let k=1.0/clamp(v_dot(frame.right,frame.right),0.00000001,1e12)
+    v_mul(V3 {x:v_dot(v,frame.right),y:v_dot(v,frame.up),z:v_dot(v,frame.out)},k)
+}
+priv fn guide_space(item:SceneItem,p:V3) -> V3 {
+    let world=projected(item.parent,p,item.parent.origin)
+    scene_local(item.camera,v_sub(world,item.camera.origin))
+}
+priv fn guide_center(b:SceneBox,item:SceneItem) -> Point {
+    point(b.w*0.5+b.sensor*0.8*item.pan.x,b.h*0.5-b.sensor*0.5*item.pan.y)
+}
+priv fn guide_project(b:SceneBox,item:SceneItem,p:V3) -> Option<Point> {
+    let v=guide_space(item,p)
+    if v.z>= -0.099 || v.z< -10.0 {return .None}
+    let f=b.sensor*2.25*item.lens/(-v.z)
+    let c=guide_center(b,item)
+    let q=point(c.x+f*v.x,c.y-f*v.y)
+    if !std.f32.is_finite(q.x) || !std.f32.is_finite(q.y) {return .None}
+    .Some(q)
+}
+priv fn tangent_axis(item:SceneItem,p:V3,axis:SceneAxis) -> Point {
+    let dir=scene_local(item.camera,projected(item.parent,axis_dir(axis),V3 {}))
+    let q=guide_space(item,p)
+    let v=point(-dir.x*q.z+q.x*dir.z,dir.y*q.z-q.y*dir.z)
+    let length=scene_dist(v,point(0.0,0.0))
+    if length<0.0001 {return point(0.0,0.0)}
+    point(v.x/length,v.y/length)
+}
+priv fn guide_anchor(s:State,item:SceneItem) -> V3 {
+    if item.key.kind==.Path {
+        let path=bezier_controls(s.patch,item.key.id,s.live)
+        if s.edit3d.grip<4 && s.edit3d.chosen==item.key {return path[s.edit3d.grip]}
+        return cubic_3d(path,0.5).at
+    }
+    if item.key.kind==.Bare {return V3 {}}
+    if item.key.kind==.Lamp {return lamp_anchor(s,item)}
+    translation(extra(s.patch,item.key.id))
+}
+priv struct SceneDrag {
+    box:SceneBox
+    start:Point
+    item:SceneItem
+    pivot:V3
+    axis:SceneAxis
+    tool:SceneTool
+    grip:u64=NONE
+    plane:SceneAxis=.Free
+    created:u64=NONE
+    single:bool=false
+}
+priv fn scene_plane(item:SceneItem,path:[V3;4],grip:u64) -> SceneAxis {
+    let origin=guide_space(item,path[grip])
+    let dir=scene_local(item.parent,projected(item.camera,origin,V3 {}))
+    let view=v_unit(dir,V3 {})
+    // A flat track stays on its bed. Ignore a nearly edge-on plane.
+    for i in [1u64,2,0] {
+        let a=scene_axis(i)
+        let d=axis_dir(a)
+        if std.f32.abs(v_dot(d,view))<0.15 {continue}
+        let flat=for j in 1..4 {if std.f32.abs(v_dot(v_sub(path[j],path[0]),d))>0.0001 {break false}} else {true}
+        if flat {return a}
+    }
+    .Free
+}
+
+// Solve at the actual depth of the grabbed point. A click near the edge
+// of a handle retains its offset. No motion depends on the frame rate.
+priv fn guide_move(d:SceneDrag,at:Point) -> V3 {
+    let local=guide_space(d.item,d.pivot)
+    let focal=d.box.sensor*2.25*d.item.lens
+    let x=(at.x-d.start.x)/focal
+    let y=(d.start.y-at.y)/focal
+    if d.axis!=.Free {
+        let a=axis_dir(d.axis)
+        let v=scene_local(d.item.camera,projected(d.item.parent,a,V3 {}))
+        let dir=tangent_axis(d.item,d.pivot,d.axis)
+        let target=x*dir.x-y*dir.y
+        let t=(local.x*dir.x-local.y*dir.y)/(-local.z)+target
+        let denom=dir.x*v.x-dir.y*v.y+t*v.z
+        if std.f32.abs(denom)<0.0001 {return V3 {}}
+        return v_mul(a,clamp(-local.z*target/denom,-20.0,20.0))
+    }
+    let delta=V3 {x: -local.z*x,y: -local.z*y}
+    if d.plane!=.Free {
+        let normal=scene_local(d.item.camera,projected(d.item.parent,axis_dir(d.plane),V3 {}))
+        let ray=v_add(local,delta)
+        let denom=v_dot(ray,normal)
+        if std.f32.abs(denom)<0.0001 {return V3 {}}
+        let scale=v_dot(local,normal)/denom
+        if scale<=0.0 {return V3 {}}
+        delta=v_sub(v_mul(ray,scale),local)
+    }
+    scene_local(d.item.parent,projected(d.item.camera,delta,V3 {}))
+}

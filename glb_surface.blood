@@ -1,0 +1,109 @@
+namespace vessel
+
+// Embedded base colour maps use the authored UVs. The user can replace
+// the imported finish with any Vessel material after the 3D Model node.
+priv const RIG_MAPS:u64=8
+priv const RIG_MAP_PIXELS:u64=16777216
+priv struct RigImage { id:u64,payload:str,pixels:u64 }
+@derive(Copy)
+priv struct RigMaterial {
+    pigment:V3=V3 {x:1.0,y:1.0,z:1.0}
+    opacity:f32=1.0
+    finish:f32=0.0
+    glow:V3=V3 {}
+    cutoff:f32 = -1.0
+    texture:u64=0
+    coords:u64=0
+}
+priv fn glb_wrap(mode:u64) -> u64 {
+    if mode==33071 {1} else if mode==33648 {2} else {0}
+}
+priv fn glb_image(doc:GlbDocument,d:GlbData,tex:GlbTexInfo,mut images:Vec<RigImage>) -> Result<u64,str> {
+    if tex.uv>1 || tex.index>=doc.textures.len() {return .Err(GLB_RANGE)}
+    let ref=doc.textures[tex.index]
+    let id=resolve(ref.source)
+    if id>=doc.images.len() {return .Err(GLB_RANGE)}
+    let wrap:u64=0
+    if ref.sampler is .Some(s) {
+        if s>=doc.samplers.len() {return .Err(GLB_RANGE)}
+        wrap=glb_wrap(doc.samplers[s].s)+3*glb_wrap(doc.samplers[s].t)
+    }
+    let pixels:u64=0
+    for j in 0..images.len() {
+        pixels+=images[j].pixels
+        if images[j].id==id {return .Ok(j+1+16*wrap)}
+    }
+    if images.len()>=RIG_MAPS {return .Err("Use up to eight base colour textures per GLB.")}
+    let source=doc.images[id]
+    let v=doc.views[resolve(source.block)]
+    let raw=d.bytes.view_range(v.offset,v.offset+v.length)
+    let caps=image.Caps {max_pixels:RIG_MAP_PIXELS}
+    let h=image.inspect(raw,caps) ?? return .Err("Check the embedded PNG or JPEG in this GLB.")
+    if !((h.format is .Png && source.mime=="image/png") || (h.format is .Jpeg && source.mime=="image/jpeg")) {
+        return .Err("Use embedded PNG or JPEG textures in the GLB.")
+    }
+    let area=h.w.to_u64()*h.h.to_u64()
+    if area==0 || h.w>8192 || h.h>8192 || pixels+area>RIG_MAP_PIXELS {
+        return .Err("Reduce the GLB colour maps to 16 megapixels in total.")
+    }
+    // Reject broken image data here, before it could replace a live board.
+    let _=image.decode(raw,caps) ?? return .Err("The embedded GLB texture could not be decoded.")
+    images.push(RigImage {id,payload:std.enc.base64_str(raw,.Standard),pixels:area})
+    .Ok(images.len()+16*wrap)
+}
+priv fn glb_factor(v:f32) -> bool {v>=0.0 && v<=1.0}
+priv fn glb_material(doc:GlbDocument,d:GlbData,id:Option<u64>,mut images:Vec<RigImage>) -> Result<RigMaterial,str> {
+    let .Some(index)=id else {return .Ok(RigMaterial {finish:614.0})}
+    if index>=doc.materials.len() {return .Err(GLB_RANGE)}
+    let info=doc.materials[index]
+    let m=RigMaterial {finish:1048575.0}
+    if info.alpha=="MASK" {m.cutoff=info.cutoff}
+    else if info.alpha=="BLEND" {m.cutoff=0.003}
+    else if info.alpha!="OPAQUE" {return .Err(GLB_SHAPE)}
+    if !info.glow.is_empty() {
+        if info.glow.len()!=3 {return .Err(GLB_SHAPE)}
+        for c in info.glow {if !glb_factor(c) {return .Err(GLB_SHAPE)}}
+        m.glow=V3 {x:info.glow[0],y:info.glow[1],z:info.glow[2]}
+    }
+    if info.finish is .Some(props) {
+        if !glb_factor(props.rough) || !glb_factor(props.metal) {return .Err(GLB_SHAPE)}
+        m.finish=std.f32.floor(props.rough*1023.0+0.5)+1024.0*std.f32.floor(props.metal*1023.0+0.5)
+        if !props.color.is_empty() {
+            if props.color.len()!=4 {return .Err(GLB_SHAPE)}
+            for c in props.color {if !glb_factor(c) {return .Err(GLB_SHAPE)}}
+            m.pigment=V3 {x:props.color[0],y:props.color[1],z:props.color[2]}
+            m.opacity=props.color[3]
+        }
+        if props.texture is .Some(tex) {
+            m.texture=glb_image(doc,d,tex,mut images)?
+            m.coords=tex.uv
+        }
+    }
+    .Ok(m)
+}
+priv struct RigPaint { material:RigMaterial,colors:GlbStream,uv:GlbStream }
+priv fn glb_paint(d:GlbData,mat:RigMaterial,attr:GlbAttributes,count:u64) -> Result<RigPaint,str> {
+    let colors=glb_attribute(d,attr.colors,0,count)?
+    if colors.count>0 && colors.width!=3 && colors.width!=4 {return .Err(GLB_SHAPE)}
+    let uv=glb_attribute(d,if mat.coords==0 {attr.uv} else {attr.uv1},2,count)?
+    if mat.texture!=0 && uv.count==0 {return .Err("The GLB needs UVs for its base colour map.")}
+    .Ok(RigPaint {material:mat,colors,uv})
+}
+priv fn glb_rgba(d:GlbData,paint:RigPaint,i:u64,mut data:Vec<f32>) -> bool {
+    let m=paint.material
+    let c=m.pigment
+    let a=m.opacity
+    if paint.colors.count>0 {
+        let color=glb_vec(d,paint.colors,i)
+        c=V3 {x:c.x*color.x,y:c.y*color.y,z:c.z*color.z}
+        if paint.colors.width==4 {a*=glb_float(d,paint.colors,i,3)}
+    }
+    if !(v_dot(c,c)<1.0e8 && glb_factor(a)) {return false}
+    let u=if paint.uv.count>0 {glb_float(d,paint.uv,i)} else {0.0}
+    let v=if paint.uv.count>0 {glb_float(d,paint.uv,i,1)} else {0.0}
+    if !(std.f32.abs(u)<1.0e8 && std.f32.abs(v)<1.0e8) {return false}
+    data.push(c.x);data.push(c.y);data.push(c.z);data.push(a)
+    data.push(u);data.push(v);data.push(m.texture.to_f32());data.push(m.cutoff)
+    data.push(m.glow.x);data.push(m.glow.y);data.push(m.glow.z);data.push(m.finish)
+    true
+}

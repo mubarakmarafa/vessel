@@ -30,6 +30,7 @@ priv struct Record {
     @std.Json(omit_empty: true) camera: Option<Camera> = .None
     @std.Json(omit_empty: true) metallic_map: Option<u64> = .None
     @std.Json(omit_empty: true) normal_map: Option<u64> = .None
+    @std.Json(omit_empty: true) lighting: Option<u64> = .None
     @std.Json(omit_empty: true) rotation: Option<u64>
     @std.Json(omit_empty: true) selection: Option<u64>
     @std.Json(omit_empty: true) instance: Option<u64>
@@ -71,7 +72,8 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
             camera: if n.kind == CAMERA { .Some(camera_at(p,i)) } else { .None }
             trim: if n.kind == TRIM { .Some(trim_at(p,i)) } else { .None }
             // Compact in memory, semantic in the document and MCP graph.
-            rotation: if n.kind == PBR_TEXTURE { .None } else { optional_id(unpack(n.rotation)) }
+            lighting: if n.kind==RENDER {optional_id(unpack(n.rotation))} else {.None}
+            rotation: if n.kind == PBR_TEXTURE || n.kind==RENDER { .None } else { optional_id(unpack(n.rotation)) }
             selection: if n.kind == PBR_TEXTURE { .None } else { optional_id(unpack(n.selection)) }
             metallic_map: if n.kind == PBR_TEXTURE { optional_id(unpack(n.rotation)) } else { .None }
             normal_map: if n.kind == PBR_TEXTURE { optional_id(unpack(n.selection)) } else { .None }
@@ -166,7 +168,8 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let signal = if mesh { resolve(r.scale) } else { resolve(r.signal) }
         let pbr = p.nodes[r.id].kind == PBR_TEXTURE
         if !pbr && (r.metallic_map.is_some() || r.normal_map.is_some()) { return .None }
-        let rotation = resolve(if pbr { r.metallic_map } else { r.rotation })
+        if p.nodes[r.id].kind!=RENDER && r.lighting.is_some() {return .None}
+        let rotation = resolve(if pbr { r.metallic_map } else if p.nodes[r.id].kind==RENDER {r.lighting} else { r.rotation })
         let selection = resolve(if pbr { r.normal_map } else { r.selection })
         if !mesh && (r.rotation.is_some() || r.selection.is_some()) { return .None }
         if p.nodes[r.id].kind==SWITCHER && (src!=NONE || field!=NONE) { return .None }
@@ -351,6 +354,19 @@ priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
     if save {
         save_panel(panel,if action == 6 { "Selection" } else { working_project(s.projects).title },conflict)
     }
+    if action==ART_FILE && s.art_pad.id<s.patch.nodes.len() && s.patch.nodes[s.art_pad.id].kind==WORLD {
+        Files.message(panel,Metal.string(Metal.stringClass(),c"Choose an equirectangular Radiance .hdr panorama (up to 8 MP, 16 MiB)."))
+        if Files.fileType(Files.typeClass(),Metal.string(Metal.stringClass(),c"hdr")) is .Some(hdr) {
+            Files.types(panel,Files.array(Files.arrayClass(),hdr))
+            Files.otherTypes(panel,false)
+        }
+    } else if action==ART_FILE && s.art_pad.id<s.patch.nodes.len() && rig_source(s.patch.nodes[s.art_pad.id].kind) {
+        Files.message(panel,Metal.string(Metal.stringClass(),c"Choose one .glb with embedded meshes, textures and animations (up to 16 MiB)."))
+        if Files.fileType(Files.typeClass(),Metal.string(Metal.stringClass(),c"glb")) is .Some(glb) {
+            Files.types(panel,Files.array(Files.arrayClass(),glb))
+            Files.otherTypes(panel,false)
+        }
+    }
     if Files.run(panel) != 1 { return }
     let .Some(url) = Files.url(panel) else { return }
     let .Some(path) = project_path(url) else { s.note = "Choose a local project file"; return }
@@ -363,7 +379,7 @@ priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
         } else { save_to_url(mut s,url,path,action == 6) }
     }
     else if action == ART_FILE {import_art(mut s,path,s.art_pad.id)}
-    else if illustration_path(path) {import_art(mut s,path,NONE)}
+    else if illustration_path(path) || model_file(path) || hdr_file(path) {import_art(mut s,path,NONE)}
     else if action == 7 { insert_project(mut s,path) }
     else { open_project(mut s,path) }
 }

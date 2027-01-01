@@ -25,7 +25,7 @@ Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and 
 
 ## Design with the installed library
 
-Call `vessel_get_guide` for the installed shelves. Ask for `topic` **modeling**, **trim**, **illustrations**, **volumes**, **beads**, **trails** or **fireworks** for executable examples, **layout** for group interfaces, or **colour** for lighting and materials, or **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
+Call `vessel_get_guide` for the installed shelves. Ask for `topic` **modeling**, **lighting**, **trim**, **illustrations**, **volumes**, **beads**, **trails** or **fireworks** for examples on a new board. **Animation** returns a remix that starts by loading Overtime and replaces the current graph. Use **layout** for group interfaces, **colour** for materials and **performance** for timing. Adapt examples to the brief. On older servers use `vessel://docs/authoring` and `vessel_list_nodes`. Look up the destination with `vessel_describe_node` for exact input names, lanes, accepted sources, parameter units and ranges.
 
 - **Objects** · Place Ico Sphere or Cube instances on Grid, Torus or Mesh Circle. Feed sites into Instance on Points lane 0, prototype into 1, scale into 2. Try Scene Time → Wave on Displace weight before instancing to move the sites.
 - **Strips** · Sweep Arc or Spline through Ribbon or Curve Tube. Twist the prototype before instancing, or deform all the copies together afterward.
@@ -81,6 +81,26 @@ Ask `vessel_get_guide` for `{"topic":"modeling"}` to get Glacier, a procedural m
 - **Nested details** · Use `source_space:1` (Local) on Curve to Points, Mesh to Points or Distribute Points on Faces when a repeated prototype needs its own attachments. Display (0) follows the original rendered object.
 - **Architecture** · Shape a mesh with Extrude Faces, Mesh Bevel or Subdivision Surface. Use Mesh to Points for repeated details. Join parts with their materials before instancing the whole assembly. Check Headland for a lighthouse and a flock. Armillary uses real image maps on an animated object.
 - Build at modest resolution, check the silhouette from two angles, inspect diagnostics and benchmark at the final resolution. Use `vessel_list_presets` to discover available templates. Only load a preset when the user wants to replace the current board.
+
+### Make geometry easy to edit
+
+- **Leave a physical handle.** Use one Bézier Segment for the centreline of a road, train or sweep. Branch from it before adding detail. Keep manual coordinates unwired. Put a Transform Geometry on a part a person might want to move separately. A transform after Join Geometry moves the assembly.
+- **Show where to edit.** Tell the user to click **Edit** on the active Output or press **E**. Click a solid or a light, or drag an endpoint or handle. Brackets cycle through targets. Drag empty space to orbit. Done restores the viewing angle. Warping effects like Lens Distortion can hide the handles. Read the graph again after the user makes an edit.
+- **Viaduct** uses Spectrum to stretch each carriage at its current position. The first transform places the origin at the wheel line and the second restores it. Preserve that pair. Test quiet and loud bands, inspect the roof clearance and offer **Express → Height** before changing the camera.
+
+### Put motion on a model
+
+1. Read `vessel_get_guide` with topic `animation`. Inspect `graph.artwork` in `vessel_get_graph`. A GLB entry's `model` lists clips, bones and targets. Find the name in that list. Choices are 1-based and zero clears a choice. Re-read asset IDs after changes.
+2. Use `set_model` with an existing asset ID on **3D Model** or **Animation Clip**. For a new file, use a self-contained binary glTF 2.0 file. With permission to use its contents, pass inline `artwork` with a plain `name` and `glb_base64`. For large files have the user import via ⌘O locally, then reuse the resulting ID. Do not send local paths or print binary data in chat.
+3. Feed two Animation Clips into **Blend Animations** (0, 1). Use `value:100` with a smoothed signal on lane 2 for the full blend. Model → **Apply Animation** (0), blend → Animation (1). A separate motion GLB needs matching unique names, hierarchy and rest transforms. Check foot placement at 0%, 50% and 100%. Adjust `speed` and Phase (`value`) to bring contacts together. Playback 3 lets Phase scrub a single pose. Phase adds its offset to the incoming signal, so keep `value:0` for full travel.
+4. Chain Apply Animation for clips keyed on different parts. Follow with **Pose Bone** for local joint angles and **Shape Key** for one morph. Match the user's asset. Never assume a bone name or number from another rig.
+5. Test **Overtime** at a fixed time with CPU at 0, 0.24 and 0.8. Both shoulders and eyelids should change. Try changing Standby to Hello. Preserve pinned edits. On an occupied board adapt the live node IDs and omit the guide's `preset` operation.
+
+### Light the form
+
+- Read the `lighting` lesson for Kiln, a folded ceramic ring lit by bass. Wire **World → Point Light → Directional Light → Render**. Use lane 0 between lamps and **lane 3** at Render. Each Render takes up to eight lamps. Use separate chains for different layers.
+- Start with enough fill to read the object in silence. Use `set_world` to select a Radiance HDR asset. Rotate highlights with `rotation`. Set `background` to zero for just illumination and reflections. Drive the intensity of a second lamp from Smooth on lane 2. Keep its position unwired for direct manipulation.
+- Only the directional light nearest Render casts its shadow. Set `shadow` and `softness` on Render. Check at least two angles and a peak input before adding Glare or Grain. Volumes and sprites use their own shading.
 
 ## Motion along a path
 

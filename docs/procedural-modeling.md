@@ -50,7 +50,7 @@ The section origin is the guide, even on asymmetric shapes. Radius multiplies th
 
 ## Five editable studies
 
-[Open the illustrated gallery](../examples/modeling/README.md) for all six scenes, including the [Armillary material study](materials.md).
+[Open the illustrated gallery](../examples/modeling/README.md) for all seven scenes, including the [Armillary material study](materials.md) and [Overtime's animated rig](scene.md).
 
 The graphs are original Vessel constructions. The [Blender demo collection](https://www.blender.org/download/demo-files/) supplied examples to inspect. I loaded just the node groups from the linked files with automatic script execution disabled in Blender 5.0.1. Group sizes below describe that import. I inspected sockets, links and defaults. I did not run or render the downloaded scenes. The tutorial connections below come from the authors' published explanations, descriptions or chapter lists. The numerical tests later in this guide use separate small graphs built and evaluated locally.
 
@@ -88,7 +88,9 @@ The default hierarchy gives 11 leaves per shoot, 6 shoots per twig and 7 twigs p
 
 ### Viaduct · assemblies with a wheelbase
 
-Open [Viaduct](../examples/modeling/Viaduct.vessel). Set **Speed** to zero, move a handle and compare the wheel contacts with Frame span set to 0 and 0.19. The rail and sleepers follow the same curve. **Banks** and **Forest** change the surrounding landscape independently.
+Open [Viaduct](../examples/modeling/Viaduct.vessel). Turn on **Audio → System audio** or **Test bands**. In Express, Spectrum feeds Stretch between two transforms. The music changes the height of the body and the wheels stay on the rails. Try **Height** and **Sensitivity** separately.
+
+Choose **Edit** in Output. [Drag a handle in the picture](scene.md#redirect-the-train) to reshape the shared Bézier. To study the wheels, set **Speed** to zero, move a handle and compare the wheel contacts with Frame span set to 0 and 0.19. The rail and sleepers follow the same curve. **Banks** and **Forest** change the surrounding landscape independently.
 
 [Point Cloud's railroad tutorial](https://www.youtube.com/watch?v=rGCOdBpyQGA) calls out the issue of curve tilt. For a rigid carriage there is a second problem. At a tight bend the tangent touches the path at the car's center while the wheels sit on the outside of the turn. Blender's [Sample Curve](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/sample/sample_curve.html) provides the ingredients for a two-contact frame.
 

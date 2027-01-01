@@ -1,0 +1,161 @@
+namespace vessel
+
+// A clip clock follows its file and take across board-local asset
+// renumbering. Entering Once or picking a different animation restarts it.
+// Changing speed only alters future travel, including during a crossfade.
+priv fn take_id(p:Patch,id:u64,t:Tuning) -> u64 {
+    let asset=rig_asset(p,id)
+    let tag=t.values[9].to_u64()+if t.values[11]==1.0 {256} else {0}
+    if asset!=NONE && p.art[asset].rig is .Some(file) && file.geometry.key.len()>=4 {
+        for j in 1..4 {tag=(tag<<16)|file.geometry.key[j].to_u64()}
+    }
+    tag
+}
+priv fn advance_rig(mut clock:CurveClock,p:Patch,id:u64,live:Signals,ns:u64,delta:f32,reset:bool) {
+    let t=tuning(p,id)
+    let source=take_id(p,id,t)
+    let rate=rig_amount(p,id,t,1,live)*0.01
+    if clock.actors.len()<=id {
+        clock.actors.reserve(id+1-clock.actors.len())
+        while clock.actors.len()<=id {clock.actors.push(Travel {})}
+    }
+    let old=clock.actors[id]
+    if reset || old.source!=source {
+        let seek=reset || clock.last==0
+        let start=if seek && p.nodes[id].field==NONE {ns.to_f64()*0.000000001*rate.to_f64()} else {0.0}
+        clock.actors[id]=Travel {source,distance:start,rate}
+    } else {
+        clock.actors[id]=propel(old,rate,delta,p.nodes[id].field!=NONE)
+    }
+}
+
+priv fn clip_time(duration:f32,seconds:f64,phase:f32,mode:u64,backwards:bool) -> f32 {
+    if duration<=0.000001 {return 0.0}
+    if mode==3 {return duration*clamp(phase,0.0,1.0)}
+    let t=seconds/duration.to_f64()+phase.to_f64()
+    if mode==1 {return duration*clamp(t.to_f32()+if backwards {1.0} else {0.0},0.0,1.0)}
+    if mode==2 {return duration*(1.0-std.f32.abs((t-std.f64.floor(t*0.5)*2.0).to_f32()-1.0))}
+    duration*(t-std.f64.floor(t)).to_f32()
+}
+
+priv fn clip_sample(tree:Skeleton,p:Patch,root:u64,id:u64,live:Signals,clock:CurveClock) -> Result<RigSample,str> {
+    let n=p.nodes[id]
+    let t=tuning(p,id)
+    let asset=rig_asset(p,id)
+    if asset==NONE {return .Err("Choose a GLB on Animation Clip, or select a file already on the board.")}
+    let .Some(file)=p.art[asset].rig else {return .Err(GLB_LAYOUT)}
+    let pick=t.values[9].to_u64()
+    if pick==0 {return .Ok(rig_sample(tree,0,0.0))}
+    if pick>file.tree.clips.len() {return .Err("Choose an animation from this file.")}
+    let rate=rig_amount(p,id,t,1,live)*0.01
+    let seconds=live.seconds.to_f64()*rate.to_f64()
+    if id<clock.actors.len() && clock.actors[id].source==take_id(p,id,t) {
+        seconds=clock.actors[id].distance
+    }
+    let mode=t.values[11].to_u64()
+    let phase=driven(p,n,live)*0.01
+    let time=clip_time(file.tree.clips[pick-1].duration,seconds,phase,mode,t.values[1]<0.0)
+    if n.asset==p.nodes[root].asset {return .Ok(rig_sample(tree,pick,time))}
+    sample_external(file.tree,tree,pick,time)
+}
+
+// Keep a small evaluation bound even if a patch fans the same blend
+// back into both sides of several other blends.
+priv fn animation_input(tree:Skeleton,p:Patch,root:u64,id:u64,live:Signals,clock:CurveClock,depth:u64,mut budget:u64) -> Result<RigSample,str> {
+    if depth>=32 || budget==0 {return .Err("Simplify the animation blend tree.")}
+    budget-=1
+    if id==NONE {return .Ok(rig_sample(tree,0,0.0))}
+    let n=p.nodes[id]
+    if n.kind==ANIMATION_CLIP {return clip_sample(tree,p,root,id,live,clock)}
+    if n.kind!=BLEND_ANIMATIONS {return .Err("Connect an Animation Clip or Blend Animations.")}
+    let fraction=driven(p,n,live)*0.01
+    let a=animation_input(tree,p,root,n.src,live,clock,depth+1,mut budget)?
+    if n.src==n.field {return .Ok(move a)}
+    let b=animation_input(tree,p,root,n.field,live,clock,depth+1,mut budget)?
+    rig_blend(mut a,b,fraction)
+    .Ok(move a)
+}
+
+priv fn posed_joints(tree:Skeleton,p:Patch,root:u64,end:u64,live:Signals,clock:CurveClock) -> Result<Vec<f32>,str> {
+    let sample=rig_sample(tree,0,0.0)
+    let budget:u64=128
+    let chain:Vec<u64>=[]
+    let head=end
+    while head!=root {
+        if head>=p.nodes.len() || chain.len()>=64 {return .Err("Connect a 3D Model before its pose controls.")}
+        chain.push(head)
+        head=p.nodes[head].src
+    }
+    let edits:Vec<RigEdit>=[]
+    for j in 0..chain.len() {
+        let id=chain[chain.len()-1-j]
+        let n=p.nodes[id]
+        if n.kind==APPLY_ANIMATION {
+            if n.field==NONE {continue}
+            let pose=animation_input(tree,p,root,n.field,live,clock,0,mut budget)?
+            layer_animation(tree,mut sample,pose,driven(p,n,live)*0.01)
+            continue
+        }
+        let t=tuning(p,id)
+        let pick=t.values[9].to_u64()
+        if pick==0 {continue}
+        if pick>rig_options(tree,n.kind) {return .Err("Select a joint or shape on the connected model.")}
+        let amount=driven(p,n,live)*0.01
+        if n.kind==SHAPE_KEY {
+            sample.weights[tree.targets[pick-1].node]=amount
+        } else if n.kind==POSE_BONE {
+            let settings=Settings {
+                rx:rig_amount(p,id,t,1,live)*amount
+                ry:rig_amount(p,id,t,3,live)*amount
+                rz:rig_amount(p,id,t,4,live)*amount
+            }
+            edits.push(RigEdit {node:tree.bones[pick-1].node,rotation:compose(Pose {},settings,1.0,0.0)})
+        }
+    }
+    let matrices=rig_matrices(tree,sample,edits)?
+    // Three affine rows per matrix. The first word gives the start
+    // of morph weights, relative to the beginning of this float buffer.
+    let data:Vec<f32>=[]
+    data.reserve(4+matrices.len()*12+sample.weights.len())
+    data.push((4+matrices.len()*12).to_f32())
+    data.push(0.0); data.push(0.0); data.push(0.0)
+    for m in matrices {
+        data.push(m.right.x);data.push(m.up.x);data.push(m.out.x);data.push(m.origin.x)
+        data.push(m.right.y);data.push(m.up.y);data.push(m.out.y);data.push(m.origin.y)
+        data.push(m.right.z);data.push(m.up.z);data.push(m.out.z);data.push(m.origin.z)
+    }
+    for w in sample.weights {
+        if !(std.f32.abs(w)<1.0e6) {return .Err("Reduce the range of the model's morph weights.")}
+        data.push(w)
+    }
+    .Ok(move data)
+}
+
+priv struct SkinDraw {
+    asset:u8
+    indices:u64
+    palette:Vec<f32>
+    masked:bool=false
+    original:bool=false
+    maps:[u16;8]=[0;8]
+}
+priv fn prepare_rig(p:Patch,id:u64,live:Signals,clock:CurveClock,mut data:buf<f32>) -> Result<MeshShape,str> {
+    let root=rig_root(p,id)
+    if root==NONE {return .Err("Connect a 3D Model before Pose Bone or Shape Key.")}
+    let asset=rig_asset(p,id)
+    if asset==NONE {return .Err("Choose a GLB file on the 3D Model node.")}
+    let .Some(rig)=p.art[asset].rig else {return .Err(GLB_LAYOUT)}
+    let g=rig.geometry
+    if g.points==0 {return .Err("A 3D Model needs a mesh. Choose this file on Animation Clip instead.")}
+    let palette=posed_joints(rig.tree,p,root,id,live,clock)?
+    palette[1]=g.points.to_f32()
+    let skin=SkinDraw {masked:g.masked,asset:p.nodes[root].asset,indices:(g.data.len()-g.indices)*4,palette:move palette}
+    let cage=PackedMesh {key:g.key.clone(),points:g.points,rig:.Some(move skin),fit:1.0,shading:1.0}
+    std.buf.set(mut data,0,MODEL_3D.to_f32())
+    let size=driven(p,p.nodes[root],live)*0.01
+    std.buf.set(mut data,1,size)
+    std.buf.set(mut data,2,0.0)
+    std.buf.set(mut data,11,g.points.to_f32())
+    std.buf.set(mut data,300,size)
+    .Ok(MeshShape {proto:p.nodes[root],vertices:g.indices,size:1.0,thickness:0.0,cage:move cage})
+}

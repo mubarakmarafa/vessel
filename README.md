@@ -6,22 +6,30 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **[Download Vessel for Mac](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 137 node types, 22 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 146 node types, 23 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 **Already have Vessel?** Choose **Vessel → Check for Updates…** in the Mac menu bar. If macOS says the app is still in Downloads even though you moved it, [repair the installation in Finder](docs/updates.md#finish-installing-vessel). Preview 12 and earlier need a [manual update](docs/updates.md#coming-from-an-earlier-build).
 
-## Moving models
+## Edit the scene in Output
 
-[![Six editable scenes in the Modelling gallery. An autumn tree, a copper globe, an alpine train, a braided rope, a meadow and a lighthouse.](docs/modelling.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4)
+[![Moving a Bézier handle over the valley while the carriages respond to the music.](docs/viaduct-edit.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4)
 
-[Watch 28 seconds of motion](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Explore the boards](examples/modeling/) · [Preview 17 notes](docs/preview-17.md)
+[Watch 17 seconds of live editing](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Explore the boards](examples/modeling/) · [Preview 18 notes](docs/preview-18.md)
 
-Open **Examples → Modelling → Viaduct**. Move a Bézier handle and the track, bridge and train follow the same bend. Try **Equinox** to grow a tree from a leaf, or **Armillary** to wear through a layer of patina and expose the copper underneath.
+Open **Examples → Modelling → Viaduct**. Choose **Audio → System audio** and put on a song. Each carriage stretches to a different band as it passes over the bridge. Set the range with **Height** on Express. Click **Edit** on Output and drag one of the white circles. The train follows the new bend while the music plays.
+
+[![Three poses from Overtime at increasing levels of simulated CPU load. The little desk robot lowers its arms and closes its eyes.](docs/overtime.png)](examples/modeling/Overtime.vessel)
+
+In **Overtime**, CPU load blends two [animation files](examples/assets/) on one robot. Swap its idle animation for a wave or move a light in the picture. [Import your own model and motions](docs/scene.md).
 
 Press **Tab** to browse node categories and hover for help. **⌘F** finds a node even inside a folded group. **⌘2** frames your selection. [Explore the canvas](docs/canvas.md) · [Learn procedural modelling](docs/procedural-modeling.md) · [Paint a mesh with PBR textures](docs/materials.md)
 
 <details>
 <summary>Earlier highlights, example films and downloadable boards</summary>
+
+**[Preview 17 · Moving models](docs/preview-17.md)** · [Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4). Grow a tree from a leaf in Equinox or use Armillary's Patina control to expose the copper under the surface.
+
+[![Six editable scenes from the Modelling gallery. An autumn tree, a copper globe, an alpine train, a braided rope, a meadow and a lighthouse.](docs/modelling.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4)
 
 **[Preview 15 · Fireworks](docs/fireworks.md)** · Open **Examples → Fireworks** to play a call and response over a mountain lake. Each rocket picks a place and a colour. Turn on **Audio → System audio** to launch low shells on the beat and brighten the sparks with treble.
 
@@ -94,12 +102,14 @@ make run
 
 ## Pick something to watch
 
-Click **Examples**. Choose **Visuals** for 16 visualizers or **[Modelling](examples/modeling/)** for six 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
+Click **Examples**. Choose **Visuals** for 16 visualizers or **[Modelling](examples/modeling/)** for seven 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
 
 ![The Visuals gallery with Spectrum, Fireworks, Quill, Lightwell and Nebula Flight.](docs/examples.png)
 
 | Start with | Try this |
 | --- | --- |
+| [Viaduct](examples/modeling/Viaduct.vessel) | Choose **Audio → Test bands** for a silent dance. Drag a handle in **Edit** and the train, rails, sleepers and bridge all take the new route. |
+| [Overtime](examples/modeling/Overtime.vessel) | Switch Standby to Hello. CPU Load blends a wave into a slump and closes the robot's eyelids. |
 | [Spectrum](examples/Spectrum.vessel) | Press **⌘I** to tune Bass lift, Mid lift, High scatter and Settle together. |
 | [Fireworks](examples/Fireworks.vessel) | Change Tempo and Delay in Cues. Use Reflection in Lake to take the ripples from a faint glint to a second show on the water. |
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
@@ -134,6 +144,8 @@ Search for `cursor` with **Tab**. **Cursor X** and **Cursor Y** follow the point
 ![Vellum in the editor. A wave and ribbon produce the layered paper folds.](docs/editor.png)
 
 Start a new board with **⌘N**. Press **Tab**, type **Cube** and press Return. Drag from its output into empty space and choose **Render**. Repeat with the Texture socket and choose **Output**. You now have a small scene you can orbit, light and edit.
+
+To bring in an animated model, open a self-contained **.glb** on a blank board with **⌘O**. To light it, add **World → Point Light → Directional Light** and connect the chain to **Lights** on Render. Choose **Load HDR…** on World for reflections. [Try the models, motion files and studio](docs/scene.md).
 
 Drop a compatible unused node onto a cable. The two sockets light up and **Release to insert** confirms the connection. Vessel makes room and reconnects both ends in one undo step. Press Esc before releasing to cancel.
 
@@ -216,7 +228,7 @@ Ask the agent to benchmark complex drafts before applying them. It can compare t
 
 ## Under the hood
 
-- **137 node types** cover particles, geometry, fields, volumes, materials, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **146 node types** cover particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
 - Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertex or index entries, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.

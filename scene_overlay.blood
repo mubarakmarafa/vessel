@@ -1,0 +1,211 @@
+namespace vessel
+
+// Everything below is a transient ui.canvas overlay. The color texture,
+// history, detached display and agent snapshots remain free of controls.
+priv fn guide_line(mut c:ui.canvas.Ctx,a:Point,b:Point,ink:ui.Color,size:f32) {
+    c.line(ui.canvas.Pt.new(a.x,a.y),ui.canvas.Pt.new(b.x,b.y),ui.canvas.StrokeStyle {width:size,ink,caps:ui.CAP_ROUND})
+}
+priv fn guide_circle(mut c:ui.canvas.Ctx,p:Point,r:f32,width:f32,ink:ui.Color) {
+    c.ring(ui.canvas.Pt.new(p.x,p.y),r,0.0,6.284,1.0,ui.canvas.StrokeStyle {width,ink})
+}
+priv fn guide_path_art(s:State,b:SceneBox,item:SceneItem,mut c:ui.canvas.Ctx) {
+    let path=bezier_controls(s.patch,item.key.id,s.live)
+    let dark=ui.Color.srgb(5,7,11,0.72)
+    let mouse=edit_point(s,b,s.pointer)
+    // Sample the cubic in space before projecting. A screen-space cubic
+    // would slide off the rendered rail as soon as its depth changed.
+    let steps=if b.w>720.0 {96u64} else {48u64}
+    for layer in 0..2 {
+        let prev=guide_project(b,item,path[0])
+        for j in 1..=steps {
+            let p=cubic_3d(path,j.to_f32()/steps.to_f32())
+            let cur=guide_project(b,item,p.at)
+            if prev is .Some(a) && cur is .Some(z) {
+                guide_line(mut c,a,z,if layer==0 {dark} else {rgb(255,119,102)},if layer==0 {3.6} else {1.7})
+            }
+            prev=cur
+        }
+    }
+    for i in [0u64,2] {
+        if guide_project(b,item,path[i]) is .Some(a) && guide_project(b,item,path[i+1]) is .Some(z) {
+            guide_line(mut c,a,z,dark,3.0)
+            guide_line(mut c,a,z,ink(),1.2)
+        }
+    }
+    for j in 0..4 {
+        let .Some(h)=guide_project(b,item,path[j]) else {continue}
+        let hot=scene_dist(h,mouse)<12.0 || j==s.edit3d.grip
+        let color=if hot {rgb(255,90,78)} else {ink()}
+        if hot {guide_circle(mut c,h,10.0,3.0,dark);guide_circle(mut c,h,10.0,1.5,ink())}
+        if j==0 || j==3 {
+            diamond(mut c,h,rgb(8,9,12),true,1.5)
+            diamond(mut c,h,color,true,1.0)
+        } else {jack(mut c,h,color,true,1.0)}
+    }
+}
+priv fn guide_drawing(s:State,b:SceneBox,items:Vec<SceneItem>,idx:u64,mut c:ui.canvas.Ctx) {
+    let item=items[idx]
+    let path=item.key.kind==.Path
+    let dark=ui.Color.srgb(5,7,11,0.76)
+    let mouse=edit_point(s,b,s.pointer)
+    for i in 0..items.len() {
+        if i==idx || items[i].key.kind!=.Lamp {continue}
+        let .Some(q)=guide_project(b,items[i],guide_anchor(s,items[i])) else {continue}
+        let mark=lamp_marker(b,q)
+        lamp_mark(mut c,s,b,items[i],mark,false,scene_dist(mark,mouse)<13.0)
+    }
+    if items.len()<=8 {
+        for i in 0..items.len() {
+            if i==idx || items[i].key.kind==.Lamp {continue}
+            let .Some(q)=guide_project(b,items[i],guide_anchor(s,items[i])) else {continue}
+            guide_circle(mut c,q,3.8,4.2,dark)
+            guide_circle(mut c,q,3.8,if scene_dist(q,mouse)<9.0 {3.0} else {1.35},ink())
+        }
+    }
+    if path {
+        guide_path_art(s,b,item,mut c)
+        if s.edit3d.grip>=4 || s.edit3d.chosen!=item.key {return}
+    }
+    let anchor=guide_anchor(s,item)
+    let .Some(center)=guide_project(b,item,anchor) else {return}
+    let tool=guide_mode(item.key,s.edit3d)
+    if item.key.kind==.Lamp {
+        let mark=lamp_marker(b,center)
+        if scene_dist(mark,center)>0.01 || tool==.Power || s.patch.nodes[item.key.id].kind==SUN_LIGHT {
+            lamp_mark(mut c,s,b,item,mark,true,true)
+            return
+        }
+    }
+    if tool==.Move {
+        for i in 0..3 {
+            if !writable_axis(s.patch,item.key,s.edit3d.grip,i) {continue}
+            let axis=scene_axis(i)
+            let tip=guide_tip(b,item,anchor,center,axis)
+            if scene_dist(tip,center)<9.0 {continue}
+            let hot=scene_dist(tip,mouse)<10.0 || (s.edit3d.drag is .Some(d) && d.axis==axis)
+            let color=guide_color(axis)
+            guide_line(mut c,center,tip,dark,4.0)
+            guide_line(mut c,center,tip,color,if hot {3.0} else {1.7})
+            guide_circle(mut c,tip,3.8,6.5,dark)
+            guide_circle(mut c,tip,if hot {3.0} else {2.5},if hot {6.0} else {5.0},color)
+        }
+    } else if tool==.Rotate {
+        for i in 0..3 {
+            let radius=ring_radius(b,i)
+            let axis=scene_axis(i)
+            let hot=std.f32.abs(radius-scene_dist(center,mouse))<=6.0 || (s.edit3d.drag is .Some(d) && d.axis==axis)
+            guide_circle(mut c,center,radius,5.0,dark)
+            guide_circle(mut c,center,radius,if hot {3.4} else {1.7},guide_color(axis))
+        }
+    } else if item.key.kind==.Bare || s.patch.nodes[item.key.id].signal==NONE {
+        let tip=size_tip(b,center)
+        guide_line(mut c,center,tip,dark,4.0)
+        guide_line(mut c,center,tip,ink(),1.8)
+        diamond(mut c,tip,rgb(8,9,12),true,1.6)
+        diamond(mut c,tip,ink(),true,1.0)
+    }
+    if item.key.kind==.Lamp {lamp_mark(mut c,s,b,item,center,true,true)}
+    else if !path {jack(mut c,center,ink(),true,1.15)}
+}
+
+priv fn guide_caption(s:State,item:SceneItem) -> str {
+    let key=item.key
+    if key.kind==.Lamp {return lamp_caption(s,item)}
+    if s.edit3d.drag is .Some(d) {
+        if d.tool==.Scale {return "Size   ${s.patch.nodes[s.pin].value}%"}
+        let values=if d.tool==.Rotate {
+            let t=extra(s.patch,s.pin)
+            "X  ${dial_text(t,.RX)}       Y  ${dial_text(t,.RY)}       Z  ${dial_text(t,.RZ)}"
+        } else {
+            let a=guide_anchor(s,item)
+            "X  ${hundredths(a.x)}       Y  ${hundredths(a.y)}       Z  ${hundredths(a.z)}"
+        }
+        return if key.kind==.Path {"${grip_name(d.grip)}       $values"} else {values.clone()}
+    }
+    if key.kind==.Path {
+        if s.edit3d.grip<4 {
+            let grip=s.edit3d.grip
+            let wired=for j in 0..3 {if !writable_axis(s.patch,key,grip,j) {break true}} else {false}
+            if wired {return "${grip_name(grip)}    ·    Wired axes follow the graph"}
+            if grip==0 || grip==3 {return "Option-drag an endpoint to leave its tangent in place"}
+            return "Drag an axis    ·    X red     Y green     Z blue"
+        }
+        return "Drag a point to reshape the path    ·    Click a solid to select it"
+    }
+    if s.edit3d.tool==.Rotate {return "Drag a ring    ·    X red     Y green     Z blue"}
+    if s.edit3d.tool==.Scale {
+        if key.kind==.Object && s.patch.nodes[key.id].signal!=NONE {return "Size is connected    ·    Adjust its source on the board"}
+        return "Drag the diamond to resize"
+    }
+    if key.kind==.Bare {return "Drag the centre or an axis to add a Transform"}
+    "Drag a handle to move    ·    Drag empty space to orbit"
+}
+
+priv fn guide_button(mut v:ui.View<Msg>,key:str,text:str,width:f32,active:bool,hot:bool,enabled:bool=true) {
+    let fill=if active {rgb(67,68,72)} else if hot && enabled {rgb(46,47,50)} else {ui.Color.srgb(0,0,0,0.0)}
+    let color=if !enabled {rgb(105,107,112)} else if active || hot {ink()} else {rgb(194,196,201)}
+    v.row(key,ui.Box {w:.Fixed(width),h:.Fixed(32.0),align:.Center,justify:.Center,style:v.style(ui.Style {bg:.Some(fill)})}) {v =>
+        label(mut v,"text",text,color,if key=="prev" || key=="next" {19.0} else {12.0})
+    }
+}
+priv fn guide_palette(s:State,b:SceneBox,item:SceneItem,idx:u64,total:u64,mut v:ui.View<Msg>) {
+    let path=item.key.kind==.Path
+    let panel=guide_layout(b,path,s.full)
+    let style=v.style(ui.Style {bg:.Some(ui.Color.srgb(20,21,24,0.97)),border:.Some(rgb(83,83,88)),border_w:1.0})
+    let at=edit_point(s,b,s.pointer)
+    let x=if at.y>=panel.y && at.y<panel.y+32.0 {at.x-panel.x} else {-1.0f32}
+    v.col("tools",ui.Box {w:.Fixed(b.w),h:.Fixed(b.h),pad:ui.Insets {left:panel.x,top:panel.y}}) {v =>
+        v.row("strip",ui.Box {h:.Fixed(32.0),w:.Fixed(panel.w),align:.Center,style}) {v =>
+            guide_button(mut v,"prev","‹",28.0,false,x>=0.0 && x<28.0,total>1)
+            let room=panel.select-56.0
+            let numbered=if total>1 {"${item.name}   ${idx+1}/$total"} else {item.name.clone()}
+            let caption=if room<75.0 {"${idx+1}/$total"} else {fitted_caption(mut v,numbered,room-4.0,ui.Font {size_pt:12.0})}
+            guide_button(mut v,"focus",caption,room,false,x>=28.0 && x<panel.select-28.0)
+            guide_button(mut v,"next","›",28.0,false,x>=panel.select-28.0 && x<panel.select,total>1)
+            for i in 0..3 {
+                let start=panel.select+i.to_f32()*panel.cell
+                let short=panel.cell<42.0
+                let lamp=item.key.kind==.Lamp
+                let text=if lamp {
+                    match i {
+                        0=>if short {"G"} else if s.patch.nodes[item.key.id].kind==SUN_LIGHT {"Aim"} else {"Move"}
+                        1=>guide_tool_label(.Power,short)
+                        _=>"Fit"
+                    }
+                } else if path {
+                    match i {0=>if short {"1"} else {"Start"},1=>if short {"2"} else {"End"},_=>"Fit"}
+                } else {guide_tool_label(guide_tool(i),short)}
+                let selected=if lamp {i==if guide_mode(item.key,s.edit3d)==.Power {1} else {0}}
+                    else if path {s.edit3d.grip<4 && i==s.edit3d.grip/2} else {guide_mode(item.key,s.edit3d)==guide_tool(i)}
+                guide_button(mut v,"mode$i",text,panel.cell,selected,x>=start && x<start+panel.cell)
+            }
+            if s.full {guide_button(mut v,"done","Done",panel.exit,false,x>=panel.w-panel.exit && x<panel.w)}
+        }
+    }
+    if b.w>=425.0 && b.h>245.0 && (s.full || s.action==.Manipulate || b.w>=680.0) {
+        let copy=guide_caption(s,item)
+        let w=v.measure_text(copy,ui.Font {size_pt:12.0})+24.0
+        if w>b.w-16.0 {return}
+        let top=if s.full {22.0f32} else {8.0f32}
+        if guide_project(b,item,guide_anchor(s,item)) is .Some(q) {
+            let reach=guide_radius(b)+12.0
+            if q.y<top+28.0+reach && std.f32.abs(q.x-b.w*0.5)<w*0.5+reach {top=panel.y-40.0}
+        }
+        v.col("hint",ui.Box {w:.Fixed(b.w),h:.Fixed(b.h),pad:ui.Insets {top},align:.Center}) {v =>
+            v.row("info",ui.Box {w:.Fixed(w),h:.Fixed(28.0),justify:.Center,align:.Center,style}) {v =>
+                label(mut v,"tip",copy,ink(),12.0)
+            }
+        }
+    }
+}
+
+priv fn guide_overlay(s:State,b:SceneBox,mut v:ui.View<Msg>) {
+    let list=scene_choices(s)
+    let i=current_guide(s,list)
+    if i==NONE {return}
+    let style=v.style(ui.Style {clip_children:true})
+    v.stack("edit3d",ui.Box {w:.Fixed(b.w),h:.Fixed(b.h),style}) {v =>
+        v.canvas("handles",ui.Size {w:b.w,h:b.h}) {mut c,_=>guide_drawing(s,b,list,i,mut c)}
+        if b.w>=170.0 && b.h>=110.0 {guide_palette(s,b,list[i],i,list.len(),mut v)}
+    }
+}

@@ -15,6 +15,7 @@ priv struct Pose {
 // spaces in pull order, then issue each stage from the inside out.
 priv struct Branch {
     id: u64
+    edit_edge:u64=NONE
     pose: Pose = Pose {}
     spinning: bool = false
     smooth: u64 = NONE
@@ -305,8 +306,13 @@ priv fn legacy_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut u: Uni
     .Ok(sites)
 }
 
-priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {},compact:bool = false) -> Plan {
-    let stack: Vec<SceneBranch> = [SceneBranch { branch: Branch { id: start } }]
+priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move passes: Vec<Pass>, studio: Settings, view: Settings,clock: CurveClock = CurveClock {},shot: Shot = Shot {},compact:bool = false,edit_edge:u64=NONE,lamps:u64=NONE) -> Plan {
+    let lights=match collect_lights(p,lamps,live) {
+        .Ok(value)=>move value
+        .Err(problem)=>return Plan {count:0,uniforms:base,warning:move problem}
+    }
+    let placed_lights=false
+    let stack: Vec<SceneBranch> = [SceneBranch { branch: Branch { id: start,edit_edge } }]
     let layers: Vec<Draw> = []
     let maps:Vec<MapSource> = []
     let emitter=false
@@ -334,8 +340,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let tip = p.nodes[leaf.id]
         if tip.kind == JOIN {
             joined = true
-            if tip.field != NONE { stack.push(SceneBranch { branch: Branch { id: tip.field, ..leaf },parents: parents.clone() }) }
-            if tip.src != NONE { stack.push(SceneBranch { branch: Branch { id: tip.src, ..leaf },parents: move parents }) }
+            if tip.field != NONE { stack.push(SceneBranch { branch: Branch { id: tip.field,edit_edge:leaf.id*2+1,..leaf },parents: parents.clone() }) }
+            if tip.src != NONE { stack.push(SceneBranch { branch: Branch { id: tip.src,edit_edge:leaf.id*2,..leaf },parents: move parents }) }
             continue
         }
         if tip.kind == SCATTER && (!parents.is_empty() || extended_scatter(p,tip,base.time,live)) {
@@ -351,7 +357,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             leaf = Branch { id: leaf.id }
         }
         let nested = !parents.is_empty()
-        if nested && !(cage_node(tip.kind) || primitive(tip.kind) || curve_sweep(tip.kind) || tip.kind == SUBDIVIDE || tip.kind == SOLIDIFY || model_points(tip.kind)) {
+        if nested && !(rig_kind(tip.kind) || cage_node(tip.kind) || primitive(tip.kind) || curve_sweep(tip.kind) || tip.kind == SUBDIVIDE || tip.kind == SOLIDIFY || model_points(tip.kind)) {
             warning = "Instance a mesh, nested instances or a join of mesh branches."
             continue
         }
@@ -396,7 +402,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if emission == NONE { emission = parent.emission }
             if bump == NONE { bump = parent.bump }
         }
-        if nested || cage_node(n.kind) || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
+        if nested || rig_kind(n.kind) || cage_node(n.kind) || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = !nested && n.kind != SCATTER
             let model = if nested { leaf.clone() } else { unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live) }
             if model.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
@@ -465,6 +471,13 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             std.buf.set(mut data,379,light.detail.to_f32())
             if !field_program(p,light.field,live,u.time,mut data,LIGHT_SLOT,life_channel(p,emission,1)) { warning = "Limit the emission field to 32 nodes."; continue }
         }
+        if material==NONE && cage.rig is .Some(skin) {
+            let imported=skin.clone()
+            imported.original=true
+            import_maps(p,mut imported,mut maps)
+            cage.rig=.Some(move imported)
+            std.buf.set(mut data,2,1.0)
+        }
         let coating = pbr_id(p,material)
         let coat:Option<Coating> = .None
         if coating != NONE && vertices != 0 {
@@ -489,7 +502,15 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         }
         submitted += sites*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
-        if vertices != 0 && studio.shadow > 0.0 { shadows = true }
+        if lamps!=NONE && vertices!=0 {
+            if !placed_lights {lighting_view(mut lights,data,shot,view);placed_lights=true}
+            // Negative power identifies a world-space key to both passes.
+            std.buf.set(mut data,349,-1.0)
+            std.buf.set(mut data,350,if lights.sun {studio.shadow} else {0.0})
+            std.buf.set(mut data,351,lights.elevation)
+            std.buf.set(mut data,352,lights.azimuth)
+        }
+        if vertices != 0 && studio.shadow > 0.0 && (lamps==NONE || lights.sun) { shadows = true }
         let motion = Motion {}
         if nested {
             motion = Motion { node:b.id,source:n.src,mode:MODEL_SITES,items:assembly.items,sources:assembly.sources,scratch:assembly.scratch }
@@ -511,11 +532,11 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
         }
         count += sites
-        layers.push(Draw { mesh: Mesh { coat:move coat, vertices, motion, cage: move cage, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { edit_edge:b.edit_edge,coat:move coat, vertices, motion, cage: move cage, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single
-        return Plan { count, emitter, map_sources: move maps, medium: move medium, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
+        return Plan { count, emitter, lights:move lights, map_sources: move maps, medium: move medium, mesh: move mesh, uniforms, warning: move warning, passes: move passes, shadows }
     }
-    Plan { count, emitter, map_sources: move maps, medium: move medium, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
+    Plan { count, emitter, lights:move lights, map_sources: move maps, medium: move medium, uniforms: base, layers: move layers, warning: move warning, passes: move passes, shadows }
 }

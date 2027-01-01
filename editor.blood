@@ -367,6 +367,7 @@ priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT && n.preview == 0 { 370.0 } e
 @derive(Copy, Eq)
 priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Detail, Secondary, Instances, Colour, Viewer }
 priv fn body(k: u64) -> Body {
+    if k==BLEND_ANIMATIONS || k==APPLY_ANIMATION {return .Secondary}
     if k == PBR_TEXTURE { return .Instances }
     match k {
         5 => .Viewer
@@ -396,7 +397,8 @@ priv fn node_body(n: Node) -> Body {
 priv fn tall(n: Node) -> f32 {
     if n.kind==LIFETIME { return BODY_START+SOCKET_ROW*4.0+GUTTER }
     if n.kind==FLOAT_CURVE {return MAIN_H+CURVE_CHART+ROW_SPACE}
-    if tuned_node(n.kind) { return MAIN_H+tune_rows(n).to_f32()*STRIDE }
+    if tuned_node(n.kind) { return MAIN_H+tune_rows(n).to_f32()*STRIDE+tune_origin(n)-BODY_START }
+    if n.kind==RENDER {return SECOND_START+SOCKET_ROW+ROW_H+GUTTER}
     if n.kind == NOTE { return NOTE_H }
     if n.kind==SWITCHER { return switch_modes_y(n)+STRIDE+ROW_H+GUTTER }
     if n.kind == CAMERA { return camera_row(2)+ROW_H+GUTTER }
@@ -427,7 +429,7 @@ priv fn tall(n: Node) -> f32 {
 
 priv fn port_y(n: Node, lane: u64) -> f32 {
     if n.kind == CURVE_TUBE && lane == 1 { return BODY_START+ROW_H*0.5 }
-    if (n.kind==BURST || model_kind(n.kind)) && lane>0 && lane!=2 && lane!=OUTLET { return tune_top(n,lane)+ROW_H*0.5 }
+    if (n.kind==BURST || model_rows(n.kind)>0) && lane>0 && lane!=2 && lane!=OUTLET { return tune_top(n,lane)+ROW_H*0.5 }
     if n.kind==SWITCHER && scene_index(lane)!=NONE { return switch_y(scene_index(lane)) }
     if n.kind == CAMERA && lane != OUTLET { return camera_row(lane)+ROW_H*0.5 }
     if n.kind == TRIM && lane > 0 && lane != OUTLET { return trim_row(lane)+ROW_H*0.5 }
@@ -442,15 +444,17 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 
 priv fn row_hit(y: f32, top: f32) -> bool { y >= top && y < top+ROW_H }
 priv fn chip_y(k: u64) -> f32 {
-    if body(k) == .Colour { JACK }
+    if light_node(k) {BODY_START+ROW_H*0.5+if k==WORLD {STRIDE} else {0.0}}
+    else if body(k) == .Colour { JACK }
     else if medium_rows(k) > 0 || k == PATH_LIGHTS { SECOND_START+STRIDE+ROW_H*0.5 }
     else if k == MATERIAL { SECOND_START+ROW_H*0.5 }
     else { BODY_START+ROW_H*0.5 }
 }
 
 @derive(Copy, Eq)
-priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
+priv enum Action { Idle, Move, Orbit, Track, Manipulate, Look, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
 priv struct State {
+    edit3d:SceneEdit=SceneEdit {}
     nav: Navigation = Navigation {}
     art_pad:ArtPad=ArtPad {}
     projects: Projects = Projects {}
@@ -566,7 +570,7 @@ priv enum Msg {
     Find(BoardFind),
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
-    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Collection(bool), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Collection(bool), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, SceneEditMode, GuideStep(bool), GuideTool(u64), FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
     Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
 }
 
@@ -649,7 +653,7 @@ priv const UNDO_LIMIT: u64 = 80
 priv fn save(mut s: State, move prior: Patch) {
     s.revision += 1
     if s.undo.len() >= UNDO_LIMIT { let _ = s.undo.remove(0) ?? HistoryStep { patch: Patch {} } }
-    s.undo.push(HistoryStep { patch: move prior,session: s.projects.current })
+    push_history(mut s.undo,HistoryStep { patch: move prior,session: s.projects.current })
     s.redo.clear()
 }
 priv fn checkpoint(mut s: State) {
@@ -857,6 +861,10 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
     let id = hit(s, p)
     if id != NONE { s.nav.focus = id }
     if id != NONE && s.scale < OVERVIEW_ZOOM && preview_at(s,p) != id {
+        if clicks==1 && !shift && overview_edit(s,id) && over_edit_target(s,id,p) {
+            toggle_scene_edit(mut s)
+            return false
+        }
         overview_down(mut s,id,shift,clicks)
         return false
     }
@@ -871,6 +879,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         if (n.kind == NOTE || (n.kind == CONTROL && world(s,p).y < n.y+BODY_START)) && clicks >= 2 && !shift { note_begin(mut s,id); return false }
         let in_view = preview_at(s,p) == id
         if in_view && s.popped && s.patch.active == id { pop_output(mut s); return false }
+        if in_view && scene_enabled(s) && s.patch.active==id && clicks<2 && guide_down(mut s,p,shift,option) {return false}
         if in_view && shift && s.patch.active == id {
             s.action = .Track
             s.pin = id
@@ -884,9 +893,14 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         if n.kind == OUTPUT {
             let active = s.patch.active == id
             let away = s.popped && active
-            if !active { s.patch.active = id; s.revision += 1; s.dirty = true }
+            if !active { close_scene_edit(mut s); s.patch.active = id; s.revision += 1; s.dirty = true }
             let x = pos.x - n.x
             let bottom = tall(n) - (pos.y - n.y)
+            if pos.y>=n.y+CAP && pos.y<n.y+BODY_START && std.f32.abs(x-wide(n)*0.5)<53.0 && active &&
+                (scene_enabled(s) || edit_available(s)) {
+                toggle_scene_edit(mut s)
+                return false
+            }
             if pos.y >= n.y+CAP && pos.y < n.y+BODY_START && x >= wide(n)-118.0 && active {
                 toggle_canvas_output(mut s)
                 return false
@@ -937,9 +951,10 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         if n.kind == RENDER && x >= CARD-80.0 && y < CAP {
             if open_studio == id { return false }
             s.studio = id
+            let height=studio_height(studio_rows(s.patch,id))
             let at = screen(s,n.x+CARD*0.5,n.y)
             s.pop = point(clamp(at.x-CARD*0.5,10.0,s.viewport.x-CARD-10.0),
-                clamp(if at.y>LIGHT_H+92.0 { at.y-LIGHT_H-6.0 } else { at.y+(CAP+4.0)*s.scale },86.0,s.viewport.y-LIGHT_H-78.0))
+                clamp(if at.y>height+92.0 { at.y-height-6.0 } else { at.y+(CAP+4.0)*s.scale },86.0,s.viewport.y-height-78.0))
             return false
         }
         if body(n.kind) == .Feed && y >= METER_END && y < METER_END+SOURCE_H {
@@ -1102,6 +1117,8 @@ priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64,copy_view:bool=true,out:u6
 priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
     s.pointer = pos
+    if s.action==.Manipulate {drag_scene(mut s,pos,end);return}
+    if s.action==.Look {move_look(mut s,pos,end);return}
     if s.action == .Lasso { trace_lasso(mut s,end); return }
     if s.action == .Idle {
         if !end {
@@ -1236,6 +1253,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 }
 
 priv fn cancel(mut s: State) {
+    cancel_guide(mut s)
     s.framing = FrameDrag {}
     s.splice = .None
     if s.action == .Move || s.action == .Pan || s.action == .Box || s.action == .FromInput || s.action == .FromOutput {
@@ -1360,6 +1378,16 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         if s.framing.surface == DETACHED { return move cmds }
         if s.full {
             let _ = resize_board(mut s,w,h)
+            if scene_enabled(s) {
+                let pt=point(ev.x,ev.y)
+                s.pointer=pt
+                if ev.kind is .Down && !over_deck(s,pt,w,h) && guide_down(mut s,pt,ev.mods.shift,ev.mods.opt) {return move cmds}
+                if ev.kind is .Move || ev.kind is .Up {
+                    if s.action==.Manipulate {drag_scene(mut s,pt,ev.kind is .Up);return move cmds}
+                    if s.action==.Look {move_look(mut s,pt,ev.kind is .Up);return move cmds}
+                }
+                if ev.kind is .Cancel {cancel(mut s);return move cmds}
+            }
             if camera_event(ev) is .Some(input) {
                 let _ = frame_input(mut s,input,w,h,!s.stage_fit,PRESENT)
             }
@@ -1528,6 +1556,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if s.menu != 0 { s.menu = 0 }
             else if s.studio != NONE { s.studio = NONE }
             else if s.picker != NONE { s.picker = NONE }
+            else if !was_idle && scene_enabled(s) { return move cmds }
+            else if scene_enabled(s) && !s.palette { close_scene_edit(mut s) }
             else if s.full { toggle_stage(mut s) }
             else if s.palette { s.palette = false; s.pending = NONE }
             else if lassoing { s.lasso_on = false }
@@ -1541,6 +1571,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Arrange(w,h) => arrange(mut s,w,h)
         .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; projects_baseline(mut s); s.fitted = false; s.scale = 1.0; s.pan = point(0.0,0.0) }
         .Screen => toggle_stage(mut s)
+        .SceneEditMode => toggle_scene_edit(mut s)
+        .GuideStep(next) => guide_step(mut s,next)
+        .GuideTool(mode) => guide_command(mut s,mode)
         .FrameFit => s.stage_fit = !s.stage_fit
         .Fit(w,h) => frame_board(mut s,w,h,false)
         .Focus(w,h) => frame_board(mut s,w,h,true)

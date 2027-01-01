@@ -1,0 +1,44 @@
+namespace vessel
+
+// Blood Vec.clone() is a deep copy. Retaining a decoded model for every
+// slider move can turn a single 16 MiB import into gigabytes of undo data.
+// Deduplicate contiguous runs on each stack. Compare the complete source
+// and filename so an asset swap or rename is always an undo boundary.
+priv fn history_matches(a:Vec<Artwork>,b:Vec<Artwork>) -> bool {
+    if a.is_empty() || a.len()!=b.len() {return false}
+    for i in 0..a.len() {
+        let x=a[i]
+        let y=b[i]
+        if x.sky!=y.sky || x.png!=y.png || x.rig.is_some()!=y.rig.is_some() ||
+            x.name!=y.name || x.payload!=y.payload {return false}
+    }
+    true
+}
+priv fn push_history(mut stack:Vec<HistoryStep>,move item:HistoryStep) {
+    if !stack.is_empty() {
+        let i=stack.len()-1
+        if history_matches(stack[i].patch.art,item.patch.art) {
+            stack[i].patch.art=[]
+            stack[i].same_art_as_next=true
+        }
+    }
+    stack.push(move item)
+}
+priv fn reveal_history_art(mut stack:Vec<HistoryStep>,art:Vec<Artwork>) {
+    if stack.is_empty() {return}
+    let i=stack.len()-1
+    if stack[i].same_art_as_next {
+        stack[i].patch.art=art.clone()
+        stack[i].same_art_as_next=false
+    }
+}
+
+// Agent Revert can drop several intermediate steps, including the donor
+// at a file boundary. Pass ownership back to the previous step as we go.
+priv fn discard_history(mut stack:Vec<HistoryStep>,i:u64) {
+    let discarded=stack.remove(i) ?? return
+    if i>0 && stack[i-1].same_art_as_next && !discarded.same_art_as_next {
+        stack[i-1].same_art_as_next=false
+        stack[i-1].patch.art=move discarded.patch.art
+    }
+}

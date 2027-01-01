@@ -84,12 +84,12 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_get_guide` | Ask for `start`, `remix`, `layout`, `colour` or `performance` for guidance. The `modeling`, `illustrations`, `trim`, `volumes`, `beads`, `trails` and `fireworks` topics include runnable patches. |
+| `vessel_get_guide` | Ask for `start`, `remix`, `layout`, `colour` or `performance` for guidance. The `animation` lesson remixes Overtime and replaces the board. The `lighting`, `modeling`, `illustrations`, `trim`, `volumes`, `beads`, `trails` and `fireworks` topics include runnable patches. |
 | `vessel_list_nodes` | Discover the 112 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
-| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and six modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and seven modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
@@ -114,6 +114,26 @@ Open **Inlay** to see how Mesh Bevel shapes the cube before two stretches flatte
 ![The Inlay and Orbit groups in Glacier. Bass passes through Smooth before turning the fins.](glacier-board.png)
 
 [Open the editable board](reference/Glacier.vessel) · [Build a train along a path](procedural-modeling.md#try-a-nine-car-train)
+
+## Light a surface or animate an imported model
+
+Ask for `vessel_get_guide` with `{"topic":"lighting"}`. Its `ops` build [Kiln](reference/Kiln.vessel) on a blank board. Use `arrange:true`. Compare time 1.33 with `simulate:{"bass":0}` and `simulate:{"bass":1}`. The orange light brightens the inside of the fold. Leave the light's position unwired so a person can move it in Output.
+
+![Kiln at the same instant, first with the steady lights and then with a bass pulse.](kiln.png)
+
+The `animation` lesson loads **Overtime** and swaps two clips. It starts with `preset`, which replaces the entire board. Only use that operation on an empty board or when the user asks to replace the graph. For an existing scene, read `graph.artwork` from `vessel_get_graph`. GLBs expose geometry counts, named clips with durations, bones and targets. These reports omit file contents. Look up the names before using 1-based indices. Zero selects the rest pose or clears a joint or shape override.
+
+On a fresh copy of Overtime the following operations reuse the robot's GLB as a motion source and play Hello. When adapting this example, fetch the current IDs. A separate file can provide the motion if its rig matches.
+
+```json
+[
+  {"op":"set_model","id":1,"asset":1},
+  {"op":"set_param","id":1,"parameter":"clip","value":2},
+  {"op":"set_param","id":1,"parameter":"speed","value":80}
+]
+```
+
+Use `set_world` on **World** for the HDR sky. Both operations accept an `asset` ID or an `artwork` object with `name` and either `glb_base64` or `hdr_base64`. Use bare filenames. Import larger files in the app and reuse IDs to stay inside the 8 MiB message limit. Never send a private download link or a filesystem path. [Examples, lanes and file limits](scene.md)
 
 ## Travel, lighting and local signals
 

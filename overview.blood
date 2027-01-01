@@ -83,13 +83,29 @@ priv fn overview_tip(s: State,id: u64) -> str {
     "$name    ·    $detail    ·    Double-click to focus"
 }
 
+// Keep Output directly editable when fitting a large board hides
+// the individual controls on the other cards.
+priv fn overview_edit(s:State,id:u64) -> bool {
+    if id!=s.patch.active || id>=s.patch.nodes.len() || folded(s,id) {return false}
+    let n=board_node(s,id)
+    n.preview!=0 && wide(n)*s.scale>=110.0 && BODY_START*s.scale>=16.0 && (scene_enabled(s) || edit_available(s))
+}
+priv fn over_edit_target(s:State,id:u64,p:Point) -> bool {
+    let n=s.patch.nodes[id]
+    let pos=screen(s,n.x+wide(n),n.y)
+    p.x>=pos.x-51.0 && p.x<pos.x && p.y>=pos.y && p.y<pos.y+BODY_START*s.scale
+}
 priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg>) {
     let n = board_node(s,id)
     if width < 10.0 || height < 9.0 { return }
     if !folded(s,id) && n.kind == OUTPUT && n.preview != 0 {
-        v.row("header",ui.Box { h: .Fixed(BODY_START*s.scale),align: .Center,justify: .Center,gap: 4.0 }) { v =>
-            if BODY_START*s.scale >= 12.0 && width >= 64.0 { node_icon(s,n.kind,0.65,mut v) }
-            if BODY_START*s.scale >= 12.0 { heading(mut v,"title","Output",10.0) }
+        let edit=overview_edit(s,id)
+        v.row("header",ui.Box { w:.Fixed(width),h:.Fixed(BODY_START*s.scale),align:.Center,justify:if edit {.SpaceBetween} else {.Center},gap:4.0,pad:ui.Insets.xy(if edit {5.0} else {0.0},0.0) }) { v =>
+            v.row("name",ui.Box {align:.Center,gap:4.0}) {v =>
+                if BODY_START*s.scale>=12.0 && width>=64.0 && (!edit || width>124.0) {node_icon(s,n.kind,0.65,mut v)}
+                if BODY_START*s.scale>=12.0 {heading(mut v,"title","Output",10.0)}
+            }
+            if edit {scene_button(mut v,scene_enabled(s),over_edit_target(s,id,s.pointer),s.scale,10.0)}
         }
         let span = n.preview.to_f32()*s.scale
         if id == s.patch.active { output_surface(s,span,mut v) }

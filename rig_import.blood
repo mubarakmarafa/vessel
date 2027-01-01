@@ -1,0 +1,139 @@
+namespace vessel
+
+priv fn model_file(path:str) -> bool { std.text.ascii_lower_str(path).ends_with(".glb") }
+
+// Preserve a named pose when re-exporting a character from a DCC. A
+// different skeleton must never silently drive a joint with the same ID.
+priv fn remap_pick(a:Skeleton,b:Skeleton,k:u64,pick:u64) -> u64 {
+    if pick==0 || pick>rig_options(a,k) {return 0}
+    let name=rig_name_at(a,k,pick)
+    if pick<=rig_options(b,k) && name==rig_name_at(b,k,pick) {return pick}
+    for i in 0..rig_options(b,k) {if name==rig_name_at(b,k,i+1) {return i+1}}
+    0
+}
+
+priv fn attach_rig(mut p:Patch,id:u64,file:Artwork,prune:bool=true) -> str {
+    if id>=p.nodes.len() || !rig_source(p.nodes[id].kind) {return "Choose a 3D Model or Animation Clip node."}
+    let .Some(rig)=file.rig else {return GLB_LAYOUT}
+    let n=p.nodes[id]
+    let previous=rig_asset(p,id)
+    if n.kind==ANIMATION_CLIP {
+        if rig.tree.clips.is_empty() {return "No animation in this GLB. Choose a file with a baked clip."}
+        let t=tuning(p,id)
+        let clip:u64=1
+        if previous!=NONE && p.art[previous].rig is .Some(old) {
+            if old.geometry.key==rig.geometry.key {return ""}
+            let remap=remap_pick(old.tree,rig.tree,n.kind,t.values[9].to_u64())
+            if remap>0 || t.values[9]==0.0 {clip=remap}
+        }
+        t.values[9]=clip.to_f32()
+        store_tuning(mut p,id,t)
+    } else {
+        if rig.geometry.points==0 {return "This GLB only contains animation. Load it on an Animation Clip node."}
+        if previous!=NONE && p.art[previous].rig is .Some(old) {
+            if old.geometry.key==rig.geometry.key {return ""}
+            for i in 0..p.nodes.len() {
+                let k=p.nodes[i].kind
+                if (k==POSE_BONE || k==SHAPE_KEY) && rig_root(p,i)==id {
+                    let a=tuning(p,i)
+                    a.values[9]=remap_pick(old.tree,rig.tree,k,a.values[9].to_u64()).to_f32()
+                    store_tuning(mut p,i,a)
+                }
+            }
+        }
+    }
+    if p.art.len()>=255 {return "Too many temporary asset IDs in one batch."}
+    let key=remember_art(mut p,file)
+    p.nodes[id]=Node {asset:key,..n}
+    if !prune {return ""}
+    prune_art(mut p)
+    if !art_budget(p) {return "Keep GLBs and HDRs within 16 MiB combined, with at most 64 embedded files."}
+    ""
+}
+
+priv fn first_animation(mut p:Patch,source:u64) -> u64 {
+    let n=p.nodes[source]
+    let clip=put(mut p,Node {asset:n.asset,..node(ANIMATION_CLIP,n.x,n.y+tall(n)+96.0)})
+    let t=tuning(p,clip)
+    t.values[9]=1.0
+    store_tuning(mut p,clip,t)
+    put(mut p,Node {src:source,field:clip,..node(APPLY_ANIMATION,n.x+344.0,n.y+84.0)})
+}
+
+priv fn import_model(mut s:State,id:u64,art:Artwork) {
+    let .Some(rig)=art.rig else {s.note=GLB_LAYOUT;return}
+    let fresh=id==NONE
+    if !fresh && id>=s.patch.nodes.len() {return}
+    let k=if !fresh {s.patch.nodes[id].kind} else if rig.geometry.points>0 {MODEL_3D} else {ANIMATION_CLIP}
+    let alone=for j in 0..s.patch.nodes.len() {
+        if j!=id && s.patch.nodes[j].kind!=NONE {break false}
+    } else {true}
+    let automatic=alone && k==MODEL_3D
+    let count=rig.tree.clips.len()
+    let needed:u64=if !automatic {0} else if count>0 {4} else {2}
+    if !room(mut s,needed+if fresh {1} else {0}) {return}
+    let board=s.patch.clone()
+    let target=id
+    if fresh {
+        let .Some(at)=art_position(board,k) else {s.note="No space to import on this board.";return}
+        select_all(mut board,false)
+        target=put(mut board,Node {selected:true,..node(k,at.x,at.y)})
+    }
+    let reason=attach_rig(mut board,target,art)
+    if !reason.is_empty() {s.note=move reason;return}
+    if automatic {
+        let posed=if count>0 {first_animation(mut board,target)} else {target}
+        let x=board.nodes[posed].x
+        let y=board.nodes[posed].y
+        let render=put(mut board,Node {src:posed,..node(RENDER,x+344.0,y)})
+        set_extra(mut board,render,Settings {softness:0.68,shadow:0.38})
+        board.active=put(mut board,Node {src:render,preview:620,..node(OUTPUT,x+688.0,y)})
+        if !s.projects.sessions.is_empty() {
+            let doc=working_project(s.projects)
+            if doc.key=="" && doc.title=="Untitled" && model_file(art.name) {
+                let title=project_title(short_title(art.name[0..art.name.len-4].clone(),48))
+                if !title.is_empty() {s.projects.sessions[s.projects.current].title=title}
+            }
+        }
+    }
+    checkpoint(mut s)
+    s.patch=move board
+    let joints=rig.tree.bones.len()
+    s.note="Embedded ${art.name}  ·  $count clips  ·  $joints bones"
+    artwork_done(mut s,target,fresh || automatic)
+}
+priv fn open_glb(mut s:State,path:str,id:u64) needs {std.sys.Fs} {
+    if !model_file(path) {s.note=GLB_LAYOUT;return}
+    let bytes=std.sys.Fs.read_regular_bounded_nofollow(path,GLB_BYTES) ?? {
+        s.note="Choose a readable, local GLB file up to 16 MiB."
+        return
+    }
+    match glb_source(path,bytes.view_of()) {
+        .Ok(art)=>import_model(mut s,id,art)
+        .Err(error)=>s.note=move error
+    }
+}
+
+priv fn model_file_hint(p:Patch,id:u64) -> str {
+    if p.nodes[id].kind==WORLD {
+        let index=p.nodes[id].asset.to_u64()
+        if index==0 || index>p.art.len() {return HDR_HELP}
+        let item=p.art[index-1]
+        return "${item.name}   ·   ${item.w} × ${item.h}   ·   Change HDR"
+    }
+    let a=rig_asset(p,id)
+    if a==NONE {return "Import a self-contained .glb    ·    Up to 16 MiB"}
+    let .Some(r)=p.art[a].rig else {return GLB_LAYOUT}
+    "${art_caption(p.art[a].name,23)}    ·    ${r.tree.clips.len()} clips    ·    ${r.tree.bones.len()} bones    ·    ${r.tree.targets.len()} shapes"
+}
+priv fn model_pick_label(p:Patch,id:u64,slot:u64,pick:u64) -> str {
+    let k=p.nodes[id].kind
+    let a=rig_asset(p,id)
+    if a==NONE {return if k==ANIMATION_CLIP {"Rest"} else {"No model"}}
+    let .Some(r)=p.art[a].rig else {return "No model"}
+    if rig_options(r.tree,k)==0 {
+        return if k==ANIMATION_CLIP {"Rest"} else if k==POSE_BONE {"No bones"} else {"No shapes"}
+    }
+    if slot==11 {return rig_tune_text(k,slot,pick.to_f32(),"")}
+    rig_name_at(r.tree,k,pick)
+}

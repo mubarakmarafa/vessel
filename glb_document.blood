@@ -1,0 +1,207 @@
+namespace vessel
+
+// One self-contained glTF 2.0 binary. The importer operates on byte views,
+// including for files received over MCP. It never resolves a path or URL.
+priv const GLB_BYTES: u64 = 16777216
+priv const GLB_HEADER: u64 = 2097152
+priv const GLB_NODES: u64 = 2048
+priv const GLB_CLIPS: u64 = 128
+priv const GLB_TARGETS: u64 = 128
+priv const GLB_GEOMETRY: u64 = 262144
+priv const GLB_INDICES: u64 = 1572864
+priv const GLB_RANGE: str = "The GLB contains a missing or out-of-bounds reference."
+priv const GLB_SHAPE: str = "The GLB has invalid mesh or animation data."
+priv const GLB_PACK: str = "Export one GLB with embedded buffers and images."
+priv const GLB_LAYOUT: str = "Choose an uncompressed binary glTF 2.0 (.glb) file."
+
+@derive(std.Json)
+priv struct GlbMetadata {
+    version:str
+    @std.Json(rename:"minVersion") minimum:str = "2.0"
+}
+@derive(std.Json)
+priv struct GlbScene { nodes:Vec<u64> = [] }
+@derive(std.Json)
+priv struct GlbBuffer {
+    uri:Option<str> = .None
+    @std.Json(rename:"byteLength") length:u64
+}
+@derive(Copy, std.Json)
+priv struct GlbView {
+    buffer:u64
+    @std.Json(rename:"byteLength") length:u64
+    @std.Json(rename:"byteOffset") offset:u64 = 0
+    @std.Json(rename:"byteStride") stride:u64 = 0
+}
+@derive(Copy, std.Json)
+priv struct GlbSpan {
+    @std.Json(rename:"bufferView") block:u64
+    @std.Json(rename:"byteOffset") offset:u64 = 0
+    @std.Json(rename:"componentType") format:u64 = 0
+}
+@derive(Copy, std.Json)
+priv struct GlbSparse { count:u64,indices:GlbSpan,values:GlbSpan }
+@derive(std.Json)
+priv struct GlbAccess {
+    @std.Json(rename:"bufferView") block:Option<u64> = .None
+    @std.Json(rename:"byteOffset") offset:u64 = 0
+    @std.Json(rename:"componentType") format:u64
+    @std.Json(rename:"type") shape:str
+    normalized:bool = false
+    count:u64
+    sparse:Option<GlbSparse> = .None
+}
+
+@derive(std.Json)
+priv struct GlbAttributes {
+    @std.Json(rename:"POSITION") points:Option<u64> = .None
+    @std.Json(rename:"NORMAL") normals:Option<u64> = .None
+    @std.Json(rename:"COLOR_0") colors:Option<u64> = .None
+    @std.Json(rename:"TEXCOORD_0") uv:Option<u64> = .None
+    @std.Json(rename:"TEXCOORD_1") uv1:Option<u64> = .None
+    @std.Json(rename:"JOINTS_0") joints:Option<u64> = .None
+    @std.Json(rename:"WEIGHTS_0") weights:Option<u64> = .None
+    @std.Json(rename:"JOINTS_1") joints1:Option<u64> = .None
+    @std.Json(rename:"WEIGHTS_1") weights1:Option<u64> = .None
+    @std.Json(rename:"JOINTS_2") joints2:Option<u64> = .None
+}
+@derive(std.Json)
+priv struct GlbPrimitive {
+    attributes:GlbAttributes
+    mode:u64 = 4
+    indices:Option<u64> = .None
+    material:Option<u64> = .None
+    targets:Vec<GlbAttributes> = []
+}
+@derive(std.Json)
+priv struct GlbMesh {
+    primitives:Vec<GlbPrimitive>
+    weights:Vec<f32> = []
+}
+@derive(std.Json)
+priv struct GlbNode {
+    name:str = ""
+    mesh:Option<u64> = .None
+    skin:Option<u64> = .None
+    children:Vec<u64> = []
+    translation:Vec<f32> = []
+    scale:Vec<f32> = []
+    rotation:Vec<f32> = []
+    matrix:Vec<f32> = []
+    weights:Vec<f32> = []
+}
+@derive(std.Json)
+priv struct GlbSkin {
+    joints:Vec<u64>
+    skeleton:Option<u64> = .None
+    @std.Json(rename:"inverseBindMatrices") inverse:Option<u64> = .None
+}
+@derive(std.Json)
+priv struct GlbTarget { node:Option<u64> = .None,path:str }
+@derive(std.Json)
+priv struct GlbChannel { sampler:u64,target:GlbTarget }
+@derive(std.Json)
+priv struct GlbSampler { input:u64,output:u64,interpolation:str = "LINEAR" }
+@derive(std.Json)
+priv struct GlbAnimation {
+    name:str = ""
+    channels:Vec<GlbChannel>
+    samplers:Vec<GlbSampler>
+}
+@derive(std.Json)
+priv struct GlbImage {
+    @std.Json(rename:"bufferView") block:Option<u64> = .None
+    @std.Json(rename:"mimeType") mime:str = ""
+    uri:Option<str> = .None
+}
+@derive(Copy, std.Json)
+priv struct GlbTexture { source:Option<u64> = .None,sampler:Option<u64> = .None }
+@derive(Copy, std.Json)
+priv struct GlbWrap {
+    @std.Json(rename:"wrapS") s:u64 = 10497
+    @std.Json(rename:"wrapT") t:u64 = 10497
+}
+@derive(Copy, std.Json)
+priv struct GlbTexInfo {
+    index:u64
+    @std.Json(rename:"texCoord") uv:u64 = 0
+}
+@derive(std.Json)
+priv struct GlbPbr {
+    @std.Json(rename:"baseColorFactor") color:Vec<f32> = []
+    @std.Json(rename:"baseColorTexture") texture:Option<GlbTexInfo> = .None
+    @std.Json(rename:"metallicFactor") metal:f32 = 1.0
+    @std.Json(rename:"roughnessFactor") rough:f32 = 1.0
+}
+@derive(std.Json)
+priv struct GlbMaterial {
+    @std.Json(rename:"pbrMetallicRoughness") finish:Option<GlbPbr> = .None
+    @std.Json(rename:"emissiveFactor") glow:Vec<f32> = []
+    @std.Json(rename:"alphaMode") alpha:str = "OPAQUE"
+    @std.Json(rename:"alphaCutoff") cutoff:f32 = 0.5
+}
+@derive(std.Json)
+priv struct GlbDocument {
+    asset:GlbMetadata
+    buffers:Vec<GlbBuffer>
+    @std.Json(rename:"bufferViews") views:Vec<GlbView>
+    @std.Json(rename:"extensionsRequired") required:Vec<str> = []
+    accessors:Vec<GlbAccess>
+    meshes:Vec<GlbMesh> = []
+    nodes:Vec<GlbNode>
+    scene:Option<u64> = .None
+    scenes:Vec<GlbScene> = []
+    skins:Vec<GlbSkin> = []
+    animations:Vec<GlbAnimation> = []
+    images:Vec<GlbImage> = []
+    textures:Vec<GlbTexture> = []
+    materials:Vec<GlbMaterial> = []
+    samplers:Vec<GlbWrap> = []
+}
+
+priv fn glb_word(bytes:[u8],i:u64) -> u64 {
+    bytes[i].to_u64() | (bytes[i+1].to_u64()<<8) | (bytes[i+2].to_u64()<<16) | (bytes[i+3].to_u64()<<24)
+}
+
+priv struct GlbIndex { doc:GlbDocument, start:u64 }
+priv fn glb_index(bytes:[u8]) -> Result<GlbIndex,str> {
+    if bytes.len > GLB_BYTES { return .Err("Keep each GLB at or below 16 MiB.") }
+    if bytes.len < 32 || glb_word(bytes,0)!=0x46546c67 || glb_word(bytes,4)!=2 ||
+        glb_word(bytes,8)!=bytes.len || glb_word(bytes,16)!=0x4e4f534a { return .Err(GLB_LAYOUT) }
+    let meta=glb_word(bytes,12)
+    if meta==0 || meta%4!=0 || meta>bytes.len-28 { return .Err(GLB_LAYOUT) }
+    if meta>GLB_HEADER { return .Err("Keep the GLB scene description below 2 MiB.") }
+    let start=meta+28
+    let size=glb_word(bytes,start-8)
+    if glb_word(bytes,start-4)!=0x004e4942 || size%4!=0 || size==0 || size!=bytes.len-start {
+        return .Err(GLB_PACK)
+    }
+    let header=bytes[20..20+meta]
+    // Bound object counts before allocating typed vectors for untrusted files.
+    let braces:u64=0
+    for b in header { if b==123 || b==91 { braces+=1 } }
+    if braces>75000 { return .Err("Simplify the model or split it into several GLBs.") }
+    let _=std.json.Doc.parse_bytes_with(header,std.json.ParseOptions {max_depth:48,surrogates:.Reject}) ?? return .Err(GLB_LAYOUT)
+    let doc=std.json.decode_bytes<GlbDocument>(header) ?? return .Err("Check the GLB scene, mesh attributes and animation tracks.")
+    if doc.asset.version!="2.0" || doc.asset.minimum!="2.0" { return .Err(GLB_LAYOUT) }
+    if !doc.required.is_empty() {
+        return .Err("This GLB needs an extension. Export standard glTF 2.0 without compression.")
+    }
+    if doc.buffers.len()!=1 || doc.buffers[0].uri.is_some() { return .Err(GLB_PACK) }
+    let length=doc.buffers[0].length
+    if length>size || size-length>3 { return .Err(GLB_RANGE) }
+    if doc.nodes.is_empty() || doc.nodes.len()>GLB_NODES || doc.skins.len()>256 ||
+        doc.meshes.len()>2048 || doc.animations.len()>GLB_CLIPS || doc.accessors.len()>16384 ||
+        doc.materials.len()>2048 || doc.images.len()>128 {
+        return .Err("Limit the GLB to 2048 nodes, 128 clips and 128 embedded images.")
+    }
+    for img in doc.images {
+        if img.uri.is_some() || img.block.is_none() { return .Err(GLB_PACK) }
+        if resolve(img.block)>=doc.views.len() { return .Err(GLB_RANGE) }
+    }
+    for v in doc.views {
+        if v.buffer!=0 || v.offset>length || v.length==0 || v.length>length-v.offset ||
+            (v.stride!=0 && (v.stride<4 || v.stride>252 || v.stride%4!=0)) { return .Err(GLB_RANGE) }
+    }
+    .Ok(GlbIndex {doc:move doc,start})
+}

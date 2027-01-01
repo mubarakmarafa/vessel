@@ -1,0 +1,136 @@
+namespace vessel
+
+priv fn writable_axis(p:Patch,key:SceneKey,grip:u64,i:u64) -> bool {
+    if key.kind==.Lamp {
+        let k=p.nodes[key.id].kind
+        return i<model_rows(k) && wire_source(p,key.id,model_slot(k,i))==NONE
+    }
+    if key.kind!=.Path {return true}
+    if grip>=4 {return false}
+    let slot=HANDLE_ROWS[grip*3+i]
+    slot>8 || wire_source(p,key.id,slot)==NONE
+}
+priv fn begin_scene_drag(mut s:State,b:SceneBox,item:SceneItem,at:Point,grip:u64,axis:SceneAxis,single:bool) {
+    let key=item.key
+    if s.edit3d.chosen!=key {choose_scene(mut s,key)}
+    s.edit3d.grip=grip
+    s.edit3d.down=.None
+    let plane=SceneAxis.Free
+    if key.kind==.Path {
+        if grip>=4 {return}
+        let read_only=for j in 0..3 {if writable_axis(s.patch,key,grip,j) {break false}} else {true}
+        if read_only {return}
+        plane=scene_plane(item,bezier_controls(s.patch,key.id,s.live),grip)
+    }
+    if key.kind==.Bare && !room(mut s,1) {return}
+    if s.edit3d.tool==.Scale && key.kind==.Object && s.patch.nodes[key.id].signal!=NONE {return}
+    s.edit3d.drag=.Some(SceneDrag {box:b,start:at,item:item.clone(),pivot:guide_anchor(s,item),
+        axis,tool:s.edit3d.tool,grip,plane,single})
+    s.pin=key.id
+    s.before=.Some(s.patch.clone())
+    s.action=.Manipulate
+    s.zoom_id=NONE
+}
+priv fn curve_delta(mut p:Patch,old:Patch,d:SceneDrag,by:V3) {
+    let key=d.item.key
+    let t=tuning(old,key.id)
+    let delta=[by.x,by.y,by.z]
+    for i in 0..3 {
+        if !writable_axis(old,key,d.grip,i) || std.f32.abs(delta[i])<0.000001 {continue}
+        let slot=HANDLE_ROWS[d.grip*3+i]
+        let before=t.values[slot]
+        let desc=model_dial(BEZIER_SEGMENT,slot)
+        t.values[slot]=clamp(before+delta[i],desc.lo,desc.hi)
+        // Endpoints carry the tangent with them unless Option was down.
+        // Never replace a coordinate driving a handle through a cable.
+        if d.single || (d.grip!=0 && d.grip!=3) {continue}
+        let j=if d.grip==0 {1u64} else {2u64}
+        if !writable_axis(old,key,j,i) {continue}
+        let mate=HANDLE_ROWS[j*3+i]
+        t.values[mate]=clamp(t.values[mate]+(t.values[slot]-before),desc.lo,desc.hi)
+    }
+    store_tuning(mut p,key.id,t)
+}
+priv fn create_transform(mut s:State,key:SceneKey) -> u64 {
+    let dst=key.edge/2
+    let lane=key.edge%2
+    if dst>=s.patch.nodes.len() || link(s.patch.nodes[dst],lane)!=key.id || !room(mut s,1) {return NONE}
+    let a=s.patch.nodes[key.id]
+    let b=s.patch.nodes[dst]
+    let id=put(mut s.patch,node(TRANSFORM,(a.x+b.x)*0.5,(a.y+b.y)*0.5))
+    if !compatible(s.patch,key.id,id,0) || !compatible(s.patch,id,dst,lane) {return NONE}
+    if a.group==b.group {s.patch.nodes[id].group=a.group}
+    plug(mut s.patch,key.id,id,0)
+    plug(mut s.patch,id,dst,lane)
+    if s.before is .Some(old) {
+        position_new_cards(mut s,[id],old,false)
+    }
+    sync_faces(mut s)
+    s.pin=id
+    s.edit3d.chosen=SceneKey {id,edge:key.edge}
+    id
+}
+priv fn edit_transform(mut p:Patch,old:Patch,d:SceneDrag,at:Point) {
+    let key=d.item.key
+    let fresh=key.kind==.Bare
+    let id=if fresh {d.created} else {key.id}
+    if id>=p.nodes.len() {return}
+    let base=if fresh {Settings {}} else {extra(old,id)}
+    if d.tool==.Move {
+        let v=v_add(d.pivot,guide_move(d,at))
+        set_extra(mut p,id,Settings {x:clamp(v.x,-10.0,10.0),y:clamp(v.y,-10.0,10.0),z:clamp(v.z,-10.0,10.0),..base})
+    } else if d.tool==.Scale {
+        let value=if fresh {100.0} else {old.nodes[id].value.to_f32()}
+        let factor=std.f32.exp2(clamp((at.x-d.start.x+d.start.y-at.y)/110.0,-12.0,12.0))
+        let (lo,hi)=bounds(TRANSFORM)
+        p.nodes[id].value=clamp(std.f32.round(value*factor),lo,hi).to_u32()
+    } else {
+        let .Some(center)=guide_project(d.box,d.item,d.pivot) else {return}
+        let a=std.f32.atan2(d.start.y-center.y,d.start.x-center.x)
+        let b=std.f32.atan2(at.y-center.y,at.x-center.x)
+        let dial:Dial=match d.axis {.X=>.RX,.Y=>.RY,_=>.RZ}
+        let turn=wrap_angle((a-b)/RAD)
+        let before=dial_value(base,dial)
+        let after=if turn==0.0 {before} else {wrap_angle(before+turn)}
+        set_extra(mut p,id,set_dial(base,dial,after))
+    }
+}
+
+priv fn drag_scene(mut s:State,at:Point,end:bool) {
+    let .Some(d)=s.edit3d.drag.clone() else {cancel(mut s);return}
+    if !scene_enabled(s) || s.before.is_none() {cancel(mut s);return}
+    let p=edit_point(s,d.box,at)
+    let key=d.item.key
+    if key.kind==.Bare && d.created==NONE && scene_dist(d.start,p)>2.0 {
+        let id=create_transform(mut s,key)
+        if id==NONE {cancel(mut s);return}
+        d.created=id
+        s.edit3d.drag=.Some(d.clone())
+    }
+    let .Some(old)=s.before else {return}
+    if key.kind==.Path {curve_delta(mut s.patch,old,d,guide_move(d,p))}
+    else if key.kind==.Lamp {lamp_change(mut s.patch,old,d,p)}
+    else {edit_transform(mut s.patch,old,d,p)}
+    s.dirty=true
+    if !end {return}
+    let changed=if key.kind==.Lamp {s.patch.nodes[key.id].value!=old.nodes[key.id].value || tuning(s.patch,key.id)!=tuning(old,key.id)}
+        else if key.kind==.Path {tuning(s.patch,key.id)!=tuning(old,key.id)}
+        else if key.kind==.Bare {d.created!=NONE && (extra(s.patch,d.created)!=(Settings {}) || s.patch.nodes[d.created].value!=100)}
+        else {extra(s.patch,key.id)!=extra(old,key.id) || s.patch.nodes[key.id].value!=old.nodes[key.id].value}
+    if !changed && d.created!=NONE {cancel(mut s);return}
+    s.action=.Idle
+    s.edit3d.drag=.None
+    if std.mem.replace(mut s.before,.None) is .Some(prior) && changed {
+        save(mut s,move prior)
+        if !s.full { trace(mut s,s.pin,NONE) }
+    }
+}
+
+priv fn cancel_guide(mut s:State) {
+    if s.edit3d.drag is .Some(d) && d.created!=NONE {s.edit3d.chosen=d.item.key}
+    if s.edit3d.look is .Some(v) { s.edit3d.view=v.origin.clone();s.dirty=true }
+    s.edit3d.look=.None
+    s.edit3d.drag=.None
+    s.edit3d.tap=.None
+    s.edit3d.down=.None
+}

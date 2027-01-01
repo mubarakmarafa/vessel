@@ -304,7 +304,11 @@ priv fn mcp_art(mut p:Patch,id:u64,op:McpOp) -> str {
     let n=p.nodes[id]
     let curve=op.op=="set_path"
     if curve && n.kind!=SVG_PATH {return "set_path requires an SVG Path node."}
-    if !curve && !artwork_source(n.kind) {return "set_artwork requires an SVG Layer or Image."}
+    let sky=op.op=="set_world"
+    if sky && (n.kind!=WORLD || op.layer.is_some() || op.contour.is_some()) {return "set_world needs a World and one HDR asset."}
+    let model=op.op=="set_model"
+    if model && (!rig_source(n.kind) || op.layer.is_some()) {return "set_model needs a 3D Model or Animation Clip and no layer."}
+    if !sky && !model && !curve && !artwork_source(n.kind) {return "set_artwork requires an SVG Layer or Image."}
     if op.path is .Some(path) {
         if op.asset.is_some() || op.artwork.is_some() || op.layer.is_some() || op.contour.is_some() {
             return "Supply path alone, or extract a contour from artwork."
@@ -321,12 +325,31 @@ priv fn mcp_art(mut p:Patch,id:u64,op:McpOp) -> str {
         let .Some(item)=op.artwork else {return "Supply artwork."}
         if item.id.is_some() || item.format.is_some() || item.layers.is_some() || item.name.is_empty() ||
             item.name!=art_name(item.name) || item.name.contains("\\") {
-            return "Use a filename without a path and either svg text or png_base64."
+            return "Use only a filename and one of svg, png_base64, hdr_base64 or glb_base64."
         }
-        let .Some(file)=restore_art(item) else {return "Invalid or oversized artwork. Use static SVG or a PNG encoded in base64."}
+        if !sky && item.hdr_base64.is_some() {return "Use set_world for HDR panoramas."}
+        if sky && item.hdr_base64.is_none() {return "Use hdr_base64 for the World environment."}
+        if model {
+            if item.png_base64.is_some() || item.svg.is_some() || item.model.is_some() {return "Use glb_base64 for a model."}
+            let .Some(data)=item.glb_base64 else {return "Supply glb_base64 or a GLB asset ID."}
+            let raw=std.enc.base64_decode_vec(data,.Standard) ?? return "Invalid GLB base64."
+            match glb_source(item.name,raw.view_range(0,raw.len())) {
+                .Ok(asset)=>return attach_rig(mut p,id,asset,false)
+                .Err(error)=>return move error
+            }
+        }
+        if item.glb_base64.is_some() {return "Use set_model for GLB assets."}
+        let .Some(file)=restore_art(item) else {return if sky {HDR_HELP} else {"Invalid or oversized artwork. Use static SVG or a PNG encoded in base64."}}
         move file
     }
-    if (n.kind==PNG_IMAGE)!=art.png {return "The image format does not match this node."}
+    if model {return attach_rig(mut p,id,art,false)}
+    if sky {
+        if !art.sky || p.art.len()>=255 {return "Choose an embedded HDR environment."}
+        let asset=remember_art(mut p,art)
+        p.nodes[id]=Node {asset,..n}
+        return ""
+    }
+    if art.sky || art.rig.is_some() || (n.kind==PNG_IMAGE)!=art.png {return "The image format does not match this node."}
     let layer=op.layer.unwrap_or(0)
     if layer>art.parts.len() || (art.png && op.layer.is_some()) {return "Select an SVG layer from artwork.layers, or 0 for the whole illustration."}
     if curve {
@@ -348,8 +371,8 @@ priv fn mcp_art(mut p:Patch,id:u64,op:McpOp) -> str {
 priv fn mcp_edit(mut stage: State, op: McpOp, first: bool,library:StudyLibrary) -> str {
     let key = op.op
     if key!="set_path" && (op.path.is_some() || op.contour.is_some()) {return "Use set_path for curve data."}
-    if key!="set_path" && key!="set_artwork" && (op.asset.is_some() || op.layer.is_some() || op.artwork.is_some()) {
-        return "Use set_artwork or set_path for embedded artwork."
+    if key!="set_world" && key!="set_path" && key!="set_artwork" && key!="set_model" && (op.asset.is_some() || op.layer.is_some() || op.artwork.is_some()) {
+        return "Use set_artwork, set_model, set_world or set_path for embedded files."
     }
     if op.label is .Some(name) {
         if key != "add_node" && key != "set_label" { return "Use set_label to name a Control." }
@@ -415,7 +438,7 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool,library:StudyLibrary) 
     }
     if id >= stage.patch.nodes.len() || stage.patch.nodes[id].kind == NONE { return "Unknown node ID $id." }
     let n = stage.patch.nodes[id]
-    if key=="set_artwork" || key=="set_path" {return mcp_art(mut stage.patch,id,op)}
+    if key=="set_world" || key=="set_model" || key=="set_artwork" || key=="set_path" {return mcp_art(mut stage.patch,id,op)}
     if key == "set_label" {
         if n.kind != CONTROL { return "Select a Control node." }
         let .Some(label) = op.label else { return "Supply a label for the slider." }
@@ -483,7 +506,7 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
     }
     if edit.ops.len() == 0 || edit.ops.len() > MCP_OP_LIMIT { return .Err("Use 1 to $MCP_OP_LIMIT operations per patch.") }
     if app.menu == REVIEW_MENU { return .Err("Finish reviewing the pending proposal in Vessel first.") }
-    if app.action != .Idle || app.menu == PROJECTS_MENU || app.menu == ART_MENU || app.menu == NOTE_MENU || app.menu == 8 || app.menu == 9 || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
+    if app.action != .Idle || app.menu == PROJECTS_MENU || app.menu == ART_MENU || app.menu == NOTE_MENU || app.menu == 8 || app.menu == 9 || app.menu == VALUE_MENU || app.palette || app.picker != NONE || app.studio != NONE || app.io != 0 {
         return .Err("Editor busy. Finish the current gesture before patching.")
     }
     let stage = State { patch: app.patch.clone() }
@@ -514,9 +537,22 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
         arrange(mut stage,app.viewport.x,app.viewport.y)
     }
     prune_art(mut stage.patch)
-    if !art_budget(stage.patch) {return .Err("Limit embedded artwork to 8 MiB and 64 files.")}
+    if !art_budget(stage.patch) {return .Err("Limit embedded assets to 8 MiB of artwork, 16 MiB of GLBs and HDRs combined and 64 files.")}
+    // Validate file-dependent choices after the full transaction, including
+    // nodes prepared off the active path for a future blend or output.
+    for id in 0..stage.patch.nodes.len() {
+        let k=stage.patch.nodes[id].kind
+        if k!=POSE_BONE && k!=SHAPE_KEY && k!=ANIMATION_CLIP {continue}
+        let a=rig_asset(stage.patch,id)
+        if a!=NONE && stage.patch.art[a].rig is .Some(file) {
+            let pick=tuning(stage.patch,id).values[9].to_u64()
+            if pick>rig_options(file.tree,k) {
+                return .Err("Node $id has no ${tuning_label(k,9)} #$pick. Check artwork.model in vessel_get_graph.")
+            }
+        }
+    }
     let candidate = encode_patch(stage.patch)
-    if candidate.len>PROJECT_LIMIT {return .Err("Board exceeds the 16 MiB project limit.")}
+    if candidate.len>PROJECT_LIMIT {return .Err("Board exceeds the 32 MiB project limit.")}
     let .Some(checked) = decode_patch(candidate) else { return .Err("Graph failed validation. No changes applied.") }
     let plan = evaluate(checked,0.0)
     if plan.warning != "" { return .Err(plan.warning.clone()) }
@@ -580,6 +616,9 @@ priv fn land_patch(mut app: State, move staged: McpPrepared, edit: McpBatch, rev
                 break
             }
         }
+    }
+    if app.edit3d.output!=NONE && (staged.patch.active!=app.patch.active || edit.ops[0].op=="clear" || edit.ops[0].op=="preset") {
+        close_scene_edit(mut app)
     }
     app.patch = move staged.patch
     sync_faces(mut app)

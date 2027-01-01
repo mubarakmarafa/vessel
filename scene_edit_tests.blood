@@ -1,0 +1,246 @@
+namespace vessel
+
+priv fn handle_fixture(k:u64=BEZIER_SEGMENT) -> State {
+    let p=Patch { nodes:[node(k,10.0,10.0),node(RENDER,350.0,70.0),node(OUTPUT,605.0,80.0)],active:2 }
+    plug(mut p,0,1,0)
+    plug(mut p,1,2,0)
+    State {patch:move p,viewport:point(1120.0,700.0),full:true,paused:true}
+}
+
+test "scene edit fits the Viaduct guide, keeps the rail level and restores the saved camera" {
+    provide {std.sys.Host} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let s=State {patch:move p,viewport:point(1120.0,700.0),full:true,paused:true}
+        let framing=extra(s.patch,s.patch.active)
+        let original=encode_patch(s.patch)
+        toggle_scene_edit(mut s)
+        let list=scene_choices(s)
+        let index=current_guide(s,list)
+        assert index<list.len() && list[index].key.id==0 && list[index].key.kind==.Path
+        let paths=0u64
+        for item in list {if item.key.kind==.Path {paths+=1}}
+        assert paths==1 && encode_patch(s.patch)==original && s.undo.len()==0
+        let b=editor_box(s)
+        let path=bezier_controls(s.patch,0,s.live)
+        for v in path {
+            let .Some(pt)=guide_project(b,list[index],v) else {assert false;return}
+            assert pt.x>12.0 && pt.x<b.w-12.0 && pt.y>12.0 && pt.y<b.h-52.0
+        }
+        let .Some(q)=guide_project(b,list[index],path[1]) else {assert false;return}
+        assert guide_down(mut s,q,false,false)
+        assert s.action==.Manipulate && s.edit3d.grip==1
+        let end=point(q.x+45.0,q.y+62.0)
+        drag_scene(mut s,end,false)
+        let after=bezier_controls(s.patch,0,s.live)
+        assert after[1].y==path[1].y && after[1]!=path[1] && after[0]==path[0] && after[2]==path[2]
+        let .Some(actual)=guide_project(b,list[index],after[1]) else {assert false;return}
+        assert scene_dist(actual,end)<0.01 && s.undo.len()==0
+        drag_scene(mut s,end,true)
+        assert s.revision==1 && s.undo.len()==1
+        assert guide_down(mut s,point(23.0,89.0),false,false)
+        move_look(mut s,point(78.0,108.0),true)
+        assert s.edit3d.view!=framing
+        toggle_scene_edit(mut s)
+        assert extra(s.patch,s.patch.active)==framing && !scene_enabled(s)
+        let .Some(undo)=s.undo.try_pop() else {assert false;return}
+        project_history(mut s,move undo,false)
+        assert encode_patch(s.patch)==original
+    }
+}
+
+test "scene edit follows transformed control points and leaves signal-driven components intact" {
+    let s=handle_fixture()
+    let transform=put(mut s.patch,node(TRANSFORM,25.0,54.0))
+    plug(mut s.patch,0,transform,0)
+    plug(mut s.patch,transform,1,0)
+    s.patch.nodes[transform].value=68
+    set_extra(mut s.patch,transform,Settings {x:0.12,ry:25.0,rz:26.0})
+    let driver=put(mut s.patch,node(CONTROL,0.0,0.0))
+    plug(mut s.patch,driver,0,3)
+    toggle_scene_edit(mut s)
+    let list=scene_choices(s)
+    let i=current_guide(s,list)
+    assert list[i].key.kind==.Path
+    let b=editor_box(s)
+    let orig=tuning(s.patch,0)
+    let .Some(q)=guide_project(b,list[i],bezier_controls(s.patch,0,s.live)[0]) else {assert false;return}
+    assert guide_down(mut s,q,false,false)
+    drag_scene(mut s,point(q.x-21.0,q.y+12.0),false)
+    let t=tuning(s.patch,0)
+    assert t.values[3]==orig.values[3] && wire_source(s.patch,0,3)==driver
+    assert std.f32.abs(t.values[1]-orig.values[1]-(t.values[9]-orig.values[9]))<0.0001
+    cancel(mut s)
+    assert tuning(s.patch,0)==orig && s.undo.is_empty()
+    assert guide_down(mut s,q,false,true)
+    drag_scene(mut s,point(q.x-21.0,q.y+12.0),true)
+    assert tuning(s.patch,0).values[1]==orig.values[1] && tuning(s.patch,0).values[9]!=orig.values[9]
+}
+
+test "scene edit creates a Transform on first motion, then rotates, scales and reuses it" {
+    let s=handle_fixture(CUBE)
+    let initial=encode_patch(s.patch)
+    toggle_scene_edit(mut s)
+    let center=point(560.0,350.0)
+    assert guide_down(mut s,center,false,false)
+    drag_scene(mut s,center,true)
+    assert encode_patch(s.patch)==initial && s.undo.len()==0
+    assert guide_down(mut s,center,false,false)
+    let target=point(611.0,314.0)
+    drag_scene(mut s,target,false)
+    assert s.patch.nodes.len()==4
+    cancel(mut s)
+    assert encode_patch(s.patch)==initial
+    assert guide_down(mut s,center,false,false)
+    drag_scene(mut s,target,true)
+    let id=s.patch.nodes[1].src
+    assert id==3 && s.patch.nodes[id].src==0 && s.patch.nodes[id].kind==TRANSFORM
+    assert s.undo.len()==1 && scene_choices(s).len()==1
+    let obj=scene_choices(s)[0].clone()
+    let b=editor_box(s)
+    let .Some(at)=guide_project(b,obj,guide_anchor(s,obj)) else {assert false;return}
+    assert scene_dist(at,target)<0.01
+    guide_command(mut s,1)
+    let radius=ring_radius(b,1)
+    assert guide_down(mut s,point(at.x+radius,at.y),false,false)
+    drag_scene(mut s,point(at.x,at.y-radius),true)
+    assert std.f32.abs(extra(s.patch,id).ry-90.0)<0.001 && s.undo.len()==2
+    guide_command(mut s,2)
+    assert guide_down(mut s,at,false,false)
+    drag_scene(mut s,point(at.x+110.0,at.y),true)
+    assert s.patch.nodes.len()==4 && s.patch.nodes[id].value==200 && s.undo.len()==3
+    let .Some(saved)=decode_patch(encode_patch(s.patch)) else {assert false;return}
+    assert extra(saved,id)==extra(s.patch,id)
+}
+
+test "scene edit works with native pointer capture on the card and full stage" {
+    let s=handle_fixture(CUBE)
+    s.full=false
+    let scene=ui.Scene.open<Msg>(128,1120.0,700.0)
+    defer scene.close()
+    let host=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let n=s.patch.nodes[s.patch.active]
+    let button=screen(s,n.x+wide(n)*0.5,n.y+(CAP+BODY_START)*0.5)
+    menu_test_input(mut scene,mut host,mut s,.Down {x:button.x,y:button.y})
+    menu_test_input(mut scene,mut host,mut s,.Up {x:button.x,y:button.y})
+    assert scene_enabled(s) && !s.full
+    for j in 0..2 {
+        let b=editor_box(s)
+        let origin=scene_origin(s,b)
+        let x=origin.x+b.w*0.5
+        let y=origin.y+b.h*0.5
+        menu_test_input(mut scene,mut host,mut s,.Down {x,y})
+        assert s.action==.Manipulate
+        menu_test_input(mut scene,mut host,mut s,.Move {x:x+30.0,y:y+10.0})
+        menu_test_input(mut scene,mut host,mut s,.Up {x:x+30.0,y:y+10.0})
+        assert s.undo.len()==1 && s.patch.nodes.len()==4 && s.action==.Idle
+        menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:122},mods:ui.Mods {cmd:true}})
+        assert s.patch.nodes.len()==3
+        if j==0 {menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:102}})}
+        assert s.full && scene_enabled(s)
+    }
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Escape})
+    assert s.full && !scene_enabled(s)
+}
+
+test "depth picking returns the visible join branch for a click and leaves the background empty" {
+    provide {Metal} {
+        let s=handle_fixture(CUBE)
+        let a=put(mut s.patch,node(TRANSFORM,100.0,0.0))
+        let b=put(mut s.patch,node(TRANSFORM,100.0,200.0))
+        let join=put(mut s.patch,node(JOIN,300.0,0.0))
+        plug(mut s.patch,0,a,0)
+        plug(mut s.patch,0,b,0)
+        plug(mut s.patch,a,join,0)
+        plug(mut s.patch,b,join,1)
+        plug(mut s.patch,join,1,0)
+        set_extra(mut s.patch,2,Settings {ry: -0.53/RAD,rx:0.46/RAD})
+        set_extra(mut s.patch,a,Settings {z: -0.32})
+        set_extra(mut s.patch,b,Settings {z:0.42})
+        toggle_scene_edit(mut s)
+        let g=Metal.push()
+        defer Metal.pop(g)
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let picking=GuidePicking {}
+        defer dispose_picking(move picking)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        for i in 0..2 {
+            let plan=editor_plan(s)
+            assert frame(mut gpu,plan,zero,zero,true)>0
+            let target=point(560.0,350.0)
+            assert pick_subject(gpu,mut picking,plan,zero,zero,point(0.005,0.99))==NONE
+            guide_look(mut s,target,false)
+            move_look(mut s,target,true)
+            pick_guide(mut s,gpu,mut picking,plan,zero,zero)
+            assert s.edit3d.chosen.id==if i==0 {b} else {a}
+            set_extra(mut s.patch,b,Settings {x:3.0,z:0.42})
+        }
+    }
+}
+
+// Count the red paint rather than requiring an exact Metal framebuffer.
+// A moving camera, a changing video clock or pulsing cables must not be
+// able to satisfy this regression. Both renders use one time and view.
+priv fn carriage_area(img:image.Image) -> u64 {
+    let count=0u64
+    for i in 0..(img.pixels.len()/4) {
+        let r=img.pixels[i*4].to_u32()
+        let g=img.pixels[i*4+1].to_u32()
+        let b=img.pixels[i*4+2].to_u32()
+        if r>90 && 5*r>9*g && 20*r>31*b {count+=1}
+    }
+    count
+}
+
+test "Viaduct music lifts the train in place and silence restores its normal height" {
+    provide {std.sys.Host,Metal} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let source=for n in p.nodes {if n.kind==STRETCH && n.field!=NONE && p.nodes[n.field].kind==SPECTRUM {break n.field}} else {NONE}
+        assert source!=NONE && p.nodes[source].pinned
+        let signal=gallery_sample("Viaduct",1.5)
+        assert signal.listening && signal.spectrum!=Spectrum {}
+        if !surface_test_device() {return}
+        let .Some(quiet)=snapshot_pixels(p,1.5,Signals {}) else {assert false;return}
+        let .Some(dance)=snapshot_pixels(p,1.5,signal) else {assert false;return}
+        let red=carriage_area(quiet)
+        assert red>1000 && carriage_area(dance)>red+red/4
+        let .Some(rest)=snapshot_pixels(p,1.5,Signals {listening:true}) else {assert false;return}
+        assert carriage_area(rest)==red
+    }
+}
+
+test "scene edit stays reachable from a fitted Viaduct and Done returns to that canvas" {
+    provide {std.sys.Host} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let s=State {patch:move p,paused:true}
+        let id=s.patch.active
+        for vp in [point(960.0,540.0),point(1120.0,700.0),point(1360.0,790.0)] {
+            s.viewport=vp
+            fit(mut s,vp.x,vp.y)
+            let before=s.pan
+            let zoom=s.scale
+            let scene=ui.Scene.open<Msg>(128,vp.x,vp.y)
+            defer scene.close()
+            let host=ui.Window.headless(.Dark)
+            let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+            let key=ui.key("root").child("canvas").child("place$id").child("plane").child("card")
+            let section=if zoom<OVERVIEW_ZOOM {"header"} else {"ports"}
+            let .Some(button)=scene.rect_of(key.child(section).child("edit")) else {assert false;return}
+            assert button.w>=35.0 && button.h>=11.0 && button.x>=0.0 && button.x+button.w<=vp.x
+            let x=button.x+button.w*0.5
+            let y=button.y+button.h*0.5
+            menu_test_input(mut scene,mut host,mut s,.Down {x,y})
+            menu_test_input(mut scene,mut host,mut s,.Up {x,y})
+            assert scene_enabled(s) && s.full && s.edit3d.from_card && s.edit3d.chosen.kind==.Path
+            let b=editor_box(s)
+            let origin=scene_origin(s,b)
+            let bar=guide_layout(b,true,true)
+            let finish=point(origin.x+bar.x+bar.w-16.0,origin.y+bar.y+14.0)
+            menu_test_input(mut scene,mut host,mut s,.Down {x:finish.x,y:finish.y})
+            menu_test_input(mut scene,mut host,mut s,.Up {x:finish.x,y:finish.y})
+            assert !scene_enabled(s) && !s.full && s.undo.len()==0
+            assert s.pan.x==before.x && s.pan.y==before.y && s.scale==zoom
+        }
+    }
+}

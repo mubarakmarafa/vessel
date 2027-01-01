@@ -1,0 +1,168 @@
+namespace vessel
+
+@derive(Copy)
+priv struct GuideLayout {
+    x:f32
+    y:f32
+    w:f32
+    select:f32
+    cell:f32
+    exit:f32
+}
+priv fn guide_layout(b:SceneBox,path:bool,full:bool) -> GuideLayout {
+    let cell=if b.w>=442.0 {56.0f32} else if b.w>=340.0 {42.0f32} else {27.0f32}
+    let exit=if full {52.0f32} else {0.0f32}
+    let select=clamp(b.w-exit-cell*3.0-16.0,60.0,if b.w>=640.0 {212.0} else {166.0})
+    let w=select+3.0*cell+exit
+    GuideLayout {x:std.f32.floor((b.w-w)*0.5),y:b.h-if full {54.0} else {39.0},w,select,cell,exit}
+}
+priv fn guide_mode(key:SceneKey,state:SceneEdit) -> SceneTool {
+    if key.kind==.Path || key!=state.chosen {.Move} else {state.tool}
+}
+priv fn guide_tool(i:u64) -> SceneTool {
+    match i {0=>.Move,1=>.Rotate,_=>.Scale}
+}
+priv fn guide_tool_label(mode:SceneTool,short:bool) -> str {
+    match mode {.Power=>if short {"P"} else {"Power"},.Move=>if short {"G"} else {"Move"},.Rotate=>if short {"R"} else {"Turn"},.Scale=>if short {"S"} else {"Size"}}
+}
+priv fn guide_color(axis:SceneAxis) -> ui.Color {
+    match axis {.X=>rgb(255,95,102),.Y=>rgb(101,233,167),.Z=>rgb(104,178,255),.Free=>ink()}
+}
+priv fn guide_radius(b:SceneBox) -> f32 {clamp(b.h*0.14,28.0,74.0)}
+priv fn guide_tip(b:SceneBox,item:SceneItem,pivot:V3,center:Point,a:SceneAxis) -> Point {
+    let dir=tangent_axis(item,pivot,a)
+    let length=guide_radius(b)
+    point(center.x+length*dir.x,center.y+length*dir.y)
+}
+priv fn ring_radius(b:SceneBox,i:u64) -> f32 {guide_radius(b)+12.0*(i.to_f32()-1.0)}
+priv fn size_tip(b:SceneBox,center:Point) -> Point {
+    let r=guide_radius(b)*0.78
+    point(center.x+r,center.y-r)
+}
+priv fn grip_name(i:u64) -> str {
+    match i {0=>"Start",1=>"Handle 1",2=>"Handle 2",3=>"End",_=>"Bézier Segment"}
+}
+priv fn guide_step(mut s:State,next:bool) {
+    if !scene_enabled(s) {return}
+    let list=scene_choices(s)
+    let i=current_guide(s,list)
+    if i==NONE {close_scene_edit(mut s);return}
+    let j=(i+if next {1} else {list.len()-1})%list.len()
+    choose_scene(mut s,list[j].key)
+    frame_guide(mut s,true)
+}
+priv fn guide_command(mut s:State,button:u64) {
+    if !scene_enabled(s) {return}
+    let list=scene_choices(s)
+    let i=current_guide(s,list)
+    if i==NONE {close_scene_edit(mut s);return}
+    let key=list[i].key
+    if s.edit3d.chosen!=key {choose_scene(mut s,key)}
+    if button==3 {frame_guide(mut s,false);return}
+    if key.kind==.Lamp {
+        if button==2 {frame_guide(mut s,false);return}
+        s.edit3d.tool=if button==1 {.Power} else {.Move}
+    } else if key.kind==.Path {
+        if button==2 {frame_guide(mut s,false);return}
+        let tail=button==1
+        let n=s.edit3d.grip
+        s.edit3d.grip=if tail {if n==2 {3} else {2}} else if n==1 {0} else {1}
+    } else {
+        s.edit3d.tool=guide_tool(button)
+    }
+}
+priv fn guide_toolbar_down(mut s:State,b:SceneBox,path:bool,p:Point) -> bool {
+    let panel=guide_layout(b,path,s.full)
+    let x=p.x-panel.x
+    if b.w<170.0 || b.h<110.0 || p.y<panel.y || p.y>=panel.y+32.0 || x<0.0 || x>=panel.w {return false}
+    if x<panel.select {
+        if x<28.0 {guide_step(mut s,false)}
+        else if x>panel.select-28.0 {guide_step(mut s,true)}
+        else {frame_guide(mut s,false)}
+    } else if x<panel.w-panel.exit {
+        guide_command(mut s,((x-panel.select)/panel.cell).to_u64())
+    } else {close_scene_edit(mut s)}
+    true
+}
+priv fn guide_down(mut s:State,p:Point,pan:bool,option:bool) -> bool {
+    if !scene_enabled(s) || s.action!=.Idle {return false}
+    let b=editor_box(s)
+    let at=edit_point(s,b,p)
+    if at.x<0.0 || at.x>b.w || at.y<0.0 || at.y>b.h {return false}
+    let list=scene_choices(s)
+    let i=current_guide(s,list)
+    if i==NONE {close_scene_edit(mut s);return true}
+    let item=list[i]
+    let path=item.key.kind==.Path
+    if s.edit3d.chosen!=item.key {choose_scene(mut s,item.key)}
+    s.edit3d.tap=.None
+    if guide_toolbar_down(mut s,b,path,at) {return true}
+    if pan {guide_look(mut s,p,true);return true}
+    // A light can be outside the crop. Click its edge marker to
+    // include the lamp and the subject in the temporary edit view.
+    for j in 0..list.len() {
+        if list[j].key.kind!=.Lamp {continue}
+        let anchor=guide_anchor(s,list[j])
+        let .Some(q)=guide_project(b,list[j],anchor) else {continue}
+        let mark=lamp_marker(b,q)
+        if scene_dist(at,mark)>13.0 {continue}
+        if j!=i {choose_scene(mut s,list[j].key)}
+        if scene_dist(mark,q)>0.01 {frame_guide(mut s,false);return true}
+        begin_scene_drag(mut s,b,list[j],at,NONE,.Free,option)
+        return true
+    }
+    if path {
+        let pts=bezier_controls(s.patch,item.key.id,s.live)
+        let best=NONE
+        let gap:f32=12.0
+        for j in 0..4 {
+            if guide_project(b,item,pts[j]) is .Some(pos) {
+                let distance=scene_dist(pos,at)
+                if distance<gap {gap=distance;best=j}
+            }
+        }
+        if best!=NONE {begin_scene_drag(mut s,b,item,at,best,.Free,option);return true}
+    }
+    let pivot=guide_anchor(s,item)
+    let grip=s.edit3d.grip
+    if (!path || grip<4) && guide_project(b,item,pivot) is .Some(center) {
+        let r=scene_dist(at,center)
+        if item.key.kind==.Lamp && (s.edit3d.tool==.Power || s.patch.nodes[item.key.id].kind==SUN_LIGHT) {
+            if r<14.0 {begin_scene_drag(mut s,b,item,at,NONE,.Free,false);return true}
+        } else if s.edit3d.tool==.Move {
+            for j in 0..3 {
+                if !writable_axis(s.patch,item.key,grip,j) {continue}
+                let axis=scene_axis(j)
+                let tip=guide_tip(b,item,pivot,center,axis)
+                if scene_dist(center,tip)>9.0 && scene_dist(at,tip)<=10.0 {
+                    begin_scene_drag(mut s,b,item,at,grip,axis,option)
+                    return true
+                }
+            }
+            if r<12.0 {begin_scene_drag(mut s,b,item,at,grip,.Free,option);return true}
+        } else if s.edit3d.tool==.Rotate {
+            for j in 0..3 {
+                if std.f32.abs(r-ring_radius(b,j))<=6.0 {
+                    begin_scene_drag(mut s,b,item,at,NONE,scene_axis(j),false)
+                    return true
+                }
+            }
+        } else if r<12.0 || scene_dist(at,size_tip(b,center))<14.0 {
+            begin_scene_drag(mut s,b,item,at,NONE,.Free,false)
+            return true
+        }
+    }
+    // Small assemblies have selectable pivots too. Large scenes use
+    // depth-tested picking so they never become a cloud of control points.
+    if list.len()<=8 {
+        for j in 0..list.len() {
+            if j==i || list[j].key.kind==.Lamp {continue}
+            if guide_project(b,list[j],guide_anchor(s,list[j])) is .Some(q) && scene_dist(at,q)<9.0 {
+                choose_scene(mut s,list[j].key)
+                return true
+            }
+        }
+    }
+    guide_look(mut s,p,false)
+    true
+}

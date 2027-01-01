@@ -1,0 +1,118 @@
+namespace vessel
+
+// All byte arithmetic happens here. Validated streams supply a bounded row
+// count and element width to the decoders. Sparse rows expand once on load.
+@derive(Copy)
+priv struct GlbStream {
+    offset:u64=0
+    stride:u64=0
+    count:u64=0
+    format:u16=0
+    size:u8=0
+    width:u8=0
+    normalized:bool=false
+}
+priv struct GlbData { bytes:Vec<u8>,streams:Vec<GlbStream> = [] }
+
+priv fn glb_size(format:u64) -> u64 {
+    match format { 5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4, _ => 0 }
+}
+priv fn glb_indices(format:u64) -> bool { format==5121 || format==5123 || format==5125 }
+priv fn glb_dimension(shape:str) -> u64 {
+    match shape { "SCALAR"=>1, "VEC2"=>2, "VEC3"=>3, "VEC4"=>4, "MAT4"=>16, _=>0 }
+}
+priv fn glb_window(v:GlbView,offset:u64,unit:u64,width:u64,count:u64) -> Result<u64,str> {
+    let bytes=width*unit
+    let step=if v.stride==0 {bytes} else {v.stride}
+    if offset>v.length || count==0 || unit==0 || bytes==0 || offset%unit!=0 || (offset+v.offset)%unit!=0 ||
+        step<bytes || bytes>v.length-offset || count-1>(v.length-offset-bytes)/step {return .Err(GLB_RANGE)}
+    .Ok(step)
+}
+priv fn glb_uint_at(d:GlbData,base:u64,size:u64) -> u64 {
+    let lo=d.bytes[base].to_u64()
+    if size==1 {return lo}
+    let low=lo | (d.bytes[base+1].to_u64()<<8)
+    if size==2 {return low}
+    low | (d.bytes[base+2].to_u64()<<16) | (d.bytes[base+3].to_u64()<<24)
+}
+priv fn glb_streams(doc:GlbDocument,raw:[u8]) -> Result<GlbData,str> {
+    let d=GlbData {bytes:raw.to_vec()}
+    for a in doc.accessors {
+        let unit=glb_size(a.format)
+        let width=glb_dimension(a.shape)
+        let size=unit*width
+        if size==0 || a.count==0 || a.count>GLB_BYTES/unit/width || (a.normalized && a.format>5123) {return .Err(GLB_RANGE)}
+        let row=GlbStream {count:a.count,width:width.to_u8(),size:unit.to_u8(),stride:size,format:a.format.to_u16(),normalized:a.normalized}
+        if a.block is .Some(id) {
+            if id>=doc.views.len() { return .Err(GLB_RANGE) }
+            let v=doc.views[id]
+            row.stride=glb_window(v,a.offset,unit,width,a.count)?
+            row.offset=v.offset+a.offset
+        } else if a.offset!=0 { return .Err(GLB_RANGE) }
+        if a.block.is_none() || a.sparse.is_some() {
+            let dest=d.bytes.len()
+            if dest+a.count*size>raw.len+GLB_BYTES {return .Err("Simplify the sparse attributes in this GLB.")}
+            d.bytes.reserve(a.count*size)
+            for j in 0..a.count {
+                for k in 0..size {
+                    let b=if a.block.is_none() {0u8} else {d.bytes[row.offset+row.stride*j+k]}
+                    d.bytes.push(b)
+                }
+            }
+            row.offset=dest
+            row.stride=size
+        }
+        if a.sparse is .Some(s) {
+            let ix=s.indices
+            let vals=s.values
+            if !glb_indices(ix.format) || s.count==0 || s.count>a.count ||
+                ix.block>=doc.views.len() || vals.block>=doc.views.len() {return .Err(GLB_RANGE)}
+            let vi=doc.views[ix.block]
+            let vv=doc.views[vals.block]
+            if vi.stride!=0 || vv.stride!=0 {return .Err(GLB_RANGE)}
+            let sz=glb_size(ix.format)
+            let _=glb_window(vi,ix.offset,sz,1,s.count)?
+            let _=glb_window(vv,vals.offset,unit,width,s.count)?
+            let prev:u64=0
+            for j in 0..s.count {
+                let index=glb_uint_at(d,vi.offset+ix.offset+j*sz,sz)
+                if index>=a.count || (j>0 && index<=prev) {return .Err(GLB_RANGE)}
+                prev=index
+                for k in 0..size {
+                    d.bytes[row.offset+size*index+k]=d.bytes[vv.offset+vals.offset+j*size+k]
+                }
+            }
+        }
+        d.streams.push(row)
+    }
+    .Ok(move d)
+}
+priv fn glb_stream(d:GlbData,id:u64,width:u64,count:u64=0) -> Result<GlbStream,str> {
+    if id>=d.streams.len() {return .Err(GLB_RANGE)}
+    let a=d.streams[id]
+    if (width!=0 && a.width.to_u64()!=width) || (count!=0 && a.count!=count) {return .Err(GLB_SHAPE)}
+    .Ok(a)
+}
+priv fn glb_floats(d:GlbData,id:u64,width:u64,count:u64=0) -> Result<GlbStream,str> {
+    let a=glb_stream(d,id,width,count)?
+    if a.format!=5126 {return .Err(GLB_SHAPE)}
+    .Ok(a)
+}
+priv fn glb_attribute(d:GlbData,input:Option<u64>,width:u64,count:u64) -> Result<GlbStream,str> {
+    let .Some(id)=input else {return .Ok(GlbStream {})}
+    let a=glb_stream(d,id,width,count)?
+    if a.format!=5126 && !((a.format==5121 || a.format==5123) && a.normalized) { return .Err(GLB_SHAPE) }
+    .Ok(a)
+}
+priv fn glb_integer(d:GlbData,a:GlbStream,i:u64,j:u64=0) -> u64 {
+    glb_uint_at(d,a.offset+i*a.stride+j*a.size.to_u64(),a.size.to_u64())
+}
+priv fn glb_float(d:GlbData,a:GlbStream,i:u64,j:u64=0) -> f32 {
+    let v=glb_integer(d,a,i,j)
+    if a.format==5126 {return std.f32.from_bits(v.to_u32())}
+    if !a.normalized {return v.to_f32()}
+    v.to_f32()/if a.format==5121 {255.0} else {65535.0}
+}
+priv fn glb_vec(d:GlbData,a:GlbStream,i:u64) -> V3 {
+    V3 {x:glb_float(d,a,i),y:glb_float(d,a,i,1),z:glb_float(d,a,i,2)}
+}

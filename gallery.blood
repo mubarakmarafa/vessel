@@ -32,7 +32,7 @@ priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
 }
 
 // Gallery and review frames never sample or advance the board's history.
-priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -> Option<Obj> needs { Metal } {
+priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64,art:Vec<Artwork>=[]) -> Option<Obj> needs { Metal } {
     if (plan.count == 0 && !plan.emitter) || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
     let routes=std.mem.replace(mut gpu.routes,[])
@@ -41,7 +41,7 @@ priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -
     let last_width = gpu.shown_width
     gpu.previous = .None
     gpu.shown = .None
-    let _ = frame(mut gpu,plan,zero,zero,true,width)
+    let _ = frame(mut gpu,plan,zero,zero,true,width,art)
     let result = displayed_image(gpu)
     if gpu.shown.is_some() && gpu.previous is .Some(source) { Metal.release(source) }
     release_layers(gpu.trails)
@@ -60,8 +60,20 @@ priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64) -
 priv fn gallery_sample(name: str,time: f32) -> Signals {
     let live = Signals { seconds: time }
     let elapsed = time-gallery_time(name)
-    if name == "Equinox" || name == "Daisybank" || name == "Hawser" || name == "Viaduct" || name == "Headland" { return live }
-    if name == "Alpenglow" {
+    if name == "Equinox" || name == "Daisybank" || name == "Hawser" || name == "Headland" { return live }
+    if name=="Overtime" {
+        live.cpu=0.52*ease(0.5-0.5*std.f32.cos(elapsed*1.52))
+    } else if name=="Viaduct" {
+        // A quiet travelling phrase for the gallery only. Opening the board
+        // reconnects it to the user's actual spectrum, including silence.
+        let bands:[f32;12]=[0.0;12]
+        for i in 0..12 {
+            let beat=0.5+0.5*std.f32.cos(elapsed*4.5-1.5*i.to_f32())
+            bands[i]=(0.06+0.09*std.f32.abs(std.f32.sin(elapsed*2.2)))*beat*beat
+        }
+        live.listening=true
+        live.spectrum=spectrum_snapshot(bands)
+    } else if name == "Alpenglow" {
         let day = 17.0/24.0 + elapsed/32.0
         live.local_seconds = ((day-std.f32.floor(day))*86400.0).to_u32()
         live.cpu = 0.25+0.54*ease(0.5-0.5*std.f32.cos(elapsed*1.8))
@@ -97,13 +109,13 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
 priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width: u64,library:StudyLibrary = StudyLibrary {}) -> Option<Obj> needs { Metal } {
     let .Some(patch) = study_copy(name,library) else { return .None }
     let live = gallery_sample(name,time)
-    isolated_frame(mut gpu,zero,live_plan(patch,time,live),width)
+    isolated_frame(mut gpu,zero,live_plan(patch,time,live),width,patch.art)
 }
 
 priv fn gallery_time(name: str) -> f32 {
     match name {
         "Equinox" => 0.0, "Daisybank" => 0.0, "Hawser" => 0.0, "Viaduct" => 0.0, "Headland" => 0.0
-        "Armillary" => 1.2
+        "Armillary" => 1.2, "Overtime" => 1.15
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
         "Fireworks" => 1.03
         "After Hours" => 3.4
@@ -155,7 +167,7 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
         else { update_events(active,mut sample,mut cache.curves.events) }
     }
     advance_curves(mut cache.curves,active,now-cache.start,sample)
-    let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(active,time,sample,cache.curves),width) else { return false }
+    let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(active,time,sample,cache.curves),width,active.art) else { return false }
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
     if cache.preview is .Some(old) { Metal.release(old) }
     cache.preview = .Some(img)
@@ -273,7 +285,8 @@ priv fn example_hint(name: str) -> str {
         "Daisybank" => "Scatter"
         "Hawser" => "Curve offsets"
         "Armillary" => "PBR + bass"
-        "Viaduct" => "Follow path"
+        "Viaduct" => "Music + path"
+        "Overtime" => "CPU + rig"
         "Headland" => "Terrain"
         "Alpenglow" => "Clock + CPU"
         "Loom" => "Agents"

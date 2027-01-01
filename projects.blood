@@ -2,7 +2,13 @@ namespace vessel
 
 // Private library identity travels in editor history only. Nothing about a
 // local path, revision, live measurement or grant enters a .vessel file.
-priv struct HistoryStep { patch: Patch, session: u64 = 0 }
+priv struct HistoryStep {
+    patch: Patch
+    session: u64 = 0
+    // Within a run of unchanged imports the newest step owns the assets.
+    // The top step is always complete, including for Duplicate and Revert.
+    same_art_as_next: bool = false
+}
 priv struct PendingProject { session: u64, patch: Patch, agent: bool }
 
 // This destination comes from an explicit Save panel in this session. It
@@ -25,7 +31,7 @@ priv struct Projects {
     warned: bool = false
 }
 
-priv const PROJECT_LIMIT: u64 = 16777216
+priv const PROJECT_LIMIT: u64 = 33554432
 priv const PROJECT_INTERVAL: u64 = 2000000000
 priv const PROJECT_WARNING: str = "Autosave unavailable  ·  Save a copy with ⌘S"
 
@@ -188,6 +194,7 @@ priv fn before_agent(mut s: State) {
 }
 
 priv fn switch_project(mut s: State, previous: Patch, session: u64) {
+    s.edit3d=SceneEdit {}
     if s.projects.force || s.revision > s.projects.saved+1 { pending_project(mut s.projects,previous,false) }
     s.projects.destination = .None
     s.curves = CurveClock {}
@@ -205,6 +212,7 @@ priv fn switch_project(mut s: State, previous: Patch, session: u64) {
 }
 
 priv fn projects_baseline(mut s: State, move doc: LocalProject = LocalProject {}) {
+    s.edit3d=SceneEdit {}
     let next = s.projects.sessions.len()
     s.projects.sessions.push(move doc)
     if s.undo.len() > 0 {
@@ -216,11 +224,11 @@ priv fn projects_baseline(mut s: State, move doc: LocalProject = LocalProject {}
 // Undo and redo can cross New, Open, and example loads. Keep each graph
 // attached to its original editing session across those boundaries.
 priv fn project_history(mut s: State, move step: HistoryStep, redo: bool) {
-    let prior = HistoryStep { patch: s.patch.clone(), session: s.projects.current }
+    let prior = HistoryStep { patch: std.mem.replace(mut s.patch,move step.patch), session: s.projects.current }
     s.revision += 1
-    s.patch = move step.patch
+    if redo { reveal_history_art(mut s.redo,s.patch.art) } else { reveal_history_art(mut s.undo,s.patch.art) }
     if step.session != prior.session { switch_project(mut s,prior.patch,step.session) }
-    if redo { s.undo.push(move prior) } else { s.redo.push(move prior) }
+    if redo { push_history(mut s.undo,move prior) } else { push_history(mut s.redo,move prior) }
     s.dirty = true
     refit_history(mut s)
 }

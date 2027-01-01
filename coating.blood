@@ -2,10 +2,12 @@ namespace vessel
 
 // A mesh stores small, plan-local references. Several copies of a material
 // (including copies made by Join) share one image and one upload per space.
+@derive(Copy)
 priv struct MapSource {
+    part:u16 = 0
+    pixels:u64 = 0
     asset:u8
     srgb:bool
-    payload:str
 }
 
 priv struct Coating {
@@ -23,11 +25,11 @@ priv const MAP_FLOATS:u64 = MAP_FIELDS+2*MAP_PROGRAM
 // composited branches, including the two colour spaces of a shared asset.
 priv fn map_budget(p:Patch,sources:Vec<MapSource>,mut budget:ImageBudget) -> bool {
     for src in sources {
-        let key = src.asset.to_u16()*2+if src.srgb { 1 } else { 0 }
+        let key = src.asset.to_u16()*32+src.part*2+if src.srgb { 1 } else { 0 }
         if budget.maps.contains(key) { continue }
         budget.maps.push(key)
         let img = p.art[src.asset.to_u64()-1]
-        budget.map_pixels += img.w*img.h
+        budget.map_pixels += if src.part>0 {src.pixels} else {img.w*img.h}
         if budget.map_pixels > 33554432 { return false }
     }
     true
@@ -46,7 +48,7 @@ priv fn map_source(p:Patch,asset:u8,srgb:bool,mut sources:Vec<MapSource>) -> u16
     }
     let img = p.art[asset.to_u64()-1]
     if !img.png { return 0 }
-    sources.push(MapSource { asset,srgb,payload:img.payload.clone() })
+    sources.push(MapSource { asset,srgb })
     sources.len().to_u16()
 }
 

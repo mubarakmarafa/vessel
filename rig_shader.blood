@@ -1,0 +1,84 @@
+namespace vessel
+
+// Stream the palette and morph weights, never a CPU-skinned vertex array.
+// A pose is evaluated once and shared by every instance and both passes.
+priv fn rig_shader() -> str {
+    """
+kernel void poseModel(device const float4 *bind [[buffer(0)]],
+                      device const float4 *pose [[buffer(1)]],
+                      device float4 *mesh [[buffer(2)]],
+                      uint v [[thread_position_in_grid]]) {
+    uint count=uint(pose[0].y);
+    if(v>=count) return;
+    float4 point=bind[8*v], normal=bind[8*v+1];
+    uint start=8u*count+2u*uint(point.w);
+    device const float *weights=(device const float *)pose+uint(pose[0].x);
+    for(uint j=0;j<uint(normal.w);++j) {
+        float4 dp=bind[start+2*j];
+        float amount=weights[uint(dp.w)];
+        point.xyz+=amount*dp.xyz;
+        normal.xyz+=amount*bind[start+2*j+1].xyz;
+    }
+    uint4 ids=as_type<uint4>(bind[8*v+2]);
+    float4 a=0,b=0,c=0;
+    for(uint set=0;set<2;++set) {
+        float4 w=bind[8*v+3+set];
+        for(uint k=0;k<4;++k) {
+            if(w[k]<=0.) continue;
+            uint index=1+3*((ids[k]>>(set*16u))&65535u);
+            a+=pose[index]*w[k];
+            b+=pose[index+1]*w[k];
+            c+=pose[index+2]*w[k];
+        }
+    }
+    point.w=1.;
+    mesh[2*v]=float4(dot(a,point),dot(b,point),dot(c,point),1.);
+    // Inverse transpose of the blended linear part. Preserve orientation
+    // across mirrored joints, and ignore degenerate or absent normals.
+    float3 n=normal.xyz;
+    float3 cofactor=cross(b.xyz,c.xyz);
+    float3 adjusted=float3(dot(n,cofactor),dot(n,cross(c.xyz,a.xyz)),dot(n,cross(a.xyz,b.xyz)));
+    float length2=dot(adjusted,adjusted);
+    bool valid=length2>1.e-28 && isfinite(length2);
+    if(dot(a.xyz,cofactor)<0.) adjusted=-adjusted;
+    mesh[2*v+1]=valid ? float4(adjusted*rsqrt(length2),1.) : float4(0,0,1,0);
+}
+
+float rigPigment(thread Surface &s,array<texture2d<float>,8> pigment) {
+    uint code=uint(s.siteTime.x+.5);
+    uint map=code&15u;
+    float coverage=s.centroid.x;
+    if(map>0 && map<=8) {
+        float2 uv=s.pattern.xy;
+        float2 dx=dfdx(uv),dy=dfdy(uv);
+        uint2 mode=uint2((code>>4)%3,(code>>4)/3);
+        float2 reflected=1.-abs(2.*fract(uv*.5)-1.);
+        uv=select(select(uv,reflected,mode==2u),saturate(uv),mode==1u);
+        constexpr sampler repeat(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
+        constexpr sampler edge(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
+        float4 tex=all(mode==0u) ? pigment[map-1].sample(repeat,uv,gradient2d(dx,dy))
+            : pigment[map-1].sample(edge,select(uv,fract(uv),mode==0u),gradient2d(dx,dy));
+        s.albedo*=tex.rgb;
+        coverage*=tex.a;
+    }
+    return coverage;
+}
+// Let the tile renderer reject occluded triangles before the shadow
+// filter runs. Even a conditional discard on an opaque draw defeats this.
+fragment float4 rigPaint(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
+                         array<texture2d<float>,8> pigment [[texture(2)]]) {
+    rigPigment(s,pigment);
+    float4 result=litSurface(s,shadowMap,false,0.,lights,environment);
+    return float4(result.rgb+s.objectNormal,1.);
+}
+
+fragment float4 rigCutout(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
+                         array<texture2d<float>,8> pigment [[texture(2)]]) {
+    if(rigPigment(s,pigment)<s.siteTime.y) discard_fragment();
+    float4 result=litSurface(s,shadowMap,false,0.,lights,environment);
+    return float4(result.rgb+s.objectNormal,1.);
+}
+"""
+}

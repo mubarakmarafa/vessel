@@ -1,0 +1,89 @@
+namespace vessel
+
+priv fn rig_dial(k:u64,slot:u64) -> ModelDial {
+    if k==POSE_BONE {
+        return match slot {
+            9=>ModelDial {key:"bone",label:"Bone",lo:0.0,hi:GLB_NODES.to_f32(),integer:true}
+            1=>ModelDial {key:"rotate_x",label:"Rotate X",lo: -180.0,hi:180.0}
+            3=>ModelDial {key:"rotate_y",label:"Rotate Y",lo: -180.0,hi:180.0}
+            _=>ModelDial {key:"rotate_z",label:"Rotate Z",lo: -180.0,hi:180.0}
+        }
+    }
+    if k==SHAPE_KEY {return ModelDial {key:"target",label:"Shape",lo:0.0,hi:16384.0,integer:true}}
+    match slot {
+        9=>ModelDial {key:"clip",label:"Clip",lo:0.0,hi:GLB_CLIPS.to_f32(),integer:true}
+        11=>ModelDial {key:"playback",label:"Playback",lo:0.0,hi:3.0,integer:true}
+        1=>ModelDial {key:"speed",label:"Speed",lo: -400.0,hi:400.0,initial:100.0}
+        _=>ModelDial {key:"phase",label:"Phase",lo:0.0,hi:100.0}
+    }
+}
+priv fn rig_tune_text(k:u64,slot:u64,v:f32,amount:str) -> str {
+    if slot==11 {return match v.to_u64() {0=>"Loop",1=>"Once",2=>"Ping-pong",_=>"Scrub"}}
+    if slot==9 || slot==10 {
+        if v==0.0 {return if k==ANIMATION_CLIP {"Rest"} else {"Choose…"}}
+        return "#${v.to_u64()}"
+    }
+    if k==POSE_BONE {"$amount°"} else {"$amount%"}
+}
+
+@derive(std.Json)
+priv struct ModelClipInfo { name:str,seconds:f32 }
+@derive(std.Json)
+priv struct ModelInfo {
+    vertices:u64
+    triangles:u64
+    clips:Vec<ModelClipInfo>=[]
+    bones:Vec<str>=[]
+    targets:Vec<str>=[]
+}
+priv fn model_info(rig:Rig) -> ModelInfo {
+    let info=ModelInfo {vertices:rig.geometry.points,triangles:rig.geometry.indices/3}
+    for clip in rig.tree.clips {info.clips.push(ModelClipInfo {name:clip.name.clone(),seconds:clip.duration})}
+    for bone in rig.tree.bones {info.bones.push(bone.name.clone())}
+    for label in rig.tree.targets {info.targets.push(label.name.clone())}
+    move info
+}
+priv fn glb_source(name:str,raw:[u8]) -> Result<Artwork,str> {
+    let rig=read_glb(raw)?
+    .Ok(Artwork {name:art_name(name),payload:std.enc.base64_str(raw,.Standard),png:false,w:0,h:0,rig:.Some(move rig)})
+}
+priv fn rig_root(p:Patch,id:u64) -> u64 {
+    let i=id
+    for _ in 0..65 {
+        if i>=p.nodes.len() {break}
+        let n=p.nodes[i]
+        if rig_source(n.kind) {return i}
+        if !rig_kind(n.kind) {break}
+        i=n.src
+    }
+    NONE
+}
+priv fn rig_asset(p:Patch,id:u64) -> u64 {
+    let root=rig_root(p,id)
+    if root==NONE {return NONE}
+    let index=p.nodes[root].asset.to_u64()
+    if index==0 || index>p.art.len() {return NONE}
+    index-1
+}
+priv fn rig_input(p:Patch,src:u64,live:Signals) -> f32 {
+    if src>=p.nodes.len() {return 1.0}
+    let from=p.nodes[src]
+    if source_kind(from.kind) {return clamp(source_value(p,from,live,src),0.0,1.0)}
+    let remaining:u64=32
+    clamp(trim_field(p,src,CurveSample {index:0,phase:0.0,live:live.clone()},mut remaining).unwrap_or(0.0),0.0,1.0)
+}
+priv fn rig_amount(p:Patch,id:u64,t:Tuning,slot:u64,live:Signals) -> f32 {
+    let src=if slot==1 {p.nodes[id].field} else {unpack(t.links[slot])}
+    t.values[slot]*rig_input(p,src,live)
+}
+
+priv fn rig_name_at(tree:Skeleton,k:u64,pick:u64) -> str {
+    if pick==0 {return if k==ANIMATION_CLIP {"Rest"} else {"Choose…"}}
+    if k==ANIMATION_CLIP && pick<=tree.clips.len() {return tree.clips[pick-1].name.clone()}
+    if k==POSE_BONE && pick<=tree.bones.len() {return tree.bones[pick-1].name.clone()}
+    if k==SHAPE_KEY && pick<=tree.targets.len() {return tree.targets[pick-1].name.clone()}
+    "Missing"
+}
+priv fn rig_options(tree:Skeleton,k:u64) -> u64 {
+    if k==POSE_BONE {tree.bones.len()} else if k==SHAPE_KEY {tree.targets.len()} else {tree.clips.len()}
+}

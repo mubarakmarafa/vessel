@@ -2,12 +2,12 @@
 
 Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and click to edit a copy. Press **⌘I** for the live controls. You can also download an individual board below and open it with **⌘O**. Each file contains its geometry, groups, notes and any source artwork.
 
-[Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Follow the construction notes](../../docs/procedural-modeling.md) · [Remix with an agent](../../docs/mcp.md)
+[Watch Viaduct and Overtime](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Follow the construction notes](../../docs/procedural-modeling.md) · [Remix with an agent](../../docs/mcp.md)
 
 | [Viaduct](Viaduct.vessel) | [Hawser](Hawser.vessel) |
 | --- | --- |
 | [![A red train on a stone bridge](../../docs/studies/Viaduct.png)](Viaduct.vessel) | [![A braided rope with brass end fittings](../../docs/studies/Hawser.png)](Hawser.vessel) |
-| Set **Speed** to zero. Move a Bézier handle and see how the track, piers and nine carriages follow one bend. Open the train and change **Frame span** to steer it from the wheels. | Turn **Twist** down, then pull a handle forward in Z. Trace a ply back to the guide. A second offset winds the fine fibres around it. The brass collars follow the ends. |
+| Choose **Audio → System audio** and adjust **Express → Height**. Each carriage reads the frequencies at its place on the track. Press **E** and drag a white handle to reshape the route. | Turn **Twist** down, then pull a handle forward in Z. Trace a ply back to the guide. A second offset winds the fine fibres around it. The brass collars follow the ends. |
 | **[Daisybank](Daisybank.vessel)** | **[Equinox](Equinox.vessel)** |
 | [![Windblown pink daisies and long grass](../../docs/studies/Daisybank.png)](Daisybank.vessel) | [![An autumn tree on a floating island](../../docs/studies/Equinox.png)](Equinox.vessel) |
 | Start with **Wind** at zero and drag **Relief**. The terrain and the points for the flowers share one surface. Bring the wind back to watch the tips bend while the roots stay planted. | Lower **Leaf size** to zero to reveal the branch structure. Follow a twig down to the trunk. Restore the leaves and scrub **Season** to move the whole canopy from green to gold. |
@@ -15,7 +15,15 @@ Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and
 | [![A red and white lighthouse by the sea](../../docs/studies/Headland.png)](Headland.vessel) | [![A copper astronomical instrument with blue-green patina](../../docs/armillary.png)](Armillary.vessel) |
 | Raise **Tower**. Watch the lantern and windows move together. Try **Tide** and **Flight** separately, then find the wing inside the flying flock. | Slide **Patina** in Verdigris to uncover the copper. Use **Audio → Test bands** to move the hoop. Open Verdigris to inspect the three embedded [material maps](../../docs/materials.md). |
 
+## [Overtime](Overtime.vessel)
+
+[![The same robot standing upright, starting to tire and slumping over as simulated CPU load increases.](../../docs/overtime.png)](Overtime.vessel)
+
+Try swapping **Standby** for **Hello** on the first Animation Clip. CPU Load changes how much of the second clip you see. Both files and the studio are embedded. To build your own, start with [Courier.glb](../assets/Courier.glb), import [Shift.glb](../assets/Shift.glb) on a second Animation Clip and choose [Afterglow.hdr](../assets/Afterglow.hdr) on World. [Follow the steps](../../docs/scene.md).
+
 ## Build a smaller one
+
+- **Lights** · In [Kiln](../../docs/reference/Kiln.vessel) a second Point Light turns up with the bass. Open Lighting and change the colour. Press **E** to move the source in the picture.
 
 - **Cross sections** · [This I-beam](../../docs/profiles/beam.vessel) has only six nodes. Pull the second cable from Curve Tube to see the round tube underneath. Replace the [SVG outline](../../docs/profiles/beam.svg) to change the beam without bending the guide.
 - **Instancing** · [Glacier](../../docs/reference/Glacier.vessel) is a single metal fin repeated 90 times. Try Step roll at 4° for one full twist. An agent can [assemble this example from the built-in guide](../../docs/mcp.md#build-a-kinetic-ring).

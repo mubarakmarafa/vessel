@@ -50,7 +50,7 @@ pub fn main() -> u8 {
             let absolute = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.cwd() ?? ".",path) }
             open_project(mut app,absolute)
             if app.note == "Patch opened" { app.note = "" }
-        } else if std.sys.Env.arg(0) is .Some(image_path) && illustration_path(image_path) {
+        } else if std.sys.Env.arg(0) is .Some(image_path) && (illustration_path(image_path) || model_file(image_path) || hdr_file(image_path)) {
             app.patch=Patch {}
             app.projects.sessions[app.projects.current].title="Untitled"
             import_art(mut app,image_path,NONE)
@@ -59,6 +59,8 @@ pub fn main() -> u8 {
         fit(mut app,1360.0,790.0)
         let ev = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let ready = provide { std.tasks.PoolTasks } { ready_editor(mut sh,mut scene,mut app) }
+        let picking=GuidePicking {}
+        defer dispose_picking(move picking)
         let .Some(gpu) = (move ready) else { return if sh.is_open() { 3 } else { 0 } }
         defer close_gpu(move gpu)
         gpu.measured_ns = .Some(0)
@@ -156,7 +158,7 @@ pub fn main() -> u8 {
             // pass every tick would compete with an agent's live preview.
             let blank = app.patch.active == NONE && empty_patch(app.patch)
             let scene_ns: u64 = 0
-            if app.dirty || (!app.paused && !blank) {
+            if app.dirty || app.edit3d.tap.is_some() || (!app.paused && !blank) {
                 if app.dirty {
                     app.recent.last = 0
                     frames = 0
@@ -164,7 +166,7 @@ pub fn main() -> u8 {
                     app.rate = "Measuring…"
                 }
                 advance_curves(mut app.curves,app.patch,app.elapsed,app.live,app.revision)
-                let plan = live_plan(app.patch,app.live.seconds,app.live,app.curves)
+                let plan = editor_plan(app)
                 cache_meshes(mut app.curves,plan)
                 count = plan.count
                 app.sites = count
@@ -172,7 +174,8 @@ pub fn main() -> u8 {
                 app.volume_layers = media
                 if app.warning != plan.warning { app.warning = plan.warning.clone() }
                 let small = !app.full && !app.popped && !on_canvas(app) && (plan.emitter || app.monitors.len()>0)
-                let tex = board_frame(mut monitors,mut gpu,plan,history,ram_history,app.dirty,display_width,small)
+                let tex = board_frame(mut monitors,mut gpu,plan,history,ram_history,app.dirty,display_width,small,app.patch.art)
+                if app.edit3d.tap.is_some() {pick_guide(mut app,gpu,mut picking,plan,history,ram_history)}
                 // The gallery and review can use the same queue later in this tick.
                 if count > 0 && !app.paused && !app.before.is_some() { scene_ns = gpu.measured_ns.unwrap_or(0) }
                 app.dirty = false

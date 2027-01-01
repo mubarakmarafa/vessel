@@ -1,0 +1,89 @@
+namespace vessel
+
+// Point sources have a location. A directional light has no location,
+// so its handle lies on a unit sphere and its arrow points at the origin.
+priv fn lamp_anchor(s:State,item:SceneItem) -> V3 {
+    let id=item.key.id
+    let v=lamp_vector(s.patch,id,s.live)
+    if s.patch.nodes[id].kind==SUN_LIGHT {v_mul(v,1.22)} else {v}
+}
+priv fn lamp_change(mut p:Patch,old:Patch,d:SceneDrag,at:Point) {
+    let key=d.item.key
+    let id=key.id
+    if d.tool==.Power {
+        let stops=(at.x-d.start.x+d.start.y-at.y)/86.0
+        let initial=old.nodes[id].value.to_f32()
+        p.nodes[id].value=clamp(std.f32.round((initial+10.0)*std.f32.exp2(clamp(stops,-10.0,10.0))-10.0),0.0,1000.0).to_u32()
+        return
+    }
+    let t=tuning(old,id)
+    let delta=guide_move(d,at)
+    if old.nodes[id].kind==SUN_LIGHT {
+        let v=v_add(d.pivot,delta)
+        let h=std.f32.sqrt(v.x*v.x+v.z*v.z)
+        if scene_dist(d.start,at)>0.01 && v_length(v)>0.00001 {
+            if writable_axis(old,key,NONE,0) && h>0.00001 {t.values[1]=clamp(std.f32.atan2(v.x,v.z)/RAD,-180.0,180.0)}
+            if writable_axis(old,key,NONE,1) {t.values[3]=clamp(std.f32.atan2(v.y,h)/RAD,-90.0,90.0)}
+        }
+    } else {
+        let v=[delta.x,delta.y,delta.z]
+        for i in 0..3 {
+            if !writable_axis(old,key,NONE,i) {continue}
+            let lane=model_slot(POINT_LIGHT,i)
+            t.values[lane]=clamp(t.values[lane]+v[i],-20.0,20.0)
+        }
+    }
+    store_tuning(mut p,id,t)
+}
+priv fn lamp_caption(s:State,item:SceneItem) -> str {
+    let id=item.key.id
+    if guide_mode(item.key,s.edit3d)==.Power {
+        return "Intensity    ${s.patch.nodes[id].value}%       ·       Drag the lamp to brighten or dim"
+    }
+    let sun=s.patch.nodes[id].kind==SUN_LIGHT
+    let t=tuning(s.patch,id)
+    if sun {
+        let angle=rig_amount(s.patch,id,t,1,s.live)
+        let elev=rig_amount(s.patch,id,t,3,s.live)
+        return "Drag to aim     ·     Azimuth ${hundredths(angle)}°      Elevation ${hundredths(elev)}°"
+    }
+    let a=lamp_anchor(s,item)
+    "Point Light     ·     X  ${hundredths(a.x)}     Y  ${hundredths(a.y)}     Z  ${hundredths(a.z)}"
+}
+priv fn lamp_mark(mut c:ui.canvas.Ctx,s:State,b:SceneBox,item:SceneItem,p:Point,selected:bool,hot:bool) {
+    let n=s.patch.nodes[item.key.id]
+    let tint=sample_colour(colour_of(n))
+    let dark=ui.Color.srgb(7,8,10,0.82)
+    let radius=if selected {7.5f32} else if hot {6.5f32} else {5.0f32}
+    if selected && n.kind==SUN_LIGHT && guide_project(b,item,V3 {}) is .Some(target) {
+        let r=scene_dist(p,target)
+        if r>35.0 {
+            let ux=(target.x-p.x)/r
+            let uy=(target.y-p.y)/r
+            let end=point(target.x-ux*13.0,target.y-uy*13.0)
+            guide_line(mut c,p,end,dark,3.0)
+            guide_line(mut c,p,end,tint,1.45)
+            for j in [-1.0f32,1.0] {
+                let q=point(end.x-ux*8.0+j*uy*4.0,end.y-uy*8.0-j*ux*4.0)
+                guide_line(mut c,end,q,dark,3.0)
+                guide_line(mut c,end,q,tint,1.7)
+            }
+        }
+    }
+    for j in 0..8 {
+        let angle=j.to_f32()*0.78539816
+        let v=point(std.f32.cos(angle),std.f32.sin(angle))
+        let a=point(p.x+v.x*(radius+3.0),p.y+v.y*(radius+3.0))
+        let z=if selected {8.0} else {5.7}
+        let tip=point(p.x+v.x*(radius+z),p.y+v.y*(radius+z))
+        guide_line(mut c,a,tip,dark,3.2)
+        guide_line(mut c,a,tip,if hot || selected {ink()} else {tint},1.35)
+    }
+    guide_circle(mut c,p,radius*0.5,radius+5.0,dark)
+    guide_circle(mut c,p,radius*0.42,radius*0.84,tint)
+    guide_circle(mut c,p,radius,if selected {2.3} else {1.2},ink())
+}
+
+priv fn lamp_marker(b:SceneBox,p:Point) -> Point {
+    point(clamp(p.x,17.0,b.w-17.0),clamp(p.y,17.0,b.h-71.0))
+}

@@ -30,16 +30,16 @@ priv fn move_display(mut src:Renderer,mut dst:Renderer) {
     dst.routes=std.mem.replace(mut src.routes,[])
     dst.trails=std.mem.replace(mut src.trails,[])
 }
-priv fn board_frame(mut m:Monitors,mut gpu:Renderer,plan:Plan,history:buf<f32>,ram:buf<f32>,reset:bool,width:u64,reduced:bool) -> u64 needs { Metal } {
+priv fn board_frame(mut m:Monitors,mut gpu:Renderer,plan:Plan,history:buf<f32>,ram:buf<f32>,reset:bool,width:u64,reduced:bool,art:Vec<Artwork>) -> u64 needs { Metal } {
     if !reduced || width==0 || width>BOARD_GRID.width*4/5 {
         if m.program.take() is .Some(old) { close_gpu(move old) }
-        return frame(mut gpu,plan,history,ram,reset,width)
+        return frame(mut gpu,plan,history,ram,reset,width,art)
     }
     let aux=if m.program.take() is .Some(existing) {move existing} else {
-        monitor_gpu(gpu,true) ?? return frame(mut gpu,plan,history,ram,reset,width)
+        monitor_gpu(gpu,true) ?? return frame(mut gpu,plan,history,ram,reset,width,art)
     }
     move_display(mut gpu,mut aux)
-    let tex=frame(mut aux,plan,history,ram,reset,width)
+    let tex=frame(mut aux,plan,history,ram,reset,width,art)
     move_display(mut aux,mut gpu)
     match std.mem.replace(mut m.program,.Some(move aux)) { .Some(old) => close_gpu(move old), .None => () }
     tex
@@ -205,12 +205,12 @@ priv fn monitor_plan(s:State,id:u64) -> Plan {
     output_plan(s.patch,id,s.live,s.curves,true)
 }
 
-priv fn render_monitor(mut gpu:Renderer,mut card:Monitor,cb:Obj,plan:Plan,history:buf<f32>,ram:buf<f32>,revision:u64) -> bool needs { Metal } {
+priv fn render_monitor(mut gpu:Renderer,mut card:Monitor,cb:Obj,plan:Plan,history:buf<f32>,ram:buf<f32>,revision:u64,art:Vec<Artwork>) -> bool needs { Metal } {
     let .Some(img)=sized_texture(gpu.device,SHADER_READ | SHADER_WRITE,gpu.grid) else { return false }
     let next:Vec<LayerHistory> = []
     gpu.previous=card.image
     gpu.trails=std.mem.replace(mut card.trails,[])
-    let ok = encode_layer(mut gpu,cb,plan,history,ram,img,1,card.revision!=revision || card.routes!=plan.routes,mut next)
+    let ok = encode_layer(mut gpu,cb,plan,history,ram,img,1,card.revision!=revision || card.routes!=plan.routes,art,mut next)
     gpu.previous=.None
     card.trails=std.mem.replace(mut gpu.trails,[])
     if !ok { Metal.release(img); release_layers(next); return false }
@@ -269,7 +269,7 @@ priv fn monitor_tick(mut m:Monitors,mut s:State,main_gpu:Renderer,mut sh:ui.Wind
             trim_illustrator(mut gpu.art)
             command=.Some(Metal.buffer(gpu.queue))
         }
-        if command is .Some(cb) && render_monitor(mut gpu,mut m.cards[i],cb,plan,history,ram,s.revision) { encoded+=1 }
+        if command is .Some(cb) && render_monitor(mut gpu,mut m.cards[i],cb,plan,history,ram,s.revision,s.patch.art) { encoded+=1 }
         if encoded>=limit { break }
     }
     if command is .Some(cb) && encoded>0 {

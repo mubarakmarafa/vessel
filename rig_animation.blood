@@ -1,0 +1,173 @@
+namespace vessel
+
+@derive(Copy, Eq)
+priv enum RigProperty { Position, Rotation, Scale, Weights }
+@derive(Copy, Eq)
+priv enum RigInterpolation { Step, Linear, Cubic }
+
+priv struct RigTrack {
+    node:u64
+    kind:RigProperty
+    interpolation:RigInterpolation
+    times:Vec<f32>=[]
+    keys:Vec<f32>=[]
+    components:u64
+}
+priv struct RigClip { name:str, tracks:Vec<RigTrack>=[], duration:f32=0.0 }
+
+priv fn glb_track(a:GlbAnimation,ch:GlbChannel,d:GlbData,tree:Skeleton,mut budget:u64) -> Result<RigTrack,str> {
+    let id=resolve(ch.target.node)
+    if ch.sampler>=a.samplers.len() || id>=tree.nodes.len() {return .Err(GLB_RANGE)}
+    let s=a.samplers[ch.sampler]
+    let interp=match s.interpolation {
+        "LINEAR"=>RigInterpolation.Linear
+        "STEP"=>RigInterpolation.Step
+        "CUBICSPLINE"=>RigInterpolation.Cubic
+        _=>return .Err("Unsupported GLB keyframe interpolation.")
+    }
+    let kind=match ch.target.path {
+        "rotation"=>RigProperty.Rotation
+        "translation"=>RigProperty.Position
+        "scale"=>RigProperty.Scale
+        "weights"=>RigProperty.Weights
+        _=>return .Err("Bake the GLB animation to local transforms or morph weights.")
+    }
+    let components=if kind==.Weights {tree.nodes[id].morphs} else if kind==.Rotation {4u64} else {3u64}
+    if components==0 || (kind!=.Weights && tree.nodes[id].matrix.is_some()) {return .Err(GLB_SHAPE)}
+    let t=glb_floats(d,s.input,1)?
+    let frame=components*if interp==.Cubic {3} else {1}
+    let count=t.count*frame
+    let width=if kind==.Weights {1u64} else {components}
+    let v=glb_floats(d,s.output,width,count/width)?
+    if count+t.count>budget {return .Err("Keep the GLB animation data below four million values.")}
+    budget-=count+t.count
+    let track=RigTrack {node:id,kind,components,interpolation:interp}
+    track.times.reserve(t.count)
+    track.keys.reserve(count)
+    let last:f32 = -1.0
+    for k in 0..t.count {
+        let time=glb_float(d,t,k)
+        if !(time>=0.0 && time>last && time<=86400.0) {return .Err("GLB keyframe times must increase from zero or later.")}
+        track.times.push(time)
+        last=time
+    }
+    for j in 0..v.count {
+        let len:f32=0.0
+        for k in 0..width {
+            let value=glb_float(d,v,j,k)
+            if !(std.f32.abs(value)<=1.0e8) {return .Err(GLB_SHAPE)}
+            track.keys.push(value)
+            len+=value*value
+        }
+        if kind==.Rotation && (interp!=.Cubic || j%3==1) && !(std.f32.abs(len-1.0)<0.02) {
+            return .Err("GLB rotation keys must be unit quaternions.")
+        }
+    }
+    .Ok(move track)
+}
+
+priv fn glb_clips(doc:GlbDocument,d:GlbData,mut tree:Skeleton) -> Result<bool,str> {
+    let budget:u64=4194304
+    let tracks:u64=0
+    for anim in doc.animations {
+        let clip=RigClip {name:glb_label(anim.name,"Clip",tree.clips.len())}
+        let seen=std.Vec.filled<u8>(tree.nodes.len(),0)
+        for ch in anim.channels {
+            tracks+=1
+            if tracks>8192 {return .Err("This GLB exceeds 8192 animation channels.")}
+            let track=glb_track(anim,ch,d,tree,mut budget)?
+            let bit:u8=match track.kind { .Position=>1,.Scale=>2,.Rotation=>4,.Weights=>8 }
+            if (seen[track.node]&bit)!=0 {return .Err("A GLB clip animates the same property twice.")}
+            seen[track.node]|=bit
+            clip.duration=std.f32.max(clip.duration,track.times[track.times.len()-1])
+            clip.tracks.push(move track)
+        }
+        if clip.tracks.is_empty() {return .Err("This GLB contains an empty animation.")}
+        tree.clips.push(move clip)
+    }
+    .Ok(true)
+}
+
+// Exact times choose that key, including STEP tracks. Outside its own
+// time range a channel holds its first or last value, even in a longer clip.
+@derive(Copy)
+priv struct RigInterval { a:u64,b:u64,t:f32,span:f32 }
+priv fn rig_interval(times:Vec<f32>,time:f32) -> RigInterval {
+    let end=times.len()-1
+    if time<=times[0] {return RigInterval {a:0,b:0,t:0.0,span:0.0}}
+    if time>=times[end] {return RigInterval {a:end,b:end,t:0.0,span:0.0}}
+    let lo:u64=0
+    let hi=end
+    while hi-lo>1 {
+        let mid=(lo+hi)/2
+        if times[mid]<=time {lo=mid} else {hi=mid}
+    }
+    let span=times[hi]-times[lo]
+    RigInterval {a:lo,b:hi,t:(time-times[lo])/span,span}
+}
+priv fn rig_scalar(r:RigTrack,q:RigInterval,j:u64) -> f32 {
+    let n=r.components
+    let t=q.t
+    if r.interpolation==.Cubic {
+        let a=(q.a*3+1)*n+j
+        let b=(q.b*3+1)*n+j
+        let u=1.0-t
+        return (1.0+2.0*t)*u*u*r.keys[a]+(1.0+2.0*u)*t*t*r.keys[b]+
+            q.span*t*u*(u*r.keys[a+n]-t*r.keys[b-n])
+    }
+    let x=r.keys[q.a*n+j]
+    if r.interpolation==.Step {return x}
+    x+t*(r.keys[q.b*n+j]-x)
+}
+priv fn rig_rotation(r:RigTrack,q:RigInterval) -> Rotor {
+    if r.interpolation==.Linear {
+        let a=q.a*4
+        let b=q.b*4
+        return rotor_mix(Rotor {x:r.keys[a],y:r.keys[a+1],z:r.keys[a+2],w:r.keys[a+3]},
+            Rotor {x:r.keys[b],y:r.keys[b+1],z:r.keys[b+2],w:r.keys[b+3]},q.t)
+    }
+    rotor_unit(Rotor {x:rig_scalar(r,q,0),y:rig_scalar(r,q,1),z:rig_scalar(r,q,2),w:rig_scalar(r,q,3)})
+}
+
+priv struct RigSample {
+    channels:Vec<u8>=[]
+    locals:Vec<RigLocal>=[]
+    weights:Vec<f32>=[]
+}
+priv fn rig_channel(mut pose:RigSample,tree:Skeleton,id:u64,track:RigTrack,seconds:f32) {
+    let bit:u8=match track.kind { .Position=>1,.Scale=>2,.Rotation=>4,.Weights=>8 }
+    pose.channels[id]|=bit
+    let q=rig_interval(track.times,seconds)
+    if track.kind==.Weights {
+        let first=tree.nodes[id].first
+        for j in 0..track.components {pose.weights[first+j]=rig_scalar(track,q,j)}
+    } else if track.kind==.Rotation {
+        pose.locals[id].rotation=rig_rotation(track,q)
+    } else {
+        let v=V3 {x:rig_scalar(track,q,0),y:rig_scalar(track,q,1),z:rig_scalar(track,q,2)}
+        if track.kind==.Scale { pose.locals[id].scale=v } else { pose.locals[id].offset=v }
+    }
+}
+priv fn rig_sample(tree:Skeleton,clip:u64,seconds:f32) -> RigSample {
+    let pose=RigSample {weights:tree.weights.clone(),channels:std.Vec.filled<u8>(tree.nodes.len(),0)}
+    pose.locals.reserve(tree.nodes.len())
+    for part in tree.nodes {pose.locals.push(part.local)}
+    if clip==0 || clip>tree.clips.len() {return move pose}
+    for track in tree.clips[clip-1].tracks {
+        let id=track.node
+        rig_channel(mut pose,tree,id,track,seconds)
+    }
+    move pose
+}
+
+priv fn rig_blend(mut pose:RigSample,other:RigSample,mix:f32) {
+    for i in 0..pose.locals.len() {
+        let a=pose.locals[i]
+        let b=other.locals[i]
+        pose.channels[i]|=other.channels[i]
+        pose.locals[i]=RigLocal {offset:v_mix(a.offset,b.offset,mix),rotation:rotor_mix(a.rotation,b.rotation,mix),scale:v_mix(a.scale,b.scale,mix)}
+    }
+    for i in 0..pose.weights.len() {
+        pose.weights[i]+=mix*(other.weights[i]-pose.weights[i])
+    }
+}

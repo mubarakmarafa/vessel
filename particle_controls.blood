@@ -26,16 +26,21 @@ priv fn tune_slot_at(n:Node,index:u64) -> u64 {
     if n.kind==TRIGGER_DELAY { return match index {0=>1,1=>3,2=>4,3=>6,_=>17} }
     match index {0=>3,1=>17,_=>1}
 }
+priv fn tune_origin(n:Node) -> f32 {
+    if n.kind==WORLD {return BODY_START+2.0*STRIDE}
+    if rig_source(n.kind) || light_node(n.kind) {BODY_START+STRIDE} else {BODY_START}
+}
 priv fn tune_top(n:Node,slot:u64) -> f32 {
     for j in 0..tune_rows(n) {
-        if tune_slot_at(n,j)==slot {return BODY_START+STRIDE*j.to_f32()}
+        if tune_slot_at(n,j)==slot {return tune_origin(n)+STRIDE*j.to_f32()}
     }
     tall(n)-ROW_H-GUTTER
 }
 priv fn tune_hit(n:Node,y:f32) -> u64 {
-    if y<BODY_START {return NONE}
-    let index=((y-BODY_START)/STRIDE).to_u64()
-    if index>=tune_rows(n) || !row_hit(y,BODY_START+STRIDE*index.to_f32()) {return NONE}
+    let start=tune_origin(n)
+    if y<start {return NONE}
+    let index=((y-start)/STRIDE).to_u64()
+    if index>=tune_rows(n) || !row_hit(y,start+STRIDE*index.to_f32()) {return NONE}
     tune_slot_at(n,index)
 }
 priv fn tuning_text(k:u64,slot:u64,value:f32) -> str {
@@ -55,6 +60,11 @@ priv fn tuning_text(k:u64,slot:u64,value:f32) -> str {
 priv fn tuning_controls(s:State,id:u64,z:f32,mut v:ui.View<Msg>) {
     let n=s.patch.nodes[id]
     let t=tuning(s.patch,id)
+    if rig_source(n.kind) || n.kind==WORLD {model_file_row(s.patch,id,z,mut v)}
+    if light_node(n.kind) {
+        swatch_row(mut v,n,z,s.picker==id,ROW_H)
+        v.rect("tintgap",ui.Box {h:.Fixed(ROW_SPACE*z)})
+    }
     if n.kind==FLOAT_CURVE {
         v.stack("chart",ui.Box {w:.Fixed(INNER*z),h:.Fixed(CURVE_CHART*z),style:v.style(ui.Style {bg:.Some(rgb(20,20,22))})}) { v =>
             v.canvas("plot",ui.Size {w:INNER*z,h:CURVE_CHART*z}) { mut c,_ =>
@@ -67,7 +77,9 @@ priv fn tuning_controls(s:State,id:u64,z:f32,mut v:ui.View<Msg>) {
     for j in 0..tune_rows(n) {
         let slot=tune_slot_at(n,j)
         let k=n.kind
-        if slot==TUNE_FOLD {
+        if rig_kind(k) && slot>=9 {
+            model_choice_row(s.patch,id,slot,t.values[slot].to_u64(),z,mut v)
+        } else if slot==TUNE_FOLD {
             v.row("expand",ui.Box {h:.Fixed(ROW_H*z),align:.Center,justify:.SpaceBetween,pad:ui.Insets.xy(10.0*z,0.0),style:v.style(ui.Style {bg:.Some(rgb(48,48,51))})}) { v =>
                 label(mut v,"label",if z < 0.52 { "Motion & life" } else { "Dynamics & life" },ink(),12.0*type_scale(z))
                 label(mut v,"fold",if n.detail!=0 {"▴"} else {"▾"},muted(),13.0*type_scale(z))
@@ -134,10 +146,15 @@ priv fn handle_hit(t:Tuning,x:f32,y:f32) -> u64 {
 }
 priv fn tune_down(mut s:State,id:u64,x:f32,y:f32,clicks:u32,at:Point) -> bool {
     let n=s.patch.nodes[id]
+    if (rig_source(n.kind) || n.kind==WORLD) && row_hit(y,BODY_START) {
+        if n.kind==ANIMATION_CLIP {open_rig_picker(mut s,id,PICK_FILE,at)} else {show_art(mut s,id)}
+        return true
+    }
     let chart=n.kind==FLOAT_CURVE
     let t=tuning(s.patch,id)
     let slot=if chart {handle_hit(t,x,y)} else {tune_hit(n,y)}
     if slot==NONE {return false}
+    if rig_kind(n.kind) && slot==9 {open_rig_picker(mut s,id,slot,at);return true}
     if slot==TUNE_FOLD {
         checkpoint(mut s)
         s.patch.nodes[id].detail=if n.detail==0 {1} else {0}

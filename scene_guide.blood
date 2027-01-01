@@ -1,0 +1,96 @@
+namespace vessel
+
+priv const GUIDE_ANIMATION:str = """
+Build a motion tree independently of the mesh. Connect 3D Model to Apply Animation (0), a clip or blend to Animation (1), then go through Pose Bone or Shape Key, optional material and Transform Geometry, Render and Output. The same motion output can feed several compatible models.
+
+Start with existing clips. Read vessel_get_graph first. Each graph.artwork entry with format="glb" has model.vertices, triangles, clips with names and seconds, bones and targets. Reuse asset IDs from that snapshot. Asset IDs can change after a patch. Clip, bone and target choices are 1-based within their lists. Zero selects Rest or disables the override. Identify a choice by name every time a file changes.
+
+Import a self-contained, uncompressed glTF 2.0 binary via the app, or set_model on a 3D Model or Animation Clip using asset or artwork={"name":"Walk.glb","glb_base64":"…"}. An animation-only GLB works on Animation Clip. A clip from another file needs matching unique target names, ancestor hierarchy and rest transforms. For morph animation keep the shape names and order. Re-export the same armature if the match fails. Never invent missing bones. Use the local file picker for large files.
+
+On Animation Clip set clip, playback (0 Loop, 1 Once, 2 Ping-pong, 3 Scrub), speed (signed percent, lane 1) and value (Phase in percent, lane 2). Speed changes accumulate. Scrub follows Phase, so a Control can pose a mechanical arm or open a door. The signal adds to the Phase offset. Leave value=0 for the full scrub range. For a walk/run pair, match strides with speed and align footfall with Phase before blending.
+
+Connect two clips to Blend Animations (0 and 1). Mix with a Control, Smooth or another signal on lane 2. Set value=100 for a full fade. An empty side fades to rest. Chain blends for more choices. Chain Apply Animation for layers, e.g. a head turn over a walk. Later layers affect only the channels they key. Apply a local Pose Bone adjustment with rotate_x, rotate_y or rotate_z in degrees and set bone. Set target on Shape Key. Drive either amount from lane 2.
+
+The supplied ops replace the whole board. Only start on an empty board or with permission to replace. Check vessel_list_presets for Overtime first. This remix swaps Standby for Hello and Overworked for Power down. CPU Load blends them. Preview at time=1.15 with simulate={"cpu":0}, {"cpu":0.24} and {"cpu":0.8}. Inspect the hands, face and feet. For an existing board reuse the actual IDs and edits, omit preset, and preserve layout.
+"""
+
+priv const ANIMATION_OPS:str = """
+[
+    {"op":"preset","kind":"Overtime"},
+    {"op":"set_param","id":1,"parameter":"clip","value":2},
+    {"op":"set_param","id":2,"parameter":"clip","value":2}
+]
+"""
+
+priv const GUIDE_LIGHTING:str = """
+Kiln is a folded ceramic ring. A cool sky, a steady warm rim and a blue key describe the form in silence. Bass through Smooth brings up a second point light inside the fold. Use these ops with arrange=true on an empty board. At time=1.33 compare simulate={"bass":0} to {"bass":1}, then preview the board. Keep a highlight on the far edge in both frames.
+
+World → Point Light → Directional Light → Render.Lights (lane 3). Feed each next light on lane 0. Up to eight lamps share a World. Omit World for only direct lighting. Leaving Lights empty preserves the Render studio. Give separate Render branches their own chains or share one. These lights shade 3D surfaces. Particles and volume shaders have their own lighting.
+
+Set colour using hex and intensity with value (percent). On World, set_world accepts an embedded asset or artwork={"name":"Studio.hdr","hdr_base64":"…"} for a single RGBE panorama. Rotate it with rotation (degrees, lane 1). Background (3) is how much of the sky to show. Zero keeps its light and reflections. Try a large coloured area on one side of a mostly dark panorama. Avoid clipping the brightest part of a metal surface.
+
+On Point Light choose x, y, z (1, 3, 4), radius (6) and value (2). Start one object radius away. The brightness falls off with distance. Directional Light uses azimuth and elevation (1 and 3, degrees) and value (2). For cast shadows use Render shadow and softness from 0 to 1. The last directional light before Render casts that shadow. Point lights do not cast shadows. Leave controls you want to drag in Output unwired.
+
+For direct manipulation, activate Output and choose Edit or press E. Click a solid, light or Bézier handle. Drag empty space to orbit. G, R and S select move, turn and size on solids. Use the arrow controls to cycle, then Done. Keep lens distortion and other screen warps bypassed while placing handles. Editing the preview changes the underlying nodes. Inspect the graph revision again after a human edit.
+"""
+
+priv const LIGHTING_OPS:str = """
+[
+    {"op":"add_node","kind":"Torus","id":0,"value":128},
+    {"op":"set_param","id":0,"parameter":"tube","value":0.34},
+    {"op":"set_param","id":0,"parameter":"detail","value":64},
+    {"op":"add_node","kind":"Twist","id":1,"value":116},
+    {"op":"set_param","id":1,"parameter":"detail","value":1},
+    {"op":"add_node","kind":"Transform Geometry","id":2,"value":94},
+    {"op":"set_param","id":2,"parameter":"spin","value":7},
+    {"op":"set_param","id":2,"parameter":"ry","value":8},
+    {"op":"add_node","kind":"Set Material","id":3,"value":31},
+    {"op":"set_param","id":3,"parameter":"colour","hex":"EDEBFE"},
+    {"op":"set_param","id":3,"parameter":"metallic","value":0.47},
+    {"op":"add_node","kind":"Bass","id":4,"value":110},
+    {"op":"add_node","kind":"Smooth","id":5,"value":363},
+    {"op":"add_node","kind":"World","id":6,"value":46},
+    {"op":"set_param","id":6,"parameter":"colour","hex":"59689F"},
+    {"op":"set_param","id":6,"parameter":"background","value":4},
+    {"op":"add_node","kind":"Point Light","id":7,"value":211},
+    {"op":"set_param","id":7,"parameter":"colour","hex":"FD876A"},
+    {"op":"set_param","id":7,"parameter":"x","value":-1.14},
+    {"op":"set_param","id":7,"parameter":"y","value":0.28},
+    {"op":"set_param","id":7,"parameter":"z","value":0.3},
+    {"op":"set_param","id":7,"parameter":"radius","value":0.23},
+    {"op":"add_node","kind":"Point Light","id":8,"value":211},
+    {"op":"set_param","id":8,"parameter":"colour","hex":"FF370F"},
+    {"op":"set_param","id":8,"parameter":"x","value":0.57},
+    {"op":"set_param","id":8,"parameter":"y","value":-0.36},
+    {"op":"set_param","id":8,"parameter":"z","value":0.4},
+    {"op":"set_param","id":8,"parameter":"radius","value":0.16},
+    {"op":"add_node","kind":"Directional Light","id":9,"value":144},
+    {"op":"set_param","id":9,"parameter":"colour","hex":"95E4FF"},
+    {"op":"set_param","id":9,"parameter":"azimuth","value":68},
+    {"op":"set_param","id":9,"parameter":"elevation","value":53},
+    {"op":"add_node","kind":"Render","id":10,"value":109},
+    {"op":"set_param","id":10,"parameter":"shadow","value":0.63},
+    {"op":"set_param","id":10,"parameter":"softness","value":0.48},
+    {"op":"add_node","kind":"Glare","id":11,"value":16},
+    {"op":"add_node","kind":"Output","id":12},
+    {"op":"set_param","id":12,"parameter":"preview","value":590},
+    {"op":"set_param","id":12,"parameter":"rx","value":21},
+    {"op":"set_param","id":12,"parameter":"ry","value":-5},
+    {"op":"set_param","id":12,"parameter":"z","value":-0.055},
+    {"op":"connect","id":1,"source":0,"lane":0},
+    {"op":"connect","id":2,"source":1,"lane":0},
+    {"op":"connect","id":3,"source":2,"lane":0},
+    {"op":"connect","id":10,"source":3,"lane":0},
+    {"op":"connect","id":5,"source":4,"lane":0},
+    {"op":"connect","id":8,"source":5,"lane":2},
+    {"op":"connect","id":7,"source":6,"lane":0},
+    {"op":"connect","id":8,"source":7,"lane":0},
+    {"op":"connect","id":9,"source":8,"lane":0},
+    {"op":"connect","id":10,"source":9,"lane":3},
+    {"op":"connect","id":11,"source":10,"lane":0},
+    {"op":"connect","id":12,"source":11,"lane":0},
+    {"op":"set_group","group":{"id":1,"name":"Porcelain","collapsed":true,"members":[0,1,2,3],"ports":[{"node":1,"lane":2,"label":"Twist"},{"node":3,"lane":2,"label":"Roughness"},{"node":3,"lane":5,"label":"Geometry"}]}},
+    {"op":"set_group","group":{"id":2,"name":"Lighting","collapsed":true,"members":[6,7,8,9],"ports":[{"node":8,"lane":2,"label":"Heat"},{"node":6,"lane":2,"label":"Fill"},{"node":7,"lane":2,"label":"Rim"},{"node":9,"lane":2,"label":"Key"},{"node":9,"lane":5,"label":"Lights"}]}},
+    {"op":"set_output","id":12}
+]
+"""

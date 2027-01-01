@@ -19,6 +19,8 @@ priv struct ArtPart {
 }
 
 priv struct Artwork {
+    sky:bool=false
+    rig:Option<Rig> = .None
     name: str
     payload: str
     png: bool
@@ -180,7 +182,7 @@ priv fn png_source(name:str, raw:[u8]) -> Option<Artwork> {
 
 priv fn remember_art(mut p: Patch, art: Artwork) -> u8 {
     for i in 0..p.art.len() {
-        if p.art[i].png == art.png && p.art[i].payload == art.payload { return (i+1).to_u8() }
+        if p.art[i].sky==art.sky && p.art[i].png == art.png && p.art[i].rig.is_some()==art.rig.is_some() && p.art[i].payload == art.payload { return (i+1).to_u8() }
     }
     p.art.push(art.clone())
     p.art.len().to_u8()
@@ -189,7 +191,7 @@ priv fn remember_art(mut p: Patch, art: Artwork) -> u8 {
 priv fn prune_art(mut p: Patch) {
     if p.art.len() == 0 { return }
     let ids = std.Vec.filled<u8>(p.art.len()+1,0)
-    for n in p.nodes { if artwork_source(n.kind) && n.asset != 0 { ids[n.asset.to_u64()] = 1 } }
+    for n in p.nodes { if (n.kind==WORLD || artwork_source(n.kind) || rig_source(n.kind)) && n.asset != 0 { ids[n.asset.to_u64()] = 1 } }
     let next: u8 = 0
     for i in 1..ids.len() {
         if ids[i] != 0 { next += 1; ids[i] = next }
@@ -207,15 +209,32 @@ priv fn prune_art(mut p: Patch) {
 priv fn art_budget(p: Patch) -> bool {
     if p.art.len() > ART_LIMIT { return false }
     let total:u64 = 0
-    for item in p.art { total += item.payload.len }
-    total <= ART_TOTAL
+    let models:u64=0
+    let gpu_bytes:u64=0
+    for item in p.art {
+        if item.rig is .Some(rig) {
+            models+=item.payload.len
+            gpu_bytes+=rig.geometry.data.len()*4
+            for image in rig.geometry.images {gpu_bytes+=image.pixels*6}
+        } else if item.sky {models+=item.payload.len;gpu_bytes+=item.w*item.h*12}
+        else { total+=item.payload.len }
+    }
+    total<=ART_TOTAL && models<=4*((GLB_BYTES+2)/3) && gpu_bytes<=167772160
 }
 
 priv fn valid_art_node(p: Patch,n: Node) -> bool {
+    if n.kind==WORLD {return n.asset==0 || (n.asset.to_u64()<=p.art.len() && p.art[n.asset.to_u64()-1].sky)}
+    if rig_source(n.kind) {
+        if n.asset==0 {return true}
+        if n.asset.to_u64()>p.art.len() {return false}
+        let .Some(file)=p.art[n.asset.to_u64()-1].rig else {return false}
+        return if n.kind==MODEL_3D {file.geometry.points>0} else {!file.tree.clips.is_empty()}
+    }
     if !artwork_source(n.kind) { return n.asset == 0 }
     if n.asset == 0 { return n.kind != SVG_LAYER || n.detail == 0 }
     if n.asset.to_u64() > p.art.len() { return false }
     let art = p.art[n.asset.to_u64()-1]
+    if art.rig.is_some() || art.sky {return false}
     if n.kind == PNG_IMAGE { return art.png }
     !art.png && n.detail.to_u64() <= art.parts.len()
 }
@@ -248,7 +267,10 @@ priv struct SavedArt {
     name: str
     @std.Json(omit_empty: true) svg: Option<str> = .None
     @std.Json(omit_empty: true) png_base64: Option<str> = .None
+    @std.Json(omit_empty: true) glb_base64: Option<str> = .None
+    @std.Json(omit_empty: true) hdr_base64: Option<str> = .None
     // Only the descriptive projection is returned to agent clients.
+    @std.Json(omit_empty: true) model: Option<ModelInfo> = .None
     @std.Json(omit_empty: true) id: Option<u64> = .None
     @std.Json(omit_empty: true) format: Option<str> = .None
     @std.Json(omit_empty: true) layers: Option<Vec<str>> = .None
@@ -262,13 +284,16 @@ priv fn art_document(p:Patch,share:bool) -> Option<Vec<SavedArt>> {
         let item=SavedArt {name:a.name.clone()}
         if share {
             item.id = .Some(i+1)
-            item.format = .Some(if a.png { "png" } else { "svg" })
-            if !a.png {
+            item.format = .Some(if a.rig.is_some() {"glb"} else if a.sky {"hdr"} else if a.png { "png" } else { "svg" })
+            if a.rig is .Some(rig) { item.model=.Some(model_info(rig)) }
+            else if !a.png && !a.sky {
                 let layers:Vec<str>=["All artwork"]
                 for part in a.parts {layers.push(part.name.clone())}
                 item.layers=.Some(move layers)
             }
-        } else if a.png { item.png_base64=.Some(a.payload.clone()) }
+        } else if a.sky {item.hdr_base64=.Some(a.payload.clone())}
+        else if a.rig.is_some() {item.glb_base64=.Some(a.payload.clone())}
+        else if a.png { item.png_base64=.Some(a.payload.clone()) }
         else {item.svg=.Some(a.payload.clone())}
         items.push(move item)
     }
@@ -276,6 +301,19 @@ priv fn art_document(p:Patch,share:bool) -> Option<Vec<SavedArt>> {
 }
 
 priv fn restore_art(item:SavedArt) -> Option<Artwork> {
+    if item.model.is_some() {return .None}
+    if item.hdr_base64 is .Some(encoded) {
+        if item.svg.is_some() || item.png_base64.is_some() || item.glb_base64.is_some() || encoded.len>4*((HDR_BYTES+2)/3) {return .None}
+        let bytes=std.enc.base64_decode_vec(encoded,.Standard) ?? return .None
+        let .Ok(art)=hdr_source(item.name,bytes.view_range(0,bytes.len())) else {return .None}
+        return .Some(move art)
+    }
+    if item.glb_base64 is .Some(encoded) {
+        if item.svg.is_some() || item.png_base64.is_some() || encoded.len>4*((GLB_BYTES+2)/3) {return .None}
+        let bytes=std.enc.base64_decode_vec(encoded,.Standard) ?? return .None
+        let .Ok(art)=glb_source(item.name,bytes.view_range(0,bytes.len())) else {return .None}
+        return .Some(move art)
+    }
     if item.svg.is_some()==item.png_base64.is_some() {return .None}
     if item.svg is .Some(svg) {return svg_source(item.name,svg)}
     let .Some(data)=item.png_base64 else {return .None}

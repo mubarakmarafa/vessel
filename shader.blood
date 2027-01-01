@@ -519,6 +519,7 @@ float3 unitMesh(uint v,constant float* d,thread float3& normal,constant float* s
     return v<12 ? a : v<24 ? a.zxy : a.yzx;
 }
 float meshSmoothness(float kind, float detail) {
+    if(kind==$MODEL_3D) return 1.;
     if(kind==$CURVE_TUBE && detail<0.) return -1.-detail;
     if(kind==$SUBDIVISION_SURFACE || kind==$MESH_BEVEL || kind==$EXTRUDE_FACES) return detail;
     if(kind==73) return 1.0;
@@ -1100,6 +1101,9 @@ Surface finishSurface(uint id,constant Params &u,constant float *d,constant floa
     float softness=d[353]<=0 ? -d[353] : d[353]-1.;
     float yaw=gridView ? -.12 : .53;
     float pitch=gridView ? -.43 : -.46;
+    // A single imported subject opens close to eye level. Joined objects
+    // always share the studio view and a wired camera owns its own pose.
+    if(d[0]==$MODEL_3D && source<0 && d[353]<=0.) {yaw=.32; pitch=.12;}
     yaw+=d[348];
     pitch+=d[347];
     if(shot[12]<=0.) {
@@ -1109,6 +1113,10 @@ Surface finishSurface(uint id,constant Params &u,constant float *d,constant floa
     float3 key=normalize(float3(-.55,.85,.52));
     key.yz=turn(key.yz,d[351]);
     key.xz=turn(key.xz,d[352]);
+    if(d[349]<0.) {
+        key=float3(sin(d[352])*cos(d[351]),sin(d[351]),cos(d[352])*cos(d[351]));
+        if(shot[12]<=0.) {key.xz=turn(key.xz,yaw);key.yz=turn(key.yz,pitch);}
+    }
     float3 shadow=lightCoords(p,key);
     if(u.operation<0) return {float4(shadow,1),0,0,0,0,0,0,0,float2(0),0,0};
     // Shadows stay in the light's space. Only the main pass transforms
@@ -1136,6 +1144,8 @@ Surface finishSurface(uint id,constant Params &u,constant float *d,constant floa
             float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice,float2(0.),distance),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal,objectNormal};
 }
 
+fragment float4 hitSubject(constant float4 &code [[buffer(0)]]) { return code; }
+
 vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
     constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
@@ -1161,7 +1171,8 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
     constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
     constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
     constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
-    constant float &mode [[buffer(6)]],device const float4 *mesh [[buffer(7)]],texture3d<half> lattice [[texture(1)]]) {
+    constant float &mode [[buffer(6)]],device const float4 *mesh [[buffer(7)]],
+    device const float4 *original [[buffer(8)]],texture3d<half> lattice [[texture(1)]]) {
     float3 center=0,normal,pattern,objectNormal;
     bool visible=true;
     float3 p;
@@ -1172,7 +1183,21 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
         if(mode==$SURFACE) p=motion[2*v].xyz;
     }
     if(!visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
-    return finishSurface(id,u,d,samples,ram,shot,lattice,p,normal,pattern,pattern,center,objectNormal,siteFactor(id,d));
+    Surface s=finishSurface(id,u,d,samples,ram,shot,lattice,p,normal,pattern,pattern,center,objectNormal,siteFactor(id,d));
+    if(d[0]==$MODEL_3D && u.operation>=0.) {
+        s.smoothness=mesh[2*v+1].w;
+        if(d[2]>0.) {
+            float4 base=original[8*v+5],uv=original[8*v+6],glow=original[8*v+7];
+            uint packedFinish=uint(glow.w);
+            s.albedo=base.xyz;
+            s.finish.xy=float2(packedFinish&1023u,packedFinish>>10)/1023.;
+            s.pattern=float3(uv.xy,0);
+            s.siteTime=uv.zw;
+            s.centroid.x=base.a;
+            s.objectNormal=glow.xyz;
+        }
+    }
+    return s;
 }
 
 // Integrate a smooth, separable footprint. The hardware performs each
@@ -1246,7 +1271,9 @@ float3 studio(float3 r,float rough) {
     float horizon=exp(-abs(r.y+.54)/(.03+soft));
     return ambient+float3(.9,.94,1)*(2.7*top+4.0*window*strip)+float3(1.7,.92,.55)*horizon;
 }
-float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height) {
+${light_shader()}
+float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height,
+                  constant Lighting &lights,texture2d<float> environment) {
     float3 n=normalize(cross(dfdx(s.view),dfdy(s.view)));
     float3 eye=normalize(float3(0,0,4.5)-s.view);
     if(dot(n,eye)<0) n=-n;
@@ -1267,7 +1294,8 @@ float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height) {
     float rough=clamp(s.finish.x,.02,1.0);
     float metal=s.finish.y;
     float soft=s.shadow.w;
-    float power=s.finish.z*visibility(s.shadow.xyz,s.finish.w,shadowMap,soft,s.pos.xy);
+    float shade=visibility(s.shadow.xyz,s.finish.w,shadowMap,soft,s.pos.xy);
+    float power=s.finish.z*shade;
     float rim=pow(1-saturate(dot(n,eye)),3.0);
     float spec=pow(saturate(dot(n,normalize(key+eye))),clamp(4.6/(rough*rough),4.6,512.0));
     float3 matte=s.albedo*(.08+1.5*cosine*power)+float3(.42,.64,.96)*rim+(3.2-3.1*rough)*spec*power;
@@ -1283,7 +1311,9 @@ float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height) {
     polished+=spec*power*s.albedo*3;
     uint mode=uint(s.emission.y+.5);
     float profile=mode==1 ? rim : mode==2 ? saturate(dot(n,eye)) : 1;
-    float3 result=mode>=3 ? float3(0) : mix(matte,polished,metal);
+    float3 result=mode>=3 ? float3(0) : lights.config.x>0.
+        ? illuminate(s.view,n,eye,s.albedo,rough,metal,1.,shade,lights,environment)
+        : mix(matte,polished,metal);
     return float4(result+s.albedo*s.emission.x*profile,1);
 }
 
@@ -1327,15 +1357,17 @@ float3 contourLight(float3 low,float time,float3 site,uint id,constant float* d,
 }
 
 // Keep the ordinary material pipeline free of per-pixel field evaluation.
-fragment float4 surface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]]) {
-    return litSurface(s,shadowMap,false,0);
+fragment float4 surface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]]) {
+    return litSurface(s,shadowMap,false,0,lights,environment);
 }
 // Diffuse materials with very broad highlights can share shading across
 // covered samples of one primitive. Evaluate the normal inside its coverage,
 // retaining full MSAA on silhouettes, narrow walls and intersections.
-fragment float4 matteSurface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]]) {
+fragment float4 matteSurface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]]) {
     s.normal=s.centroid;
-    return litSurface(s,shadowMap,false,0);
+    return litSurface(s,shadowMap,false,0,lights,environment);
 }
 // Scatter integrates its thin emissive edge with screen-space derivatives.
 // Evaluate it once per covered pixel. Keep subpixel normals for lit surfaces.
@@ -1345,6 +1377,7 @@ fragment float4 scattered(Surface s [[stage_in]],constant float* d [[buffer(1)]]
     return float4(contourLight(s.albedo,s.siteTime.y,s.centroid,uint(s.siteTime.x),d,samples,ram,lattice),1);
 }
 fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
                          constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
                          constant float* ram [[buffer(3)]],
     texture3d<half> lattice [[texture(1)]]) {
@@ -1357,10 +1390,11 @@ fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[textu
         uint start=$MODIFIERS+uint(d[374])*$WARP_FLOATS;
         h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
     }
-    return litSurface(s,shadowMap,count>0,h);
+    return litSurface(s,shadowMap,count>0,h,lights,environment);
 }
 
 ${pbr_shader()}
+${rig_shader()}
 
 // One compute dispatch per pass. Blur runs once per axis. Distances on the 864 × 540
 // output are doubled here because the linear working textures are 1728 × 1080.

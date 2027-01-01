@@ -1,0 +1,252 @@
+namespace vessel
+
+// glTF quaternions use xyzw. Keep local rotations in that representation
+// through keyframe interpolation and clip fades. Form matrices only once,
+// while traversing the joint hierarchy.
+@derive(Copy)
+priv struct Rotor { x:f32=0.0, y:f32=0.0, z:f32=0.0, w:f32=1.0 }
+@derive(Copy)
+priv struct RigLocal {
+    offset:V3=V3 {}
+    rotation:Rotor=Rotor {}
+    scale:V3=V3 {x:1.0,y:1.0,z:1.0}
+}
+priv struct RigPart {
+    name:str=""
+    local:RigLocal=RigLocal {}
+    matrix:Option<Pose> = .None
+    parent:u64=NONE
+    active:bool=false
+    joint:bool=false
+    first:u64=0
+    morphs:u64=0
+}
+@derive(Copy)
+priv struct RigJoint { node:u64, inverse:Pose=Pose {} }
+priv struct RigLabel { node:u64, name:str }
+priv struct Skeleton {
+    nodes:Vec<RigPart>=[]
+    named:std.Map<str,u64> = std.Map.new<str,u64>()
+    morph_names:Vec<str>=[]
+    order:Vec<u64>=[]
+    palette:Vec<RigJoint>=[]
+    skin_offsets:Vec<u64>=[]
+    bones:Vec<RigLabel>=[]
+    targets:Vec<RigLabel>=[]
+    weights:Vec<f32>=[]
+    clips:Vec<RigClip>=[]
+    fit:Pose=Pose {}
+}
+priv fn rig_product(a:Pose,b:Pose) -> Pose {
+    Pose {
+        right:projected(a,b.right,V3 {})
+        up:projected(a,b.up,V3 {})
+        out:projected(a,b.out,V3 {})
+        origin:projected(a,b.origin,a.origin)
+    }
+}
+priv fn rig_safe(p:Pose) -> bool {
+    v_dot(p.right,p.right)<1.0e16 && v_dot(p.up,p.up)<1.0e16 && v_dot(p.out,p.out)<1.0e16 && v_dot(p.origin,p.origin)<1.0e16
+}
+priv fn rotor_dot(a:Rotor,b:Rotor) -> f32 { a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w }
+priv fn rotor_unit(q:Rotor) -> Rotor {
+    let l=rotor_dot(q,q)
+    if !(l>1.0e-12) { return Rotor {} }
+    let f=1.0/std.f32.sqrt(l)
+    Rotor {x:q.x*f,y:q.y*f,z:q.z*f,w:q.w*f}
+}
+priv fn rotor_mix(a:Rotor,b:Rotor,t:f32) -> Rotor {
+    let c=rotor_dot(a,b)
+    let dir:f32=if c<0.0 {-1.0} else {1.0}
+    let x=1.0-t
+    let y=t
+    if std.f32.abs(c)<0.9995 {
+        let theta=std.f32.acos(c*dir)
+        let d=std.f32.sin(theta)
+        x=std.f32.sin(x*theta)/d
+        y=std.f32.sin(y*theta)/d
+    }
+    y*=dir
+    rotor_unit(Rotor {x:x*a.x+y*b.x,y:x*a.y+y*b.y,z:x*a.z+y*b.z,w:x*a.w+y*b.w})
+}
+priv fn rig_matrix(t:RigLocal) -> Pose {
+    let q=t.rotation
+    let x=q.x
+    let y=q.y
+    let z=q.z
+    let w=q.w
+    Pose {
+        right:v_mul(V3 {x:1.0-2.0*(y*y+z*z),y:2.0*(x*y+w*z),z:2.0*(x*z-w*y)},t.scale.x)
+        up:v_mul(V3 {x:2.0*(x*y-w*z),y:1.0-2.0*(x*x+z*z),z:2.0*(y*z+w*x)},t.scale.y)
+        out:v_mul(V3 {x:2.0*(x*z+w*y),y:2.0*(y*z-w*x),z:1.0-2.0*(x*x+y*y)},t.scale.z)
+        origin:t.offset
+    }
+}
+priv fn glb_pose(m:[f32;16]) -> Result<Pose,str> {
+    let p=Pose {
+        right: V3 {x:m[0],y:m[1],z:m[2]}
+        up: V3 {x:m[4],y:m[5],z:m[6]}
+        out: V3 {x:m[8],y:m[9],z:m[10]}
+        origin: V3 {x:m[12],y:m[13],z:m[14]}
+    }
+    if !rig_safe(p) || m[3]!=0.0 || m[7]!=0.0 || m[11]!=0.0 || m[15]!=1.0 {return .Err(GLB_SHAPE)}
+    .Ok(p)
+}
+priv fn glb_part(n:GlbNode) -> Result<RigPart,str> {
+    let t=RigLocal {}
+    if !n.matrix.is_empty() {
+        if n.matrix.len()!=16 || !n.translation.is_empty() || !n.rotation.is_empty() || !n.scale.is_empty() { return .Err(GLB_SHAPE) }
+        let values:[f32;16]=[0.0;16]
+        for j in 0..16 {values[j]=n.matrix[j]}
+        return .Ok(RigPart {matrix:.Some(glb_pose(values)?)})
+    }
+    if !n.translation.is_empty() {
+        if n.translation.len()!=3 {return .Err(GLB_SHAPE)}
+        t.offset=V3 {x:n.translation[0],y:n.translation[1],z:n.translation[2]}
+    }
+    if !n.scale.is_empty() {
+        if n.scale.len()!=3 {return .Err(GLB_SHAPE)}
+        t.scale=V3 {x:n.scale[0],y:n.scale[1],z:n.scale[2]}
+    }
+    if !n.rotation.is_empty() {
+        if n.rotation.len()!=4 {return .Err(GLB_SHAPE)}
+        let r=Rotor {x:n.rotation[0],y:n.rotation[1],z:n.rotation[2],w:n.rotation[3]}
+        if !(std.f32.abs(rotor_dot(r,r)-1.0)<0.01) {return .Err(GLB_SHAPE)}
+        t.rotation=rotor_unit(r)
+    }
+    if !rig_safe(rig_matrix(t)) {return .Err(GLB_SHAPE)}
+    .Ok(RigPart {local:t})
+}
+priv fn glb_label(name:str,role:str,i:u64) -> str {
+    let s=name.trim()
+    if s.is_empty() || s.contains("\n") || s.contains("\r") || s.contains("\t") || s.contains("\0") { return "$role ${i+1}" }
+    if s.len>120 {return s[0..s.floor_char_boundary(120)].clone()}
+    s.clone()
+}
+
+// Build a parent-first order without recursion. Reject cycles, duplicate
+// parents and scene references before any joint or animation can use them.
+priv fn glb_tree(doc:GlbDocument) -> Result<Skeleton,str> {
+    let tree=Skeleton {}
+    let count=doc.nodes.len()
+    for n in doc.nodes {
+        let part=glb_part(n)?
+        if n.mesh is .Some(id) {
+            if id>=doc.meshes.len() || doc.meshes[id].primitives.is_empty() {return .Err(GLB_RANGE)}
+            let m=doc.meshes[id]
+            part.first=tree.weights.len()
+            part.morphs=m.primitives[0].targets.len()
+            if part.morphs>GLB_TARGETS || part.first+part.morphs>16384 {return .Err("Reduce the number of morph targets in this GLB.")}
+            let w=if n.weights.is_empty() {m.weights} else {n.weights}
+            if !w.is_empty() && w.len()!=part.morphs {return .Err(GLB_SHAPE)}
+            for k in 0..part.morphs {
+                let a=if w.is_empty() {0.0} else {w[k]}
+                if !(std.f32.abs(a)<10000.0) {return .Err(GLB_SHAPE)}
+                tree.weights.push(a)
+            }
+        } else if n.skin.is_some() || !n.weights.is_empty() {return .Err(GLB_SHAPE)}
+        part.name=n.name.clone()
+        tree.nodes.push(move part)
+    }
+    for i in 0..count {
+        for child in doc.nodes[i].children {
+            if child>=count || tree.nodes[child].parent!=NONE {return .Err("Each node in the GLB must have at most one parent.")}
+            tree.nodes[child].parent=i
+        }
+    }
+    let scene=doc.scene.unwrap_or(0)
+    if doc.scenes.is_empty() {
+        if doc.scene.is_some() {return .Err(GLB_RANGE)}
+        for i in 0..count {tree.nodes[i].active=true}
+    } else {
+        if scene>=doc.scenes.len() {return .Err(GLB_RANGE)}
+        for r in doc.scenes[scene].nodes {
+            if r>=count || tree.nodes[r].parent!=NONE || tree.nodes[r].active {return .Err(GLB_RANGE)}
+            tree.nodes[r].active=true
+        }
+    }
+    for i in 0..count {if tree.nodes[i].parent==NONE {tree.order.push(i)}}
+    let j:u64=0
+    while j<tree.order.len() {
+        let id=tree.order[j]
+        let active=tree.nodes[id].active
+        for child in doc.nodes[id].children {
+            tree.nodes[child].active=active
+            tree.order.push(child)
+        }
+        j+=1
+    }
+    if j!=count {return .Err("A parent loop was found in this GLB.")}
+    // Do not infer identity from the index of a joint in another export.
+    // Ambiguous or absent names are allowed for the asset's own clips.
+    for i in 0..count {
+        let name=tree.nodes[i].name
+        if !tree.nodes[i].active || name.is_empty() || name.len>256 {continue}
+        let unique=tree.named.get_cloned(name).is_none()
+        tree.named.insert(name.clone(),if unique {i} else {NONE})
+    }
+    .Ok(move tree)
+}
+priv fn glb_skins(doc:GlbDocument,d:GlbData,mut tree:Skeleton) -> Result<bool,str> {
+    for skin in doc.skins {
+        tree.skin_offsets.push(tree.palette.len())
+        let count=skin.joints.len()
+        if count==0 || count>GLB_NODES || count+tree.palette.len()>8192 {return .Err("Reduce the number of skin joints in this model.")}
+        if skin.skeleton is .Some(root) && root>=doc.nodes.len() {return .Err(GLB_RANGE)}
+        let inv=GlbStream {}
+        if skin.inverse is .Some(id) {
+            inv=glb_floats(d,id,16)?
+            if inv.count<count {return .Err(GLB_SHAPE)}
+        }
+        let used=std.Vec.filled<bool>(tree.nodes.len(),false)
+        for j in 0..count {
+            let node=skin.joints[j]
+            if node>=tree.nodes.len() || used[node] {return .Err(GLB_RANGE)}
+            used[node]=true
+            let transform=Pose {}
+            if inv.count>0 {
+                let v:[f32;16]=[0.0;16]
+                for k in 0..16 {v[k]=glb_float(d,inv,j,k)}
+                transform=glb_pose(v)?
+            }
+            if !tree.nodes[node].joint && tree.nodes[node].active {
+                tree.bones.push(RigLabel {node,name:glb_label(doc.nodes[node].name,"Joint",node)})
+            }
+            tree.nodes[node].joint=true
+            tree.palette.push(RigJoint {node,inverse:transform})
+        }
+    }
+    for i in 0..doc.nodes.len() {
+        if !tree.nodes[i].active {continue}
+        if doc.nodes[i].skin is .Some(id) {
+            if id>=doc.skins.len() {return .Err(GLB_RANGE)}
+            for joint in doc.skins[id].joints { if !tree.nodes[joint].active {return .Err(GLB_RANGE)} }
+        }
+    }
+    .Ok(true)
+}
+
+@derive(Copy)
+priv struct RigEdit { node:u64, rotation:Pose }
+priv fn rig_matrices(tree:Skeleton,sample:RigSample,edits:Vec<RigEdit>) -> Result<Vec<Pose>,str> {
+    let world=std.Vec.filled<Pose>(tree.nodes.len(),Pose {})
+    for id in tree.order {
+        let node=tree.nodes[id]
+        let local=if node.matrix is .Some(m) {m} else {rig_matrix(sample.locals[id])}
+        for edit in edits {
+            if edit.node==id {local=rig_product(local,edit.rotation)}
+        }
+        let base=if node.parent==NONE {tree.fit} else {world[node.parent]}
+        let p=rig_product(base,local)
+        if !rig_safe(p) {return .Err("Reduce the scale of the GLB hierarchy.")}
+        world[id]=p
+    }
+    let joints:Vec<Pose>=[]
+    joints.reserve(tree.palette.len())
+    for j in tree.palette {
+        let skin=rig_product(world[j.node],j.inverse)
+        if !rig_safe(skin) {return .Err("Reduce the range of the GLB bind matrices.")}
+        joints.push(skin)
+    }
+    .Ok(move joints)
+}

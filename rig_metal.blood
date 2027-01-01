@@ -1,0 +1,76 @@
+namespace vessel
+
+// Bind geometry is shared across the board. The deformed stream belongs
+// to one draw, since two characters may use distinct external controls.
+priv const SKIN_BUFFER:u64=6
+priv fn skin_storage(entries:Vec<LayerHistory>,path:u64,slot:u64,count:u64) -> Option<Obj> {
+    for h in entries {
+        if h.path==path && h.slot==slot && h.motion.mode==SKIN_BUFFER && h.motion.items==count {
+            return .Some(h.texture)
+        }
+    }
+    .None
+}
+priv fn posed_cage(entries:Vec<LayerHistory>,m:PackedMesh,path:u64,slot:u64) -> Option<Obj> {
+    if m.rig.is_some() {return skin_storage(entries,path,slot,m.points)}
+    cage_storage(entries,m)
+}
+priv fn pose_draw(mut gpu:Renderer,cb:Obj,m:PackedMesh,path:u64,slot:u64,mut next:Vec<LayerHistory>) -> bool needs {Metal} {
+    let .Some(skin)=m.rig else {return true}
+    let .Some(source)=cage_storage(next,m) else {return false}
+    if gpu.skinner.is_none() {gpu.skinner=compute_pipeline(gpu.device,gpu.library,c"poseModel")}
+    let .Some(pipe)=gpu.skinner else {return false}
+    let saved:Option<Obj>=if skin_storage(gpu.trails,path,slot,m.points) is .Some(last) { .Some(Metal.retain(last)) }
+        else { Metal.scratch(gpu.device,m.points*32,32) }
+    let .Some(storage)=saved else {return false}
+    next.push(LayerHistory {path,slot,motion:Motion {mode:SKIN_BUFFER,items:m.points},texture:storage})
+    let c=Metal.compute(cb)
+    defer Metal.end(c)
+    Metal.setCompute(c,pipe)
+    Metal.dataBuffer(c,source,0,0)
+    let size=skin.palette.len()*4
+    let values=skin.palette[0..skin.palette.len()]
+    if size<=4096 {Metal.computeValues(c,values,size,1)}
+    else {
+        let .Some(buffer)=Metal.drawBuffer(gpu.device,values,size,0) else {return false}
+        Metal.dataBuffer(c,buffer,0,1)
+        Metal.release(buffer)
+    }
+    Metal.dataBuffer(c,storage,0,2)
+    Metal.dispatch(c,Size3 {width:m.points,height:1},Size3 {width:64,height:1})
+    true
+}
+priv fn import_maps(p:Patch,mut skin:SkinDraw,mut maps:Vec<MapSource>) {
+    let .Some(asset)=p.art[skin.asset.to_u64()-1].rig else {return}
+    for i in 0..asset.geometry.images.len() {
+        let part=(i+1).to_u16()
+        let found=for j in 0..maps.len() {
+            if maps[j].asset==skin.asset && maps[j].part==part {break (j+1).to_u16()}
+        } else {0u16}
+        if found==0 {
+            let img=asset.geometry.images[i]
+            maps.push(MapSource {asset:skin.asset,part,pixels:img.pixels,srgb:true})
+            found=maps.len().to_u16()
+        }
+        skin.maps[i]=found
+    }
+}
+priv fn rig_finish(mesh:Mesh) -> bool {
+    if mesh.cage.rig is .Some(skin) {skin.original} else {false}
+}
+priv fn needs_cutout(mesh:Mesh) -> bool {
+    if mesh.cage.rig is .Some(skin) {skin.original && skin.masked} else {false}
+}
+priv fn bind_rig(gpu:Renderer,r:Obj,mesh:Mesh) -> bool needs {Metal} {
+    let .Some(skin)=mesh.cage.rig else {return false}
+    let .Some(material)=gpu.maps else {return false}
+    let .Some(pipe)=(if skin.masked {material.cutout} else {material.rigged}) else {return false}
+    Metal.setRender(r,pipe)
+    for i in 0..RIG_MAPS {
+        let slot=skin.maps[i].to_u64()
+        if slot>material.slots.len() {return false}
+        let tex=if slot==0 {material.empty} else {gpu.art.tiles[material.slots[slot-1]].texture}
+        Metal.fragmentTexture(r,tex,i+2)
+    }
+    true
+}

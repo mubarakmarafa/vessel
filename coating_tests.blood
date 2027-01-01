@@ -161,24 +161,24 @@ test "Metal reuses PBR channels across frames and invalidates the changed asset 
         p.nodes[0].asset=1
         p.nodes[1].asset=1
         p.nodes[2].asset=1
-        assert frame(mut gpu,evaluate(p,0.0),zero,zero,true,256) != 0
+        assert frame(mut gpu,evaluate(p,0.0),zero,zero,true,256,p.art) != 0
         assert gpu.art.tiles.len()==2 && gpu.maps.is_some()
         let rgb=gpu.art.tiles[0].texture.raw
         let data=gpu.art.tiles[1].texture.raw
         assert data!=rgb
         p.nodes[3].value=85
-        assert frame(mut gpu,evaluate(p,0.2),zero,zero,false,256) != 0
+        assert frame(mut gpu,evaluate(p,0.2),zero,zero,false,256,p.art) != 0
         assert gpu.art.tiles.len()==2 && gpu.art.tiles[0].texture.raw==rgb && gpu.art.tiles[1].texture.raw==data
         // Same asset index and filename. Only the payload has changed.
         p.art[0]=p.art[1].clone()
-        assert frame(mut gpu,evaluate(p,0.5),zero,zero,false,256) != 0
+        assert frame(mut gpu,evaluate(p,0.5),zero,zero,false,256,p.art) != 0
         let .Some(refreshed) = gpu.maps else {assert false;return}
         assert refreshed.slots.len()==2
         assert gpu.art.tiles[refreshed.slots[0]].texture.raw!=rgb
         assert gpu.art.tiles[refreshed.slots[1]].texture.raw!=data
         for k in 0..14 { trim_illustrator(mut gpu.art) }
         assert gpu.art.tiles.is_empty()
-        assert frame(mut gpu,evaluate(p,0.9),zero,zero,true,256) != 0
+        assert frame(mut gpu,evaluate(p,0.9),zero,zero,true,256,p.art) != 0
         assert gpu.art.tiles.len()==2
     }
 }
@@ -217,11 +217,11 @@ test "PBR travels with nested path instances and shares an image with an ordinar
         let .Some(gpu) = open_gpu() else {assert false;return}
         defer close_gpu(move gpu)
         let zero = std.buf.filled<f32>(1024,0.0)
-        assert frame(mut gpu,plan,zero,zero,true,360)!=0
+        assert frame(mut gpu,plan,zero,zero,true,360,saved.art)!=0
         let .Some(passes) = gpu.maps else {assert false;return}
         assert passes.standard.is_some() && passes.placed.is_some() && passes.slots.len()==1
         p.nodes[4].src=gold
-        assert frame(mut gpu,evaluate(p,0.1),zero,zero,false,360)!=0
+        assert frame(mut gpu,evaluate(p,0.1),zero,zero,false,360,p.art)!=0
         assert gpu.art.tiles.len()==1
     }
 }

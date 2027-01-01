@@ -1,0 +1,107 @@
+namespace vessel
+
+// Radiance picture files store one exponent for the three linear
+// channels. Keep that range intact all the way into the Metal texture.
+// https://radsite.lbl.gov/radiance/refer/filefmts.pdf, pp. 31–32.
+priv const HDR_BYTES:u64=16777216
+priv const HDR_LIMIT:u64=8388608
+priv const HDR_HELP:str="Choose a local Radiance RGBE .hdr panorama (up to 8 MP, 16 MiB)."
+priv const HDR_DATA:str="The HDR pixel data is incomplete or invalid."
+priv struct SkyImage {w:u64,h:u64,pixels:Vec<u8>}
+
+priv fn hdr_line(bytes:[u8],mut i:u64) -> Option<str> {
+    let start=i
+    while i<bytes.len && i<65536 && bytes[i]!=10 {i+=1}
+    if i>=bytes.len || i>=65536 {return .None}
+    let line=std.text.from_utf8_slice(bytes[start..i]) ?? return .None
+    i+=1
+    .Some(line.trim().clone())
+}
+
+priv fn hdr_scan(bytes:[u8],mut at:u64,w:u64,mut line:Vec<u8>) -> bool {
+    if at+4>bytes.len {return false}
+    if w>=8 && bytes[at]==2 && bytes[at+1]==2 && bytes[at+2]<128 {
+        if bytes[at+2].to_u64()*256+bytes[at+3].to_u64()!=w {return false}
+        at+=4
+        for c in 0..4 {
+            let x:u64=0
+            while x<w {
+                if at>=bytes.len {return false}
+                let code=bytes[at].to_u64()
+                at+=1
+                let len=if code>128 {code-128} else {code}
+                let used=if code>128 {1u64} else {len}
+                if len==0 || x+len>w || at+used>bytes.len {return false}
+                for j in 0..len {line[(x+j)*4+c]=bytes[at+if used==1 {0} else {j}]}
+                x+=len
+                at+=used
+            }
+        }
+        return true
+    }
+    // Flat RGBE and the original Radiance repeat code.
+    let x:u64=0
+    let stride:u64=1
+    while x<w {
+        if at+4>bytes.len {return false}
+        if bytes[at]==1 && bytes[at+1]==1 && bytes[at+2]==1 {
+            if x==0 || stride>w {return false}
+            let run=bytes[at+3].to_u64()*stride
+            if x+run>w {return false}
+            for j in 0..run {for c in 0..4 {line[4*(x+j)+c]=line[4*(x-1)+c]}}
+            x+=run
+            stride*=256
+        } else {
+            for c in 0..4 {line[x*4+c]=bytes[at+c]}
+            x+=1
+            stride=1
+        }
+        at+=4
+    }
+    true
+}
+priv fn read_sky(bytes:[u8]) -> Result<SkyImage,str> {
+    if bytes.len>HDR_BYTES {return .Err(HDR_HELP)}
+    let at:u64=0
+    let .Some(magic)=hdr_line(bytes,mut at) else {return .Err(HDR_HELP)}
+    if magic!="#?RADIANCE" && magic!="#?RGBE" {return .Err(HDR_HELP)}
+    let format=false
+    loop {
+        let .Some(line)=hdr_line(bytes,mut at) else {return .Err(HDR_HELP)}
+        if line.is_empty() {break}
+        if line.starts_with("FORMAT=") {
+            if line!="FORMAT=32-bit_rle_rgbe" {return .Err("Use a Radiance RGBE panorama in linear RGB.")}
+            format=true
+        }
+    }
+    if !format {return .Err(HDR_HELP)}
+    let .Some(res)=hdr_line(bytes,mut at) else {return .Err(HDR_HELP)}
+    let tokens:Vec<str>=[]
+    for part in res.replace("\t"," ").split(" ") {
+        if !part.is_empty() {tokens.push(part.clone())}
+        if tokens.len()>4 {return .Err(HDR_HELP)}
+    }
+    if tokens.len()!=4 || (tokens[0]!="-Y" && tokens[0]!="+Y") || (tokens[2]!="+X" && tokens[2]!="-X") {return .Err("Export the HDR in Y then X scanline order.")}
+    let h=std.num.parse_u64(tokens[1]) ?? return .Err(HDR_HELP)
+    let w=std.num.parse_u64(tokens[3]) ?? return .Err(HDR_HELP)
+    if w<1 || h<1 || w>8192 || h>8192 || w*h>HDR_LIMIT || at+4*h>bytes.len {return .Err(HDR_HELP)}
+    let flip_x=tokens[2]=="-X"
+    let flip_y=tokens[0]=="+Y"
+    let pixels=std.Vec.filled<u8>(w*h*4,0)
+    let line=std.Vec.filled<u8>(w*4,0)
+    for y in 0..h {
+        if !hdr_scan(bytes,mut at,w,mut line) {return .Err(HDR_DATA)}
+        let base=(if flip_y {h-1-y} else {y})*w
+        for x in 0..w {
+            let j=4*(base+if flip_x {w-1-x} else {x})
+            for c in 0..4 {pixels[j+c]=line[4*x+c]}
+        }
+    }
+    .Ok(SkyImage {w,h,pixels:move pixels})
+}
+
+priv fn hdr_source(name:str,raw:[u8]) -> Result<Artwork,str> {
+    let img=read_sky(raw)?
+    .Ok(Artwork {name:art_name(name),payload:std.enc.base64_str(raw,.Standard),png:false,sky:true,w:img.w,h:img.h})
+}
+priv fn hdr_file(path:str) -> bool {std.text.ascii_lower_str(path).ends_with(".hdr")}

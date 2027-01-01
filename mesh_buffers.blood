@@ -10,9 +10,20 @@ priv fn cage_storage(entries: Vec<LayerHistory>,m: PackedMesh) -> Option<Obj> {
     }
     .None
 }
-priv fn upload_cage(gpu: Renderer,m: PackedMesh,mut next: Vec<LayerHistory>) -> bool needs { Metal } {
+priv fn upload_cage(gpu: Renderer,m: PackedMesh,art:Vec<Artwork>,mut next: Vec<LayerHistory>) -> bool needs { Metal } {
     if !indexed_mesh(m) || cage_storage(next,m).is_some() { return true }
     let buffer = if cage_storage(gpu.trails,m) is .Some(old) { Metal.retain(old) }
+    else if m.rig is .Some(skin) {
+        // The GLB's immutable vertex and index stream stays on the asset.
+        // Borrow it only on a cache miss, never copy it into a frame plan.
+        let id=skin.asset.to_u64()
+        if id==0 || id>art.len() {return false}
+        let .Some(source)=art[id-1].rig else {return false}
+        let g=source.geometry
+        if g.key!=m.key || g.data.is_empty() {return false}
+        let .Some(storage)=Metal.drawBuffer(gpu.device,g.data[0..g.data.len()],g.data.len()*4,0) else {return false}
+        storage
+    }
     else if m.data.is_empty() {
         let words = index_data(m.key)
         if words.len() != m.key[1].to_u64() { return false }
@@ -30,7 +41,7 @@ priv fn packed_draw(mesh: Mesh) -> bool { mesh.cage.points > 0 || mesh.motion.mo
 priv fn cage_shader() -> str {
     """
 bool modeledMesh(constant float *d) {
-    return (d[0]==$CURVE_TUBE && d[2]<0.) || d[0]==$JOIN ||
+    return d[0]==$MODEL_3D || (d[0]==$CURVE_TUBE && d[2]<0.) || d[0]==$JOIN ||
            d[0]==$SUBDIVISION_SURFACE || d[0]==$MESH_BEVEL || d[0]==$EXTRUDE_FACES;
 }
 float3 modelVertex(uint v,constant float *d,thread float3 &normal,constant float *shot,device const float4 *mesh) {

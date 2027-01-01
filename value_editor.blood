@@ -3,8 +3,11 @@ namespace vessel
 // These controls use screen points. Only handles on a drawing (a ramp stop,
 // the Output frame, a node) travel in the coordinate system of the board.
 priv const VALUE_MENU: u8 = 15
-priv enum ValueAction { Open(u64), Text(str), Choose(u64), Apply }
+priv enum ValueAction { Open(u64), Text(str), Choose(u64), Apply, Move(ui.KeyIn), Hover(u64), Scroll(f32) }
 priv struct ValueEdit {
+    matches:Vec<u64>=[]
+    cursor:u64=0
+    scroll:f32=0.0
     id: u64 = NONE
     detail: bool = false
     tune:u64=NONE
@@ -59,8 +62,10 @@ priv fn scrub_tip(s: State) -> str {
         if n.kind==FLOAT_CURVE && y>=BODY_START && y<BODY_START+CURVE_CHART {
             return "Drag the end points and the two Bézier handles"
         }
+        if (rig_source(n.kind) || n.kind==WORLD) && row_hit(y,BODY_START) {return model_file_hint(s.patch,id)}
         if (event_node(n.kind) || model_kind(n.kind)) && tune_hit(n,y)!=NONE {
             let slot=tune_hit(n,y)
+            if rig_kind(n.kind) && slot>=9 {return "Choose ${tuning_label(n.kind,slot)}"}
             if slot==TUNE_FOLD {return "Show or hide motion, lifetime, variation and launch controls"}
             if slot==17 {return "Zero gives each node its own random stream"}
             if n.kind==TRIGGER_DELAY && slot==4 {return "Choose free timing or a beat division"}
@@ -202,6 +207,7 @@ priv fn finish_value(mut s: State,value: u64) {
 
 priv fn value_input(mut s: State,move msg: Msg) {
     if s.amount.id >= s.patch.nodes.len() { s.menu = 0; return }
+    if rig_picker(s.patch,s.amount) {rig_key(mut s,move msg);return}
     match move msg {
         .Escape => { s.menu = 0; s.amount = ValueEdit {} }
         .Amount(.Text(text)) => s.amount.text = move text
@@ -228,6 +234,7 @@ priv fn value_input(mut s: State,move msg: Msg) {
 }
 
 priv fn value_window(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
+    if rig_picker(s.patch,s.amount) {rig_panel(s,w,h,mut v);return}
     let edit = s.amount
     let n = s.patch.nodes[edit.id]
     let k = n.kind

@@ -78,6 +78,7 @@ float3 reflectance(Surface s,float3 N,float3 V,float3 base,float r,float metal,f
     return direct+ao*((1.-envF)*pigment*sky+ambient*envF*(1.-.42*r));
 }
 fragment float4 paintPBR(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+    constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
     constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
     constant float* ram [[buffer(3)]],constant float* info [[buffer(4)]],
     texture3d<half> lattice [[texture(1)]],texture2d<float> pigment [[texture(2)]],
@@ -131,8 +132,10 @@ fragment float4 paintPBR(Surface s [[stage_in]],depth2d<float> shadowMap [[textu
     // Widen specular highlights on small, rapidly changing normals.
     float3 nx=dfdx(N),ny=dfdy(N);
     rough=sqrt(clamp(rough*rough+min(.10,.16*(dot(nx,nx)+dot(ny,ny))),.008,1.));
-    float power=s.finish.z*visibility(s.shadow.xyz,s.finish.w,shadowMap,s.shadow.w,s.pos.xy);
-    float3 lit=reflectance(s,N,V,base,rough,saturate(metal),ao,power);
+    float shade=visibility(s.shadow.xyz,s.finish.w,shadowMap,s.shadow.w,s.pos.xy);
+    float3 lit=lights.config.x>0.
+        ? illuminate(s.view,N,V,base,rough,saturate(metal),ao,shade,lights,environment)
+        : reflectance(s,N,V,base,rough,saturate(metal),ao,s.finish.z*shade);
     uint mode=uint(s.emission.y+.5);
     float front=saturate(dot(N,V));
     float profile=mode==1 ? pow(1.-front,3.) : mode==2 ? front : 1.;
