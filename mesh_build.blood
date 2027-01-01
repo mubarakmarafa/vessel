@@ -4,7 +4,7 @@ namespace vessel
 // Operations after the edit still run in the renderer, including those
 // that vary with an instance or a signal.
 priv const CAGE_FIELD: str = "Use a mesh field of at most 32 nodes. Try position, noise, waves, random, spectrum or a scalar signal."
-priv const CAGE_SOURCE: str = "Connect a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus or a Join of meshes. Apply materials after modeling."
+priv const CAGE_SOURCE: str = "Connect a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus, Ribbon, Curve Tube, Solidify or a Join of meshes. Apply materials after modeling."
 priv const CAGE_DEPTH: str = "Limit each modeling input to 64 nodes, including joined branches."
 priv struct MeshModel {
     cage: Cage
@@ -126,7 +126,7 @@ priv fn append_cage(mut m: Cage,other: Cage) -> bool {
     true
 }
 
-priv fn cage_at(p: Patch,id: u64,live: Signals,mut left: u64) -> Result<MeshModel,str> {
+priv fn cage_at(p: Patch,id: u64,live: Signals,mut left: u64,clock: CurveClock = CurveClock {}) -> Result<MeshModel,str> {
     if id >= p.nodes.len() || !cage_input(p.nodes[id].kind) { return .Err(CAGE_SOURCE) }
     if left == 0 { return .Err(CAGE_DEPTH) }
     left -= 1
@@ -157,17 +157,21 @@ priv fn cage_at(p: Patch,id: u64,live: Signals,mut left: u64) -> Result<MeshMode
     if n.kind == CONE || n.kind == CYLINDER {
         return .Ok(MeshModel { cage: lathe_cage(size.to_u64(),detail.to_f32()*0.01,n.kind == CONE) })
     }
-    let model = match cage_at(p,n.src,live,mut left) {
+    if curve_sweep(n.kind) || n.kind == SOLIDIFY { return sweep_cage(p,id,live,clock) }
+    let model = match cage_at(p,n.src,live,mut left,clock) {
         .Err(reason) => return .Err(move reason)
         .Ok(x) => x
     }
     if n.kind == JOIN {
-        let other = match cage_at(p,n.field,live,mut left) {
+        let other = match cage_at(p,n.field,live,mut left,clock) {
             .Err(reason) => return .Err(move reason)
             .Ok(x) => x
         }
         if !append_cage(mut model.cage,other.cage) { return .Err(CAGE_LIMIT) }
         model.fit = 1.15
+    } else if model.cage.faces.is_empty() {
+        // A fully trimmed sweep can be empty for part of an animation.
+        return .Ok(move model)
     } else if n.kind == TRANSFORM || deformation(n.kind) {
         if !modify_cage(p,id,live,mut model.cage) { return .Err(CAGE_FIELD) }
     } else {

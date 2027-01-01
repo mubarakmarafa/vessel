@@ -22,7 +22,7 @@ priv struct ArcMap {
 
 // Match the five uniform cubic spans in pathFrame. Arc and Helix already
 // have constant speed in their native parameter and need no lookup.
-priv fn spline_sample(i: u64,u: f32,detail: u16) -> V3 {
+priv fn spline_sample(i: u64,u: f32,detail: u16,velocity: bool = false) -> V3 {
     let y: [f32;8] = [-0.760,-0.236,0.669,0.342,-0.616,-0.334,0.152,-0.342]
     let z: [f32;8] = [-0.190,0.091,0.319,-0.274,-0.304,0.304,0.0,-0.304]
     let t = 1.0-u
@@ -31,7 +31,14 @@ priv fn spline_sample(i: u64,u: f32,detail: u16) -> V3 {
     let c = 4.0-6.0*t*t+3.0*t*t*t
     let d = u*u*u
     let scale = detail.to_f32()/600.0
-    V3 { x: (i.to_f32()+u)*0.4-1.0,
+    if velocity {
+        a = -3.0*t*t
+        b = -12.0*u+9.0*u*u
+        c = 12.0*t-9.0*t*t
+        d = 3.0*u*u
+        scale *= 5.0
+    }
+    V3 { x: if velocity { 2.0 } else { (i.to_f32()+u)*0.4-1.0 },
         y: scale*(a*y[i]+b*y[i+1]+c*y[i+2]+d*y[i+3]),
         z: scale*(a*z[i]+b*z[i+1]+c*z[i+2]+d*z[i+3]) }
 }
@@ -138,13 +145,19 @@ priv fn pack_arc(map: ArcMap,cut: Cut,segments: u64,at: u64,mut data: buf<f32>) 
     true
 }
 
+priv fn sweep_segments(p: Patch,src: u64,live: Signals,shape: bool) -> u64 {
+    let path = p.nodes[src]
+    if curve_profile(path.kind) { profile_segments(p,src,live) }
+    else if path.kind == SVG_PATH && shape { 512 }
+    else { driven(p,path,live).to_u64() }
+}
 priv fn pack_trim(p: Patch,id: u64,live: Signals,clock: CurveClock,at: u64,mut data: buf<f32>) -> bool {
     if id >= p.nodes.len() { return false }
     let trimmed = p.nodes[id].kind == TRIM
     let src = if trimmed { p.nodes[id].src } else { id }
     if src >= p.nodes.len() || !original_path(p.nodes[src].kind) { return false }
     let path = p.nodes[src]
-    let segments = if curve_profile(path.kind) { profile_segments(p,src,live) } else if path.kind == SVG_PATH && at == TRIM_SHAPE { 512 } else { driven(p,path,live).to_u64() }
+    let segments = sweep_segments(p,src,live,at == TRIM_SHAPE)
     if segments < 2 || segments > 512 { return false }
     let cut = Cut { span: 1.0 }
     if trimmed { cut = trim_cut(p,id,live,clock) ?? return false }

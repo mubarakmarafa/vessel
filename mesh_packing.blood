@@ -10,7 +10,7 @@ priv struct PackedMesh {
     fit: f32 = 1.15
     shading: f32 = 0.0
 }
-priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64) -> bool {
+priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64,clock: CurveClock) -> bool {
     if left == 0 || id >= p.nodes.len() { return false }
     left -= 1
     let n = p.nodes[id]
@@ -21,6 +21,7 @@ priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64)
     key.push(control_value(p,id,live))
     key.push(n.detail.to_f32())
     if k == TORUS { key.push(extra(p,id).tube) }
+    if curve_sweep(k) || k == SOLIDIFY { return sweep_key(p,id,live,clock,mut key) }
     if k == TRANSFORM {
         let x = extra(p,id)
         for v in [x.x,x.y,x.z,x.rx,x.ry,x.rz,x.spin*live.seconds] { key.push(v) }
@@ -49,9 +50,9 @@ priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64)
             field_stamp(p,f,live,mut key,mut budget)
         }
     }
-    if k == JOIN && !mesh_key(p,n.field,live,mut key,mut left) { return false }
+    if k == JOIN && !mesh_key(p,n.field,live,mut key,mut left,clock) { return false }
     if k == JOIN || cage_node(k) || k == TRANSFORM || deformation(k) || k == SUBDIVIDE {
-        return mesh_key(p,n.src,live,mut key,mut left)
+        return mesh_key(p,n.src,live,mut key,mut left,clock)
     }
     true
 }
@@ -86,10 +87,10 @@ priv fn pack_cage(model: MeshModel,move key: Vec<f32>) -> Result<PackedMesh,str>
 priv fn prepared_cage(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Result<PackedMesh,str> {
     let key: Vec<f32> = []
     let left: u64 = 64
-    if !mesh_key(p,id,live,mut key,mut left) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
+    if !mesh_key(p,id,live,mut key,mut left,clock) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
     for old in clock.cages { if old.key == key { return .Ok(old.clone()) } }
     left = 64
-    match cage_at(p,id,live,mut left) {
+    match cage_at(p,id,live,mut left,clock) {
         .Err(reason) => .Err(move reason)
         .Ok(model) => pack_cage(model,move key)
     }
