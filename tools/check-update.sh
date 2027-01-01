@@ -1,0 +1,37 @@
+#!/bin/sh
+# Compare the anonymous GitHub download with the exact archive already
+# signed by appcast.sh. This check needs no signing identity or GitHub token.
+set -eu
+zip=${1:?Expected the signed Vessel-macOS-arm64.zip}
+feed=docs/updates.xml
+test -s "$zip" && test -s "$feed"
+case "${2:-}" in ''|--live) ;; *) echo "Expected --live or no second argument" >&2; exit 1;; esac
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/vessel-update.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+read_xml() { xmllint --nonet --xpath "string(/rss/channel/item[1]/$1)" "$feed"; }
+build=$(read_xml '*[local-name()="version"]')
+size=$(read_xml 'enclosure/@length')
+url=$(read_xml 'enclosure/@url')
+asset=Vessel-macOS-arm64.zip
+base=https://github.com/mubarakmarafa/vessel/releases/download
+tag=${url#"$base/"}
+tag=${tag%"/$asset"}
+case "$tag" in ''|*[!A-Za-z0-9._-]*) echo "Invalid release URL" >&2; exit 1;; esac
+test "$url" = "$base/$tag/$asset"
+test "$build" = "$(plutil -extract CFBundleVersion raw Info.plist)"
+test "$size" = "$(stat -f %z "$zip")"
+test -n "$(read_xml 'enclosure/@*[local-name()="edSignature"]')"
+fetch() {
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --retry 3 "$1" -o "$2"
+}
+fetch "$url" "$scratch/$asset"
+cmp "$zip" "$scratch/$asset"
+fetch "$url.sha256" "$scratch/checksum"
+(cd "$scratch" && shasum -a 256 "$asset") > "$scratch/expected"
+cmp "$scratch/checksum" "$scratch/expected"
+if test "${2:-}" = --live; then
+    fetch "https://raw.githubusercontent.com/mubarakmarafa/vessel/main/docs/updates.xml" "$scratch/live"
+    cmp "$feed" "$scratch/live"
+    echo "The live feed matches the signed file."
+fi
+echo "Verified $tag (build $build, $size bytes)."

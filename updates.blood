@@ -3,6 +3,20 @@ namespace vessel
 // Only the release bundle embeds Sparkle. Source builds, headless commands
 // and locally wrapped players have no dependency on an installed framework.
 priv extern service Updates {
+    @objc("bundleURL") fn bundleURL(bundle:Obj) -> Obj
+    @objc("resourceValuesForKeys:error:") fn resources(url:Obj,keys:Obj,error:u64) -> Option<Obj>
+    @objc("objectForKey:") fn get(values:Obj,key:Obj) -> Option<Obj>
+    @objc_class("NSNumber") fn numberClass() -> Obj
+    @objc("isKindOfClass:") fn kind(obj:Obj,cls:Obj) -> bool
+    @objc("boolValue") fn flag(value:Obj) -> bool
+    @objc_class("NSFileManager") fn managerClass() -> Obj
+    @objc("defaultManager") fn manager(cls:Obj) -> Obj
+    @objc("temporaryDirectory") fn temp(manager:Obj) -> Obj
+    @objc("URLForDirectory:inDomain:appropriateForURL:create:error:") fn stage(manager:Obj,folder:u64,domain:u64,url:Obj,make:bool,error:u64) -> Option<Obj>
+    @objc("createDirectoryAtURL:withIntermediateDirectories:attributes:error:") fn folder(manager:Obj,url:Obj,parents:bool,attrs:u64,error:u64) -> bool
+    @objc("createSymbolicLinkAtURL:withDestinationURL:error:") fn link(manager:Obj,url:Obj,target:Obj,error:u64) -> bool
+    @objc("copyItemAtURL:toURL:error:") fn copy(manager:Obj,source:Obj,dest:Obj,error:u64) -> bool
+    @objc("selectFile:inFileViewerRootedAtPath:") fn show(workspace:Obj,path:Obj,root:Obj) -> bool
     @objc("privateFrameworksURL") fn frameworks(bundle:Obj) -> Option<Obj>
     @objc("URLByAppendingPathComponent:") fn append(base:Obj,name:Obj) -> Obj
     @objc("bundleWithURL:") fn loadBundle(cls:Obj,url:Obj) -> Option<Obj>
@@ -29,7 +43,12 @@ priv extern service Updates {
 }
 
 @derive(Copy)
-priv struct UpdateMenu { controller:Obj,delegate:Obj,hold:u64 }
+priv struct UpdateMenu {
+    controller:Option<Obj> = .None
+    delegate:Obj
+    hold:u64
+    location:UpdateLocation = .Ready
+}
 
 // Sparkle calls the delegate on the AppKit thread. Copy the continuation
 // into an operation and finish the current input batch before saving.
@@ -72,25 +91,36 @@ priv fn application_menu(app:Obj) -> Obj needs { Updates,WallHost,Documents,Meta
     menu
 }
 
-priv fn updates_start() -> Option<UpdateMenu> needs { Updates,Documents,Sound,WallHost,Metal,Gestures } {
+priv fn updates_start() -> Option<UpdateMenu> needs { Updates,Documents,Sound,WallHost,Metal,Gestures,Files,DataHost } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let bundle = Sound.bundle(Sound.bundleClass())
     if Sound.info(bundle,wall_text("SUFeedURL")).is_none() || Sound.info(bundle,wall_text("SUPublicEDKey")).is_none() { return .None }
+    let app = Gestures.app(Gestures.appClass())
+    let .Some(delegate) = WallHost.delegate(app) else { return .None }
+    let host = Documents.find(c"UiAppDelegate")
+    let location = update_host(Updates.bundleURL(bundle))
+    if host == 0 { return .None }
+    let menu = application_menu(app)
+    let idx:u64 = if Updates.count(menu)>0 { 1 } else { 0 }
+    if location != .Ready {
+        let repair = Documents.selector(c"vesselFinishInstall:")
+        if WallHost.install(host,repair,WallHost.action(),c"v@:@") == 0 { return .None }
+        let item = Updates.insert(menu,wall_text("Check for Updates…"),repair,wall_text(""),idx)
+        WallHost.target(item,delegate)
+        // Offer the same route on launch and when a deferred user checks.
+        Documents.associate(delegate.raw,repair,item.raw,1)
+        return .Some(UpdateMenu { delegate,hold:repair,location })
+    }
     let .Some(dir) = Updates.frameworks(bundle) else { return .None }
     let .Some(framework) = Updates.loadBundle(Sound.bundleClass(),Updates.append(dir,wall_text("Sparkle.framework"))) else { return .None }
     if !Updates.load(framework) { return .None }
     let .Some(cls) = Updates.lookup(framework,wall_text("SPUStandardUpdaterController")) else { return .None }
-    let app = Gestures.app(Gestures.appClass())
-    let .Some(delegate) = WallHost.delegate(app) else { return .None }
-    let host = Documents.find(c"UiAppDelegate")
     let hold = Documents.selector(c"updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:")
     let toggle = Documents.selector(c"vesselCheckSchedule:")
-    if host == 0 || Updates.install(host,hold,Updates.hold(),c"B@:@@@?") == 0 { return .None }
+    if Updates.install(host,hold,Updates.hold(),c"B@:@@@?") == 0 { return .None }
     if WallHost.install(host,toggle,Updates.toggle(),c"v@:@") == 0 { return .None }
     let .Some(controller) = Updates.controller(Gestures.alloc(cls),true,delegate,0) else { return .None }
-    let menu = application_menu(app)
-    let idx:u64 = if Updates.count(menu)>0 { 1 } else { 0 }
     let check = Updates.insert(menu,wall_text("Check for Updates…"),Documents.selector(c"checkForUpdates:"),wall_text(""),idx)
     WallHost.target(check,controller)
     let auto = Updates.insert(menu,wall_text("Automatically Check for Updates"),toggle,wall_text(""),idx+1)
@@ -98,7 +128,7 @@ priv fn updates_start() -> Option<UpdateMenu> needs { Updates,Documents,Sound,Wa
     let updater = Updates.updater(controller)
     Documents.associate(delegate.raw,toggle,updater.raw,1)
     Updates.state(auto,if Updates.automatic(updater) { 1 } else { 0 })
-    .Some(UpdateMenu { controller,delegate,hold })
+    .Some(UpdateMenu { controller:.Some(controller),delegate,hold })
 }
 
 priv fn update_checkpoint(mut s:State) -> bool needs { std.sys.Fs } {
@@ -106,6 +136,11 @@ priv fn update_checkpoint(mut s:State) -> bool needs { std.sys.Fs } {
     if s.before.is_some() {
         s.note = "Finish editing to restart Vessel"
         return false
+    }
+    // Opening an external board leaves it detached until the first edit.
+    // Take a library snapshot for relaunch without writing to its source.
+    if s.projects.current != 0 && s.projects.sessions[s.projects.current].key == "" && !empty_patch(s.patch) {
+        s.projects.force = true
     }
     if !dirty_project(s) && s.projects.pending.is_empty() && !s.projects.remember && s.projects.last == "" { return true }
     if s.projects.root == "" { s.note = PROJECT_WARNING; return false }

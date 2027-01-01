@@ -8,7 +8,7 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 125 node types, sixteen editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
-**Already have Vessel?** Preview 12 and earlier need one more manual update. Save a new copy of each board outside the app with **⇧⌘S** (**⌘S** before Preview 10), then quit normally. Keep your originals until you’ve reopened the copies. Starting with Preview 13, use **Vessel → Check for Updates…** to get the next release. [How updates work](docs/updates.md).
+**Already have Vessel?** Choose **Vessel → Check for Updates…** in the Mac menu bar. If macOS says the app is still in Downloads even though you moved it, [repair the installation in Finder](docs/updates.md#finish-installing-vessel). Preview 12 and earlier need a [manual update](docs/updates.md#coming-from-an-earlier-build).
 
 **[Preview 15 · Fireworks](docs/fireworks.md)** · Open **Examples → Fireworks** to play a call and response over a mountain lake. Each rocket picks a place and a colour. Turn on **Audio → System audio** to launch low shells on the beat and brighten the sparks with treble.
 

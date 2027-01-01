@@ -5,14 +5,24 @@ Preview 13 is the first editor with in-app updates. The signed [Mac download](ht
 ## Coming from an earlier build
 
 1. Save a fresh copy of each board to a folder outside the app. Use **⇧⌘S** in Preview 10 and later or **⌘S** on earlier previews. Keep the original files and a copy of the old app. A board that uses a new node may require the new editor.
-2. Quit Vessel normally and unzip the new download. Put **Vessel.app** in Applications, replacing the old copy. Move it out of Downloads before opening it.
-3. Open Vessel. Check **⌘J** for local projects or **⌘O** for your saved copy. The project library lives separately in `~/Library/Application Support/Vessel`.
+2. Quit Vessel with **⌘Q**. Unzip the new download in **Downloads**. In Finder drag **Vessel.app** into **Applications**. Replace the older app if prompted.
+3. Open **Vessel.app** from Applications. Check **⌘J** for local projects or **⌘O** for your saved copy. The project library lives separately in `~/Library/Application Support/Vessel`.
+
+## Finish installing Vessel
+
+macOS can run a temporary, read-only copy even when you see an app in Applications. A ZIP expanded directly into Applications or an app moved by a script can trigger this [Sparkle warning](https://github.com/sparkle-project/Sparkle/discussions/2688).
+
+**Preview 16 and later** offer **Show Copy & Quit** when the running copy is read-only. Vessel saves the board, opens an **Install Vessel** folder in Finder and quits. Drag **Vessel.app** onto **Applications**. Open the installed app from Applications, then choose **Vessel → Check for Updates…**. If you chose **Later**, the same menu command brings the offer back. You decide what to replace in Finder.
+
+**Already in Applications on an older build?** Save your work, quit Vessel, and use Finder to drag **Vessel.app** out of Applications into a temporary folder on your Mac. Drag it back in using Finder. Open that copy directly from Applications and check again. You can also [install the latest copy](#coming-from-an-earlier-build) from Downloads. If there’s an old copy in the Dock, use **Options → Show in Finder** to check which app it points to.
+
+Leave your projects and macOS security settings in place. If the Mac is managed and you can't install in Applications, ask your administrator for a writable install location.
 
 ## Checking for a newer version
 
 Choose **Vessel → Check for Updates…** from the macOS menu bar. **Automatically Check for Updates** toggles background checks. A new installation checks periodically by default. You choose when to download and install. The editor continues to work offline.
 
-Finish the active drag or edit before restarting. Vessel waits for outstanding edits to reach the local project library before continuing an update. Local recovery leaves exported files alone. Save a new portable copy if you want one. If the library can’t be written, check free space and folder access, then retry. A fresh manual download is also available from [GitHub Releases](https://github.com/mubarakmarafa/vessel/releases/latest).
+Finish the active drag or edit before restarting. Vessel waits for outstanding edits to reach the local project library before continuing an update. From Preview 16, an update also saves a local copy of a board you opened from a file, even if you haven't edited it. Your original file stays untouched. If the library can’t be written, check free space and folder access, then retry. A fresh manual download is also available from [GitHub Releases](https://github.com/mubarakmarafa/vessel/releases/latest).
 
 ## What the app checks
 
@@ -25,6 +35,7 @@ Finish the active drag or edit before restarting. Vessel waits for outstanding e
 1. Increase `CFBundleVersion` in `Info.plist`. Build with `make package UPDATES=1 SIGN_IDENTITY="…"` on the signing Mac. The distribution script verifies the pinned Sparkle archive, embeds its arm64 runtime and license in `.build/dist/Vessel.app`, and signs the nested code first.
 2. Submit the app for notarization and export the stapled app. Zip that final copy with its parent folder. Check the exact extracted payload with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl --assess --type execute`.
 3. Run `tools/appcast.sh /path/to/Vessel-macOS-arm64.zip v0.1.0-preview.N /path/to/notes.txt` with the real tag and short plain-text notes. It checks the packaged metadata, Keychain public key and ticket, signs the ZIP and the feed, then verifies the signatures. The private key stays outside this repository.
-4. Stage the exact ZIP and checksum on the matching GitHub release. Check the published bytes against the signed archive. Serve `docs/updates.xml` unchanged on `main`. Formatting it after signing invalidates the feed.
+4. Publish the exact ZIP and its `.sha256` file on the matching GitHub release. Run `tools/check-update.sh /path/to/Vessel-macOS-arm64.zip` from the repo root. It downloads both files anonymously and compares them to the archive used for signing. Keep the old feed live until that passes.
+5. Push the signed `docs/updates.xml` unchanged on `main`. Formatting it after signing invalidates the feed. Repeat the check with `--live` once the public feed cache refreshes. Exercise the upgrade from an older build in a disposable library, including a last-second edit and relaunch.
 
 For a fork, keep updates disabled or set a new bundle identifier, signing key, feed URL, release URL and Keychain account before distributing builds. See Sparkle’s [publishing guide](https://sparkle-project.org/documentation/publishing/) and [configuration reference](https://sparkle-project.org/documentation/customization/).

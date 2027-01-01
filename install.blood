@@ -1,0 +1,83 @@
+namespace vessel
+
+// Finder's move is deliberate. A copy launched from an archive can live on
+// a read-only mount even when the user sees Vessel in Applications. Don't
+// guess the original path or change the quarantine on somebody else's app.
+@derive(Copy, Eq)
+priv enum UpdateLocation { Ready, Temporary, ReadOnly }
+
+priv fn update_location(path:str,read_only:bool) -> UpdateLocation {
+    if !read_only { return .Ready }
+    if path.contains("/AppTranslocation/") { .Temporary } else { .ReadOnly }
+}
+
+priv fn update_host(url:Obj) -> UpdateLocation needs { Updates,Metal,Files,DataHost } {
+    let key = wall_text("NSURLVolumeIsReadOnlyKey")
+    let .Some(values) = Updates.resources(url,Files.array(Files.arrayClass(),key),0) else { return .Ready }
+    let .Some(value) = Updates.get(values,key) else { return .Ready }
+    if !Updates.kind(value,Updates.numberClass()) { return .Ready }
+    update_location(project_path(url) ?? "",Updates.flag(value))
+}
+
+// Ask Foundation for its own unique staging directory on the user's local
+// volume, never a path supplied by a board. Finder handles destination,
+// conflict prompts and authorization. We don't open the staged executable.
+priv fn stage_install(source:Obj) -> Option<Obj> needs { Updates,Metal,Files } {
+    let manager = Updates.manager(Updates.managerClass())
+    // NSItemReplacementDirectory, NSUserDomainMask. macOS cleans this up.
+    let .Some(temp) = Updates.stage(manager,99,1,Updates.temp(manager),true,0) else { return .None }
+    let folder = Updates.append(temp,wall_text("Install Vessel"))
+    if !Updates.folder(manager,folder,false,0,0) { return .None }
+    let copy = Updates.append(folder,wall_text("Vessel.app"))
+    if !Updates.copy(manager,source,copy,0) { return .None }
+    // The sidebar still works if the volume doesn't support shortcuts.
+    let target = Files.localURL(Files.urlClass(),wall_text("/Applications"))
+    let _ = Updates.link(manager,Updates.append(folder,wall_text("Applications")),target,0)
+    .Some(copy)
+}
+
+priv fn reveal_install(copy:Obj) -> bool needs { Updates,Files,Gestures,Metal } {
+    let .Some(path) = Files.path(copy) else { return false }
+    Updates.show(Gestures.workspace(Gestures.workspaceClass()),path,wall_text(""))
+}
+
+priv fn offer_install(location:UpdateLocation) -> bool needs { DataHost,Files,Metal } {
+    let alert = Metal.newObject(DataHost.alertClass())
+    defer Metal.release(alert)
+    DataHost.title(alert,wall_text("Finish installing Vessel"))
+    let why = if location == .Temporary {
+        "macOS opened a temporary copy, even if Vessel is already in Applications."
+    } else { "This copy is on a read-only volume." }
+    DataHost.info(alert,wall_text("$why It can’t receive updates.\n\nVessel will save your board and show an install copy in Finder. Drag Vessel.app onto Applications, then open it from there."))
+    let _ = DataHost.button(alert,wall_text("Show Copy & Quit"))
+    let _ = DataHost.button(alert,wall_text("Later"))
+    Files.run(alert) == 1000
+}
+
+priv fn install_failure(saved:bool) needs { DataHost,Files,Metal } {
+    let alert = Metal.newObject(DataHost.alertClass())
+    defer Metal.release(alert)
+    DataHost.title(alert,wall_text(if saved { "Couldn’t prepare an install copy" } else { "Your board is still open" }))
+    let message = if saved {
+        "Quit Vessel, unzip the latest release in Downloads, then use Finder to drag Vessel.app into Applications. Open it from there."
+    } else {
+        "Vessel couldn’t finish saving. Finish any edits and save a copy with ⇧⌘S. You can try again from Vessel → Check for Updates."
+    }
+    DataHost.info(alert,wall_text(message))
+    let _ = DataHost.button(alert,wall_text("OK"))
+    let _ = Files.run(alert)
+}
+
+priv fn install_tick(menu:UpdateMenu,mut s:State) -> bool needs { Updates,Metal,Documents,DataHost,Files,Sound,Gestures,std.sys.Fs } {
+    if s.io != 0 || s.action != .Idle || Documents.pending(menu.delegate.raw,menu.hold) == 0 { return false }
+    Documents.associate(menu.delegate.raw,menu.hold,0,1)
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    if !offer_install(menu.location) { return false }
+    if !update_checkpoint(mut s) { install_failure(false); return false }
+    if stage_install(Updates.bundleURL(Sound.bundle(Sound.bundleClass()))) is .Some(copy) && reveal_install(copy) {
+        return true
+    }
+    install_failure(true)
+    false
+}

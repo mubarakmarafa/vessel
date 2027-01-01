@@ -45,7 +45,7 @@ pub fn main() -> u8 {
         projects_start(mut app)
         defer projects_finish(mut app)
         let updates = updates_start()
-        defer { if updates is .Some(menu) { Metal.release(menu.controller) } }
+        defer { if updates is .Some(menu) && menu.controller is .Some(controller) { Metal.release(controller) } }
         if std.sys.Env.arg(0) is .Some(path) && path.ends_with(".vessel") {
             let absolute = if path.starts_with("/") { path.clone() } else { std.path.join(std.sys.cwd() ?? ".",path) }
             open_project(mut app,absolute)
@@ -118,7 +118,11 @@ pub fn main() -> u8 {
             let now = std.perf.now_ns()
             let dt = (now-last).to_f32()*0.000000001
             if finder_tick(mut app,documents) { scene.invalidate() }
-            if updates is .Some(menu) && updates_tick(menu,mut app,now) { scene.invalidate() }
+            if updates is .Some(menu) {
+                if menu.location != .Ready {
+                    if install_tick(menu,mut app) { break }
+                } else if updates_tick(menu,mut app,now) { scene.invalidate() }
+            }
             if projects_tick(mut app,now) { scene.invalidate() }
             app.zoom_time += dt
             if socket_tick(mut sockets,mut app,sh,now) { scene.invalidate() }

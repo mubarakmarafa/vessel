@@ -54,3 +54,73 @@ test "Update restart blocks on an unsafe library and retries all pending edits" 
         assert encode_patch(reopened.patch) == expected
     }
 }
+
+test "App location uses the read-only mount, not the name of a writable folder" {
+    assert update_location("/Applications/Vessel.app",false) == .Ready
+    assert update_location("/Users/Me/Downloads/Vessel.app",false) == .Ready
+    assert update_location("/Users/Me/AppTranslocation/Test.app",false) == .Ready
+    assert update_location("/Volumes/AppTranslocation Backup/Vessel.app",true) == .ReadOnly
+    assert update_location("/Volumes/Vessel 1/Vessel.app",true) == .ReadOnly
+    assert update_location("/private/var/folders/XX/T/AppTranslocation/00/d/Vessel.app",true) == .Temporary
+}
+
+test "An update restores the current detached file and never writes back into the import" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = dir.join("Vessel")?
+        let path = dir.join("From a friend.vessel")?
+        let s = State { projects: projects_at(root.clone(),0) }
+        add(mut s,CUBE)
+        assert update_checkpoint(mut s)
+        let original = preset("Weather") ?? { assert false; return }
+        let text = encode_patch(original)
+        assert project_write(path,text)
+        open_project(mut s,path)
+        assert working_project(s.projects).key == "" && !dirty_project(s)
+        let expected = encode_patch(s.patch)
+        assert update_checkpoint(mut s) && update_checkpoint(mut s)
+        assert project_read(path,PROJECT_LIMIT) == .Some(text.clone())
+        assert local_projects(root).len() == 2
+        let restored = State { projects: projects_at(root.clone(),0) }
+        assert projects_resume(mut restored)
+        assert encode_patch(restored.patch) == expected
+        assert working_project(restored.projects).version == 1
+        assert restored.projects.destination.is_none()
+    }
+}
+
+test "Preparing a Finder install leaves the source in place and never reuses a destination" {
+    provide { std.sys.Host,Metal,Updates,Files,DataHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("Vessel.app")?
+        std.sys.Fs.make_dir_all(path)?
+        assert project_write("$path/marker","source")
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let source = file_url(path) ?? { assert false; return }
+        assert update_host(source) == .Ready
+        let copy1 = stage_install(source) ?? { assert false; return }
+        let a = project_path(copy1) ?? { assert false; return }
+        assert a.ends_with("/Vessel.app") && a != path
+        let copy2 = stage_install(source) ?? { assert false; return }
+        let b = project_path(copy2) ?? { assert false; return }
+        assert b.ends_with("/Vessel.app") && a != b && b != path
+        for folder in [a,b] {
+            assert project_read("$folder/marker",64) == .Some("source")
+            let stage = std.path.parent(folder)?
+            assert stage.ends_with("/Install Vessel")
+            // Remove only our own fixtures. Never follow the Finder link.
+            let shortcut = "$stage/Applications"
+            if (try std.sys.Fs.lstat(shortcut)) is .Ok(st) {
+                assert st.kind == .Symlink
+                std.sys.Fs.remove(shortcut)?
+            }
+            std.sys.Fs.remove_tree(folder)?
+            std.sys.Fs.remove_tree(stage)?
+            let _ = try std.sys.Fs.remove(std.path.parent(stage)?)
+        }
+        assert project_read("$path/marker",64) == .Some("source")
+    }
+}

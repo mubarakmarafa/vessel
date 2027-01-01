@@ -23,11 +23,27 @@ id=$(read_info CFBundleIdentifier)
 build=$(read_info CFBundleVersion)
 short=$(read_info CFBundleShortVersionString)
 min=$(read_info LSMinimumSystemVersion)
+test "$build" = "$(plutil -extract CFBundleVersion raw Info.plist)" || {
+    echo "The archive is from a different build." >&2
+    exit 1
+}
+if test -s docs/updates.xml; then
+    previous=$(xmllint --nonet --xpath 'string(/rss/channel/item[1]/*[local-name()="version"])' docs/updates.xml)
+    test "$build" -gt "$previous" || {
+        echo "Increase CFBundleVersion before signing a new update (current feed is $previous)." >&2
+        exit 1
+    }
+fi
 test "$id" = com.mubarakmarafa.vessel
 test "$(read_info SUFeedURL)" = "https://raw.githubusercontent.com/mubarakmarafa/vessel/main/docs/updates.xml"
 test "$(read_info SURequireSignedFeed)" = true
 test "$(read_info SURequireFeedBundleIdentifier)" = true
 test "$(read_info SUVerifyUpdateBeforeExtraction)" = true
+test "$(read_info SUEnableAutomaticChecks)" = true
+test "$(read_info SUEnableSystemProfiling)" = false
+test "$(read_info SUAllowsAutomaticUpdates)" = false
+test -x "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"
+test -x "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater"
 account=com.mubarakmarafa.vessel.sparkle
 public=$(cat tools/updates.pub)
 test "$("$stage/bin/generate_keys" --account "$account" -p)" = "$public"
