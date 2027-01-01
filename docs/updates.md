@@ -22,6 +22,8 @@ Leave your projects and macOS security settings in place. If the Mac is managed 
 
 Choose **Vessel → Check for Updates…** from the macOS menu bar. **Automatically Check for Updates** toggles background checks. A new installation checks periodically by default. You choose when to download and install. The editor continues to work offline.
 
+If GitHub shows a release that just went live and Vessel says you’re up to date, give it a few minutes and check again. GitHub can refresh the download page and the update feed at different times.
+
 Finish the active drag or edit before restarting. Vessel waits for outstanding edits to reach the local project library before continuing an update. From Preview 16, an update also saves a local copy of a board you opened from a file, even if you haven't edited it. Your original file stays untouched. If the library can’t be written, check free space and folder access, then retry. A fresh manual download is also available from [GitHub Releases](https://github.com/mubarakmarafa/vessel/releases/latest).
 
 ## What the app checks
@@ -36,6 +38,7 @@ Finish the active drag or edit before restarting. Vessel waits for outstanding e
 2. Submit the app for notarization and export the stapled app. Zip that final copy with its parent folder. Check the exact extracted payload with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl --assess --type execute`.
 3. Run `tools/appcast.sh /path/to/Vessel-macOS-arm64.zip v0.1.0-preview.N /path/to/notes.txt` with the real tag and short plain-text notes. It checks the packaged metadata, Keychain public key and ticket, signs the ZIP and the feed, then verifies the signatures. The private key stays outside this repository.
 4. Publish the exact ZIP and its `.sha256` file on the matching GitHub release. Run `tools/check-update.sh /path/to/Vessel-macOS-arm64.zip` from the repo root. It downloads both files anonymously and compares them to the archive used for signing. Keep the old feed live until that passes.
-5. Push the signed `docs/updates.xml` unchanged on `main`. Formatting it after signing invalidates the feed. Repeat the check with `--live` once the public feed cache refreshes. Exercise the upgrade from an older build in a disposable library, including a last-second edit and relaunch.
+5. Push the signed `docs/updates.xml` unchanged on `main`. Formatting it after signing invalidates the feed. Repeat the check with `--live`. GitHub can cache the plain and compressed responses separately. If either differs, compare the pushed file with the signed copy and repeat the check after the cache refreshes.
+6. Exercise the upgrade from an older build in a disposable library, including a last-second edit and relaunch.
 
 For a fork, keep updates disabled or set a new bundle identifier, signing key, feed URL, release URL and Keychain account before distributing builds. See Sparkle’s [publishing guide](https://sparkle-project.org/documentation/publishing/) and [configuration reference](https://sparkle-project.org/documentation/customization/).

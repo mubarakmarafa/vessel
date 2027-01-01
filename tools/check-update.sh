@@ -22,16 +22,24 @@ test "$build" = "$(plutil -extract CFBundleVersion raw Info.plist)"
 test "$size" = "$(stat -f %z "$zip")"
 test -n "$(read_xml 'enclosure/@*[local-name()="edSignature"]')"
 fetch() {
-    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --retry 3 "$1" -o "$2"
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 --retry 3 "$@"
 }
-fetch "$url" "$scratch/$asset"
+fetch "$url" -o "$scratch/$asset"
 cmp "$zip" "$scratch/$asset"
-fetch "$url.sha256" "$scratch/checksum"
+fetch "$url.sha256" -o "$scratch/checksum"
 (cd "$scratch" && shasum -a 256 "$asset") > "$scratch/expected"
 cmp "$scratch/checksum" "$scratch/expected"
 if test "${2:-}" = --live; then
-    fetch "https://raw.githubusercontent.com/mubarakmarafa/vessel/main/docs/updates.xml" "$scratch/live"
-    cmp "$feed" "$scratch/live"
-    echo "The live feed matches the signed file."
+    # GitHub can cache the default curl response and the compressed one
+    # delivered to the app independently. Check both without a cache buster.
+    live=https://raw.githubusercontent.com/mubarakmarafa/vessel/main/docs/updates.xml
+    for encoding in identity gzip; do
+        fetch --compressed -H "Accept-Encoding: $encoding" "$live" -o "$scratch/live"
+        if ! cmp -s "$feed" "$scratch/live"; then
+            echo "The live feed ($encoding) differs from the signed file for $tag. Check the pushed feed and retry after the cache refreshes." >&2
+            exit 1
+        fi
+    done
+    echo "The plain and compressed live feeds match the signed file."
 fi
 echo "Verified $tag (build $build, $size bytes)."
