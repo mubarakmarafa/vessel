@@ -24,16 +24,27 @@ priv fn dial_row(mut v: ui.View<Msg>, key: str, t: Settings, d: Dial, z: f32, se
     v.rect("gap$key",ui.Box { h: .Fixed(ROW_SPACE*z) })
 }
 
+// At 32% the axis is under 17 points wide. Save a leading zero or
+// redundant decimal places before a digit can wrap to an invisible line.
+priv fn axis_number(t: Settings,d: Dial,z: f32) -> str {
+    let text = dial_text(t,d)
+    // Below 40% the unit appears once beside the entire rotation row.
+    if z < 0.40 && text.ends_with("°") { return text.replace("°","") }
+    if z < 0.65 && text.ends_with(".00") && text.len > 4 { return text[0..text.len-3].clone() }
+    if z >= 0.46 || !text.starts_with("−") { return text.clone() }
+    if text.starts_with("−0.") { return text.replace("−0.","−.") }
+    text.replace("−","-")
+}
 priv fn xyz_row(mut v: ui.View<Msg>, key: str, t: Settings, rotate: bool, z: f32) {
-    v.row(key,ui.Box { h: .Fixed(ROW_H*z),align: .Center,gap: 4.0*z }) { v =>
-        v.col("kind",ui.Box { w: .Fixed(16.0*z),justify: .Center }) { v =>
-            label(mut v,"axis",if rotate { "R" } else { "T" },muted(),11.0*type_scale(z))
+    v.row(key,ui.Box { h: .Fixed(ROW_H*z),align: .Center,gap: axis_gap(z)*z }) { v =>
+        v.col("kind",ui.Box { w: .Fixed(axis_cap(z)*z),justify: .Center }) { v =>
+            label(mut v,"axis",if !rotate { "T" } else if z < 0.40 { "°" } else { "R" },muted(),11.0*type_scale(z))
         }
         for j in 0..3 {
-            let d = axis_dial(GUTTER+20.0+AXIS_W*0.5+(AXIS_W+4.0)*j.to_f32(),rotate)
+            let d = axis_dial(axis_center(j,z),rotate,z)
             let style = v.style(ui.Style { bg: .Some(rgb(22,22,23)) })
-            v.row("axis$j",ui.Box { w: .Fixed(AXIS_W*z),h: .Fixed(ROW_H*z),justify: .Center,align: .Center,style }) { v =>
-                label(mut v,"number",dial_text(t,d),ink(),11.5*clamp(type_scale(z),z,1.27*z))
+            v.row("axis$j",ui.Box { w: .Fixed(axis_width(z)*z),h: .Fixed(ROW_H*z),justify: .Center,align: .Center,style }) { v =>
+                label(mut v,"number",axis_number(t,d,z),ink(),11.5*clamp(type_scale(z),z,1.27*z))
             }
         }
     }
@@ -501,6 +512,11 @@ priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
 // remain stable, and the header always retains the same icon.
 priv fn card_title(k: u64, z: f32) -> str {
     if z >= 0.84 { return title(k) }
+    if z < 0.6 {
+        if k == SUBDIVIDE { return "Subdivide" }
+        if k == SURFACE_TEXTURE { return "Surface Tex" }
+        if k == FRACTAL { return "Fractal" }
+    }
     match k {
         119 => "Burst"
         120 => if z < 0.62 { "S & H" } else { "Sample & Hold" }
@@ -548,6 +564,18 @@ priv fn short_label(name: str, z: f32) -> str {
     if z >= 0.78 { return name.clone() }
     if name == "Waveform" { return "Wave" }
     if name == "Exposure" { return "Exp." }
+    if name == "Motion" && z < 0.40 { return "FX" }
+    if z < 0.6 {
+        if name == "Release" { return "Rel." }
+        if name == "Brightness" { return "Bright." }
+        if name == "Anisotropy" { return "Aniso." }
+        if name == "Dispersion" { return "Disp." }
+        if name == "Extinction" { return "Ext." }
+        if name == "Probability" { return "Chance" }
+        if name == "Smoothing" { return "Smooth" }
+        if name == "Blend radius" { return "Blend" }
+        if name == "Pattern" || name == "Profile" { return "Type" }
+    }
     if name == "Major segments" { return "Major" }
     if name == "Minor segments" { return "Minor" }
     if name == "Tube radius" { return "Tube" }

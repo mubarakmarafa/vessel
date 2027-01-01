@@ -97,19 +97,30 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, size: ui
             wire(mut c,path,red,s.scale,progress,1.7*flash)
         }
     }
-    if first != 0 || !s.nav.dragged || !(s.action == .FromInput || s.action == .FromOutput) { return }
+}
+// Draw only the loose end above the cards. Existing connections still
+// thread behind them, including the connection being replaced.
+priv fn loose_wire(s: State,mut c: ui.canvas.Ctx) {
+    if !s.nav.dragged { return }
     let d = s.nav.drop
     let snap = d.mode == .Connect || d.mode == .Replace || d.mode == .Same
-    if s.action == .FromOutput {
+    let path = if s.action == .FromOutput {
         let b = if snap { pull(s.pointer,input_at(s,d.dst,d.lane)) } else { s.pointer }
-        wire(mut c,flying(s,jack_at(s,s.pin,false,false,s.lane),b),ink(),s.scale)
+        flying(s,jack_at(s,s.pin,false,false,s.lane),b)
     } else {
         let a = if snap { pull(s.pointer,jack_at(s,d.src,false,false,d.out)) } else { s.pointer }
-        wire(mut c,flying(s,a,input_at(s,s.pin,s.lane)),ink(),s.scale)
+        flying(s,a,input_at(s,s.pin,s.lane))
+    }
+    wire(mut c,path,ui.Color.srgb(16,16,17,0.90),s.scale,1.0,2.6)
+    wire(mut c,path,ink(),s.scale)
+    if !snap && (d.mode != .Reject || d.src == NONE || d.dst == NONE) {
+        let at = ui.canvas.Pt.new(s.pointer.x,s.pointer.y)
+        c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 4.8,ink: rgb(16,16,17) })
+        c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: ink() })
     }
 }
 
-priv fn ports(s: State, first: u64, last: u64, size: ui.Size, mut c: ui.canvas.Ctx, front: bool, focused: u64) {
+priv fn ports(s: State, first: u64, last: u64, size: ui.Size, mut c: ui.canvas.Ctx, front: bool, focused: u64,joined: std.Set<u64>) {
     let z = socket_scale(s.scale)
     for i in first..last {
         if front != lifted(s,i,focused) { continue }
@@ -154,9 +165,12 @@ priv fn ports(s: State, first: u64, last: u64, size: ui.Size, mut c: ui.canvas.C
                 c.ring(ui.canvas.Pt.new(p.x,p.y),(14.0-4.0*flash)*z,0.0,6.284,1.0,
                     ui.canvas.StrokeStyle { width: 2.0,ink: rgb(247,135,131).with_alpha(flash) })
             }
-            if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
+            if !joined.contains(jack_key(i,lane)) {
+                if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
+            }
             if !input && n.kind==LIFETIME && !folded(s,i) {
                 for out in 1..5 {
+                    if joined.contains(jack_key(i,OUTLET,out)) { continue }
                     let a=jack_at(s,i,false,false,out)
                     if ok && near(s.pointer,a) { c.ring(ui.canvas.Pt.new(a.x,a.y),9.0*z,0.0,6.284,1.0,ui.canvas.StrokeStyle {width:2.0*z,ink:ink()}) }
                     diamond(mut c,a,color,true,z)
@@ -204,9 +218,7 @@ priv fn numeric_row(mut v: ui.View<Msg>, key: str, name: str, number: str, level
         if used > available {
             size = clamp(size*(available-2.0)/used,z,size)
             let remaining = available-v.measure_text(number,ui.Font { size_pt: font_stop(12.5*size) })
-            if v.measure_text(key_text,ui.Font { size_pt: font_stop(12.0*size) }) > remaining {
-                key_text = if remaining < 14.0 { "" } else { fitted_project(mut v,key_text,remaining,font_stop(12.0*size)) }
-            }
+            key_text = if remaining < 14.0 { "" } else { fitted_caption(mut v,key_text,remaining,ui.Font { size_pt: font_stop(12.0*size) }) }
         }
     }
     let fill = if linked { rgb(46,47,50) } else if selected { rgb(60,61,65) } else { rgb(44,45,48) }
@@ -279,17 +291,16 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             label(mut v,"pin",if s.above { "✓  Keep on top" } else { "Keep on top" },if s.above { ink() } else { muted() },12.0*text)
                         } else {
                             let small = clamp(text,z,1.23*z)
-                            let inset = n.x+wide(n)-world(s,s.pointer).x
-                            let over = hovered == i && world(s,s.pointer).y < n.y+CAP
-                            v.row("actions",ui.Box { w: .Fixed(206.0*z),h: .Fixed(30.0*z),align: .Center }) { v =>
-                                v.row("reset",ui.Box { w: .Fixed(48.0*z),justify: .Center }) { v =>
-                                    if hovered == i || n.selected { label(mut v,"home","Reset",if over && inset > 172.0 { ink() } else { muted() },11.5*small) }
+                            let over = if hovered == i { output_header(n,world(s,s.pointer),false) } else { OutputHeader.Move }
+                            v.row("actions",ui.Box { w: .Fixed(218.0*z),h: .Fixed(30.0*z),align: .Center }) { v =>
+                                v.row("reset",ui.Box { w: .Fixed(60.0*z),justify: .Center }) { v =>
+                                    if hovered == i || n.selected { label(mut v,"home","Reset",if over == .Reset { ink() } else { muted() },11.5*small) }
                                 }
                                 v.row("pop",ui.Box { w: .Fixed(70.0*z),justify: .Center }) { v =>
-                                    label(mut v,"label",if z < 0.55 { "Pop" } else { "Pop out" },if over && inset >= 102.0 && inset < 172.0 { ink() } else { muted() },12.0*small)
+                                    label(mut v,"label",if z < 0.55 { "Pop" } else { "Pop out" },if over == .Detach { ink() } else { muted() },12.0*small)
                                 }
                                 v.row("full",ui.Box { w: .Fixed(88.0*z),justify: .Center }) { v =>
-                                    label(mut v,"label",if z < 0.88 { "Present" } else { "Present  ↗" },if over && inset < 102.0 { ink() } else { color },12.0*small)
+                                    label(mut v,"label",if z < 0.88 { "Present" } else { "Present  ↗" },if over == .Present { ink() } else { color },12.0*small)
                                 }
                             }
                         }
@@ -312,31 +323,17 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             node_readout(s,n)
                         } else if has_input(k) && k != CAMERA { port_name(k,0) } else { "" }
                         let right = match k {
-                            119 => "Points"
                             120 => if n.src==NONE {"Held"} else { "${(source_value(s.patch,n,s.live,i)*100.0+0.5).to_u64()}%" }
                             121 => if pulse_level(s.patch,n,s.live,i).age<0.14 {"Fired"} else {"Pulse"}
-                            122 => "Progress"
-                            93 => "Density"
-                            112 => "Camera"
-                            94 => "Curl"
-                            92 | 95 | 96 | 97 | 98 => "Volume"
-                            id if point_kind(id) => "Points"
-                            1 => "Field"
-                            2 => "Geometry"
-                            3 => "Sprites"
-                            19 => "Instances"
-                            id if curve_path(id) => "Curve"
-                            id if primitive(id) || curve_sweep(id) || id == SOLIDIFY || id == SUBDIVIDE => "Mesh"
-                            id if scalar(id) => if id == LESS { "Boolean" } else { "Field" }
-                            4 | 99 | 100 | 103 => "Texture"
-                            34 | 35 | 36 | 53 | 54 | 55 | 65 | 66 | 68 | 84 => "Geometry"
-                            37 | 83 => "Colour"
-                            id if source_kind(id) => "Signal"
-                            id if effect(id) => "Texture"
-                            _ => if !editable { if s.patch.active != i { "" } else if s.proof { "Preview" } else { "Current" } }
-                                 else if s.patch.active == i { "Live" } else if hovered == i { "Make active" } else { "Preview" }
+                            id if id == OUTPUT => if !editable { if s.patch.active != i { "" } else if s.proof { "Preview" } else { "Current" } }
+                                else if s.patch.active == i { "Live" } else if hovered == i { "Make active" } else { "Preview" }
+                            _ => outlet_caption(k)
                         }
-                        let clear = left == right || (z < 0.7 && !trigger_node(k) && left != "" && (left.len+right.len > 13 || source_kind(k) || effect(k)))
+                        let clear = left == right || (z < 0.7 && !trigger_node(k) && left != "" && (source_kind(k) || effect(k)))
+                        if !clear && z < 0.85 && left != "" && right != "" {
+                            let font = ui.Font { size_pt: clamp(font_stop(12.0*line),6.0,12.0) }
+                            clear = v.measure_text(left,font)+v.measure_text(right,font)+4.0 > span-2.0*port_pad(z)
+                        }
                         label(mut v,"in",left,muted(),12.0*line)
                         if k == OUTPUT && i == s.patch.active && editable {
                             let mouse = world(s,s.pointer)
@@ -488,9 +485,9 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         }
         group_backdrops(s,w,h,mut v)
         // Keep each draw below pkg/ui's per-canvas stroke budget.
-        let quiet = s.action == .Lasso || s.action == .Box || s.nav.hand || s.nav.panel || s.nav.find.open || s.nav.flight.is_some()
+        let quiet = s.action != .Idle || s.nav.hand || s.nav.panel || s.nav.find.open || s.nav.flight.is_some() || s.nav.scroll > 0.0
         let hovered = if quiet { NONE } else { hit(s,s.pointer) }
-        let (inspect,slot) = if quiet { (NONE,NONE) } else { inspect_port(s,hovered) }
+        let (inspect,slot) = if quiet || s.scale < MIN_SOCKET_ZOOM { (NONE,NONE) } else { inspect_port(s,hovered) }
         let count = s.patch.nodes.len()
         let span: u64 = if on_canvas(s) { 4 } else { 8 }
         let batches = (count+span-1)/span
@@ -511,6 +508,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             }
         }
         let focused = front_card(s)
+        let joined = joined_jacks(s)
         for front in [false,true] {
             if front && focused == NONE && !(s.action == .Move && s.nav.dragged) { break }
             for i in 0..count {
@@ -521,7 +519,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 let first = batch*span
                 let last = if first+span < count { first+span } else { count }
                 let key = if front { "lifted$batch" } else { "ports$batch" }
-                v.canvas(key,size) { mut c, _ => ports(s,first,last,size,mut c,front,focused) }
+                v.canvas(key,size) { mut c, _ => ports(s,first,last,size,mut c,front,focused,joined) }
             }
         }
         if inspected is .Some(lead) {
@@ -534,7 +532,10 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
             }
         }
         if s.action == .FromInput || s.action == .FromOutput {
-            v.canvas("target",size) { mut c,_ => drop_marker(s,mut c) }
+            v.canvas("target",size) { mut c,_ =>
+                loose_wire(s,mut c)
+                drop_marker(s,mut c)
+            }
         }
         // In a narrow gap the card itself can cover the entire old lead.
         // Keep it above the other jacks and explicitly confirm the drop.

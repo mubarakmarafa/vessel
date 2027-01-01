@@ -1,5 +1,68 @@
 namespace vessel
 
+// Truncation on a card has much less space than the project picker.
+// Reserve just the measured ellipsis, and never show one on its own.
+priv fn fitted_caption(mut v: ui.View<Msg>,name: str,span: f32,font: ui.Font) -> str {
+    if v.measure_text(name,font) <= span { return name.clone() }
+    let available = span-v.measure_text("…",font)
+    let end: u64 = 0
+    while end < name.len {
+        let next = std.text.cluster_in(name,end,name.len).end
+        if v.measure_text(name[0..next],font) > available { break }
+        end = next
+    }
+    if end == 0 { "" } else { "${name[0..end]}…" }
+}
+
+// Cap actions shrink along with the node. Use the same bounds to highlight,
+// describe and activate them so a pointing error is apparent before a click.
+@derive(Copy,Eq)
+priv enum OutputHeader { Move,Reset,Detach,Present,Pin }
+priv fn output_header(n: Node,p: Point,away: bool) -> OutputHeader {
+    let inset = n.x+wide(n)-p.x
+    if p.y < n.y || p.y >= n.y+CAP || inset < 0.0 { return .Move }
+    if away { return if inset < 124.0 { .Pin } else { .Move } }
+    if inset < 102.0 { .Present }
+    else if inset < 172.0 { .Detach }
+    else if inset < 234.0 { .Reset }
+    else { .Move }
+}
+
+// One hit test for direct adjustment, double-click reset and hover help.
+priv fn board_dial(n: Node,x: f32,y: f32,z: f32) -> Option<Dial> {
+    if n.kind == TRANSFORM {
+        if row_hit(y,BODY_START) { return .Some(axis_dial(x,false,z)) }
+        if row_hit(y,BODY_START+STRIDE) { return .Some(axis_dial(x,true,z)) }
+        if row_hit(y,BODY_START+2.0*STRIDE) { return .Some(.Spin) }
+    }
+    if n.kind == LAYER_TRANSFORM {
+        for j in 0..3 {
+            if row_hit(y,SECOND_START+STRIDE*(1.0+j.to_f32())) { return .Some(layer_dial(j,x>=CARD*0.5)) }
+        }
+    }
+    if n.kind == PROXIMITY && row_hit(y,SECOND_START+STRIDE) { return .Some(axis_dial(x,false,z)) }
+    if n.kind == VOLUME_NOISE && row_hit(y,BODY_START+STRIDE) { return .Some(.Seed) }
+    if (n.kind == TORUS || n.kind == FLOW) && row_hit(y,BODY_START+STRIDE) { return .Some(.Tube) }
+    if n.kind == DISPLACE && n.signal != NONE && row_hit(y,SECOND_START+STRIDE) { return .Some(.Rest) }
+    for j in 0..medium_rows(n.kind) {
+        if row_hit(y,SECOND_START+(2.0+j.to_f32())*STRIDE) { return .Some(medium_dial(n.kind,j)) }
+    }
+    let metal = if n.field == NONE { SECOND_START+STRIDE } else { SECOND_START }
+    if n.kind == MATERIAL && row_hit(y,metal) { return .Some(.Metalness) }
+    .None
+}
+priv fn board_dial_name(n: Node,d: Dial) -> str {
+    if n.kind == TRANSFORM {
+        return match d {
+            .X => "Position X", .Y => "Position Y", .Z => "Position Z"
+            .RX => "Rotation X", .RY => "Rotation Y", .RZ => "Rotation Z"
+            _ => dial_label(d)
+        }
+    }
+    if n.kind == LAYER_TRANSFORM && d != .Spin { return layer_caption(n.detail,d) }
+    dial_label(d)
+}
+
 // Keep values readable at fit without expanding a live control or moving
 // its hit target. Use the same displayed value as the card itself.
 priv fn small_control_tip(s: State,id: u64) -> str {
@@ -23,6 +86,20 @@ priv fn small_control_tip(s: State,id: u64) -> str {
         else if port.lane > 0 && port.lane != OUTLET && member.kind == TRIM {
             amount = trim_text(port.lane,trim_read(member,trim_at(s.patch,port.node),port.lane))
         }
+    } else if n.kind == OUTPUT && pos.y < n.y+CAP {
+        return match output_header(n,pos,s.popped && s.patch.active == id) {
+            .Reset => "Reset Output camera"
+            .Detach => if s.popped { "Output window already open" } else { "Open Output in a separate window" }
+            .Present => "Present Output    ·    Esc to return"
+            .Pin => if s.above { "Release Output window from top" } else { "Keep Output window on top" }
+            .Move => ""
+        }
+    } else if board_dial(n,pos.x-n.x,pos.y-n.y,s.scale) is .Some(d) {
+        let value = dial_text(extra(s.patch,id),d)
+        return "${board_dial_name(n,d)}    $value    ·    Drag to adjust    ·    Double-click to reset"
+    } else if n.kind == SWITCHER && row_hit(pos.y-n.y,switch_modes_y(n)) {
+        let mode = clamp((pos.x-n.x-GUTTER)*3.0/INNER,0.0,2.0).to_u16()
+        return "Switcher    ·    ${detail_value(SWITCHER,mode)}"
     } else if has_value(n.kind) && n.kind != TRIM && row_hit(pos.y-n.y,tall(n)-GUTTER-ROW_H) {
         label = parameter(n.kind)
         amount = display(n.kind,(editable_value(s,id)+0.5).to_u64())
@@ -49,8 +126,8 @@ priv fn note_peek(s: State,id: u64,w: f32,h: f32,mut v: ui.View<Msg>) {
     let a = screen(s,n.x,n.y)
     let right = a.x+NOTE_W*s.scale+12.0
     let x = if right+NOTE_W < w-18.0 { right } else { a.x-NOTE_W-12.0 }
-    let y = clamp(a.y,88.0,h-114.0-NOTE_H)
+    let y = clamp(a.y-NOTE_H*(1.0-s.scale)*0.5,88.0,h-114.0-NOTE_H)
     v.col("read-note",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: x,top: y } }) { v =>
-        note_panel(mut v,note_at(s.patch,id),1.0,false,true,1.0)
+        note_panel(mut v,note_at(s.patch,id),1.0,false,true,1.0,true)
     }
 }

@@ -18,13 +18,29 @@ priv fn overview_title(kind: u64) -> str {
     if kind == AGENT_WORK { return "Work" }
     if kind == AGENT_TOKENS { return "Tokens" }
     if kind == ICO { return "Ico" }
+    if kind == RANDOM { return "Rnd Pts" }
+    if kind == DATA { return "JSON" }
+    if kind == CHROMATIC { return "Chroma" }
+    if kind == SUBDIVIDE { return "Subdiv" }
+    if kind == SURFACE_TEXTURE { return "Texture" }
+    if kind == ASPECT { return "Aspect" }
+    if kind == FRACTAL { return "Fractal" }
+    if kind == COMPOSITE { return "Comp." }
+    if kind == TIME_OF_DAY { return "Clock" }
+    if kind == MICROPHONE { return "Mic" }
+    if kind == VOLUME_MATERIAL { return "Vol. Mat." }
+    if kind == MULTIPLE_SCATTER { return "Scatter" }
+    if kind == SVG_LAYER { return "SVG" }
+    if kind == WEBSOCKET { return "Socket" }
+    if kind == TRIM { return "Trim" }
+    if kind == APPEARANCE { return "Theme" }
+    if kind == STAR_CLOUD { return "Cloud" }
+    if kind == SMOOTH_MOTION { return "Smooth3D" }
     card_title(kind,OVERVIEW_ZOOM)
 }
 
 priv fn tile_sample(n: Node) -> bool {
-    let part = node_body(n)
-    part == .Colour || part == .Ramp || (part == .Surface && n.field == NONE) ||
-        medium_rows(n.kind) > 0 || n.kind == PATH_LIGHTS
+    colour_control(n.kind) && (n.kind != MATERIAL || n.field == NONE)
 }
 priv fn tile_detail(s: State,id: u64) -> str {
     let n = s.patch.nodes[id]
@@ -76,10 +92,18 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
         return
     }
     let size = if width < 44.0 { 9.0 } else { 10.0 }
-    let span = width-if s.scale >= MIN_SOCKET_ZOOM { 10.0 } else { 6.0 }
+    // Reserve the actual jack and one point of breathing room at either
+    // edge. A fixed ten-point inset unnecessarily shortens Transform at 27%.
+    let span = width-if s.scale >= MIN_SOCKET_ZOOM { 15.0*socket_scale(s.scale)+2.0 } else { 6.0 }
     if folded(s,id) || n.kind == NOTE || n.kind == CONTROL {
         if span < 15.0 || height < 13.0 { return }
-        let name = fitted_project(mut v,node_caption(s,id),span,size)
+        let name = node_caption(s,id)
+        if !folded(s,id) {
+            if height >= 35.0 { node_icon(s,n.kind,0.80,mut v) }
+            if n.kind == CONTROL && note_at(s.patch,id).title.is_empty() &&
+                v.measure_text(name,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }) > span { name = "Ctrl ${id+1}" }
+        }
+        name = fitted_caption(mut v,name,span,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD })
         heading(mut v,"name",name,size)
         if folded(s,id) && height >= 32.0 { label(mut v,"count","${s.faces[id].count} nodes",muted(),9.0) }
         return
@@ -91,14 +115,15 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
         if v.measure_text(title,compact) <= span { font = compact; size = 9.0 }
     }
     let name = if v.measure_text(title,font) <= span { title.clone() } else { overview_title(n.kind) }
-    if width >= 44.0 && v.measure_text(name,font) > span { name = fitted_project(mut v,name,span,size) }
+    if size == 10.0 && v.measure_text(name,font) > span { size = 9.0; font = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD } }
+    if width >= 44.0 && v.measure_text(name,font) > span { name = fitted_caption(mut v,name,span,font) }
     let named = height >= 13.0 && v.measure_text(name,font) <= span
     if !named || (width >= 40.0 && height >= 35.0) {
-        let icon = clamp((if width < height { width } else { height })-5.0,6.0,14.0)
+        let icon = clamp((if width < height { width } else { height })-5.0,6.0,if height < 43.0 { 12.0 } else { 14.0 })
         node_icon(s,n.kind,icon/16.0,mut v)
     }
     if named { heading(mut v,"title",name,size) }
-    if height >= 43.0 && width >= 36.0 && tile_sample(n) { tile_colour(s,id,width,mut v) }
+    if height >= 37.0 && width >= 36.0 && tile_sample(n) { tile_colour(s,id,width,mut v) }
     else if height >= 46.0 && width >= 44.0 {
         let detail = tile_detail(s,id)
         if detail != "" && v.measure_text(detail,ui.Font { size_pt: 9.0 }) <= span {

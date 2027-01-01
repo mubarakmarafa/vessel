@@ -138,6 +138,7 @@ test "canvas cables refuse a midpoint at fit and distinguish either side and dir
     assert s.nav.drop.mode == .Ambiguous
     motion(mut s,middle,true)
     assert s.patch.nodes[6].field == 1 && s.undo.len() == 0 && !s.palette
+    assert board_tip(s).contains("Connection unchanged") && !board_tip(s).contains("Esc")
     let _ = start(mut s,start_at,false,1)
     for p in [point(a.x-4.0,middle.y-3.0),a] {
         motion(mut s,p,false)
@@ -206,4 +207,24 @@ test "canvas cables always include visible midpoints, stem bends and gap runs" {
         }
         assert !cable_in(path,1100.0,1000.0,1200.0,1130.0)
     }
+}
+
+test "canvas wires keep a short red bridge between touching jacks at overview scale" {
+    let s = State { patch: Patch { nodes: [
+        node(CUBE,180.0,310.0),Node { src: 0,..node(TRANSFORM,402.0,310.0) },
+        Node { src: 1,..node(TRANSFORM,800.0,310.0) }
+    ] },scale: 0.238 }
+    let a = jack_at(s,0,false,false)
+    let b = input_at(s,1,0)
+    let hidden = joined_jacks(s)
+    assert hidden.contains(jack_key(0,OUTLET)) && hidden.contains(jack_key(1,0))
+    assert !hidden.contains(jack_key(1,OUTLET)) && !hidden.contains(jack_key(2,0))
+    assert !(board_target(s,a) is .Socket) && !(board_target(s,b) is .Socket)
+    assert board_target(s,jack_at(s,1,false,false)) is .Socket(1,0,false)
+    s.action = .FromOutput
+    assert socket(s,b,true) == (1,0)
+    s.action = .Idle
+    s.scale = 0.42
+    assert board_target(s,input_at(s,1,0)) is .Socket(1,0,true)
+    assert board_target(s,jack_at(s,0,false,false)) is .Socket(0,0,false)
 }

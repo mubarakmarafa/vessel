@@ -77,7 +77,10 @@ pub fn main() -> u8 {
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
             let navigating = board_moving(app)
-            if !sh.poll_inputs_with(if bridge.peer.is_some() { 2 } else if app.cables.active || app.menu == 1 || navigating { 12 } else if app.paused && app.draft.attention >= 2.3 && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            let waiting = if bridge.peer.is_some() { 2 } else if navigating { board_wait_ms(std.perf.now_ns()-last) }
+                else if app.cables.active || app.menu == 1 || app.nav.scroll > 0.0 { 12 }
+                else if app.paused && app.draft.attention >= 2.3 && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }
+            if !sh.poll_inputs_with(waiting, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             let vp = scene.vp()
             if resize_board(mut app,vp.w,vp.h) { scene.invalidate() }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
@@ -120,7 +123,7 @@ pub fn main() -> u8 {
             if projects_tick(mut app,now) { scene.invalidate() }
             app.zoom_time += dt
             // Time asleep before a keypress should not consume its transition.
-            let view_dt = if !navigating && board_moving(app) { clamp(dt,0.0,1.0/60.0) } else { dt }
+            let view_dt = if !navigating && (board_moving(app) || app.nav.scroll > 0.0) { clamp(dt,0.0,1.0/60.0) } else { dt }
             if board_tick(mut app,view_dt) { scene.invalidate() }
             if socket_tick(mut sockets,mut app,sh,now) { scene.invalidate() }
             feed_tick(mut feeds,mut app,now,dt)

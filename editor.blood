@@ -5,7 +5,6 @@ namespace vessel
 priv const CARD: f32 = 208.0
 priv const GUTTER: f32 = 16.0
 priv const INNER: f32 = CARD-2.0*GUTTER
-priv const AXIS_W: f32 = (INNER-28.0)/3.0
 priv const CAP: f32 = 48.0
 priv const PORTS: f32 = 44.0
 priv const JACK: f32 = CAP+1.0+PORTS*0.5
@@ -760,6 +759,7 @@ priv fn input_at(s: State, id: u64, lane: u64) -> Point {
 priv fn socket_scale(zoom: f32) -> f32 { clamp(zoom*1.5,0.30,clamp(zoom*1.2,0.50,1.0)) }
 priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
     if s.scale < MIN_SOCKET_ZOOM { return (NONE,0) }
+    let joined = joined_jacks(s)
     let front = front_at(s,p)
     let radius = 11.0*socket_scale(s.scale)
     let best = NONE
@@ -780,6 +780,7 @@ priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
             let dy = a.y-p.y
             let d = dx*dx+dy*dy
             if d > distance || (d == distance && best != NONE) { continue }
+            if joined.contains(if input { jack_key(i,slot) } else { jack_key(i,OUTLET,slot) }) { continue }
             distance = d
             lane = slot
             best = i
@@ -875,15 +876,12 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 s.before = .Some(s.patch.clone())
                 return false
             }
-            if pos.y < n.y+CAP {
-                let inset = wide(n)-x
-                if away {
-                    if inset < 124.0 { s.above = !s.above; return false }
-                } else {
-                    if inset < 102.0 { return true }
-                    if inset < 172.0 { if !s.popped { pop_output(mut s) }; return false }
-                    if inset < 222.0 { home_view(mut s,id); return false }
-                }
+            match output_header(n,pos,away) {
+                .Move => ()
+                .Pin => { s.above = !s.above; return false }
+                .Present => return true
+                .Detach => { if !s.popped { pop_output(mut s) }; return false }
+                .Reset => { home_view(mut s,id); return false }
             }
             if clicks >= 2 { return true }
             if in_view {
@@ -950,23 +948,10 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
             s.io = if n.kind == DATA { 3 } else { 4 }
             return false
         }
-        if n.kind == TRANSFORM && (row_hit(y,BODY_START) || row_hit(y,BODY_START+STRIDE) || row_hit(y,BODY_START+2.0*STRIDE)) {
-            let dial: Dial = if y < BODY_START+2.0*STRIDE { axis_dial(x,y>=BODY_START+STRIDE) } else { .Spin }
+        if board_dial(n,x,y,s.scale) is .Some(dial) {
             begin_dial(mut s,id,dial,clicks)
             return false
         }
-        if n.kind == LAYER_TRANSFORM {
-            for j in 0..3 {
-                if row_hit(y,SECOND_START+STRIDE*(1.0+j.to_f32())) {
-                    begin_dial(mut s,id,layer_dial(j,x>=CARD*0.5),clicks)
-                    return false
-                }
-            }
-        }
-        if n.kind == PROXIMITY && row_hit(y,SECOND_START+STRIDE) { begin_dial(mut s,id,axis_dial(x,false),clicks); return false }
-        if n.kind == VOLUME_NOISE && row_hit(y,BODY_START+STRIDE) { begin_dial(mut s,id,.Seed,clicks); return false }
-        if (n.kind == TORUS || n.kind == FLOW) && row_hit(y,BODY_START+STRIDE) { begin_dial(mut s,id,.Tube,clicks); return false }
-        if n.kind == DISPLACE && n.signal != NONE && row_hit(y,SECOND_START+STRIDE) { begin_dial(mut s,id,.Rest,clicks); return false }
         if n.kind == TIME_OF_DAY && ((clicks >= 2 && row_hit(y,tall(n)-GUTTER-ROW_H)) ||
                 (n.value != LOCAL_CLOCK && y >= CAP && y < BODY_START && x < CARD*0.5)) {
             if n.value != LOCAL_CLOCK {
@@ -975,14 +960,6 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
             }
             return false
         }
-        for j in 0..medium_rows(n.kind) {
-            if row_hit(y,SECOND_START+(2.0+j.to_f32())*STRIDE) {
-                begin_dial(mut s,id,medium_dial(n.kind,j),clicks)
-                return false
-            }
-        }
-        let metal_y = if n.field == NONE { SECOND_START+STRIDE } else { SECOND_START }
-        if n.kind == MATERIAL && row_hit(y,metal_y) { begin_dial(mut s,id,.Metalness,clicks); return false }
         let chip = chip_y(n.kind)
         if (n.kind != MATERIAL || n.field == NONE) && colour_control(n.kind) && y >= chip-16.0 && y < chip+16.0 && x >= GUTTER && x < CARD-GUTTER {
             if n.kind == RAMP && x >= RAMP_X && x < RAMP_X+RAMP_W {
@@ -1106,7 +1083,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     if s.action == .Lasso { trace_lasso(mut s,end); return }
     if s.action == .Idle {
         if !end {
-            board_hover(mut s,pos)
+            if delta.x*delta.x+delta.y*delta.y > 4.0 { s.nav.scroll = 0.0 }
+            if s.nav.scroll <= 0.0 { board_hover(mut s,pos) }
             if delta.x != 0.0 || delta.y != 0.0 { s.nav.show_focus = false }
         }
         return
@@ -1345,6 +1323,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer || msg is .Navigate(.Panel) || msg is .Navigate(.Percent) || msg is .Navigate(.ApplyZoom) || msg is .Scale) { s.nav.panel = false }
     if !(msg is .Navigate(.Arrow(_,_,false))) { s.nav.nudge = 0.0 }
     if !(msg is .Pointer) {
+        s.nav.scroll = 0.0
         s.nav.notice_time = 0.0
         s.nav.note = NONE
         s.nav.over = .Blank
@@ -1352,7 +1331,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             s.nav.picked = .None
         }
         s.nav.hand = false
-        s.nav.flight = .None
+        if !(msg is .Find) { s.nav.flight = .None }
     }
     if msg is .Pointer(ev,w,h) {
         // A second window can still produce hover events during a drag.

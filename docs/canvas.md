@@ -15,7 +15,9 @@ Press **⌘0** to see the whole graph. Point at a small card to read its name, t
 
 Dragging inside the active Output picture orbits its camera. Shift-drag pans the camera, and a pinch or wheel zooms the picture. To move the board over the picture, hold Space and drag.
 
-At small scales, point at a value to see its name and amount in the toolbar hint. Pause over a note to read its full-size preview. In the overview, double-click a tile to focus it before editing.
+At small scales, point at a value to see its full name and amount. The smallest Transform rows use **−.04** for **−0.04** and a single **°** beside the three rotations. Drag an axis to adjust it, double-click to reset it, or press **Esc** during a drag to restore it. Pause over a note to read its full-size preview.
+
+Below 32%, double-click a tile to focus it before editing. If two sockets would touch, the overview shows the short red connection between them. Zoom in to see each socket separately.
 
 ## Find a node
 

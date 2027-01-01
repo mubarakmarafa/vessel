@@ -7,6 +7,39 @@ priv struct BoardLead { src: u64,dst: u64,lane: u64,out: u64,revision: u64 }
 @derive(Copy)
 priv enum BoardTarget { Blank, Cable(BoardLead), Socket(u64,u64,bool), Bundle }
 
+// At overview scale a short connection can be completely covered by its
+// two white jacks. Keep the red bridge visible and remove the overlapping
+// hit areas too. During a drag only the destination side is eligible, so
+// every visible socket becomes available again for intentional retargeting.
+priv fn jack_key(id: u64,lane: u64,out: u64 = 0) -> u64 {
+    id*(LANE_END+4)+if out == 0 { lane } else { LANE_END+out-1 }
+}
+priv fn joined_jacks(s: State) -> std.Set<u64> {
+    let joined = std.Set.new<u64>()
+    if s.scale < MIN_SOCKET_ZOOM || s.scale >= OVERVIEW_ZOOM || s.action == .FromInput || s.action == .FromOutput {
+        return move joined
+    }
+    let limit = 15.0*socket_scale(s.scale)+1.0
+    for dst in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[dst]
+        if n.kind == NONE || folded(s,dst) { continue }
+        for lane in 0..input_end(n.kind) {
+            if lane == OUTLET { continue }
+            let src = wire_source(s.patch,dst,lane)
+            if src == NONE || folded(s,src) { continue }
+            let out = life_channel(s.patch,dst,lane)
+            let a = jack_at(s,src,false,false,out)
+            let b = input_at(s,dst,lane)
+            let dx = a.x-b.x
+            let dy = a.y-b.y
+            if dx*dx+dy*dy > limit*limit { continue }
+            let _ = joined.insert(jack_key(src,OUTLET,out))
+            let _ = joined.insert(jack_key(dst,lane))
+        }
+    }
+    move joined
+}
+
 priv fn current_lead(s: State,lead: BoardLead) -> bool {
     lead.revision == s.revision && lead.dst < s.patch.nodes.len() && lead.src < s.patch.nodes.len() &&
         wire_source(s.patch,lead.dst,lead.lane) == lead.src && life_channel(s.patch,lead.dst,lead.lane) == lead.out &&
@@ -82,6 +115,23 @@ priv fn remove_lead(mut s: State) {
     s.nav.picked = .None
     s.nav.over = .Blank
 }
+// Share the outlet description between the full-size socket hint and the card.
+priv fn outlet_caption(k: u64) -> str {
+    if k == BURST || point_kind(k) { return "Points" }
+    if k == LIFETIME { return "Progress" }
+    if k == VOLUME_NOISE { return "Density" }
+    if k == CURL_NOISE { return "Curl" }
+    if volume_shape(k) || volume_finish(k) { return "Volume" }
+    if k == INSTANCE { return "Sprites" }
+    if k == SCATTER { return "Instances" }
+    if curve_path(k) { return "Curve" }
+    if primitive(k) || curve_sweep(k) || k == SOLIDIFY || k == SUBDIVIDE { return "Mesh" }
+    if k == LESS { return "Boolean" }
+    match output_type(k) {
+        .Geometry => "Geometry", .Field => "Field", .Signal => "Signal"
+        .Colour => "Colour", .Texture => "Texture", .Camera => "Camera"
+    }
+}
 priv fn lead_source(s: State,src: u64,out: u64) -> str {
     if s.patch.nodes[src].kind == LIFETIME { return life_name(out) }
     short_title(node_caption(s,src),22)
@@ -101,7 +151,12 @@ priv fn lead_tip(s: State) -> str {
     if s.nav.over is .Bundle { return "Grouped cables    ·    Expand the group to select one" }
     if s.nav.over is .Socket(id,lane,input) && id < s.patch.nodes.len() {
         let kind = s.patch.nodes[id].kind
-        if !input { return "${lead_source(s,id,lane)}    ·    Drag to connect" }
+        if !input {
+            let name = lead_source(s,id,lane)
+            let outlet = outlet_caption(kind)
+            if kind == LIFETIME || outlet == "" || name == outlet { return "$name    ·    Drag to connect" }
+            return "$name    ·    $outlet    ·    Drag to connect"
+        }
         let name = port_name(kind,lane)
         let src = wire_source(s.patch,id,lane)
         if src == NONE { return "$name    ·    Drag to connect" }

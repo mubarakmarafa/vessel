@@ -3,6 +3,7 @@ namespace vessel
 // The board view is transient. None of it belongs to a saved Output camera,
 // the patch, or its undo stack. A drag starts in the view actually on screen.
 priv const VIEW_TIME: f32 = 0.19
+priv const SCROLL_QUIET: f32 = 0.12
 priv const DRAG_SLOP: f32 = 3.0
 priv const OVERVIEW_ZOOM: f32 = 0.32
 
@@ -23,6 +24,7 @@ priv struct Navigation {
     hand: bool = false
     panel: bool = false
     percent: str = ""
+    scroll: f32 = 0.0
     focus: u64 = NONE
     show_focus: bool = false
     nudge: f32 = 0.0
@@ -139,6 +141,7 @@ priv fn board_lost(s: State) -> bool {
 
 priv fn begin_board_drag(mut s: State,p: Point) {
     s.nav.flight = .None
+    s.nav.scroll = 0.0
     s.nav.press = board_view(s)
     s.nav.dragged = false
     s.nav.drop = WireDrop {}
@@ -202,13 +205,21 @@ priv fn board_moving(s: State) -> bool {
     let speed = edge_pan(s)
     s.nav.flight.is_some() || speed.x != 0.0 || speed.y != 0.0
 }
-// A paused graph already has a filtered texture. While framing distant
-// cards, skip intermediate resizes when the picture cannot be seen. The
-// first visible or settled frame always requests its exact pixel width.
+// Polling sleeps only for the portion of a 60 Hz transition frame that
+// the preceding layout, picture and presentation didn't already consume.
+priv fn board_wait_ms(work_ns: u64) -> u64 {
+    if work_ns >= 15666667 { return 1 }
+    (16666667-work_ns)/1000000
+}
+
+// A paused graph already has a filtered texture. Keep it during camera
+// motion when the picture is hidden or still within 20% of its destination
+// width. Live pictures, edits and the settled view always get exact pixels.
 priv fn board_picture_width(s: State,requested: u64,shown: u64) -> u64 {
-    if shown == 0 || shown == requested || !s.paused || s.dirty || s.nav.flight.is_none() ||
+    if shown == 0 || shown == requested || !s.paused || s.dirty || (s.nav.flight.is_none() && s.nav.scroll <= 0.0) ||
         s.full || s.popped || s.proof || s.menu != 0 || on_canvas(s) || s.patch.active >= s.patch.nodes.len() { return requested }
-    if card_in_view(s,s.patch.active,s.viewport.x,s.viewport.y,2.0) { requested } else { shown }
+    if !card_in_view(s,s.patch.active,s.viewport.x,s.viewport.y,2.0) { return shown }
+    if shown*5 >= requested*4 && shown*5 <= requested*6 { shown } else { requested }
 }
 priv fn board_tick(mut s: State,dt: f32) -> bool {
     if s.nav.find.open && s.nav.find.revision != s.revision {
@@ -219,6 +230,13 @@ priv fn board_tick(mut s: State,dt: f32) -> bool {
     if s.nav.nudge > 0.0 { s.nav.nudge -= dt }
     let clear = s.nav.notice_time > 0.0 && dt >= s.nav.notice_time
     if s.nav.notice_time > 0.0 { s.nav.notice_time -= dt }
+    if s.nav.scroll > 0.0 {
+        s.nav.scroll -= dt
+        if s.nav.scroll <= 0.0 && s.action == .Idle && board_ready(s) && s.nav.flight.is_none() {
+            board_hover(mut s,s.pointer)
+            clear = true
+        }
+    }
     if s.nav.note != NONE && s.nav.dwell < NOTE_DELAY {
         s.nav.dwell += dt
         if s.nav.dwell >= NOTE_DELAY { clear = true }
@@ -252,11 +270,13 @@ priv fn board_wheel(mut s: State,p: Point,dx: f32,dy: f32,magnify: bool) {
         if dy == 0.0 { return }
         s.nav.flight = .None
         if camera_zoom(mut s,p,-dy*0.009) { return }
+        s.nav.scroll = SCROLL_QUIET
         // Reciprocal steps give a wheel round trip the same scale. Clamp a
         // single bad spike, not the gain of high-resolution scroll events.
         zoom(mut s,std.f32.exp2(clamp(-dy*0.009,-3.0,3.0)),p)
     } else if dx != 0.0 || dy != 0.0 {
         s.nav.flight = .None
+        s.nav.scroll = SCROLL_QUIET
         s.fitted = false
         s.pan = point(s.pan.x-dx,s.pan.y-dy)
     }
@@ -267,6 +287,10 @@ priv fn board_pinch(mut s: State,anchor: Point,delta: f32) -> bool {
     s.nav.flight = .None
     s.nav.notice_time = 0.0
     s.nav.note = NONE
-    if !camera_zoom(mut s,anchor,delta*1.44) { zoom(mut s,if delta < 0.0 { 1.0/(1.0-delta) } else { 1.0+delta },anchor) }
+    if !camera_zoom(mut s,anchor,delta*1.44) {
+        s.nav.scroll = SCROLL_QUIET
+        s.pointer = anchor
+        zoom(mut s,if delta < 0.0 { 1.0/(1.0-delta) } else { 1.0+delta },anchor)
+    }
     true
 }
