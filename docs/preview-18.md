@@ -9,7 +9,7 @@ Put on a song, grab the railway and bend it while the train is moving.
 [![Dragging a white Bézier handle to bend the rails. Each car stretches to a different frequency.](viaduct-edit.jpg)](../examples/modeling/Viaduct.vessel)
 
 1. Open **Examples → Modelling → Viaduct**. Choose **Audio → System audio** with music playing, or **Test bands** to try it in silence. The cars sample the spectrum along the track and grow from the wheels up.
-2. Turn **Speed** down to zero on **Express**. The train stops moving but the carriages still dance. Adjust **Height** and **Sensitivity** to suit the song.
+2. Turn **Speed** down to zero on **Express**. The train stops moving but the carriages still dance. Adjust **Height** and **Sensitivity** to suit the song. Try **400% Height** if the roofs go out of frame.
 3. Click **Edit** on Output or press **E**. Pull a white circle to redirect the track. Drag a diamond to move an endpoint. The bridge, piers and train follow. **⌘Z** undoes one drag. **Done** returns to the board.
 
 The same switch finds editable objects and lamps connected to your Output. Click a solid to move it, press **R** to turn it or **S** to resize it. Drag empty space to orbit. A wired coordinate stays under the control of its input. Handles stay out of the finished picture.
@@ -54,3 +54,7 @@ vessel=/Applications/Vessel.app/Contents/MacOS/vessel
 ```
 
 All 587 Blood tests passed without cached results on the pinned 0.0.26 toolchain. The release also passed file-based MCP tests for clip blending, invalid selections, light changes and project reopening. Rendering 46 existing boards in Preview 17 and Preview 18 at 0 and 1.5 seconds gave 92 pixel-identical image pairs, including the saved version of the earlier Viaduct.
+
+After publication, a test sent twelve individual tones through the audio callback at a sample rate of 48 kHz, one tone per frequency band. Low and high notes lifted different carriages. All twelve renders returned to the same resting image after two seconds of silence at a fixed scene time. This exercised the signal path without recording device audio. The low and high note checks now run in the test suite. The expanded suite passed all 588 tests from scratch.
+
+An instrumented Preview 17 requested the public update in a temporary project library. It added a node just before relaunch. Preview 18 recovered all 21 nodes, including the final edit. The installed executable matched the release ZIP byte for byte.

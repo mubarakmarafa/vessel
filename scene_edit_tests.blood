@@ -182,9 +182,11 @@ test "depth picking returns the visible join branch for a click and leaves the b
 // Count the red paint rather than requiring an exact Metal framebuffer.
 // A moving camera, a changing video clock or pulsing cables must not be
 // able to satisfy this regression. Both renders use one time and view.
-priv fn carriage_area(img:image.Image) -> u64 {
+priv fn carriage_area(img:image.Image,third:u64=NONE) -> u64 {
     let count=0u64
+    let w=img.w.to_u64()
     for i in 0..(img.pixels.len()/4) {
+        if third!=NONE && (i%w)*3/w!=third {continue}
         let r=img.pixels[i*4].to_u32()
         let g=img.pixels[i*4+1].to_u32()
         let b=img.pixels[i*4+2].to_u32()
@@ -207,6 +209,32 @@ test "Viaduct music lifts the train in place and silence restores its normal hei
         assert red>1000 && carriage_area(dance)>red+red/4
         let .Some(rest)=snapshot_pixels(p,1.5,Signals {listening:true}) else {assert false;return}
         assert carriage_area(rest)==red
+    }
+}
+
+// A single loudness meter could pass the growth test above. Feed PCM
+// through the device callback to check that different cars actually move.
+test "Viaduct separates low and high notes along the track and releases after silence" {
+    provide {std.sys.Host, Metal, Sound, std.Unsafe} {
+        if !surface_test_device() {return}
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let .Some(quiet)=snapshot_pixels(p,1.5,Signals {}) else {assert false;return}
+        for band in [1u64,9] {
+            let tap=Tap {cell:meter_cell(48000.0)}
+            assert tap.cell!=0
+            defer stop_audio(mut tap)
+            let s=State {}
+            let hz=std.f32.sqrt(band_edge(band)*band_edge(band+1))
+            let _=probe_pcm(mut tap,mut s,48000,128,hz,0,12000)
+            assert s.live.listening
+            let .Some(loud)=snapshot_pixels(p,1.5,s.live) else {assert false;return}
+            let side:u64=if band==1 {0} else {2}
+            assert carriage_area(loud,side)>carriage_area(quiet,side)*2
+            assert carriage_area(loud,2-side)<carriage_area(quiet,2-side)*5/4
+            let _=probe_pcm(mut tap,mut s,48000,128,0.0,0,96000)
+            let .Some(released)=snapshot_pixels(p,1.5,s.live) else {assert false;return}
+            assert carriage_area(released)==carriage_area(quiet)
+        }
     }
 }
 

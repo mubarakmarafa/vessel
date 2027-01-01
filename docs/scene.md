@@ -11,7 +11,7 @@ Try [Viaduct](../examples/modeling/Viaduct.vessel) to edit a path, [Overtime](..
 3. Drag a white circle to bend the track. The diamonds move the endpoints. Each endpoint brings its tangent along unless you hold **Option** as you start dragging. Grab a coloured axis to change one coordinate, such as green for elevation.
 4. Try **⌘Z** and **⇧⌘Z**. A drag counts as one edit. **Esc** during the drag cancels it. **Done** or **E** hides the handles and restores the original camera. If Vessel enlarged the picture for you, it returns to the same place on the board.
 
-**Why the cars dance.** Each carriage samples the spectrum at its current position on the route. Two transforms put the origin at the wheel line for Stretch and put it back afterwards. The wheels stay on the rails while the body rises. The train keeps travelling in silence. **Speed**, **Height** and **Sensitivity** live on Express. Lower Height if a loud passage pushes the roof out of frame. Try pausing the train with Speed at zero so you can watch one car respond to a particular part of the music.
+**Why the cars dance.** Each carriage samples the spectrum at its current position on the route. Two transforms put the origin at the wheel line for Stretch and put it back afterwards. The wheels stay on the rails while the body rises. The train keeps travelling in silence. **Speed**, **Height** and **Sensitivity** live on Express. The original setting of 908% exaggerates the peaks. Try **Height at 400%** for loud tracks to keep the roofs in frame. Try pausing the train with Speed at zero so you can watch one car respond to a particular part of the music.
 
 ## Move a part
 
