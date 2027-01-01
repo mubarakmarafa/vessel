@@ -1,0 +1,184 @@
+namespace vessel
+
+// At most 55 × 37 vertices. One threadgroup per sheet keeps all predicted
+// positions on chip. Pairs in each pass share no endpoint, so both ends
+// can be corrected together, without racing atomics or a global barrier.
+priv fn cloth_shader() -> str {
+    """
+bool fixedThread(uint i,uint nx,uint pins) {
+    uint x=i%nx;
+    if(pins==2) return x==0;
+    if(i>=nx) return false;
+    if(pins==1) return x==0 || x+1==nx;
+    if(pins==3) return abs(int(x)-int(nx/2))<=1;
+    return true;
+}
+float3 drapeRest(uint i,uint nx,uint ny,uint pins,float phase) {
+    float u=float(i%nx)/float(nx-1),v=float(i/nx)/float(ny-1);
+    float gather=pins==2 ? 1. : .944;
+    return float3((u-.5)*2.4*gather,(.5-v)*1.6,.052*sin(24.*u+phase+.42*v));
+}
+float3 fabricNormal(uint i,uint nx,uint size,device const float4 *pos) {
+    uint x=i%nx;
+    uint l=x==0 ? i : i-1,r=x+1==nx ? i : i+1;
+    uint u=i<nx ? i : i-nx,d=i+nx>=size ? i : i+nx;
+    return sheetNormal(cross(pos[2*d].xyz-pos[2*u].xyz,pos[2*r].xyz-pos[2*l].xyz),float3(0,0,1));
+}
+// One XPBD iteration per small substep. Multipliers begin at zero at
+// each substep. Compliance is divided by the squared substep duration.
+void pullPair(threadgroup packed_float3 *posed,uint i,uint j,uint nx,uint pins,
+              float rest,float softness) {
+    float a=fixedThread(i,nx,pins) ? 0. : 1.;
+    float b=fixedThread(j,nx,pins) ? 0. : 1.;
+    float3 p=posed[i],q=posed[j],d=q-p;
+    float correction=(1.-rest*rsqrt(max(1.e-14f,dot(d,d))))/(a+b+softness);
+    posed[i]=packed_float3(p+a*correction*d);
+    posed[j]=packed_float3(q-b*correction*d);
+}
+kernel void stepDrape(uint lane [[thread_index_in_threadgroup]],
+                       device const float4 *old [[buffer(0)]],device float4 *out [[buffer(1)]],
+                       constant float *a [[buffer(2)]]) {
+    threadgroup packed_float3 posed[2035];
+    uint nx=uint(a[0]),ny=uint(a[1]),size=nx*ny;
+    uint pins=uint(a[3]),steps=uint(a[15]);
+    float phase=poolRandom(uint(a[2]))*6.283185;
+    float spacing=2.4/float(nx-1);
+    bool init=a[30]!=0.;
+    for(uint i=lane;i<size;i+=256) {
+        float3 p=init ? drapeRest(i,nx,ny,pins,phase) : old[2*i].xyz;
+        if(init && a[8]>0. && !fixedThread(i,nx,pins)) {
+            float3 center=float3(a[11],a[12],a[13]),d=p-center;
+            // At rest the pleats may straddle the sphere. Lift the
+            // entire contact patch over one hemisphere. Independent
+            // radial projections can put neighbouring rows on opposite
+            // sides and send an artificial shock through the sheet.
+            float cap=a[8]*a[8]-dot(d.xy,d.xy);
+            if(cap>0. && abs(d.z)<sqrt(cap)) {
+                float side=center.z<=0. ? 1. : -1.;
+                p.z=center.z+side*sqrt(cap);
+            }
+        }
+        out[2*i]=float4(p,1.);
+        out[2*size+i]=init ? float4(0.) : old[2*size+i];
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+    const uint substeps=3;
+    const float dt=1./float(120*substeps);
+    float slack=1.-a[6],flex=slack*slack;
+    float compliance=(2.e-8+.0000019*flex)/(dt*dt);
+    float drag=exp(-dt*(.26+5.4*a[7]));
+    uint count=steps*substeps;
+    for(uint k=0;k<count;++k) {
+        float progress=float(k+1)/float(count);
+        uint tick=(uint(a[31])<<16)+uint(a[14]);
+        uint instant=tick*substeps+k+1;
+        // Repeat each gust component on a different integral period.
+        // Avoid large sine arguments and discontinuities in long runs.
+        float4 angle=float4(instant%685u,instant%353u,instant%809u,instant%730u)*
+                     (6.28318530718/float4(685,353,809,730));
+        float wind=mix(a[20],a[4],progress);
+        float3 center=mix(float3(a[27],a[28],a[29]),float3(a[11],a[12],a[13]),progress);
+        float radius=mix(a[24],a[8],progress);
+        float3 direction=float3(sin(a[9]),0,cos(a[9]));
+        for(uint i=lane;i<size;i+=256) {
+            float3 p=out[2*i].xyz;
+            if(!fixedThread(i,nx,pins)) {
+                float3 n=fabricNormal(i,nx,size,out);
+                float u=float(i%nx)/float(nx-1),v=float(i/nx)/float(ny-1);
+                float billow=.43*sin(phase+angle.x-u*5.2-v*3.7)+.26*sin(phase*2.+angle.y-u*9.+v*7.);
+                float3 flow=direction+float3(.3*cos(angle.z+v*5.),.34*sin(u*6.-angle.w),.42*billow)*a[5];
+                float3 push=dot(n,flow)*n*.76+flow*.31;
+                float3 acc=push*wind*15.5*clamp(1.+a[5]*billow,-.75f,2.2f)-float3(0,9.81*a[10],0);
+                p+=dt*(drag*out[2*size+i].xyz+dt*acc);
+            }
+            posed[i]=packed_float3(p);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // Warp and weft, two opposing diagonals, then two-edge bends.
+        // For a bend, colour alternating pairs of rows or columns.
+        for(uint color=0;color<12;++color) {
+            uint family=color/2;
+            uint parity=(color+instant-1)%2;
+            bool horizontal=family==0 || family==4;
+            bool shear=family==2 || family==3;
+            bool bend=family>=4;
+            uint shift=bend ? 2 : 1;
+            float rest=shear ? spacing*1.41421356 : spacing*float(shift);
+            float softness=bend ? .7+92.*flex : shear ? .044+compliance*2.3 : compliance;
+            for(uint i=lane;i<size;i+=256) {
+                uint x=i%nx,y=i/nx;
+                if((((horizontal ? x : y)/shift)&1)!=parity) continue;
+                if(horizontal) {
+                    if(x+shift<nx) pullPair(posed,i,i+shift,nx,pins,rest,softness);
+                } else if(y+shift<ny) {
+                    if(!shear) pullPair(posed,i,i+shift*nx,nx,pins,rest,softness);
+                    else if(x+1<nx) {
+                        uint flip=family-2;
+                        pullPair(posed,i+flip,i+nx+1-flip,nx,pins,rest,softness);
+                    }
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        for(uint i=lane;i<size;i+=256) {
+            float3 start=out[2*i].xyz,p=posed[i];
+            bool fixed=fixedThread(i,nx,pins);
+            if(!fixed) {
+                // A long-range extension limit arrests stretch along a
+                // loaded strip. Only pull it taut, never push a fold out.
+                uint x=i%nx;
+                uint anchor=pins==2 ? i-x : pins==3 ? nx/2 : pins==1 ? (x<nx/2 ? 0 : nx-1) : x;
+                float3 lead=posed[anchor];
+                float span=distance(float2(x,i/nx),float2(anchor%nx,anchor/nx))*spacing;
+                float3 rope=p-lead;
+                p=lead+rope*min(1.f,(span*(1.008+.095*flex)+.002)*rsqrt(max(dot(rope,rope),1.e-12f)));
+                if(radius>0.) {
+                    float3 d=p-center;
+                    float3 from=start-mix(float3(a[27],a[28],a[29]),float3(a[11],a[12],a[13]),float(k)/float(count));
+                    // The obstacle can travel farther than its width
+                    // between input samples. Clip a crossing to its first
+                    // surface, keeping the tangential part of the motion.
+                    float3 travel=d-from;
+                    float dv=dot(travel,travel),b=dot(travel,from);
+                    float disc=b*b-dv*(dot(from,from)-radius*radius);
+                    if(b<0. && disc>0. && dv>1.e-10 && dot(from,d)<0.) {
+                        float t=(-b-sqrt(disc))/dv;
+                        if(t>=-.0001 && t<=1.) {
+                            float3 n=sheetNormal(from+max(t,0.f)*travel,float3(0,0,1));
+                            p+=n*max(0.f,radius-dot(d,n));
+                            d=p-center;
+                        }
+                    }
+                    if(dot(d,d)<radius*radius) p=center+radius*sheetNormal(d,float3(0,0,1));
+                }
+            }
+            float3 vel=fixed ? float3(0) : (p-start)/dt;
+            vel*=min(1.f,7.8*rsqrt(max(dot(vel,vel),1.e-12f)));
+            out[2*i]=float4(p,1);
+            out[2*size+i]=float4(vel,0);
+        }
+        threadgroup_barrier(mem_flags::mem_device|mem_flags::mem_threadgroup);
+    }
+}
+kernel void lightDrape(uint i [[thread_position_in_grid]],device float4 *out [[buffer(1)]],
+                       constant float *a [[buffer(2)]]) {
+    uint nx=uint(a[0]),size=nx*uint(a[1]);
+    // The distance constraints run in disjoint pairs. Under tension
+    // adjacent rows can pick up tiny opposite slopes that a sharp
+    // specular reflection makes visible. Filter only the visible normal,
+    // never the positions or the force used by the next simulation tick.
+    float3 center=fabricNormal(i,nx,size,out);
+    float3 normal=4.*center;
+    int x=int(i%nx),y=int(i/nx);
+    for(int v=-1;v<=1;++v) {
+        for(int u=-1;u<=1;++u) {
+            if((u==0 && v==0) || x+u<0 || x+u>=int(nx) || y+v<0 || y+v>=int(a[1])) continue;
+            float3 n=fabricNormal(uint(int(i)+u+int(nx)*v),nx,size,out);
+            float w=(u==0 || v==0 ? 2.f : 1.f)*smoothstep(.5f,.94f,dot(center,n));
+            normal+=n*w;
+        }
+    }
+    out[2*i+1]=float4(sheetNormal(normal,center),1.);
+}
+"""
+}

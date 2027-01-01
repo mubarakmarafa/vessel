@@ -33,7 +33,8 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind
         if p.nodes[dst].kind==RENDER {return lane==3 && light_node(k)}
-        if p.nodes[dst].kind==MOTION_TRACE || p.nodes[dst].kind==LIQUID_SURFACE || p.nodes[dst].kind==PEEL_FACES {return trim_input(k)}
+        if simulation_node(p.nodes[dst].kind) || p.nodes[dst].kind==MOTION_TRACE || p.nodes[dst].kind==LIQUID_SURFACE || p.nodes[dst].kind==PEEL_FACES {return trim_input(k)}
+        if p.nodes[dst].kind==POINT_LIGHT && lane==7 {return k==TRANSFORM}
         if light_node(p.nodes[dst].kind) {return trim_input(k)}
         if p.nodes[dst].kind == PBR_TEXTURE { return k == PNG_IMAGE || (lane == 3 && (source_kind(k) || scalar(k))) }
         if p.nodes[dst].kind == EXTRUDE_FACES && lane == 3 { return mesh_field(k) }
@@ -65,6 +66,7 @@ priv fn spheres() -> Patch {
 }
 
 priv struct Mesh {
+    sim:Conditions=Conditions {}
     style:SurfaceStyle=SurfaceStyle {}
     edit_edge:u64=NONE
     coat:Option<Coating> = .None
@@ -125,19 +127,7 @@ priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf
             if count+1 >= 32 { return false }
             let t = extra(p,id)
             let anchor = if n.field == NONE { V3 {} } else {
-                // Follow the same stack of transforms as the visible target.
-                let target = unwrap_geometry(p,Branch { id: n.field },time,live)
-                if target.steps > MAX_WARPS { return false }
-                // A modifier moves vertices, not the pivot. Compose all
-                // intervening transforms even across a deformation stage.
-                let at = target.pose.origin
-                let j = target.steps
-                while j > 0 {
-                    j -= 1
-                    let pose = target.after[j]
-                    at = projected(pose,at,pose.origin)
-                }
-                at
+                object_pivot(p,n.field,live,time) ?? return false
             }
             store_v3(mut data,start+count*3,V3 { x: t.x+anchor.x,y: t.y+anchor.y,z: t.z+anchor.z })
             count += 1
@@ -180,4 +170,19 @@ priv fn write_field(p: Patch, root: u64, live: Signals, time: f32, mut data: buf
 
 priv fn ico_faces(level: u16) -> u64 {
     match level { 1 => 20, 2 => 80, 3 => 320, 4 => 1280, 5 => 5120, _ => 0 }
+}
+
+// A deformation moves vertices. Lamps, proximity and simulation handles
+// all follow the pivot through the same stack of transforms.
+priv fn object_pivot(p:Patch,id:u64,live:Signals,time:f32) -> Option<V3> {
+    let target=unwrap_geometry(p,Branch {id},time,live)
+    if target.steps>MAX_WARPS {return .None}
+    let at=target.pose.origin
+    let j=target.steps
+    while j>0 {
+        j-=1
+        let pose=target.after[j]
+        at=projected(pose,at,pose.origin)
+    }
+    .Some(at)
 }

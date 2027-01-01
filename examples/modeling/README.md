@@ -2,13 +2,17 @@
 
 Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and click to edit a copy. Press **E** to show live controls and edit the scene directly in Output. You can also download an individual board below and open it with **⌘O**. Each file contains its geometry, groups, notes and any source artwork.
 
-[Watch Viaduct and Overtime](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Follow the construction notes](../../docs/procedural-modeling.md) · [Remix with an agent](../../docs/mcp.md)
+[Motion studies · 32 seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.21/Motion-Studies.mp4) · [Make a wake or catch the wind](../../docs/preview-21.md) · [Watch Viaduct and Overtime](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Follow the construction notes](../../docs/procedural-modeling.md) · [Remix with an agent](../../docs/mcp.md)
 
 [**Gilt**](Gilt.vessel) opens a stone shell over gold. Press **⌘P** to freeze the orbit, then **E**. Drag the centre of the small ringed planet. **Radius** changes how far it reaches. **Progress** at zero returns every piece to its original pose. Open *Gilding* to change the finishes independently. The embedded geometry adapts Rico Cilliers’ [Marble Bust 01](https://polyhaven.com/a/marble_bust_01) ([CC0](https://polyhaven.com/license)) with Vessel materials and an original studio panorama.
 
 [**Lacquer**](Lacquer.vessel) grows a portrait out of a moving tide of pigment. Unplug **Progress** from **Liquid Surface** to place the tide by hand. Change the colour of the glaze on the node, or open *Porcelain* to adjust the grain and the stone underneath. Try another closed, evenly triangulated GLB with up to 65,536 faces. The portrait uses the same CC0 geometry as *Gilt* with a separate studio panorama.
 
 [**Anthesis**](Anthesis.vessel) opens an original hibiscus and follows the pollen into a close-up. Disconnect the slow LFO from **Bloom** to scrub the whole shot by hand. **Motion Trace** follows vertices after both shape keys, checks that the camera can still see them and draws their IDs and image coordinates. Turn *Labels* down for a quieter view. Try *Image* on a flat illustration. *Fast* shading on the opaque model shares lighting across each pixel while retaining antialiased edges.
+
+[**Stillwater**](Stillwater.vessel) ties the wake of a floating lantern to its light. Press **E** and drag the sphere. Reduce **Rain** to zero, choose system audio and watch the bass send out rings. Raise **Strike** for stronger impacts.
+
+[**Sirocco**](Sirocco.vessel) turns CPU activity into wind. Press **E** and move the hidden sphere to push the cloth from behind. Change **Pins** to **Left** for a flag. Open **Silk print** and replace the image with your own.
 
 [**Conservatory**](Conservatory.vessel) turns the free space on your Mac into a pose. Drag Free Space from 20% to 5% to see the heads bow. The plant, including the pollen and petal veins, is an original embedded model. [Try the signal and clip controls](../../docs/reactivity.md#let-a-plant-show-how-much-storage-is-free).
 

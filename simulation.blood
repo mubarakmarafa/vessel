@@ -1,0 +1,113 @@
+namespace vessel
+
+// A simulation is local to its node. Display scale, camera, material,
+// post effects and Output selection are deliberately absent from the key.
+// 120 integer ticks/s. Use the original clock when available to avoid
+// losing 8 ms intervals after hours of playing on the desktop.
+priv const RIPPLE_BUFFER:u64=11
+priv const CLOTH_BUFFER:u64=12
+priv const SIM_HZ:u64=120
+priv const SIM_BURST:u64=8
+priv const SIM_HISTORY:u64=36
+priv const SIM_LIMIT:u64=67108864
+priv fn simulation_mode(mode:u64) -> bool {mode==RIPPLE_BUFFER || mode==CLOTH_BUFFER}
+
+@derive(Copy)
+priv struct Conditions {
+    tick:u64=0
+    values:[f32;14]=[0.0;14]
+}
+priv struct Simulation {
+    motion:Motion
+    input:Conditions
+}
+
+priv fn simulation_tick(now:u64,time:f32) -> u64 {
+    if now>0 {
+        return (now/1000000000)*SIM_HZ + ((now%1000000000)*SIM_HZ+500000000)/1000000000
+    }
+    (std.f32.max(0.0,time).to_f64()*120.0+0.5).to_u64()
+}
+
+@derive(Copy, Eq)
+priv struct StepWindow { steps:u64=0,start:u64=0,cold:bool=false }
+priv fn step_window(previous:u64,tick:u64) -> StepWindow {
+    if previous==NONE || tick<previous {
+        let span=if tick<SIM_HISTORY {tick} else {SIM_HISTORY}
+        return StepWindow {steps:span,start:tick-span,cold:true}
+    }
+    // Discard a sleep gap. Keep the last physical state and resume
+    // without integrating hours of weather or teleporting the mesh.
+    let dt=tick-previous
+    let span=if dt>SIM_HZ/3 {0u64} else if dt>SIM_BURST {SIM_BURST} else {dt}
+    StepWindow {steps:span,start:tick-span}
+}
+
+priv fn surface_cursor(p:Patch,t:Tuning,slot:u64,live:Signals) -> f32 {
+    let amount=t.values[slot]*0.01
+    let wire=unpack(t.links[slot])
+    clamp(amount+(if wire==NONE {0.0} else {rig_input(p,wire,live)-0.5}),0.0,1.0)
+}
+
+priv fn simulation_request(p:Patch,id:u64,live:Signals,time:f32,ns:u64) -> Simulation {
+    let n=p.nodes[id]
+    let t=tuning(p,id)
+    let cloth=n.kind==CLOTH
+    let grid=t.values[10].to_u64()
+    let columns=if cloth {([24u64,36,54])[grid]} else {64*(grid+1)}
+    let rows=if cloth {columns*2/3} else {columns}
+    let pins=t.values[11].to_u64()
+    let motion=Motion {
+        mode:if cloth {CLOTH_BUFFER} else {RIPPLE_BUFFER},node:id,source:t.values[9].to_u64(),
+        shape:grid*4+(if cloth {pins} else {0}),items:(columns+1)*(rows+1)
+    }
+    let a:[f32;14]=[0.0;14]
+    a[0]=(columns+1).to_f32()
+    a[1]=(rows+1).to_f32()
+    a[2]=t.values[9]
+    a[3]=t.values[11]
+    a[4]=driven(p,n,live)*0.01
+    a[5]=rig_amount(p,id,t,1,live)
+    a[6]=rig_amount(p,id,t,6,live)
+    a[7]=rig_amount(p,id,t,7,live)*0.01
+    a[8]=rig_amount(p,id,t,8,live)
+    if cloth {
+        a[5]*=0.01
+        a[6]*=0.01
+        a[9]=rig_amount(p,id,t,3,live)*RAD
+        a[10]=rig_amount(p,id,t,4,live)*0.01
+        if n.src==NONE {a[8]=0.0}
+    } else {
+        a[6]=clamp(a[6],0.0,1.3)
+        a[8]=std.f32.max(0.025,a[8])
+        a[11]=3.2*(surface_cursor(p,t,3,live)-0.5)
+        a[13]=3.2*(surface_cursor(p,t,4,live)-0.5)
+    }
+    if n.src<p.nodes.len() {
+        let pivot=object_pivot(p,n.src,live,time) ?? V3 {}
+        a[11]=clamp(pivot.x,-5.0,5.0)
+        a[12]=clamp(pivot.y,-5.0,5.0)
+        a[13]=clamp(pivot.z,-5.0,5.0)
+    }
+    Simulation {motion:move motion,input:Conditions {tick:simulation_tick(ns,time),values:a}}
+}
+
+// Every solver publishes interleaved float4 position + normal, followed
+// by its own private integration data. Both draws reuse one UInt32 grid.
+priv fn simulation_indices(columns:u64,vertices:u64) -> Vec<f32> {
+    let words=std.Vec.with_capacity<f32>(vertices)
+    let width=columns+1
+    let rows=vertices/(6*columns)
+    for strip in 0..((columns+7)/8) {
+        let right=if strip*8+8>columns {columns} else {strip*8+8}
+        for j in 0..rows {
+            for i in (strip*8)..right {
+                let a=i+j*width
+                for v in [a,a+width,a+width+1,a,a+width+1,a+1] {
+                    words.push(std.f32.from_bits(v.to_u32()))
+                }
+            }
+        }
+    }
+    move words
+}

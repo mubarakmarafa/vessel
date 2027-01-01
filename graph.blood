@@ -150,7 +150,9 @@ priv const SIGNAL_RANGE:u64 = 156
 priv const PEEL_FACES:u64=157
 priv const LIQUID_SURFACE:u64=158
 priv const MOTION_TRACE:u64=159
-priv const KINDS: u64 = 160
+priv const RIPPLE_SURFACE:u64=160
+priv const CLOTH:u64=161
+priv const KINDS: u64 = 162
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -173,7 +175,7 @@ priv fn source_kind(k: u64) -> bool { trigger_node(k) || k == SMOOTH || k == SIG
 priv fn effect(k: u64) -> bool { (k>=INK_OUTLINE && k<=PAINTERLY) || k==MOTION_TRACE || k==GRADIENT_MAP || k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { k==LIQUID_SURFACE || k==PEEL_FACES || k==HULL_OUTLINE || k==BRUSH_STROKES || k==CEL_SHADE || light_node(k) || rig_kind(k) || k == PBR_TEXTURE || cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SIGNAL_RANGE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { simulation_node(k) || k==LIQUID_SURFACE || k==PEEL_FACES || k==HULL_OUTLINE || k==BRUSH_STROKES || k==CEL_SHADE || light_node(k) || rig_kind(k) || k == PBR_TEXTURE || cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SIGNAL_RANGE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -391,6 +393,10 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if to==BLEND_ANIMATIONS {return animation_kind(from)}
     if to==APPLY_ANIMATION {return if field {animation_kind(from)} else {from==MODEL_3D || from==APPLY_ANIMATION}}
     if animation_kind(from) {return false}
+    if simulation_node(to) {return if field {trim_input(from)} else {from==TRANSFORM}}
+    if simulation_node(from) {
+        return to==JOIN || (!field && (to==RENDER || deformation(to) || (wrapper(to) && to!=PEEL_FACES && to!=LIQUID_SURFACE)))
+    }
     if to==MOTION_TRACE {return if field {trim_input(from)} else {output_type(from)==.Texture}}
     if to==LIQUID_SURFACE {return if field {trim_input(from)} else {from==MODEL_3D}}
     if from==LIQUID_SURFACE {
@@ -487,7 +493,7 @@ priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let to = p.nodes[dst].kind
     if !has_value(to) || to == ASPECT || source_kind(to) || depends_on(p,src,dst) { return false }
-    if to == TRIM || to == CAMERA || to==MOTION_TRACE || to==LIQUID_SURFACE || to==PEEL_FACES || rig_kind(to) || light_node(to) { return trim_input(p.nodes[src].kind) }
+    if to == TRIM || to == CAMERA || simulation_node(to) || to==MOTION_TRACE || to==LIQUID_SURFACE || to==PEEL_FACES || rig_kind(to) || light_node(to) { return trim_input(p.nodes[src].kind) }
     if to == INSTANCE && scalar(p.nodes[src].kind) { return true }
     if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) && to < KINDS
@@ -512,7 +518,7 @@ priv fn peak(p: Patch,n: Node) -> f32 {
 
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
     if n.kind==ANIMATION_CLIP && n.signal!=NONE {return n.value.to_f32()+100.0*rig_input(p,n.signal,live)}
-    if n.kind==MOTION_TRACE || n.kind==LIQUID_SURFACE || n.kind==PEEL_FACES || rig_kind(n.kind) || light_node(n.kind) {return n.value.to_f32()*rig_input(p,n.signal,live)}
+    if simulation_node(n.kind) || n.kind==MOTION_TRACE || n.kind==LIQUID_SURFACE || n.kind==PEEL_FACES || rig_kind(n.kind) || light_node(n.kind) {return n.value.to_f32()*rig_input(p,n.signal,live)}
     if n.kind == CAMERA { return camera_zoom_level(p,n,live) }
     if n.kind == INSTANCE && n.signal != NONE && scalar(p.nodes[n.signal].kind) { return n.value.to_f32() }
     let base = peak(p,n)

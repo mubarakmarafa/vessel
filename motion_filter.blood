@@ -19,6 +19,7 @@ priv struct Motion {
 
 priv fn motion_bytes(m:Motion) -> u64 {
     // Keep in sync with the float4 layout of MotionSample and PlacedMotion.
+    if simulation_mode(m.mode) {return m.items*48}
     if m.mode==LIQUID_BUFFER {return LIQUID_BYTES+2*LIQUID_GRID}
     if m.mode==PEEL_BUFFER {return m.items*PEEL_BYTES}
     m.scratch+m.items*(if m.mode == PLACEMENTS { 80 } else if m.mode == MODEL_SITES { 64 } else { 32 })
@@ -41,6 +42,7 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     }
     if !pose_draw(mut gpu,cb,mesh.cage,path,slot,mut next) {return false}
     if m.mode == 0 || m.items == 0 { return true }
+    if simulation_mode(m.mode) {return simulate_draw(mut gpu,cb,m,mesh.sim,path,slot,reset,mut next)}
     if m.mode==LIQUID_BUFFER {return pour_draw(mut gpu,cb,mesh,u,path,slot,mut next)}
     if m.mode == MODEL_SITES {
         // All leaves of the same joined prototype use identical placements.

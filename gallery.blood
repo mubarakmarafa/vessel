@@ -15,10 +15,15 @@ priv struct Gallery {
     drag_start: f32 = 0.0
     playing: u64 = NONE
 }
+@derive(Copy)
+priv struct GalleryTile {models:bool,index:u64,image:Obj}
+
 priv struct GalleryGPU {
     active_patch: Option<Patch> = .None
     curves: CurveClock = CurveClock {}
-    tiles: Vec<Obj> = []
+    tiles: Vec<GalleryTile> = []
+    models:bool=false
+    simulation:Vec<LayerHistory>=[]
     preview: Option<Obj> = .None
     pointer: Option<Point> = .None
     last: u64 = 0
@@ -27,16 +32,30 @@ priv struct GalleryGPU {
 }
 
 priv fn close_gallery(move g: GalleryGPU) needs { Metal } {
-    for tile in g.tiles { Metal.release(tile) }
+    for tile in g.tiles { Metal.release(tile.image) }
+    release_layers(g.simulation)
     if g.preview is .Some(obj) { Metal.release(obj) }
 }
 
 // Gallery and review frames never sample or advance the board's history.
 priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64,art:Vec<Artwork>=[]) -> Option<Obj> needs { Metal } {
+    let scratch:Vec<LayerHistory>=[]
+    let image=study_frame(mut gpu,zero,plan,width,art,mut scratch)
+    release_layers(scratch)
+    image
+}
+
+// Keep only the unique simulation states of an animated preview. Feedback
+// images and the full-resolution working surfaces stay out of the cache.
+priv fn study_frame(mut gpu:Renderer,zero:buf<f32>,plan:Plan,width:u64,art:Vec<Artwork>,
+                    mut simulation:Vec<LayerHistory>) -> Option<Obj> needs {Metal} {
     if (plan.count == 0 && !plan.emitter) || !plan.warning.is_empty() { return .None }
     let saved = gpu.previous
+    let session=gpu.dynamics.session
+    gpu.dynamics.session=0
+    let queued=std.mem.replace(mut gpu.dynamics.queued,[])
     let routes=std.mem.replace(mut gpu.routes,[])
-    let histories = std.mem.replace(mut gpu.trails,[])
+    let histories = std.mem.replace(mut gpu.trails,std.mem.replace(mut simulation,[]))
     let shown = gpu.shown
     let last_width = gpu.shown_width
     gpu.previous = .None
@@ -44,9 +63,17 @@ priv fn isolated_frame(mut gpu: Renderer,zero: buf<f32>,plan: Plan,width: u64,ar
     let _ = frame(mut gpu,plan,zero,zero,true,width,art)
     let result = displayed_image(gpu)
     if gpu.shown.is_some() && gpu.previous is .Some(source) { Metal.release(source) }
+    for h in gpu.trails {
+        if h.sim is .Some(prior) {
+            simulation.push(LayerHistory {path:h.path,slot:h.slot,texture:Metal.retain(h.texture),motion:h.motion.clone(),
+                sim:.Some(Progression {session:0,input:prior.input})})
+        }
+    }
     release_layers(gpu.trails)
     gpu.trails = move histories
     gpu.routes = move routes
+    gpu.dynamics.session=session
+    gpu.dynamics.queued=move queued
     gpu.previous = saved
     gpu.shown = shown
     gpu.shown_width = last_width
@@ -61,7 +88,12 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
     let live = Signals { seconds: time }
     let elapsed = time-gallery_time(name)
     if name == "Equinox" || name == "Daisybank" || name == "Hawser" || name == "Headland" { return live }
-    if name=="Conservatory" {
+    if name=="Stillwater" {
+        live.listening=true
+        live.bass=0.13+0.56*std.f32.pow(std.f32.max(0.0,std.f32.sin(elapsed*5.6)),5.0)
+    } else if name=="Sirocco" {
+        live.cpu=0.035+0.62*ease(0.5-0.5*std.f32.cos(elapsed*1.55))
+    } else if name=="Conservatory" {
         live.space.fraction=0.205-0.17*ease(0.5-0.5*std.f32.cos(elapsed*1.18))
     } else if name=="Overtime" {
         live.cpu=0.52*ease(0.5-0.5*std.f32.cos(elapsed*1.52))
@@ -119,6 +151,7 @@ priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width
 priv fn gallery_time(name: str) -> f32 {
     match name {
         "Equinox" => 0.0, "Daisybank" => 0.0, "Hawser" => 0.0, "Viaduct" => 0.0, "Cartoon Viaduct" => 1.56, "Headland" => 0.0
+        "Stillwater" => 0.25, "Sirocco" => 0.3
         "Armillary" => 1.2, "Overtime" => 1.15, "Conservatory" => 1.54, "Gilt" => 0.16, "Lacquer" => 5.4, "Anthesis" => 10.35
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
         "Fireworks" => 1.03
@@ -137,6 +170,16 @@ priv fn gallery_time(name: str) -> f32 {
 
 priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool, viewport: Point) -> bool needs { Metal, ui.MacUnsafeHost, ui.WindowHost } {
     let names = gallery_names(g)
+    if cache.models!=g.models {
+        // Only one tab is drawn at a time. Rebind the cached images to
+        // this tab's slots before painting anything, without re-rendering.
+        cache.models=g.models
+        for tile in cache.tiles {
+            if tile.models==g.models && tile.index<g.ready.len() {
+                g.ready[tile.index]=sh.bind_external(gallery_slot(g,tile.index),.MetalTexture,tile.image.raw,true)
+            }
+        }
+    }
     let pixels = sh.pixel_size()
     let scale = if viewport.x > 0.0 && pixels.w > 0 { pixels.w.to_f32()/viewport.x } else { 1.0 }
     let width = filtered_width(gallery_box(viewport.x,viewport.y,names.len()).w*scale)
@@ -147,7 +190,7 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
         let ok = false
         if gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),width,g.library) is .Some(tile) {
             ok = sh.bind_external(gallery_slot(g,id),.MetalTexture,tile.raw,true)
-            if ok { cache.tiles.push(tile) } else { Metal.release(tile) }
+            if ok { cache.tiles.push(GalleryTile {models:g.models,index:id,image:tile}) } else { Metal.release(tile) }
         }
         g.ready.push(ok)
         return true
@@ -156,6 +199,8 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     // Build the editable board once per hover. The graph stays immutable
     // while we animate it, including embedded artwork and its layer index.
     if g.playing != g.cursor || cache.active_patch.is_none() {
+        release_layers(cache.simulation)
+        cache.simulation.clear()
         cache.start = now
         cache.active_patch = study_copy(names[g.cursor],g.library)
         cache.curves = CurveClock {}
@@ -171,7 +216,13 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
         else { update_events(active,mut sample,mut cache.curves.events) }
     }
     advance_curves(mut cache.curves,active,now-cache.start,sample)
-    let .Some(img) = isolated_frame(mut gpu,cache.zero,live_plan(active,time,sample,cache.curves),width,active.art) else { return false }
+    // Align the solver with the thumbnail's start time. Curve travel
+    // keeps its own elapsed counter relative to the first hover.
+    let saved=cache.curves.last
+    cache.curves.last=(time.to_f64()*1000000000.0).to_u64()
+    let plan=live_plan(active,time,sample,cache.curves)
+    cache.curves.last=saved
+    let .Some(img)=study_frame(mut gpu,cache.zero,plan,width,active.art,mut cache.simulation) else {return false}
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
     if cache.preview is .Some(old) { Metal.release(old) }
     cache.preview = .Some(img)
@@ -294,6 +345,8 @@ priv fn example_hint(name: str) -> str {
         "Gilt" => "Peel faces"
         "Lacquer" => "Liquid surface"
         "Anthesis" => "Motion trace"
+        "Stillwater" => "Bass + ripples"
+        "Sirocco" => "CPU + cloth"
         "Conservatory" => "Free space"
         "Overtime" => "CPU + rig"
         "Headland" => "Terrain"

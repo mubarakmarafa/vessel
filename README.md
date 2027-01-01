@@ -6,11 +6,19 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **[Download Vessel for Mac](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 155 node types, 24 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 162 node types, 30 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 **Already have Vessel?** Choose **Vessel → Check for Updates…** in the Mac menu bar. If macOS says the app is still in Downloads even though you moved it, [repair the installation in Finder](docs/updates.md#finish-installing-vessel). Preview 12 and earlier need a [manual update](docs/updates.md#coming-from-an-earlier-build).
 
 **Making a heavy scene?** Open the top-left menu and choose **Timing & quality**. Auto adjusts the live picture for smoother motion. Choose Full for the finest detail or Eco for 30 fps. [How playback works](docs/preview-20.md)
+
+## New in Preview 21 · Motion studies
+
+[![Stone chips lifting from a golden portrait, a liquid glaze, a flower with tracked stamens, printed silk, a lamp on water and a wilting bouquet.](docs/studies/motion.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.21/Motion-Studies.mp4)
+
+[Watch all six in 32 seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.21/Motion-Studies.mp4) · [How they work](docs/preview-21.md) · [Build a flag with an agent](docs/mcp.md#give-the-scene-a-memory)
+
+Open **Examples → Modelling → Stillwater**. Press **E** and drag the lantern in Output. Its reflection, light and wake move together. Turn **Rain** down and choose **Audio → Test bands** for bass rings. Try **Sirocco** to push fabric with a sphere, or **Conservatory** to watch flowers bow as your Mac fills up.
 
 ## Press E to edit the picture
 
@@ -110,12 +118,18 @@ make run
 
 ## Pick something to watch
 
-Click **Examples**. Choose **Visuals** for 16 visualizers or **[Modelling](examples/modeling/)** for eight 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **E** to play the controls or **F** to present in the same window.
+Click **Examples**. Choose **Visuals** for 16 visualizers or **[Modelling](examples/modeling/)** for 14 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **E** to play the controls or **F** to present in the same window.
 
 ![The Visuals gallery with Spectrum, Fireworks, Quill, Lightwell and Nebula Flight.](docs/examples.png)
 
 | Start with | Try this |
 | --- | --- |
+| [Gilt](examples/modeling/Gilt.vessel) | Pause with **⌘P** and drag the planet over the head to lift stone from gold. |
+| [Lacquer](examples/modeling/Lacquer.vessel) | Change the colour on **Liquid Surface** and watch the glaze recede. |
+| [Anthesis](examples/modeling/Anthesis.vessel) | Unplug the LFO from **Bloom**. Scrub it and follow a single numbered stamen. |
+| [Sirocco](examples/modeling/Sirocco.vessel) | Move the collision sphere through printed silk. Replace CPU Load with another signal. |
+| [Stillwater](examples/modeling/Stillwater.vessel) | Move the lantern and watch the ripples cross. Turn down **Rain** to isolate a wake. |
+| [Conservatory](examples/modeling/Conservatory.vessel) | Drag **Free Space** from 20% to 5% and back to see the bouquet wilt and recover. |
 | [Viaduct](examples/modeling/Viaduct.vessel) | Choose **Audio → Test bands** for a silent dance. Drag a handle in **Edit** and the train, rails, sleepers and bridge all take the new route. |
 | [Cartoon Viaduct](examples/modeling/Cartoon%20Viaduct.vessel) | Drag **Look** to Gouache. Open **Three renders** and rotate the brush grain. |
 | [Overtime](examples/modeling/Overtime.vessel) | Switch Standby to Hello. CPU Load blends a wave into a slump and closes the robot's eyelids. |
@@ -238,7 +252,7 @@ Ask the agent to benchmark complex drafts before applying them. It can compare t
 
 ## Under the hood
 
-- **155 node types** cover particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **162 node types** cover cloth, water, particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
 - Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertex or index entries, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.

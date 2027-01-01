@@ -29,7 +29,7 @@ test "the agent guide follows the live shelves and the installed socket descript
 }
 
 test "worked guide patches assemble on a blank board with editable groups and clear cables" {
-    for topic in ["beads","trails","volumes","trim","fireworks","modeling","lighting","stylization"] {
+    for topic in ["beads","trails","volumes","trim","fireworks","modeling","simulation","lighting","stylization"] {
         let app = State { patch: Patch {},revision: 73,mcp_mode: 1 }
         let response = guide_answer("{\"topic\":\"$topic\"}")
         assert !response.failed
@@ -43,6 +43,12 @@ test "worked guide patches assemble on a blank board with editable groups and cl
             assert stage.patch.nodes[3].kind==CURVE_POINTS && stage.patch.nodes[5].kind==MESH_BEVEL
             assert stage.patch.nodes[10].kind==PBR_TEXTURE && stage.patch.nodes[11].field==10
             assert guide_answer(r#"{"topic":"modelling"}"#).text.contains("Glacier")
+        } else if topic=="simulation" {
+            assert stage.candidates>0 && stage.patch.nodes[2].kind==CLOTH
+            let control=stage.patch.nodes[1]
+            assert control.kind==CONTROL && control.pinned && control.src==0
+            let sample=live_plan(stage.patch,2.5,Signals {seconds:2.5})
+            assert sample.warning.is_empty() && sample.mesh.motion.mode==CLOTH_BUFFER
         } else if topic=="fireworks" {
             assert stage.candidates==0
             let launch=live_plan(stage.patch,4.0,Signals {listening:true,beat:1.0,beat_age:0.82})

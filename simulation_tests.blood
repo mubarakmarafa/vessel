@@ -1,0 +1,393 @@
+namespace vessel
+
+priv fn simulation_patch(k:u64,grid:f32=0.0) -> Patch {
+    let p=Patch {active:2,nodes:[
+        Node {value:82,..node(k,0.0,0.0)},
+        Node {src:0,..node(RENDER,400.0,0.0)},
+        Node {src:1,..node(OUTPUT,800.0,0.0)}
+    ]}
+    let t=tuning(p,0)
+    t.values[10]=grid
+    store_tuning(mut p,0,t)
+    move p
+}
+
+test "Simulation ticks survive long player sessions, sleep and scrubbing without a backlog" {
+    assert simulation_tick(0,0.016666667)==2
+    assert simulation_tick(0,-10.0)==0
+    assert simulation_tick(86400008333333,0.0)==10368001
+    assert simulation_tick(86400016666667,0.0)==10368002
+    assert step_window(NONE,0)==(StepWindow {cold:true})
+    assert step_window(10,10)==(StepWindow {start:10})
+    assert step_window(10,12)==(StepWindow {steps:2,start:10})
+    assert step_window(10,14)==(StepWindow {steps:4,start:10})
+    assert step_window(10,27)==(StepWindow {steps:8,start:19})
+    assert step_window(10,864000)==(StepWindow {start:864000})
+    assert step_window(864000,4)==(StepWindow {cold:true,steps:4})
+    assert step_window(NONE,54000)==(StepWindow {cold:true,start:53964,steps:36})
+}
+
+test "Simulation topology has a bounded mesh, stable identity and a wireable transform" {
+    for k in [CLOTH,RIPPLE_SURFACE] {
+        for grid in 0..3 {
+            let p=simulation_patch(k,grid.to_f32())
+            // A standalone sheet and a rain-only pool are both complete sources.
+            assert mcp_diagnostics(State {patch:p.clone()}).text.contains("\"missing\":[]")
+            let plan=evaluate(p,0.5)
+            let m=plan.mesh.motion
+            let w=if k==CLOTH {([24u64,36,54])[grid]} else {64*(1+grid)}
+            let h=if k==CLOTH {w*2/3} else {w}
+            assert plan.warning.is_empty() && simulation_mode(m.mode)
+            assert m.items==(w+1)*(h+1) && plan.mesh.vertices==6*w*h
+            assert motion_bytes(m)==m.items*48 && marker_count(plan.mesh)==m.items
+            assert plan.mesh.sim.tick==60 && std.buf.get(plan.mesh.data,11)==(w+1).to_f32()
+            assert std.buf.get(plan.mesh.data,12)==(h+1).to_f32()
+            let indices=simulation_indices(w,plan.mesh.vertices)
+            assert indices.len()==plan.mesh.vertices
+            for n in indices {assert std.f32.to_bits(n).to_u64()<m.items}
+            p.nodes.push(node(ICO,0.0,0.0))
+            p.nodes.push(Node {src:3,..node(TRANSFORM,0.0,0.0)})
+            p.nodes.push(Node {value:40,..node(CONTROL,0.0,0.0)})
+            assert compatible(p,4,0,0) && compatible(p,5,0,2)
+            p.nodes[0].src=4
+            p.nodes[0].signal=5
+            set_extra(mut p,4,Settings {x:0.37,y:0.22,z:-0.1})
+            let .Some(q)=decode_patch(encode_patch(p)) else {assert false;return}
+            let after=evaluate(q,0.5)
+            assert after.warning.is_empty() && same_motion(m,after.mesh.motion)
+            let a=after.mesh.sim.values
+            assert near_cut(a[11],0.37) && near_cut(a[12],0.22) && near_cut(a[13],-0.1)
+            assert near_cut(a[4],0.328)
+            let t=tuning(q,0)
+            t.values[9]+=1.0
+            store_tuning(mut q,0,t)
+            assert !same_motion(m,evaluate(q,0.5).mesh.motion)
+        }
+    }
+}
+
+priv fn physical_frame(mut gpu:Renderer,p:Patch,tick:u64,reset:bool=false) -> bool needs {Metal} {
+    let zero=std.buf.filled<f32>(1024,0.0)
+    let plan=evaluate(p,tick.to_f32()/120.0)
+    plan.warning.is_empty() && frame(mut gpu,plan,zero,zero,reset)!=0
+}
+priv fn simulation_readback(gpu:Renderer) -> Vec<f32> needs {Metal,ModelReadback} {
+    for h in gpu.trails {
+        if h.sim.is_some() {return read_private_values(gpu,h.texture,h.motion.items*3)}
+    }
+    []
+}
+priv fn run_ticks(mut gpu:Renderer,p:Patch,interval:u64,until:u64) -> Vec<f32> needs {Metal,ModelReadback} {
+    let tick:u64=0
+    while tick<=until {
+        let step=Metal.push()
+        let ok=physical_frame(mut gpu,p,tick,tick==0)
+        Metal.pop(step)
+        if !ok {return []}
+        tick+=interval
+    }
+    simulation_readback(gpu)
+}
+
+priv fn grid_finite(v:Vec<f32>,count:u64) -> bool {
+    if v.len()!=12*count {return false}
+    for i in 0..count {
+        let pos=model_xyz(v,8*i)
+        let normal=model_xyz(v,8*i+4)
+        let vel=model_xyz(v,8*count+4*i)
+        if !(v_length(pos)<10.0 && std.f32.abs(v_length(normal)-1.0)<0.001 && v_length(vel)<8.0) {return false}
+    }
+    true
+}
+
+@timeout(ms:60000)
+test "Simulation Metal grids agree at 30 60 and 120 Hz and after a rewind" {
+    provide {Metal,ModelReadback} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(host)=open_gpu() else {assert false;return}
+        defer close_gpu(move host)
+        let .Some(gpu)=monitor_gpu(host) else {assert false;return}
+        defer close_gpu(move gpu)
+        for k in [RIPPLE_SURFACE,CLOTH] {
+            let p=simulation_patch(k)
+            let count=evaluate(p,0.0).mesh.motion.items
+            let before=run_ticks(mut gpu,p,1,0)
+            let full=run_ticks(mut gpu,p,1,60)
+            assert grid_finite(full,count) && full!=before
+            assert full==run_ticks(mut gpu,p,2,60)
+            assert full==run_ticks(mut gpu,p,4,60)
+            assert physical_frame(mut gpu,p,0)
+            assert simulation_readback(gpu)==before
+            let warm=run_ticks(mut gpu,p,4,36)
+            assert physical_frame(mut gpu,p,36,true)
+            assert warm==simulation_readback(gpu)
+        }
+    }
+}
+
+priv fn ripple_peak(v:Vec<f32>) -> f32 {
+    let top:f32=0.0
+    for i in 0..(v.len()/12) {top=std.f32.max(top,std.f32.abs(v[8*i+1]))}
+    top
+}
+
+@timeout(ms:60000)
+test "Simulation water rests without a source, responds to impacts and motion, then dissipates" {
+    provide {Metal,ModelReadback} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(host)=open_gpu() else {assert false;return}
+        defer close_gpu(move host)
+        let .Some(gpu)=monitor_gpu(host) else {assert false;return}
+        defer close_gpu(move gpu)
+        let p=simulation_patch(RIPPLE_SURFACE,2.0)
+        let t=tuning(p,0)
+        t.values[1]=0.0
+        t.values[6]=1.3
+        t.values[7]=90.0
+        store_tuning(mut p,0,t)
+        p.nodes[0].value=0
+        let still=run_ticks(mut gpu,p,4,8)
+        assert grid_finite(still,193*193) && ripple_peak(still)==0.0
+        p.nodes[0].value=140
+        assert physical_frame(mut gpu,p,9)
+        let hit=simulation_readback(gpu)
+        let mid:u64=8*(193*96+96)
+        assert hit[mid+1]< -0.01 && hit[mid-80+1]>0.0
+        assert physical_frame(mut gpu,p,15)
+        let ring=simulation_readback(gpu)
+        assert ring[mid+1]<hit[mid+1] && ring[mid+84]!=0.0
+        for j in 1..31 {assert physical_frame(mut gpu,p,15+j*8)}
+        let calm=simulation_readback(gpu)
+        assert grid_finite(calm,193*193) && ripple_peak(calm)<0.001
+        t.values[3]=72.0
+        store_tuning(mut p,0,t)
+        assert physical_frame(mut gpu,p,259)
+        let dragged=simulation_readback(gpu)
+        assert ripple_peak(dragged)>0.01 && dragged[mid+8*42+1]< -0.003
+        t.values[1]=18.0
+        t.values[7]=0.0
+        t.values[11]=1.0
+        store_tuning(mut p,0,t)
+        for j in 1..91 {assert physical_frame(mut gpu,p,259+j*8)}
+        let storm=simulation_readback(gpu)
+        assert grid_finite(storm,193*193) && ripple_peak(storm)>0.01
+    }
+}
+
+@timeout(ms:60000)
+test "Simulation cloth holds its pins, catches the wind and slides around a sphere" {
+    provide {Metal,ModelReadback} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(host)=open_gpu() else {assert false;return}
+        defer close_gpu(move host)
+        let .Some(gpu)=monitor_gpu(host) else {assert false;return}
+        defer close_gpu(move gpu)
+        let p=simulation_patch(CLOTH,2.0)
+        p.nodes.push(node(ICO,0.0,0.0))
+        p.nodes.push(Node {src:3,..node(TRANSFORM,0.0,0.0)})
+        let t=tuning(p,0)
+        t.values[8]=0.48
+        for j in 0..4 {
+            t.values[11]=j.to_f32()
+            store_tuning(mut p,0,t)
+            p.nodes[0].src=NONE
+            let rest=run_ticks(mut gpu,p,4,0)
+            assert grid_finite(rest,55*37)
+            let blown=run_ticks(mut gpu,p,4,120)
+            assert grid_finite(blown,55*37)
+            let separation:f32=0.0
+            for i in 0..(55*37) {
+                let x=i%55
+                let fixed=match j {1=>i==0 || i==54,2=>x==0,3=>i>=26 && i<=28,_=>i<55}
+                let dist=v_length(v_sub(model_xyz(blown,8*i),model_xyz(rest,8*i)))
+                if fixed {assert dist==0.0}
+                separation=std.f32.max(separation,dist)
+            }
+            assert separation>0.1
+            p.nodes[0].src=4
+            for s in 0..18 {
+                set_extra(mut p,4,Settings {x:s.to_f32()*0.024-0.4})
+                assert physical_frame(mut gpu,p,124+s*4,s==0)
+            }
+            let deformed=simulation_readback(gpu)
+            assert grid_finite(deformed,55*37)
+            let center=translation(extra(p,4))
+            for i in 0..(55*37) {
+                let d=v_sub(model_xyz(deformed,8*i),center)
+                assert v_length(d)>0.4799
+            }
+            if j==0 {
+                let quiet=p.clone()
+                quiet.nodes[0].src=NONE
+                quiet.nodes[0].value=0
+                let calm=run_ticks(mut gpu,quiet,4,120)
+                assert v_length(v_sub(model_xyz(blown,36*55*8),model_xyz(calm,36*55*8)))>0.12
+            }
+        }
+    }
+}
+
+test "Simulation lamp and disturbance follow the same dragged pivot through save and undo" {
+    let p=simulation_patch(RIPPLE_SURFACE)
+    p.nodes.push(node(ICO,0.0,0.0))
+    p.nodes.push(Node {src:3,..node(TRANSFORM,0.0,0.0)})
+    p.nodes.push(Node {src:0,field:4,..node(JOIN,0.0,0.0)})
+    p.nodes.push(node(POINT_LIGHT,0.0,0.0))
+    let t=tuning(p,6)
+    t.values[1]=0.0
+    t.values[3]=0.45
+    t.values[4]=0.0
+    store_tuning(mut p,6,t)
+    assert !compatible(p,3,6,7) && compatible(p,4,6,7) && !compatible(p,6,6,7)
+    plug(mut p,4,6,7)
+    plug(mut p,4,0,0)
+    plug(mut p,5,1,0)
+    plug(mut p,6,1,3)
+    set_extra(mut p,4,Settings {x:0.125,z:0.25})
+    let .Some(q)=decode_patch(encode_patch(p)) else {assert false;return}
+    assert wire_source(q,6,7)==4
+    let s=State {patch:move q,viewport:point(1120.0,700.0),full:true,paused:true}
+    toggle_scene_edit(mut s)
+    let all=scene_choices(s)
+    let id=proximity_guide(s.patch,all)
+    assert id<all.len() && all[id].key.id==4 && s.edit3d.chosen.id==4
+    let item=all[id].clone()
+    let .Some(start)=guide_project(editor_box(s),item,guide_anchor(s,item)) else {assert false;return}
+    assert guide_down(mut s,start,false,false)
+    drag_scene(mut s,point(start.x+74.0,start.y-24.0),true)
+    assert s.undo.len()==1 && extra(s.patch,4)!=extra(p,4)
+    let lamp=lamp_vector(s.patch,6,s.live)
+    let a=simulation_request(s.patch,0,s.live,0.0,0).input.values
+    assert near_cut(lamp.x,a[11]) && near_cut(lamp.y,a[12]+0.45) && near_cut(lamp.z,a[13])
+    assert evaluate(s.patch,0.0).warning.is_empty()
+    let adjusted=extra(s.patch,4)
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert extra(s.patch,4)==extra(p,4)
+    let _=on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert extra(s.patch,4)==adjusted
+}
+
+priv fn simulation_resource(gpu:Renderer) -> u64 {
+    for h in gpu.trails {if h.sim.is_some() {return h.texture.raw}}
+    0
+}
+@timeout(ms:60000)
+test "Simulation state is shared across Outputs and independent of isolated previews, edits and scale" {
+    provide {Metal,ModelReadback} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let .Some(card)=monitor_gpu(gpu) else {assert false;return}
+        defer close_gpu(move card)
+        let m=Monitors {}
+        defer close_monitors(move m)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        let s=State {patch:simulation_patch(CLOTH),viewport:point(1600.0,900.0),scale:1.0,pan:point(0.0,0.0)}
+        s.patch.nodes.push(Node {src:1,..node(OUTPUT,480.0,220.0)})
+        s.monitors.push(3)
+        s.elapsed=150000000
+        s.live.seconds=0.15
+        prepare_world(mut gpu.dynamics,s)
+        assert gpu.dynamics.queued.len()==1
+        let plan=evaluate(s.patch,0.15)
+        assert board_frame(mut m,mut gpu,plan,zero,zero,true,420,true,[])!=0
+        let first=simulation_resource(gpu)
+        assert first!=0
+        let owners:u64=0
+        let draws:u64=0
+        for h in gpu.trails {
+            if h.sim.is_some() {owners+=1}
+            if h.motion.mode==CLOTH_BUFFER {assert h.texture.raw==first;draws+=1}
+        }
+        assert owners==1 && draws==2
+        share_simulations(mut card.dynamics,gpu.trails)
+        assert physical_frame(mut card,s.patch,18,true)
+        let borrowed=for h in card.trails {
+            if h.motion.mode==CLOTH_BUFFER {break h.texture.raw}
+        } else {0u64}
+        assert borrowed==first && simulation_resource(card)==0
+        card.dynamics.published.clear()
+        let before=simulation_readback(gpu)
+        let preview:Vec<LayerHistory>=[]
+        defer release_layers(preview)
+        for tick in [18u64,22,26] {
+            let q=evaluate(s.patch,tick.to_f32()/120.0)
+            let .Some(img)=study_frame(mut gpu,zero,q,400,[],mut preview) else {assert false;return}
+            Metal.release(img)
+            assert preview.len()==1 && preview[0].texture.raw!=first
+            assert preview[0].sim is .Some(frame_state) && frame_state.input.tick==tick
+        }
+        assert simulation_resource(gpu)==first && before==simulation_readback(gpu)
+        // Change the camera and wind at the same tick, then resume after a gap.
+        set_extra(mut s.patch,2,Settings {ry:42.0})
+        s.patch.nodes[0].value=35
+        assert physical_frame(mut gpu,s.patch,18,true)
+        assert simulation_resource(gpu)==first && simulation_readback(gpu)==before
+        assert physical_frame(mut gpu,s.patch,42000)
+        assert simulation_resource(gpu)==first && simulation_readback(gpu)==before
+        assert physical_frame(mut gpu,s.patch,42002)
+        assert simulation_readback(gpu)!=before
+        gpu.dynamics.session+=1
+        assert physical_frame(mut gpu,s.patch,18,true)
+        assert simulation_readback(gpu)==run_ticks(mut card,s.patch,2,18)
+    }
+}
+
+test "Simulation examples put their moving object under the first E handle and keep the motion wired" {
+    provide {std.sys.Host,Metal} {
+        for name in ["Stillwater","Sirocco"] {
+            let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/$name.vessel")?) else {assert false;return}
+            let s=State {patch:move p,viewport:point(1120.0,700.0),full:true,paused:true}
+            let layout=board_report(s.patch)
+            assert layout.issues.is_empty() && layout.crossings==0 && layout.close_pairs==0 && layout.near_cards==0
+            assert mcp_diagnostics(s).text.contains("\"missing\":[]")
+            let sim=for i in 0..s.patch.nodes.len() {if simulation_node(s.patch.nodes[i].kind) {break i}} else {NONE}
+            assert sim!=NONE
+            let key=s.patch.nodes[sim].src
+            assert key!=NONE && s.patch.nodes[key].kind==TRANSFORM
+            let original=encode_patch(s.patch)
+            toggle_scene_edit(mut s)
+            let items=scene_choices(s)
+            let id=current_guide(s,items)
+            assert id<items.len() && items[id].key.kind==.Object && items[id].key.id==key
+            let .Some(at)=guide_project(editor_box(s),items[id],guide_anchor(s,items[id])) else {assert false;return}
+            let before=simulation_request(s.patch,sim,s.live,0.0,0)
+            assert guide_down(mut s,at,false,false)
+            drag_scene(mut s,point(at.x+102.0,at.y-12.0),true)
+            let moved=simulation_request(s.patch,sim,s.live,0.0,0)
+            assert s.undo.len()==1 && same_motion(moved.motion,before.motion)
+            assert std.f32.abs(moved.input.values[11]-before.input.values[11])>0.035
+            let .Some(undo)=s.undo.try_pop() else {assert false;return}
+            project_history(mut s,move undo,false)
+            assert encode_patch(s.patch)==original
+        }
+    }
+}
+
+test "Simulation monitors follow only the visible Switcher take and skip the other worlds" {
+    let s=State {patch:simulation_patch(RIPPLE_SURFACE),viewport:point(1600.0,900.0),scale:1.0,pan:point(0.0,0.0)}
+    let sheet=put(mut s.patch,node(CLOTH,160.0,560.0))
+    let picture=put(mut s.patch,Node {src:sheet,..node(RENDER,460.0,560.0)})
+    let switcher=put(mut s.patch,node(SWITCHER,720.0,80.0))
+    plug(mut s.patch,1,switcher,scene_lane(0))
+    plug(mut s.patch,picture,switcher,scene_lane(4))
+    let id=put(mut s.patch,Node {src:switcher,..node(OUTPUT,970.0,30.0)})
+    s.monitors.push(id)
+    let d=Dynamics {}
+    prepare_world(mut d,s)
+    assert d.queued.len()==1 && d.queued[0].motion.mode==RIPPLE_BUFFER
+    s.patch.nodes[switcher].value=2
+    prepare_world(mut d,s)
+    assert d.queued.len()==1 && d.queued[0].motion.mode==CLOTH_BUFFER
+    s.patch.nodes[id].x=1800.0
+    prepare_world(mut d,s)
+    assert d.queued.is_empty()
+}

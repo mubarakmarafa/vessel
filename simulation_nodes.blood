@@ -1,0 +1,73 @@
+namespace vessel
+
+priv fn simulation_node(k:u64) -> bool { k==RIPPLE_SURFACE || k==CLOTH }
+
+priv fn simulation_dial(k:u64,slot:u64) -> ModelDial {
+    if slot==9 {return ModelDial {key:"seed",label:"Seed",lo:0.0,hi:65535.0,initial:19.0,integer:true}}
+    if slot==10 {return ModelDial {key:"grid",label:"Grid",lo:0.0,hi:2.0,initial:1.0,integer:true}}
+    if k==CLOTH {
+        return match slot {
+            1 => ModelDial {key:"gust",label:"Gust",lo:0.0,hi:200.0,initial:85.0}
+            3 => ModelDial {key:"bearing",label:"Bearing",lo:-180.0,hi:180.0,initial:29.0}
+            4 => ModelDial {key:"gravity",label:"Gravity",lo:0.0,hi:200.0,initial:100.0}
+            6 => ModelDial {key:"stiffness",label:"Stiffness",lo:0.0,hi:100.0,initial:68.0}
+            7 => ModelDial {key:"drag",label:"Drag",lo:0.0,hi:100.0,initial:32.0}
+            8 => ModelDial {key:"radius",label:"Radius",lo:0.0,hi:0.84,initial:0.36}
+            _ => ModelDial {key:"pins",label:"Pins",lo:0.0,hi:3.0,initial:0.0,integer:true}
+        }
+    }
+    match slot {
+        1 => ModelDial {key:"rain",label:"Rain",lo:0.0,hi:18.0,initial:2.5}
+        3 => ModelDial {key:"x",label:"X",lo:0.0,hi:100.0,initial:50.0}
+        4 => ModelDial {key:"z",label:"Z",lo:0.0,hi:100.0,initial:50.0}
+        6 => ModelDial {key:"speed",label:"Speed",lo:0.1,hi:1.3,initial:0.79}
+        7 => ModelDial {key:"damping",label:"Damping",lo:0.0,hi:100.0,initial:34.0}
+        8 => ModelDial {key:"radius",label:"Radius",lo:0.025,hi:0.36,initial:0.078}
+        _ => ModelDial {key:"edges",label:"Edges",lo:0.0,hi:1.0,initial:0.0,integer:true}
+    }
+}
+priv fn simulation_text(k:u64,slot:u64,v:f32,amount:str) -> str {
+    if slot==9 || slot==8 {return amount.clone()}
+    if slot==10 {
+        if k==CLOTH {return match v.to_u64() {0=>"24 × 16",1=>"36 × 24",_=>"54 × 36"}}
+        return match v.to_u64() {0=>"64 × 64",1=>"128 × 128",_=>"192 × 192"}
+    }
+    if slot==11 {
+        if k==CLOTH {return match v.to_u64() {0=>"Top",1=>"Corners",2=>"Left",_=>"Centre"}}
+        return if v==0.0 {"Absorb"} else {"Reflect"}
+    }
+    if k==CLOTH && slot==3 {return "$amount°"}
+    if k==RIPPLE_SURFACE && slot==1 {return "$amount/s"}
+    if k==RIPPLE_SURFACE && slot==6 {return amount.clone()}
+    "$amount%"
+}
+priv fn simulation_hint(k:u64,lane:u64) -> str {
+    if lane==10 {return "Change the number of cells in the mesh and start again."}
+    if lane==9 {return "Pick a repeatable variation. A new seed resets the simulation."}
+    if k==CLOTH {
+        return match lane {
+            0=>"Connect a Transform Geometry as the centre of a spherical obstacle. Join it too to see and move it."
+            1=>"Vary wind pressure across the sheet. Lower this for a steady breeze."
+            2=>"Push air against the cloth or drive Wind with a smoothed input."
+            3=>"Turn the wind. Zero blows towards you, 90° towards the right."
+            4=>"Pull the unpinned fabric down."
+            6=>"Resist stretching, shear and tight folds."
+            7=>"Set how quickly the fabric settles."
+            8=>"Match the contact sphere to your object in sheet coordinates."
+            11=>"Hold the top edge, top corners, left edge or the middle of the top."
+            _=>"A moving sheet with smooth normals. Connect Set Material or Render."
+        }
+    }
+    match lane {
+        0=>"Move a Transform Geometry on the pool to leave a wake. Its X and Z override the two dials."
+        1=>"Set the average number of drops per second. Zero stops new rain."
+        2=>"A rise creates a ripple at X and Z. Try a Beat with Rain at zero."
+        3=>"Move the impact from left to right. A signal sweeps the full width from the midpoint."
+        4=>"Move the impact from back to front. A signal sweeps the full depth from the midpoint."
+        6=>"Change propagation speed without moving the impact point."
+        7=>"Increase energy loss for a quicker return to still water."
+        8=>"Change the width of the splash in pool coordinates."
+        11=>"Let waves run out at the edge or reflect them back into the pool."
+        _=>"A moving water mesh. Try a glossy material and a World light."
+    }
+}

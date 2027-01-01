@@ -88,12 +88,14 @@ priv fn liquid_shader() -> str {
     """
 ${shell_shader()}
 struct Liquid {
-    atomic_uint count;
+    uint count;
     uint instanceCount,indexStart,baseVertex,baseInstance;
     uint pad[59];
     half2 samples[$LIQUID_CELLS];
     uint2 vertices[$LIQUID_CELLS];
     uint indices[$LIQUID_INDICES];
+    uint blocks[$LIQUID_BLOCKS];
+    uchar clip[$LIQUID_TRIANGLES];
 };
 constant uint liquidBase=$LIQUID_CELLS;
 constant uint liquidCut=liquidBase+3*$LIQUID_TRIANGLES;
@@ -120,7 +122,6 @@ kernel void pour(device Liquid &pool [[buffer(0)]],device const half *sdf [[buff
           constant float *d [[buffer(3)]],constant Params &u [[buffer(4)]],
           texture3d<half> lattice [[texture(1)]],uint3 q [[thread_position_in_grid]]) {
     if(all(q==uint3(0))) {
-        atomic_store_explicit(&pool.count,0u,memory_order_relaxed);
         pool.instanceCount=1;pool.indexStart=0;pool.baseVertex=0;pool.baseInstance=0;
     }
     // Leave two empty samples on every face of the dispatched
@@ -175,30 +176,33 @@ kernel void pour(device Liquid &pool [[buffer(0)]],device const half *sdf [[buff
 uint nextCorner(uint j) {return j-j%3+(j+1)%3;}
 // Clip the original triangles at their shared, gently curved boundary. An index
 // crossing the seam encodes the source edge for exact interpolation.
+// Count topology in fixed blocks first. A global atomic append made
+// equal-depth samples and the first visible triangle depend on scheduling.
+// The total is independent of the order of additions inside a block.
+void tallyLiquid(threadgroup atomic_uint &sum,device Liquid &pool,uint block,uint lane,uint n) {
+    if(lane==0) atomic_store_explicit(&sum,0u,memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(n) atomic_fetch_add_explicit(&sum,n,memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(lane==0) pool.blocks[block]=atomic_load_explicit(&sum,memory_order_relaxed);
+}
+uint bedIndices(uint mask) {
+    return mask==0 ? 0u : popcount(mask)==2 ? 6u : 3u;
+}
 kernel void clipBed(device Liquid &pool [[buffer(0)]],device const float4 *positions [[buffer(1)]],
           device const uint *indices [[buffer(2)]],constant float *d [[buffer(3)]],
           constant Params &u [[buffer(4)]],uint tri [[thread_position_in_grid]]) {
+    threadgroup atomic_uint sum;
     uint start=tri*3,first=uint(d[22])+start;
-    uint ids[3]; bool below[3];
-    for(uint j=0;j<3;++j) {
-        ids[j]=indices[first+j];
-        float3 p=positions[ids[j]*2].xyz;
-        below[j]=p.y<=bedY(p,d,u.time);
+    uint mask=0;
+    if(start<uint(d[23])) {
+        for(uint j=0;j<3;++j) {
+            float3 p=positions[indices[first+j]*2].xyz;
+            if(p.y<=bedY(p,d,u.time)) mask|=1u<<j;
+        }
     }
-    uint polygon[4],n=0;
-    for(uint j=0;j<3;++j) {
-        if(below[j]) polygon[n++]=liquidBase+ids[j];
-        if(below[j]!=below[(j+1)%3]) polygon[n++]=liquidCut+start+j;
-    }
-    if(n<3) return;
-    uint offset=atomic_fetch_add_explicit(&pool.count,(n-2)*3,memory_order_relaxed);
-    if(offset+(n-2)*3>liquidLimit) return;
-    pool.indices[offset]=polygon[0];
-    pool.indices[offset+1]=polygon[1];
-    pool.indices[offset+2]=polygon[2];
-    if(n>3) {
-        pool.indices[offset+3]=polygon[0];pool.indices[offset+4]=polygon[2];pool.indices[offset+5]=polygon[3];
-    }
+    pool.clip[tri]=uchar(mask);
+    tallyLiquid(sum,pool,tri/128,tri%128,bedIndices(mask));
 }
 float3 liquidGradient(device const Liquid &pool,uint i) {
     constexpr uint y=$LIQUID_N,z=$LIQUID_N*$LIQUID_H;
@@ -206,21 +210,38 @@ float3 liquidGradient(device const Liquid &pool,uint i) {
                   pool.samples[i+y].x-pool.samples[i-y].x,
                   pool.samples[i+z].x-pool.samples[i-z].x);
 }
-kernel void extractSurface(device Liquid &pool [[buffer(0)]],constant float *d [[buffer(3)]],uint3 q [[thread_position_in_grid]]) {
-    q+=uint3(uint(d[26]),0,uint(d[27]));
+// 16 × 4 × 2 cells per block. The final block on each axis includes
+// padding so its scan always runs on all 128 lanes.
+uint3 wetCell(uint block,uint lane,constant float *d) {
+    uint across=(shellN-2*uint(d[26])+15)/16;
+    uint3 base=uint3(block%across,block/across%(shellH/4),block/(across*(shellH/4)));
+    return base*uint3(16,4,2)+uint3(lane%16,lane/16%4,lane/64)+uint3(uint(d[26]),0,uint(d[27]));
+}
+bool wetBounds(uint3 q,constant float *d) {
+    return all(q+1u<uint3(shellN-uint(d[26]),shellH,shellN-uint(d[27])));
+}
+kernel void extractSurface(device Liquid &pool [[buffer(0)]],constant float *d [[buffer(3)]],
+             constant float2 &layout [[buffer(5)]],uint i [[thread_position_in_grid]]) {
+    threadgroup atomic_uint sumIndices;
+    uint block=i/128,lane=i%128;
+    uint3 q=wetCell(block,lane,d);
     constexpr uint y=$LIQUID_N,z=$LIQUID_N*$LIQUID_H;
     constexpr uint corner[8]={0,1,y,y+1,z,z+1,y+z,y+z+1};
     uint cell=sheetID(q);
     half2 value[8];
     uint mask=0;
-    for(uint j=0;j<8;j++) {
-        value[j]=pool.samples[cell+corner[j]];
-        if(value[j].x<0) mask|=1u<<j;
+    if(wetBounds(q,d)) {
+        for(uint j=0;j<8;j++) {
+            value[j]=pool.samples[cell+corner[j]];
+            if(value[j].x<0) mask|=1u<<j;
+        }
     }
+    // The three edges out of the first corner end at corners 1, 2 and 4.
+    uint edges=popcount(((mask&1u)?~mask:mask)&0x16u);
+    tallyLiquid(sumIndices,pool,uint(layout.x)+block,lane,6*edges);
     if(mask==0 || mask==255) return;
     float3 sum=0;
     float weight=0;
-    constexpr uint steps[3]={1,y,z};
     for(uint axis=0;axis<3;axis++) {
         uint bit=1u<<axis;
         for(uint first=0;first<8;first++) {
@@ -232,19 +253,6 @@ kernel void extractSurface(device Liquid &pool [[buffer(0)]],constant float *d [
                 point[axis]=saturate(a/(a-b));
                 sum+=point;
                 weight+=1.;
-            }
-        }
-        if(((mask>>bit)^mask)&1) {
-            uint sa=steps[(axis+1)%3],sb=steps[(axis+2)%3];
-            if(!(mask&1)) {uint tmp=sa;sa=sb;sb=tmp;}
-            uint offset=atomic_fetch_add_explicit(&pool.count,6u,memory_order_relaxed);
-            if(offset+6<=liquidLimit) {
-                pool.indices[offset]=cell;
-                pool.indices[offset+1]=cell-sa;
-                pool.indices[offset+2]=cell-sa-sb;
-                pool.indices[offset+3]=cell;
-                pool.indices[offset+4]=cell-sa-sb;
-                pool.indices[offset+5]=cell-sb;
             }
         }
     }
@@ -264,10 +272,83 @@ kernel void extractSurface(device Liquid &pool [[buffer(0)]],constant float *d [
     uint wet=uint(round(255.*saturate(plane)));
     pool.vertices[cell]=uint2(local.x|(local.y<<8)|(local.z<<16)|(wet<<24),n.x|(n.y<<10)|(n.z<<20));
 }
-kernel void sealSurface(device Liquid &pool [[buffer(0)]]) {
-    // Pathological sub-voxel geometry must never read unwritten indices.
-    if(atomic_load_explicit(&pool.count,memory_order_relaxed)>liquidLimit)
-        atomic_store_explicit(&pool.count,0u,memory_order_relaxed);
+// Shared by the small block table and individual non-empty blocks.
+// All lanes take the same barriers, including padding at the boundary.
+uint liquidPrefix(uint n,uint lane,threadgroup uint *scratch) {
+    uint total=n;
+    for(uint stride=1;stride<128;stride*=2) {
+        scratch[lane]=total;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if(lane>=stride) total+=scratch[lane-stride];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    return total-n;
+}
+kernel void sealSurface(device Liquid &pool [[buffer(0)]],constant float2 &layout [[buffer(5)]],
+                         uint lane [[thread_index_in_threadgroup]]) {
+    threadgroup uint scratch[128];
+    uint blocks=uint(layout.y),chunk=(blocks+127)/128;
+    uint start=lane*chunk,end=min(blocks,start+chunk);
+    uint count=0;
+    for(uint i=start;i<end;i++) count+=pool.blocks[i];
+    uint base=liquidPrefix(count,lane,scratch);
+    for(uint i=start;i<end;i++) {
+        uint n=pool.blocks[i];
+        pool.blocks[i]=base;
+        base+=n;
+    }
+    if(lane==127) {
+        // Never let an indirect draw consume a partial or overflowing mesh.
+        pool.blocks[blocks]=base;
+        pool.count=base<=liquidLimit ? base : 0u;
+    }
+}
+kernel void writeSurface(device Liquid &pool [[buffer(0)]],device const uint *indices [[buffer(2)]],
+          constant float *d [[buffer(3)]],constant float2 &layout [[buffer(5)]],
+          uint i [[thread_position_in_grid]]) {
+    uint block=i/128,lane=i%128;
+    uint base=pool.blocks[block];
+    if(base==pool.blocks[block+1] || !pool.count) return;
+    threadgroup uint scratch[128];
+    if(block<uint(layout.x)) {
+        uint mask=uint(pool.clip[i]);
+        uint offset=base+liquidPrefix(bedIndices(mask),lane,scratch);
+        if(!mask) return;
+        uint polygon[4],n=0;
+        for(uint j=0;j<3;j++) {
+            uint a=mask>>j,b=mask>>((j+1)%3);
+            if(a&1u) polygon[n++]=liquidBase+indices[uint(d[22])+i*3+j];
+            if((a^b)&1u) polygon[n++]=liquidCut+i*3+j;
+        }
+        for(uint j=0;j<3;j++) pool.indices[offset+j]=polygon[j];
+        if(n>3) {
+            pool.indices[offset+3]=polygon[0];pool.indices[offset+4]=polygon[2];pool.indices[offset+5]=polygon[3];
+        }
+        return;
+    }
+    uint3 q=wetCell(block-uint(layout.x),lane,d);
+    uint cell=sheetID(q),mask=0;
+    constexpr uint steps[3]={1,$LIQUID_N,$LIQUID_N*$LIQUID_H};
+    bool inside=false;
+    if(wetBounds(q,d)) {
+        inside=pool.samples[cell].x<0;
+        for(uint axis=0;axis<3;axis++) {
+            if((pool.samples[cell+steps[axis]].x<0)!=inside) mask|=1u<<axis;
+        }
+    }
+    uint offset=base+liquidPrefix(6*popcount(mask),lane,scratch);
+    for(uint axis=0;axis<3;axis++) {
+        if(!(mask&(1u<<axis))) continue;
+        uint sa=steps[(axis+1)%3],sb=steps[(axis+2)%3];
+        if(!inside) {uint tmp=sa;sa=sb;sb=tmp;}
+        pool.indices[offset]=cell;
+        pool.indices[offset+1]=cell-sa;
+        pool.indices[offset+2]=cell-sa-sb;
+        pool.indices[offset+3]=cell;
+        pool.indices[offset+4]=cell-sa-sb;
+        pool.indices[offset+5]=cell-sb;
+        offset+=6;
+    }
 }
 float liquidVertex(uint v,device const Liquid &pool,device const float4 *mesh,device const uint *indices,
                    constant float *d,float time,thread float3 &pos,thread float3 &normal,

@@ -17,6 +17,7 @@ priv struct LiquidPipes {
     bed:Option<Obj>=.None
     extract:Option<Obj>=.None
     seal:Option<Obj>=.None
+    write:Option<Obj>=.None
 }
 priv fn close_liquid(l:LiquidPipes) needs {Metal} {
     if l.clear is .Some(pipe) {Metal.release(pipe)}
@@ -26,6 +27,7 @@ priv fn close_liquid(l:LiquidPipes) needs {Metal} {
     if l.bed is .Some(pipe) {Metal.release(pipe)}
     if l.extract is .Some(pipe) {Metal.release(pipe)}
     if l.seal is .Some(pipe) {Metal.release(pipe)}
+    if l.write is .Some(pipe) {Metal.release(pipe)}
 }
 
 priv fn shell_bake(mut gpu:Renderer,cb:Obj,m:Mesh,positions:Obj,indices:Obj,field:Obj) -> bool needs {Metal} {
@@ -58,10 +60,12 @@ priv fn pour_draw(mut gpu:Renderer,cb:Obj,m:Mesh,u:Uniforms,path:u64,slot:u64,mu
     if gpu.liquid.bed.is_none() {gpu.liquid.bed=compute_pipeline(gpu.device,gpu.library,c"clipBed")}
     if gpu.liquid.extract.is_none() {gpu.liquid.extract=compute_pipeline(gpu.device,gpu.library,c"extractSurface")}
     if gpu.liquid.seal.is_none() {gpu.liquid.seal=compute_pipeline(gpu.device,gpu.library,c"sealSurface")}
+    if gpu.liquid.write.is_none() {gpu.liquid.write=compute_pipeline(gpu.device,gpu.library,c"writeSurface")}
     let .Some(pour)=gpu.liquid.pour else {return false}
     let .Some(bed)=gpu.liquid.bed else {return false}
     let .Some(extract)=gpu.liquid.extract else {return false}
     let .Some(seal)=gpu.liquid.seal else {return false}
+    let .Some(write)=gpu.liquid.write else {return false}
     let .Some(mesh)=posed_cage(next,m.cage,path,slot) else {return false}
     let .Some(indices)=cage_storage(next,m.cage) else {return false}
     if shell_storage(next,m.cage).is_none() {
@@ -89,13 +93,21 @@ priv fn pour_draw(mut gpu:Renderer,cb:Obj,m:Mesh,u:Uniforms,path:u64,slot:u64,mu
     Metal.bind(c,gpu.lattice,1)
     Metal.setCompute(c,pour)
     Metal.dispatch(c,Size3 {width,height:LIQUID_H,depth},Size3 {width:16,height:4,depth:2})
+    let bed_blocks=(m.motion.items+127)/128
+    let surface_blocks=((width+15)/16)*(LIQUID_H/4)*(depth/2)
+    let total=bed_blocks+surface_blocks
+    let layout=[bed_blocks.to_f32(),total.to_f32()]
+    Metal.computeValues(c,layout[0..2],8,5)
+    let group=Size3 {width:128,height:1}
     Metal.setCompute(c,bed)
     Metal.dataBuffer(c,mesh,0,1)
     Metal.dataBuffer(c,indices,0,2)
-    Metal.dispatch(c,Size3 {width:m.motion.items,height:1},Size3 {width:64,height:1})
+    Metal.dispatch(c,Size3 {width:bed_blocks*128,height:1},group)
     Metal.setCompute(c,extract)
-    Metal.dispatch(c,Size3 {width:width-1,height:LIQUID_H-1,depth:depth-1},Size3 {width:16,height:4,depth:2})
+    Metal.dispatch(c,Size3 {width:surface_blocks*128,height:1},group)
     Metal.setCompute(c,seal)
-    Metal.dispatch(c,Size3 {width:1,height:1},Size3 {width:1,height:1})
+    Metal.dispatch(c,group,group)
+    Metal.setCompute(c,write)
+    Metal.dispatch(c,Size3 {width:total*128,height:1},group)
     true
 }

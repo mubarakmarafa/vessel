@@ -126,6 +126,7 @@ priv linear struct Renderer {
     peeler:Option<Obj> = .None
     liquid:LiquidPipes=LiquidPipes {}
     marks:TracePipes=TracePipes {}
+    dynamics:Dynamics=Dynamics {}
     face_scan: Option<Obj> = .None
     spacing: Option<Obj> = .None
     models: Option<ModelPipelines> = .None
@@ -373,12 +374,13 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, marks, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, marks, dynamics, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if paint.plain is .Some(pipe) {Metal.release(pipe)}
     if paint.placed is .Some(pipe) {Metal.release(pipe)}
     if skinner is .Some(pipe) {Metal.release(pipe)}
     close_liquid(liquid)
     close_trace(marks)
+    close_dynamics(dynamics)
     if peeler is .Some(pipe) {Metal.release(pipe)}
     if follower is .Some(pipe) { Metal.release(pipe) }
     if face_scan is .Some(pipe) { Metal.release(pipe) }
@@ -608,6 +610,7 @@ priv struct LayerHistory {
     motion:Motion = Motion {}, slot:u64 = 0
     cage_key: Vec<f32> = []
     placements: Vec<PlacementStamp> = []
+    sim:Option<Progression> = .None
 }
 priv fn release_layers(images: Vec<LayerHistory>) needs { Metal } {
     for entry in images { Metal.release(entry.texture) }
@@ -739,7 +742,8 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
     let .Some(image) = sized_texture(gpu.device, SHADER_READ | SHADER_WRITE,gpu.grid) else { return 0 }
     let cb = Metal.buffer(gpu.queue)
     let next: Vec<LayerHistory> = []
-    if !encode_layer(mut gpu,cb,plan,history,ram,image,1,reset || plan.routes!=gpu.routes,art,mut next) {
+    if !step_observers(mut gpu,cb,mut next) ||
+       !encode_layer(mut gpu,cb,plan,history,ram,image,1,reset || plan.routes!=gpu.routes,art,mut next) {
         release_layers(next)
         Metal.release(image)
         return 0

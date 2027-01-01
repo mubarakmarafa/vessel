@@ -1,0 +1,163 @@
+namespace vessel
+
+// A published buffer is immutable. The main queue writes a new state for
+// a tick, then the canvas, shadow, picker and any monitor queues share it.
+// The command buffer retains its reads, even after a board is closed.
+priv struct Progression {
+    session:u64
+    input:Conditions
+}
+priv struct PublishedMesh {
+    motion:Motion
+    texture:Obj
+}
+priv struct Dynamics {
+    rain:Option<Obj>=.None
+    water:Option<Obj>=.None
+    hang:Option<Obj>=.None
+    cloth:Option<Obj>=.None
+    session:u64=NONE
+    queued:Vec<Simulation>=[]
+    published:Vec<PublishedMesh>=[]
+}
+priv fn close_dynamics(d:Dynamics) needs {Metal} {
+    for pipe in [d.rain,d.water,d.hang,d.cloth] {
+        if pipe is .Some(stage) {Metal.release(stage)}
+    }
+}
+priv fn share_simulations(mut d:Dynamics,history:Vec<LayerHistory>) {
+    d.published.clear()
+    for entry in history {
+        if entry.sim.is_some() {
+            d.published.push(PublishedMesh {motion:entry.motion.clone(),texture:entry.texture})
+        }
+    }
+}
+
+priv fn prepare_world(mut d:Dynamics,s:State) {
+    d.session=s.projects.current
+    d.queued.clear()
+    if s.full || s.monitors.is_empty() || s.menu!=0 || s.palette || watching(s) {return}
+    // A secondary card can be the only current observer. Its draw rate
+    // must not set the speed of its simulation or advance the main one.
+    let seen=for n in s.patch.nodes {if simulation_node(n.kind) {break true}} else {false}
+    if !seen {return}
+    let stack=visible_monitors(s)
+    let visited=std.Vec.filled<bool>(s.patch.nodes.len(),false)
+    while stack.try_pop() is .Some(id) {
+        if id>=s.patch.nodes.len() || visited[id] {continue}
+        visited[id]=true
+        let k=s.patch.nodes[id].kind
+        if k==SWITCHER {
+            // Only the selected take is a consumer. The other sockets
+            // can each hide a whole simulation behind a single monitor.
+            let index=selected_scene(s.patch,id,s.live,s.curves)
+            if index!=NONE {stack.push(unpack(bank_at(s.patch,id).bank[index]))}
+            continue
+        }
+        if simulation_node(k) {
+            if d.queued.len()>=MONITOR_LIMIT {break}
+            d.queued.push(simulation_request(s.patch,id,s.live,s.live.seconds,s.elapsed))
+            continue
+        }
+        for lane in 0..input_end(k) {
+            if lane==OUTLET {continue}
+            let src=wire_source(s.patch,id,lane)
+            if src<s.patch.nodes.len() && !visited[src] {stack.push(src)}
+        }
+    }
+}
+priv fn step_observers(mut gpu:Renderer,cb:Obj,mut next:Vec<LayerHistory>) -> bool needs {Metal} {
+    let requests=std.mem.replace(mut gpu.dynamics.queued,[])
+    let bytes:u64=0
+    for job in requests {
+        bytes+=motion_bytes(job.motion)
+        if bytes>SIM_LIMIT/2 {break}
+        if !simulate_draw(mut gpu,cb,job.motion,job.input,0,job.motion.node,false,mut next) {return false}
+    }
+    true
+}
+
+priv fn simulate_draw(mut gpu:Renderer,cb:Obj,m:Motion,signal:Conditions,path:u64,slot:u64,
+                      reset:bool,mut next:Vec<LayerHistory>) -> bool needs {Metal} {
+    let shared:Option<Obj>=.None
+    for item in gpu.dynamics.published {
+        if same_motion(item.motion,m) {shared=.Some(item.texture);break}
+    }
+    for h in next {
+        if same_motion(h.motion,m) {shared=.Some(h.texture);break}
+    }
+    if shared is .Some(buffer) {
+        next.push(LayerHistory {path,slot,motion:m.clone(),texture:Metal.retain(buffer)})
+        return true
+    }
+    let session=gpu.dynamics.session
+    let input=signal
+    let last=NONE
+    let prior_condition=signal
+    let old:Option<Obj>=.None
+    // A board edit invalidates the picture. Preserve the physical state
+    // when changing a force, target, material, camera or viewport size.
+    if !reset || session!=NONE {
+        for h in gpu.trails {
+            if !same_motion(h.motion,m) {continue}
+            if h.sim is .Some(prev) && prev.session==session {
+                last=prev.input.tick
+                prior_condition=prev.input
+                old=.Some(h.texture)
+                break
+            }
+        }
+    }
+    let span=step_window(last,signal.tick)
+    if span.steps==0 && !span.cold && old is .Some(buffer) {
+        // Leave the last integrated force in place through a paused edit.
+        // The first advancing tick will observe the new value.
+        input=Conditions {tick:signal.tick,values:prior_condition.values}
+        next.push(LayerHistory {path,slot,motion:m.clone(),texture:Metal.retain(buffer),
+                                sim:.Some(Progression {session,input})})
+        return true
+    }
+    let .Some(dst)=Metal.scratch(gpu.device,motion_bytes(m),32) else {return false}
+    next.push(LayerHistory {path,slot,motion:m.clone(),texture:dst,sim:.Some(Progression {session,input})})
+    let params:[f32;32]=[0.0;32]
+    for i in 0..14 {
+        params[i]=signal.values[i]
+        params[16+i]=if span.cold {signal.values[i]} else {prior_condition.values[i]}
+    }
+    // Split the low 32 bits for exact substep indexing in Metal even
+    // after the display has run for days.
+    params[14]=(span.start%65536).to_f32()
+    params[31]=(span.start/65536%65536).to_f32()
+    params[15]=span.steps.to_f32()
+    params[30]=if span.cold {1.0} else {0.0}
+    let c=Metal.compute(cb)
+    defer Metal.end(c)
+    Metal.dataBuffer(c,old.unwrap_or(dst),0,0)
+    Metal.dataBuffer(c,dst,0,1)
+    Metal.computeValues(c,params[0..32],128,2)
+    if m.mode==RIPPLE_BUFFER {
+        if gpu.dynamics.rain.is_none() {gpu.dynamics.rain=compute_pipeline(gpu.device,gpu.library,c"stepPool")}
+        if gpu.dynamics.water.is_none() {gpu.dynamics.water=compute_pipeline(gpu.device,gpu.library,c"lightPool")}
+        let .Some(rain)=gpu.dynamics.rain else {return false}
+        let .Some(water)=gpu.dynamics.water else {return false}
+        Metal.setCompute(c,rain)
+        let initial=if span.cold {1u64} else {0}
+        for i in 0..(span.steps+initial) {
+            let step:[f32;1]=[i.to_f32()-initial.to_f32()]
+            Metal.computeValues(c,step[0..1],4,3)
+            Metal.dispatch(c,Size3 {width:m.items,height:1},Size3 {width:128,height:1})
+        }
+        Metal.setCompute(c,water)
+    } else {
+        if gpu.dynamics.hang.is_none() {gpu.dynamics.hang=compute_pipeline(gpu.device,gpu.library,c"stepDrape")}
+        if gpu.dynamics.cloth.is_none() {gpu.dynamics.cloth=compute_pipeline(gpu.device,gpu.library,c"lightDrape")}
+        let .Some(hang)=gpu.dynamics.hang else {return false}
+        let .Some(cloth)=gpu.dynamics.cloth else {return false}
+        Metal.setCompute(c,hang)
+        Metal.dispatch(c,Size3 {width:256,height:1},Size3 {width:256,height:1})
+        Metal.setCompute(c,cloth)
+    }
+    Metal.dispatch(c,Size3 {width:m.items,height:1},Size3 {width:128,height:1})
+    true
+}

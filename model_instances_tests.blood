@@ -104,12 +104,20 @@ priv fn read_model_sites(mut gpu: Renderer,p: Patch,t: f32,reset: bool=true) -> 
     if m.mode != MODEL_SITES { return [] }
     let zero = std.buf.filled<f32>(1024,0.0)
     if frame(mut gpu,plan,zero,zero,reset) == 0 || gpu.trails.is_empty() { return [] }
+    let record = for h in gpu.trails { if h.motion.mode == MODEL_SITES { break h.texture } } else { return [] }
+    read_private_values(gpu,record,m.items*4)
+}
+
+// A shared reader for the GPU-only state in placement and simulation
+// tests. Use a rectangle so even a dense 192 × 192 grid fits on Metal.
+priv fn read_private_values(gpu:Renderer,record:Obj,count:u64) -> Vec<f32> needs {Metal,ModelReadback} {
+    let rows=(count+255)/256
     let kernel = """
 #include <metal_stdlib>
 using namespace metal;
 kernel void readSites(uint i [[thread_position_in_grid]],device const float4 *src [[buffer(0)]],
                       texture2d<float,access::write> out [[texture(0)]]) {
-    out.write(src[i],uint2(i%4,i/4));
+    out.write(src[i],uint2(i%256,i/256));
 }
 """
     let error: u64 = 0
@@ -120,7 +128,7 @@ kernel void readSites(uint i [[thread_position_in_grid]],device const float4 *sr
     defer Metal.release(lib)
     let .Some(pipe) = compute_pipeline(gpu.device,lib,c"readSites") else { return [] }
     defer Metal.release(pipe)
-    let desc = Metal.descriptor(Metal.textureClass(),125,4,m.items,false)
+    let desc = Metal.descriptor(Metal.textureClass(),125,256,rows,false)
     Metal.usage(desc,SHADER_WRITE)
     Metal.storage(desc,0)
     let .Some(out) = Metal.texture(gpu.device,desc) else { return [] }
@@ -128,16 +136,16 @@ kernel void readSites(uint i [[thread_position_in_grid]],device const float4 *sr
     let cb = Metal.buffer(gpu.queue)
     let c = Metal.compute(cb)
     Metal.setCompute(c,pipe)
-    let record = for h in gpu.trails { if h.motion.mode == MODEL_SITES { break h.texture } } else { return [] }
     Metal.dataBuffer(c,record,0,0)
     Metal.bind(c,out,0)
-    Metal.dispatch(c,Size3 { width: m.items*4,height: 1 },Size3 { width: 32,height: 1 })
+    Metal.dispatch(c,Size3 { width: count,height: 1 },Size3 { width: 32,height: 1 })
     Metal.end(c)
     Metal.commit(cb)
     Metal.wait(cb)
     if Metal.status(cb) != 4 { return [] }
-    let values = std.Vec.filled<f32>(m.items*16,0.0)
-    ModelReadback.fetch(out,mut values.slice_mut(0,m.items*16),64,Region { width: 4,height: m.items },0)
+    let values = std.Vec.filled<f32>(1024*rows,0.0)
+    ModelReadback.fetch(out,mut values.slice_mut(0,values.len()),4096,Region { width: 256,height: rows },0)
+    values.truncate(count*4)
     move values
 }
 priv fn model_xyz(values: Vec<f32>,i: u64) -> V3 {

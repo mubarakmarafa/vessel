@@ -1196,6 +1196,15 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
         p=transformPosition(d+308,pattern*d[300]);
         normal=transformVector(d+308,objectNormal);
         p=deform(p,normal,p,false,uint(d[373]),uint(d[374]),0,u.time,d,samples,ram,lattice);
+    } else if(mode==$RIPPLE_BUFFER || mode==$CLOTH_BUFFER) {
+        p=directMeshTarget(v,u,d,samples,ram,lattice,motion,normal,pattern,objectNormal);
+        // Attach the print to the original fabric while the world-space
+        // option on Surface Texture still follows the deformed positions.
+        if(mode==$CLOTH_BUFFER) {
+            uint nx=uint(d[11]);
+            pattern=float3((float(v%nx)/(d[11]-1.)-.5)*2.4,(.5-float(v/nx)/(d[12]-1.))*1.6,0.);
+            objectNormal=float3(0,0,1);
+        }
     } else if(mode==$PEEL_BUFFER) {
         visible=flakeCorner(motion,d,v,id,p,normal,pattern,objectNormal);
     } else if(mode==$MODEL_SITES) {
@@ -1206,6 +1215,7 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     if(!visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
     Surface s=finishSurface(id,u,d,samples,ram,shot,lattice,p,normal,pattern,pattern,center,objectNormal,siteFactor(id,d));
+    if(mode==$RIPPLE_BUFFER || mode==$CLOTH_BUFFER) s.smoothness=1.;
     if(mode==$LIQUID_BUFFER) {
         s.smoothness=1.;
         if(d[2]>0. && u.operation>=0. && u.operation!=$HULL_OUTLINE) {
@@ -1660,6 +1670,7 @@ float4 flutedGlass(texture2d<float> src,float2 p,float amount,float count) {
 ${storm_shader()}
 ${print_shader()}
 ${marker_shader()}
+${simulation_shader()}
 
 float profileMask(float2 uv,float pixelHeight,float amount,float baseline,constant float* profile) {
     float col=saturate(uv.x)*11.;
@@ -1699,9 +1710,13 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
         return;
     }
     if(params.operation==99) {
-        float2 centre=float2(src.get_width(),src.get_height())*.5;
-        float2 crop=centre-float2(dst.get_width(),dst.get_height());
-        float3 rgb = saturate(src.sample(s,2.0*p+crop).rgb);
+        // Match the Output's centred Fill crop at any readback size.
+        // The standard MCP proof uses exactly two source pixels per axis.
+        float2 source=float2(src.get_width(),src.get_height());
+        float2 target=float2(dst.get_width(),dst.get_height());
+        float stride=min(source.x/target.x,source.y/target.y);
+        float2 at=source*.5+(p-target*.5)*stride;
+        float3 rgb = saturate(src.sample(s,at).rgb);
         float3 srgb = select(1.055*pow(rgb,float3(1.0/2.4))-.055,12.92*rgb,rgb<=.0031308);
         dst.write(float4(srgb,1),pixel);
         return;

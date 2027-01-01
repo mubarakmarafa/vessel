@@ -109,6 +109,15 @@ Ask `vessel_get_guide` for `{"topic":"modeling"}` to get Glacier, a procedural m
 - Start with enough fill to read the object in silence. Use `set_world` to select a Radiance HDR asset. Rotate highlights with `rotation`. Set `background` to zero for just illumination and reflections. Drive the intensity of a second lamp from Smooth on lane 2. Keep its position unwired for direct manipulation.
 - Only the directional light nearest Render casts its shadow. Set `shadow` and `softness` on Render. Check at least two angles and a peak input before adding Glare or Grain. Volumes and sprites use their own shading.
 
+### Simulate wind or water
+
+Ask `vessel_get_guide` for topic `simulation` to build a silk pennant on a blank board. Preview its `ops` with `arrange:true`. Use **Cloth** or **Ripple Surface** when motion depends on the previous frame. Both output meshes. Add Set Material, then Render and Output. Start with Grid 1 and measure before increasing it.
+
+- In **Stillwater**, connect Bass → Control → Ripple Surface on Impact (2). An increase makes a ring. Rain (1) adds independent drops per second. Try Rain 0 and a Beat input to isolate hits. The 3.2-unit pool lies on XZ. Try Output rx 57, ry -26 and z 1. Repeat a target move in the live view to see the wake.
+- In **Sirocco**, CPU Load → Smooth → Control drives Cloth Wind (2). Leave some Rest on the Control. Use Pins 0 for a curtain, 1 for two corners, 2 for a flag, 3 for the top centre. A 40% PBR Texture scale fits a print across the 2.4 × 1.6 sheet. The obstacle is a sphere, even if you wire another shape.
+- Connect a **Transform Geometry** output to Wake or Sphere (0). Join that object downstream so **E** can drag it. Keep the object and solver in the same coordinates and transform the combined scene after Join. Point Light Follow (7) accepts the same transform. With Follow 100%, X/Y/Z are offsets from its pivot. Zero them for a centred lamp.
+- Changing Grid, Pins or Seed starts the motion again. Project files store the recipe. MCP stills start fresh with at most 300 ms of warmup. Check sustained movement and force changes in the running player. Steady input produces motion even at fixed levels if wind or rain is present.
+
 ## Motion along a path
 
 Use `vessel_get_guide` with `topic="trim"` for a working graph. Wire SVG Path, Spline, Helix or Arc → Trim Curve → Ribbon → Solidify → Set Material → Render → Output. The eight inputs are Curve 0, Start 1, End 2, Offset 3, Speed 4, Length 6, Phase 7 and Feather 8. Leave lane 5 for group outputs. Use one Trim per independently moving path. Keep the path still.
@@ -117,13 +126,15 @@ Use `vessel_get_guide` with `topic="trim"` for a working graph. Wire SVG Path, S
 - Feed Frequency Band → Control → Speed. The signed speed setting sets the maximum, so give it a nonzero value. Set the Control rest above zero for drift between notes. Live speed accumulates and coasts. A snapshot assumes a constant input from zero to the requested time. Check several times, a seam crossing, the silent state and a loud moment. Use the live editor to judge momentum.
 - For moving pools of light use Caustics → Glare → Output. Caustics is a texture source. Drive Ripples with a signal and Aim with Cursor X. Keep a quiet patch legible before pushing highlights.
 
-## Follow the Mac or another app
+## Break, reveal or track a model
 
 **Peel Faces** lifts the triangles of a mesh or posed GLB. Start from **Gilt** for a planet peeling a gold portrait. Fork the source, keep an intact core, and send a slightly displaced copy through Peel Faces. A **Proximity** field at Mask (lane 1) follows a **Transform Geometry** at its Target. Use Math → Subtract to tighten the boundary, then raise `mask_gain`. Progress (lane 2) controls the whole transition. At Shrink 100%, fully peeled pieces disappear. At zero, they stay in the air. Give each branch its own Set Material and join them. Keep instancing and Smooth Motion out of this branch. Preview a sweep from opposite sides and at rest.
 
 **Liquid Surface**. Start from **Lacquer**. Connect a closed, consistently wound GLB directly from **3D Model** to lane 0. The shape forms along the model’s local Y. At Progress 0 it vanishes and at 100 you see the original. Set value 100 before wiring an LFO → Float Curve or a smoothed envelope into lane 2. Shape the edge with Swell and Ripples, circulate the pigment with Flow, and tint the glaze separately from the solid with a downstream Set Material. Turn the object after this node. Inspect the front and profile at 25, 60 and 100%. Use one rest pose with at most 65,536 triangles, even tessellation and no holes. Thin parts can disappear within the wet band. This is a surface reveal with a local distance field. It does not simulate fluid mass or collisions.
 
 **Motion Trace** draws brackets, lines and IDs on moving features. Start from **Anthesis**. Feed a Render into lane 0, or place a Backdrop first. Auto (tracking 0) can project visible vertices from a directly rendered indexed mesh. Image (1) follows local contrast on the finished picture and works after a composite. Try 6–12 targets and leave room at the edges. Set label_opacity or link_opacity to zero to simplify the drawing. At motion_bias 100 still marks fade after hold_ms. Labels show target ID and position in a 1728 × 1080 reference frame. A still starts a new track. Check continuity in playback. For close shots of opaque GLBs, compare shading 1 (Fast) with 0 (Fine) on **3D Model**. Both keep multisampled edges. Fine shades each sample, useful for small glints. Masked materials always use Fine.
+
+## Follow the Mac or another app
 
 **Signal Range** maps one signal to 0–1. Set `detail` to the input percentage at zero and `value` to the input percentage at full. Reverse the ends to invert, or set equal ends to gate. Smooth the result to prevent snapping. In **Conservatory**, Free Space feeds the 20 → 5 range and drives the phase of the Bow clip in Scrub. Compare `simulate.free_space` at 0.20, 0.125 and 0.05. Live readings stay on the Mac. Leave `value=101` for live or set a fixed 0–100 percent with permission.
 

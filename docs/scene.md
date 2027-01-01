@@ -2,6 +2,8 @@
 
 Try [Viaduct](../examples/modeling/Viaduct.vessel) to edit a path, [Overtime](../examples/modeling/Overtime.vessel) to blend clips, or [Kiln](reference/Kiln.vessel) to play a light with bass. Each file embeds everything it needs. The [12-second walkthrough](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Edit-Output.mp4) uses simulated input and is silent.
 
+To move an object that affects its surroundings, open [Stillwater](../examples/modeling/Stillwater.vessel), press **E** and drag the glowing ball. A single Transform moves the ball, the light and the wake. Try [Gilt](../examples/modeling/Gilt.vessel) to steer a field with the same handle. [Build these interactions](preview-21.md)
+
 ## Redirect the train
 
 [![Viaduct in Edit with the track handles, tool strip and the first five pinned controls.](edit-output.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Edit-Output.mp4)

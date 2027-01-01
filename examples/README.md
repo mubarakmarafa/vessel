@@ -1,6 +1,6 @@
 # Editable examples
 
-Open **Examples** in Vessel. **Visuals** contains the 16 boards below. **[Modelling](modeling/)** adds eight editable 3D scenes, including a train that dances to music and a rigged robot driven by CPU load. Scroll or use the arrow keys to browse. Hover over a tile to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Look for the notes and live Output on the board.
+Open **Examples** in Vessel. **Visuals** contains the 16 boards below. **[Modelling](modeling/)** adds 14 editable 3D scenes. Start with [the six motion studies](../docs/preview-21.md) to move a lamp through water, play with wind and cloth, or grow a sculpture from a tide of pigment. Scroll or use the arrow keys to browse. Hover over a tile to play a silent simulation. Opening a tile loads the editable graph. It never grants access to an input. Look for the notes and live Output on the board.
 
 Try [Blue Hour](../docs/reference/Blue-Hour.vessel) as a bonus board. This remix of After Hours follows the Mac’s Light and Dark appearance. Open the file with **⌘O** and click Mode to try both looks.
 

@@ -53,3 +53,42 @@ test "Present and change Fit without resizing or editing the canvas" {
     assert !s.full && s.controls && s.viewport.x == 1200.0 && s.viewport.y == 710.0
     assert s.scale == 0.8 && s.pan.x == 128.0 && s.pan.y == 60.0 && s.revision == 0
 }
+
+@timeout(ms:30000)
+test "native, proof and smaller captures keep the Output field of view and central crop" {
+    provide {Metal} {
+        if !surface_test_device() {return}
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let .Some(host)=open_gpu() else {assert false;return}
+        defer close_gpu(move host)
+        let .Some(gpu)=monitor_gpu(host,true,768) else {assert false;return}
+        defer close_gpu(move gpu)
+        let p=Patch {active:1,nodes:[node(CAUSTICS,0.0,0.0),Node {src:0,..node(OUTPUT,420.0,0.0)}]}
+        let plan=evaluate(p,1.8)
+        let empty=std.buf.filled<f32>(1024,0.0)
+        assert frame(mut gpu,plan,empty,empty,true,0,p.art)!=0
+        let .Some(full)=captured_pixels(gpu,plan,Size3 {width:768,height:480}) else {assert false;return}
+        let .Some(small)=captured_pixels(gpu,plan,Size3 {width:256,height:160}) else {assert false;return}
+        let .Some(proof)=captured_pixels(gpu,plan,Size3 {width:384,height:240}) else {assert false;return}
+        let .Some(crop)=captured_pixels(gpu,plan,Size3 {width:240,height:240}) else {assert false;return}
+        let distinct:u64=0
+        for y in 0..160 {
+            for x in 0..256 {
+                // A 3×3 footprint lands exactly on its centre texel.
+                let a=4*((3*y+1)*768+3*x+1)
+                let b=4*(y*256+x)
+                if small.pixels[b+1]!=small.pixels[1] {distinct+=1}
+                for c in 0..3 {assert full.pixels[a+c]==small.pixels[b+c]}
+            }
+        }
+        assert distinct>2000
+        for y in 0..240 {
+            for x in 0..240 {
+                let a=4*(y*384+x+72)
+                let b=4*(y*240+x)
+                for c in 0..3 {assert proof.pixels[a+c]==crop.pixels[b+c]}
+            }
+        }
+    }
+}

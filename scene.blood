@@ -416,6 +416,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         if live.listening {
             for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
         }
+        let sim=Conditions {}
+        let motion=Motion {}
         let burst_id=NONE
         let step: u64 = 0
         let modifier_limit = "Use up to $MAX_WARPS deformations per draw and 32 nodes per weight."
@@ -438,7 +440,24 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if cel==NONE {cel=parent.cel}
             if hull==NONE {hull=parent.hull}
         }
-        if nested || rig_kind(n.kind) || cage_node(n.kind) || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
+        if simulation_node(n.kind) {
+            if b.smooth!=NONE || b.peel!=NONE {
+                warning="Smooth the driving signal, or increase Drag or Damping on the simulation."
+                continue
+            }
+            let request=simulation_request(p,b.id,live,base.time,clock.last)
+            sim=request.input
+            motion=move request.motion
+            let columns=sim.values[0].to_u64()-1
+            vertices=columns*(sim.values[1].to_u64()-1)*6
+            cage=PackedMesh {key:[-n.kind.to_f32(),vertices.to_f32(),columns.to_f32()]}
+            std.buf.set(mut data,0,n.kind.to_f32())
+            std.buf.set(mut data,1,1.0)
+            std.buf.set(mut data,2,1.0)
+            std.buf.set(mut data,11,sim.values[0])
+            std.buf.set(mut data,12,sim.values[1])
+            std.buf.set(mut data,300,1.0)
+        } else if nested || rig_kind(n.kind) || cage_node(n.kind) || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = !nested && n.kind != SCATTER
             let model = if nested { leaf.clone() } else { unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live) }
             if !direct && model.liquid!=NONE {warning="Use Liquid Surface outside Instance on Points.";continue}
@@ -562,8 +581,11 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             std.buf.set(mut data,352,lights.azimuth)
         }
         if vertices != 0 && studio.shadow > 0.0 && (lamps==NONE || lights.sun) { shadows = true }
-        let motion = Motion {}
-        if nested {
+        if simulation_mode(motion.mode) {
+            let shared=for layer in layers {if same_motion(layer.mesh.motion,motion) {break true}} else {false}
+            if !shared {tracking+=motion_bytes(motion)}
+            if tracking>SIM_LIMIT {warning="Use a smaller simulation grid to fit the 64 MiB geometry cache.";break}
+        } else if nested {
             motion = Motion { node:b.id,source:n.src,mode:MODEL_SITES,items:assembly.items,sources:assembly.sources,scratch:assembly.scratch }
             let shared = for layer in layers { if same_motion(layer.mesh.motion,motion) { break true } } else { false }
             if !shared { tracking += motion_bytes(motion) }
@@ -591,7 +613,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
         }
         count += sites
-        layers.push(Draw { mesh: Mesh { style,edit_edge:b.edit_edge,coat:move coat, vertices, motion, cage: move cage, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { sim,style,edit_edge:b.edit_edge,coat:move coat, vertices, motion, cage: move cage, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single

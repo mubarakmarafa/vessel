@@ -27,6 +27,7 @@ priv fn close_trace(p:TracePipes) needs {Metal} {
 // Prefer vertices already posed by skinning, subdivision and morphing.
 // Each changing-topology surface or sprite can fall back to the picture.
 priv fn marker_count(mesh:Mesh) -> u64 {
+    if simulation_mode(mesh.motion.mode) {return mesh.motion.items}
     if mesh.cage.points==0 || !mesh.instances.is_empty() {return 0}
     if mesh.motion.mode!=0 && mesh.motion.mode!=SURFACE {return 0}
     mesh.cage.points
@@ -34,7 +35,13 @@ priv fn marker_count(mesh:Mesh) -> u64 {
 priv fn project_markers(gpu:Renderer,c:Obj,mesh:Mesh,u:Uniforms,path:u64,slot:u64,
                        entries:Vec<LayerHistory>,base:u64,count:u64,dt:f32) -> bool needs {Metal} {
     if count==0 {return true}
-    let .Some(cage)=posed_cage(entries,mesh.cage,path,slot) else {return false}
+    let source:Option<Obj>=.None
+    if simulation_mode(mesh.motion.mode) {
+        for h in entries {
+            if h.path==path && h.slot==slot && h.motion.mode==mesh.motion.mode {source=.Some(h.texture);break}
+        }
+    } else {source=posed_cage(entries,mesh.cage,path,slot)}
+    let .Some(cage)=source else {return false}
     let positions=cage
     if mesh.motion.mode==SURFACE {
         for h in entries {
@@ -47,7 +54,7 @@ priv fn project_markers(gpu:Renderer,c:Obj,mesh:Mesh,u:Uniforms,path:u64,slot:u6
     Metal.computeValues(c,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     Metal.dataBuffer(c,positions,0,5)
     Metal.dataBuffer(c,cage,0,7)
-    let which:[f32;6]=[base.to_f32(),count.to_f32(),mesh.cage.points.to_f32(),mesh.motion.mode.to_f32(),dt,slot.to_f32()]
+    let which:[f32;6]=[base.to_f32(),count.to_f32(),marker_count(mesh).to_f32(),mesh.motion.mode.to_f32(),dt,slot.to_f32()]
     Metal.computeValues(c,which[0..6],24,6)
     Metal.dispatch(c,Size3 {width:count,height:1},Size3 {width:64,height:1})
     true

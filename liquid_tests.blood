@@ -95,6 +95,13 @@ test "liquid surface caches the rest grid across moving frames and resolves to t
         assert frame(mut gpu,b,zero,zero,false,512,p.art)!=0
         let .Some(second)=shell_storage(gpu.trails,b.layers[i].mesh.cage) else {assert false;return}
         assert first.raw==second.raw
+        // Equal-depth edge samples must have deterministic draw order,
+        // including on a fresh device with no cached rest grid.
+        let .Some(cut)=snapshot_pixels(p,3.41,Signals {seconds:3.41}) else {assert false;return}
+        for _ in 0..3 {
+            let .Some(again)=snapshot_pixels(p,3.41,Signals {seconds:3.41}) else {assert false;return}
+            assert again.pixels==cut.pixels
+        }
         let .Some(front)=snapshot_pixels(p,5.2,Signals {seconds:5.2}) else {assert false;return}
         let .Some(revealed)=snapshot_pixels(p,10.0,Signals {seconds:10.0}) else {assert false;return}
         assert front.pixels!=revealed.pixels

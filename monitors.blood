@@ -34,6 +34,7 @@ priv fn move_display(mut src:Renderer,mut dst:Renderer) {
     dst.peeler=src.peeler.take()
     dst.liquid=std.mem.replace(mut src.liquid,LiquidPipes {})
     dst.marks=std.mem.replace(mut src.marks,TracePipes {})
+    dst.dynamics=std.mem.replace(mut src.dynamics,Dynamics {})
     dst.face_scan=src.face_scan.take()
     dst.spacing=src.spacing.take()
     dst.art=std.mem.replace(mut src.art,Illustrator {})
@@ -265,6 +266,9 @@ priv fn monitor_tick(mut m:Monitors,mut s:State,main_gpu:Renderer,mut sh:ui.Wind
     let pool=Metal.push()
     defer Metal.pop(pool)
     let gpu=if m.gpu.take() is .Some(aux) { move aux } else { monitor_gpu(main_gpu) ?? return changed }
+    // Published simulation buffers stay immutable while secondary Outputs
+    // sample them on this queue. Commands retain every buffer they use.
+    share_simulations(mut gpu.dynamics,main_gpu.trails)
     let limit=monitor_batch(m.cost,primary)
     let encoded:u64=0
     let command:Option<Obj> = .None
@@ -291,6 +295,7 @@ priv fn monitor_tick(mut m:Monitors,mut s:State,main_gpu:Renderer,mut sh:ui.Wind
         if command is .Some(cb) && render_monitor(mut gpu,mut m.cards[i],cb,plan,history,ram,s.revision,s.patch.art) { encoded+=1 }
         if encoded>=limit { break }
     }
+    gpu.dynamics.published.clear()
     if command is .Some(cb) && encoded>0 {
         m.pending=.Some(Metal.retain(cb))
         Metal.commit(cb)

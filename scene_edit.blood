@@ -77,7 +77,7 @@ priv struct GuideLayer { id:u64,view:Settings }
 @derive(Copy)
 priv struct GuideBranch { edge:u64,pose:Pose,rank:u64=0 }
 priv fn edit_solid(k:u64) -> bool {
-    primitive(k) || model_points(k) || cage_node(k) || curve_sweep(k) || k==SOLIDIFY ||
+    simulation_node(k) || primitive(k) || model_points(k) || cage_node(k) || curve_sweep(k) || k==SOLIDIFY ||
         k==SCATTER || k==SUBDIVIDE || (rig_kind(k) && !animation_kind(k))
 }
 priv fn edit_seed(p:Patch,i:u64) -> u64 {
@@ -241,8 +241,9 @@ priv fn proximity_guide(p:Patch,items:Vec<SceneItem>) -> u64 {
         if id>=p.nodes.len() || seen[id] {continue}
         seen[id]=true
         let n=p.nodes[id]
-        if n.kind==PROXIMITY && n.field!=NONE {
-            let at=n.field
+        let target=if n.kind==PROXIMITY {n.field} else if simulation_node(n.kind) {n.src} else {NONE}
+        if target!=NONE {
+            let at=target
             let best=NONE
             for _ in 0..32 {
                 if at>=p.nodes.len() || !wrapper(p.nodes[at].kind) {break}

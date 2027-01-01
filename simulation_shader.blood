@@ -1,0 +1,98 @@
+namespace vessel
+
+priv fn simulation_shader() -> str {
+    """
+// The integration state never goes through the CPU. Both grids expose
+// the same vertex layout to the standard shadow, material and colour draws.
+float3 sheetNormal(float3 v,float3 fallback) {
+    float l2=dot(v,v);
+    return l2>1.e-12 && l2<1.e5 ? v*rsqrt(l2) : fallback;
+}
+uint poolHash(uint n) {
+    n=(n^(n>>16))*0x7FEB352Du;
+    n=(n^(n>>15))*0x846CA68Bu;
+    return n^(n>>16);
+}
+float poolRandom(uint n) { return float(poolHash(n)>>8)*(1./16777216.); }
+float dropImpulse(float2 dx,float size) {
+    // Displace water into a surrounding ring. A single positive bell
+    // adds water on each beat and eventually lifts the whole tank.
+    float q=dot(dx,dx)/(size*size);
+    return q<12. ? (q-1.)*exp(-q) : 0.;
+}
+float2 waterCoord(uint i,uint n) {
+    return (float2(i%n,i/n)/float(n-1)-.5)*3.2;
+}
+kernel void stepPool(uint i [[thread_position_in_grid]],
+                     device const float4 *old [[buffer(0)]],device float4 *out [[buffer(1)]],
+                     constant float *a [[buffer(2)]],constant float &index [[buffer(3)]]) {
+    uint nx=uint(a[0]),size=nx*nx;
+    uint steps=uint(a[15]);
+    float dt=1./120.;
+    float dx=3.2/float(nx-1);
+    float width=max(a[8],1.1*dx);
+    float2 p=waterCoord(i,nx);
+    float2 here=float2(a[11],a[13]),was=float2(a[27],a[29]);
+    // Start with an impulse, before any time has elapsed. Initialise all
+    // neighbours before diffusing velocity so first-frame replay is exact.
+    if(index<0.) {
+        uint origin=steps%2==0 ? 2*size : 0;
+        out[origin+i]=float4(0.,1.74*a[4]*dropImpulse(p-here,width),0.,0.);
+        return;
+    }
+    uint k=uint(index);
+    // Use the front of the new allocation for intermediate states and
+    // always leave the last height and vertical velocity in the tail.
+    uint offset=(steps-k)%2==1 ? 2*size : 0;
+    device const float4 *src=k==0 && a[30]==0. ? old+2*size : out+2*size-offset;
+    float speed=a[6];
+    uint x=i%nx,y=i/nx;
+    uint l=x==0 ? i : i-1,r=x+1==nx ? i : i+1;
+    uint up=y==0 ? 0 : nx,dn=y+1==nx ? 0 : nx;
+    float h=0.,v=0.;
+    {
+        h=src[i].x;v=src[i].y;
+        float sides=src[l].x+src[r].x+src[i-up].x+src[i+dn].x;
+        float corners=src[l-up].x+src[r-up].x+src[l+dn].x+src[r+dn].x;
+        // Isotropic nine-point Laplacian. c dt / dx never exceeds .65.
+        float lap=(4.*sides+corners-20.*h)/6.;
+        float diffusion=src[l].y+src[r].y+src[i-up].y+src[i+dn].y-4.*v;
+        v+=dt*(speed*speed/(dx*dx)*lap-2.4*h)+.019*diffusion;
+    }
+    float edge=1.6-max(abs(p.x),abs(p.y));
+    float loss=.25+5.7*a[7]+(a[3]==0. ? 49.*(1.-smoothstep(0.f,.32f,edge)) : 0.);
+
+    float before=float(k)/float(steps),after=float(k+1)/float(steps);
+    v*=exp(-dt*loss);
+    if(k+1==steps && a[30]==0.) {
+        v+=1.74*max(0.f,a[4]-a[20])*dropImpulse(p-here,width);
+    }
+    float2 track=mix(was,here,after);
+    float travel=distance(mix(was,here,before),track);
+    v+=min(.64,6.*travel)*a[4]*dropImpulse(p-track,width);
+    uint tick=(uint(a[31])<<16)+uint(a[14])+k+1;
+    uint key=poolHash(uint(a[2])+9217u)^poolHash(tick);
+    if(poolRandom(key)<a[5]*dt) {
+        float2 point=2.86*(float2(poolRandom(key+1),poolRandom(key+2))-.5);
+        float radius=max(1.08*dx,width*(.47+.59*poolRandom(key+3)));
+        v+=(1.24+1.32*poolRandom(key+4))*dropImpulse(p-point,radius);
+    }
+    v=clamp(v,-4.8f,4.8f);
+    h=clamp(h+dt*v,-.42f,.42f);
+    out[offset+i]=float4(h,v,0,0);
+}
+kernel void lightPool(uint i [[thread_position_in_grid]],device float4 *out [[buffer(1)]],
+                      constant float *a [[buffer(2)]]) {
+    uint n=uint(a[0]),x=i%n,y=i/n;
+    uint l=x==0 ? i : i-1,r=x+1==n ? i : i+1;
+    uint u=y==0 ? i : i-n,b=y+1==n ? i : i+n;
+    float dx=3.2/float(n-1);
+    device const float4 *state=out+2*n*n;
+    float3 slope=float3((state[l].x-state[r].x)/float(r-l),dx,(state[u].x-state[b].x)/float((b-u)/n));
+    float2 p=waterCoord(i,n);
+    out[2*i]=float4(p.x,state[i].x,p.y,1);
+    out[2*i+1]=float4(normalize(slope),1);
+}
+${cloth_shader()}
+"""
+}

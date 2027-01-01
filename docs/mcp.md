@@ -84,12 +84,12 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_get_guide` | Ask for `start`, `remix`, `layout`, `colour` or `performance` for guidance. The `animation` lesson remixes Overtime and replaces the board. The `lighting`, `modeling`, `illustrations`, `trim`, `volumes`, `beads`, `trails` and `fireworks` topics include runnable patches. |
+| `vessel_get_guide` | Ask for `start`, `remix`, `layout`, `colour` or `performance` for guidance. The `animation` lesson remixes Overtime and replaces the board. The `lighting`, `modeling`, `simulation`, `illustrations`, `trim`, `volumes`, `beads`, `trails` and `fireworks` topics include runnable patches. |
 | `vessel_list_nodes` | Discover the 112 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. The artist can press **E** in [Output](scene.md#one-editing-view) to adjust them live. |
-| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and eight modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and 14 modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
@@ -114,6 +114,19 @@ Open **Inlay** to see how Mesh Bevel shapes the cube before two stretches flatte
 ![The Inlay and Orbit groups in Glacier. Bass passes through Smooth before turning the fins.](glacier-board.png)
 
 [Open the editable board](reference/Glacier.vessel) · [Build a train along a path](procedural-modeling.md#try-a-nine-car-train)
+
+## Give the scene a memory
+
+On a new board, try this prompt with an agent connected to Vessel.
+
+> Get the simulation guide and make Pennant on my empty board. Keep the fabric pinned on the left. Use CPU Load through Smooth to drive Breeze. Keep a little wind when my Mac is quiet. Preview it at low and high load, check the wiring and leave Breeze pinned so I can tune it with E.
+
+1. Start on an empty board. Ask `vessel_get_guide` for `{"topic":"simulation"}`. Its `ops` build [Pennant](reference/Pennant.vessel). Preview the operations with `arrange:true`, the current revision and `time:2.5`. Check `view:"board"` for the wiring.
+2. Play it to see the fabric carry momentum as the breeze dies down. Swap the LFO for CPU Load → Smooth or another signal. Open the Pennant group to try a different pin arrangement. Leave some Rest on Breeze for quiet moments.
+3. For a moving obstacle, follow **Sirocco**. Connect a Transform Geometry to Cloth on lane 0, match Radius to the sphere, then include the sphere in the rendered Join. The first object handle under **E** moves the sphere. **Stillwater** uses the same pattern to steer a ripple and a lamp.
+4. Check the live result. A fresh snapshot starts with up to 300 ms of motion using the supplied inputs. It cannot replay a sequence of pointer movements or an earlier beat. Playback and monitoring share the running state. A new project starts fresh.
+
+For a pose you can revisit with one slider, try **Gilt** or **Lacquer**. For a petal that opens and closes with storage, preview **Conservatory** at the same time with `simulate.free_space` of 0.2, 0.125 and 0.05. Only a synthetic percentage changes. See [all six studies](preview-21.md).
 
 ## Light a surface or animate an imported model
 
