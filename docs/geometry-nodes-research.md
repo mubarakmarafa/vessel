@@ -2,6 +2,8 @@
 
 Reference build [Blender 5.0.1](https://github.com/blender/blender/tree/a3db93c5b2595a79f65f304114c23aeef8c2139f), evaluated locally with the matching arm64 bpy module. These measurements describe Blender. See the [current Vessel implementation](../README.md#under-the-hood) for supported features and limits.
 
+See [Procedural modeling in Vessel](procedural-modeling.md) for the current tools, five editable studies, Blender comparisons and performance measurements.
+
 ## First patch to reproduce
 
 Make a field of spheres whose radii change independently. The following graph ran in Blender.
