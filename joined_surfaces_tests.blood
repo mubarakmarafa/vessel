@@ -1,0 +1,91 @@
+namespace vessel
+
+test "mesh domain queries preserve each visible object's fit through nested joins and ignore material edits" {
+    let p = mesh_board(MESH_POINTS)
+    p.nodes.push(Node { src: 0,value: 65,..node(TRANSFORM,0.0,0.0) })
+    set_extra(mut p,4,Settings { x: -1.6,y: 0.1,z: 0.2,rz: 45.0 })
+    p.nodes.push(Node { src: 4,..node(MATERIAL,0.0,0.0) })
+    p.nodes.push(Node { value: 90,detail: 2,..node(ICO,0.0,0.0) })
+    p.nodes.push(Node { src: 6,value: 80,..node(TRANSFORM,0.0,0.0) })
+    set_extra(mut p,7,Settings { x: 1.5,ry: 22.0 })
+    p.nodes.push(Node { src: 5,field: 7,..node(JOIN,0.0,0.0) })
+    p.nodes.push(Node { src: 8,value: 105,..node(TRANSFORM,0.0,0.0) })
+    set_extra(mut p,9,Settings { rz: 18.0 })
+    p.nodes.push(Node { src: 9,value: 111,detail: 1,..node(STRETCH,0.0,0.0) })
+    p.nodes[1].src = 10
+    assert accepts(p,5,1,false) && accepts(p,8,1,false)
+    let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+    let result = evaluate(saved,0.0)
+    assert result.warning.is_empty() && result.count == 50
+    let clock = CurveClock {}
+    cache_meshes(mut clock,result)
+    let combined = result.mesh.instances[0].cage
+    for id in [5u64,7] {
+        p.nodes[9].src = id
+        let alone = evaluate(p,0.0)
+        let offset = if id == 5 { 0u64 } else { 8u64 }
+        let sites = alone.mesh.instances[0].cage
+        for i in 0..sites.points {
+            for k in 0..12 { assert near_cut(sites.data[i*12+k],combined.data[(offset+i)*12+k]) }
+        }
+    }
+    p.nodes[9].src = 8
+    p.nodes[5].value = 93
+    let recolored = live_plan(p,0.0,Signals {},clock)
+    assert recolored.mesh.instances[0].cage.key == combined.key
+    set_extra(mut p,7,Settings { x: 1.5,spin: 0.5 })
+    let moved = live_plan(p,1.0,Signals {},clock)
+    assert moved.mesh.instances[0].cage.key != combined.key && moved.mesh.instances[0].cage.data != combined.data
+}
+
+@timeout(ms: 60000)
+test "Metal distributes a single point budget over both sides of a transformed mesh join by area" {
+    provide { Metal,ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = surface_sites_board()
+        p.nodes[0] = Node { value: 3,detail: 2,..node(MESH_GRID,0.0,0.0) }
+        p.nodes.push(Node { src: 0,value: 100,..node(TRANSFORM,0.0,0.0) })
+        set_extra(mut p,10,Settings { x: -1.5,z: -0.25 })
+        p.nodes.push(Node { src: 0,value: 300,detail: 0,..node(STRETCH,0.0,0.0) })
+        p.nodes.push(Node { src: 11,value: 100,..node(TRANSFORM,0.0,0.0) })
+        set_extra(mut p,12,Settings { x: 2.0,z: 0.25 })
+        p.nodes.push(Node { src: 12,..node(MATERIAL,0.0,0.0) })
+        p.nodes.push(Node { src: 10,field: 13,..node(JOIN,0.0,0.0) })
+        p.nodes.push(Node { src: 14,value: 50,..node(TRANSFORM,0.0,0.0) })
+        set_extra(mut p,15,Settings { y: 0.1 })
+        p.nodes[1].src = 15
+        p.nodes[1].value = 4096
+        assert compatible(p,14,1,0)
+        let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+        let a = evaluate(saved,0.0)
+        assert a.warning.is_empty() && a.count == 4096 && a.mesh.instances[0].triangles == 8
+        let sites = read_model_sites(mut gpu,saved,0.0)
+        assert sites.len() == 4096*16
+        let left: u64 = 0
+        for id in 0..4096 {
+            let q = model_xyz(sites,16*id)
+            if q.x < 0.0 {
+                left += 1
+                assert near_cut(q.z,-0.125) && std.f32.abs(q.x+0.75) <= 0.28751
+            } else {
+                assert near_cut(q.z,0.125) && std.f32.abs(q.x-1.0) <= 0.86251
+            }
+            assert std.f32.abs(q.y-0.1) <= 0.28751
+        }
+        assert left > 930 && left < 1120
+        let clock = CurveClock {}
+        cache_meshes(mut clock,a)
+        let t = tuning(p,1)
+        t.values[9] = 2.0
+        store_tuning(mut p,1,t)
+        let centers = live_plan(p,0.0,Signals {},clock)
+        assert centers.count == 8 && centers.mesh.instances[0].cage.key == a.mesh.instances[0].cage.key
+        p.nodes[14].field = NONE
+        let remaining = live_plan(p,0.0,Signals {},clock)
+        assert remaining.count == 4 && remaining.warning.is_empty()
+    }
+}
