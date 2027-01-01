@@ -1,0 +1,389 @@
+namespace vessel
+
+// Treat a composition as the set of cards and *visible* cables, never as
+// the expanded evaluation graph. Geometry in these routines is in points at
+// unit zoom. Window size, edit history and live signal values cannot move it.
+priv struct Composition {
+    ids:Vec<u64> = []
+    loose:Vec<u64> = []
+    links:Vec<LayoutLink> = []
+    order:Vec<(u64,u64)> = []
+}
+
+priv fn composition(cards:Vec<LayoutCard>,order:Order) -> Composition {
+    let scene = Composition {}
+    let wired = std.Vec.filled<bool>(cards.len(),false)
+    for dst in order.ids {
+        let begin = scene.links.len()
+        for port in cards[dst].inputs {
+            let src = port.id
+            let link = LayoutLink { src,dst,from_y:port.outlet,to_y:port.y }
+            let duplicate = for k in begin..scene.links.len() {
+                if scene.links[k] == link { break true }
+            } else { false }
+            if duplicate { continue }
+            scene.links.push(link)
+            wired[src] = true
+            wired[dst] = true
+        }
+    }
+    // The physical sockets are shared on a folded bus. Retain the
+    // natural ordering of its source controls when several runs tie.
+    if scene.links.len() <= 80 {
+        for i in 0..scene.links.len() {
+            let e=scene.links[i]
+            if !cards[e.dst].bus || cards[e.src].bus { continue }
+            for k in 0..i {
+                let prev = scene.links[k]
+                if prev.dst != e.dst || cards[prev.src].bus { continue }
+                let src = e.src
+                let other = prev.src
+                if cards[src].inputs.len() == 0 && cards[other].inputs.len() == 0 {
+                    scene.order.push((other,src))
+                }
+            }
+        }
+    }
+    for id in order.ids {
+        if wired[id] { scene.ids.push(id) } else { scene.loose.push(id) }
+    }
+    move scene
+}
+
+priv fn layout_rect(c:LayoutCard,p:Point) -> ui.Rect {
+    ui.Rect { x:p.x,y:p.y,w:c.width,h:c.height }
+}
+priv fn layout_too_close(a:ui.Rect,b:ui.Rect,gap:f32) -> bool {
+    a.x < b.x+b.w+gap && a.x+a.w+gap > b.x && a.y < b.y+b.h+gap && a.y+a.h+gap > b.y
+}
+priv fn layout_trace(cards:Vec<LayoutCard>,xy:Vec<Point>,edge:LayoutLink) -> CableTrace {
+    let src = edge.src
+    let dst = edge.dst
+    let a = point(xy[src].x+cards[src].width,xy[src].y+edge.from_y)
+    let b = point(xy[dst].x,xy[dst].y+edge.to_y)
+    let wire = forward_span(a,b,cards[src].bus,cards[dst].bus,1.0,1.0)
+    trace_link(edge,suspended(wire,1.0,point(0.0,0.0),point(0.0,0.0)))
+}
+
+priv fn layout_bounds(cards:Vec<LayoutCard>,ids:Vec<u64>,xy:Vec<Point>) -> ui.Rect {
+    let top:f32 = 1e9
+    let left:f32 = 1e9
+    let bottom:f32 = -1e9
+    let right:f32 = -1e9
+    for id in ids {
+        left = std.f32.min(left,xy[id].x)
+        top = std.f32.min(top,xy[id].y)
+        right = std.f32.max(right,xy[id].x+cards[id].width)
+        bottom = std.f32.max(bottom,xy[id].y+cards[id].height)
+    }
+    ui.Rect { x:left,y:top,w:right-left,h:bottom-top }
+}
+
+// One hidden lead is more expensive than a crossing. A crossing is more
+// expensive than a little extra space. For equally legible routes favour
+// quiet horizontal runs, centred fans and a balanced monitor.
+priv fn composition_cost(cards:Vec<LayoutCard>,scene:Composition,xy:Vec<Point>) -> f32 {
+    let bounds = layout_bounds(cards,scene.ids,xy)
+    let cost = 0.014*bounds.h+0.007*bounds.w+0.085*std.f32.max(bounds.h-bounds.w*0.46,0.0)
+    for (first,second) in scene.order {
+        if xy[first].x == xy[second].x && xy[first].y > xy[second].y { cost += 3.0 }
+    }
+    let traces: Vec<CableTrace> = []
+    traces.reserve(scene.links.len())
+    for link in scene.links {
+        let trace = layout_trace(cards,xy,link)
+        let dx = trace.right-trace.left
+        let dy = std.f32.abs(trace.samples[0].y-trace.samples[16].y)
+        cost += 0.012*dy+0.004*dx + 0.0025*dy*dy/(dx+48.0)
+        if dy > 0.5 { cost += 0.86 }
+        if cards[link.dst].kind == OUTPUT {
+            // The viewer is much taller than its input. A small turn into
+            // its socket beats a whole graph perched on the top edge.
+            cost -= 0.008*dy
+            cost += 0.032*std.f32.abs(xy[link.dst].y+cards[link.dst].height*0.5-bounds.y-bounds.h*0.5)
+        }
+        for id in scene.ids {
+            if link.src == id || link.dst == id { continue }
+            let box = layout_rect(cards[id],xy[id])
+            if !touches_box(trace,box,32.0) { continue }
+            if touches_box(trace,box,14.0) { cost += 3500.0 } else { cost += 68.0 }
+        }
+        for previous in traces {
+            if traced_cross(trace,previous) { cost += 162.0 }
+        }
+        traces.push(move trace)
+    }
+    cost
+}
+
+// A rank may move as a single piece or exchange two neighbours. This
+// escapes local minima when a shared source crosses a whole aligned stack.
+priv fn compose_columns(cards:Vec<LayoutCard>,scene:Composition,mut xy:Vec<Point>,mut best:f32) {
+    let visited:Vec<f32> = []
+    for id in scene.ids {
+        let mid = xy[id].x+cards[id].width*0.5
+        if visited.contains(mid) { continue }
+        visited.push(mid)
+        let stack:Vec<u64> = []
+        for peer in scene.ids {
+            if xy[peer].x+cards[peer].width*0.5 == mid { stack.push(peer) }
+        }
+        if stack.len() < 2 { continue }
+        for i in 0..stack.len() {
+            let a = stack[i]
+            for j in i+1..stack.len() {
+                let b = stack[j]
+                if cards[a].group != cards[b].group { continue }
+                let above = if xy[a].y < xy[b].y { a } else { b }
+                let below = if above == b { a } else { b }
+                let top = xy[above].y
+                let low = xy[below].y
+                let diff = cards[below].height-cards[above].height
+                // Retain intervening rows and the measured frame margins.
+                let old = xy.clone()
+                for k in stack {
+                    if xy[k].y > top && xy[k].y < low { xy[k].y += diff }
+                }
+                xy[above].y = low+diff
+                xy[below].y = top
+                let cost = composition_cost(cards,scene,xy)
+                if cost+0.03 < best { best = cost } else { xy = move old }
+            }
+        }
+        let total:f32 = 0.0
+        let weight:f32 = 0.0
+        let offsets:Vec<f32> = []
+        for e in scene.links {
+            let from = stack.contains(e.src)
+            if !from && !stack.contains(e.dst) { continue }
+            let delta = xy[e.src].y+e.from_y-xy[e.dst].y-e.to_y
+            let shift = if from { -delta } else { delta }
+            total += shift
+            weight += 1.0
+            offsets.push(shift)
+        }
+        if weight > 0.0 { offsets.push(std.f32.round(total/weight)) }
+        let keep:f32 = 0.0
+        for shift in offsets {
+            if shift == keep { continue }
+            for k in stack { xy[k].y += shift-keep }
+            let cost = composition_cost(cards,scene,xy)
+            if cost+0.03 < best { best = cost; keep = shift }
+            else { for k in stack { xy[k].y += keep-shift } }
+        }
+    }
+}
+
+// Project each candidate onto the gaps between its immediate neighbours.
+// Long leads add two more candidates just outside their vertical reach.
+priv fn compose_card(cards:Vec<LayoutCard>,scene:Composition,id:u64,mut xy:Vec<Point>,mut best:f32) {
+    let c = cards[id]
+    let pt = xy[id]
+    let high:f32 = -1e8
+    let low:f32 = 1e8
+    let bounds = layout_bounds(cards,scene.ids,xy)
+    let candidates = [bounds.y,bounds.y+bounds.h-c.height,bounds.y+(bounds.h-c.height)*0.5]
+    let choices:Vec<f32> = []
+    for y in candidates { choices.push(y) }
+    for peer in scene.ids {
+        if peer == id { continue }
+        let r = layout_rect(cards[peer],xy[peer])
+        if pt.x+c.width <= r.x || pt.x >= r.x+r.w { continue }
+        let gap = if c.group == cards[peer].group { ROW_GAP } else { 60.0 }
+        if r.y < pt.y { high = std.f32.max(high,r.y+r.h+gap) }
+        else { low = std.f32.min(low,r.y-c.height-gap) }
+    }
+    if high > low { return }
+    if high > -1e8 { choices.push(high) }
+    if low < 1e8 { choices.push(low) }
+    let top:f32 = 1e8
+    let bottom:f32 = -1e8
+    let total:f32 = 0.0
+    let count:f32 = 0.0
+    for e in scene.links {
+        if e.dst != id && e.src != id {
+            if xy[e.src].x+cards[e.src].width < pt.x && xy[e.dst].x > pt.x+c.width {
+                let trace = layout_trace(cards,xy,e)
+                let y0:f32 = 1e8
+                let y1:f32 = -1e8
+                for p in trace.samples {
+                    if p.x < pt.x-40.0 || p.x > pt.x+c.width+40.0 { continue }
+                    y0 = std.f32.min(y0,p.y)
+                    y1 = std.f32.max(y1,p.y)
+                }
+                if y0 < 1e8 { choices.push(y0-40.0-c.height); choices.push(y1+40.0) }
+            }
+            continue
+        }
+        let goal = if e.src == id { xy[e.dst].y+e.to_y-e.from_y } else { xy[e.src].y+e.from_y-e.to_y }
+        choices.push(goal)
+        top = std.f32.min(top,goal)
+        bottom = std.f32.max(bottom,goal)
+        total += goal
+        count += 1.0
+    }
+    if count > 1.0 {
+        choices.push(total/count)
+        choices.push((top+bottom)*0.5)
+    }
+    let seen:Vec<f32> = [pt.y]
+    let keep = pt.y
+    for option in choices {
+        let y = clamp(std.f32.round(option),high,low)
+        if seen.contains(y) { continue }
+        seen.push(y)
+        xy[id].y = y
+        let cost = composition_cost(cards,scene,xy)
+        if cost+0.03 < best { best = cost; keep = y }
+    }
+    xy[id].y = keep
+}
+
+// Attach notes to clear space beside their subject. They must not take up a
+// rank, force a tall shelf under a wide composition or sit on top of a lead.
+priv fn dock_card(cards:Vec<LayoutCard>,id:u64,placed:Vec<u64>,traces:Vec<CableTrace>,xy:Vec<Point>,target:Point) -> Point {
+    let c = cards[id]
+    let bounds = layout_bounds(cards,placed,xy)
+    let result = point(bounds.x,bounds.y+bounds.h+60.0)
+    let best:f32 = 1e12
+    for k in placed {
+        let r = layout_rect(cards[k],xy[k])
+        let xs = [r.x,r.x+r.w-c.width,r.x+(r.w-c.width)*0.5]
+        let space = if c.kind == NOTE { 68.0 } else { 122.0 }
+        let ys = [r.y-c.height-space,r.y+r.h+space]
+        for x in xs {
+            for y in ys {
+                let pt = point(x,y)
+                let box = layout_rect(c,pt)
+                let collision = for peer in placed {
+                    if layout_too_close(box,layout_rect(cards[peer],xy[peer]),if c.kind == NOTE { ROW_GAP } else { 108.0 }) { break true }
+                } else { false }
+                if collision { continue }
+                let blocks = for trace in traces { if touches_box(trace,box,28.0) { break true } } else { false }
+                if blocks { continue }
+                let width = std.f32.max(bounds.x+bounds.w,x+c.width)-std.f32.min(bounds.x,x)
+                let height = std.f32.max(bounds.y+bounds.h,y+c.height)-std.f32.min(bounds.y,y)
+                let cost = 0.55*(width-bounds.w)+0.8*(height-bounds.h)
+                    + 1.6*std.f32.max(width,height*2.1)
+                    + std.f32.abs(target.x-x-c.width*0.5)+0.32*std.f32.abs(target.y-y-c.height*0.5)
+                if cost < best { best = cost; result = pt }
+            }
+        }
+    }
+    result
+}
+
+// Two shared sources feeding three parallel variations have six
+// strands. Give those strands a wide gutter even on a long board.
+// Duplicate links inside a single bus do not consume more space.
+priv fn open_shared_gutters(cards:Vec<LayoutCard>,scene:Composition,mut xy:Vec<Point>) {
+    let done:Vec<f32> = []
+    for id in scene.ids {
+        let mid = xy[id].x+cards[id].width*0.5
+        if done.contains(mid) { continue }
+        done.push(mid)
+        let count:u64 = 0
+        let left:f32 = -1e7
+        let right:f32 = 1e7
+        for e in scene.links {
+            if xy[e.dst].x+cards[e.dst].width*0.5 != mid { continue }
+            count += 1
+            left = std.f32.max(left,xy[e.src].x+cards[e.src].width)
+            right = std.f32.min(right,xy[e.dst].x)
+        }
+        if count < 5 { continue }
+        let width = std.f32.min(276.0,count.to_f32()*39.0)
+        let delta = width-(right-left)
+        if delta > 0.0 {
+            for peer in scene.ids { if xy[peer].x >= right { xy[peer].x += delta } }
+        }
+    }
+}
+
+priv fn compose_cards(cards:Vec<LayoutCard>,order:Order) -> Vec<Point> {
+    let depth:u64 = 0
+    for id in order.ids { if order.level[id] > depth { depth = order.level[id] } }
+    let space = if depth <= 3 { 142.0 } else if depth <= 5 { 80.0 }
+        else if depth == 6 { 62.0 } else if depth == 7 { 52.0 } else { 48.0 }
+    let xy = place_cards(cards,order,space,order.ids.len() <= 36)
+    // Keep the linear layered pass for very large boards. None of the
+    // refinement work runs while evaluating the graph or drawing a frame.
+    if order.ids.len() > 70 { return move xy }
+    let scene = composition(cards,order)
+    if monitor_banks(cards,scene,mut xy) { return move xy }
+    if scene.ids.len() == 0 || scene.links.len() > 80 { return move xy }
+    if scene.ids.len() <= 36 && scene.links.len() <= 50 {
+        open_shared_gutters(cards,scene,mut xy)
+        let best = composition_cost(cards,scene,xy)
+        for pass in 0..4 {
+            let was = best
+            if pass < 2 { compose_columns(cards,scene,mut xy,mut best) }
+            for i in 0..scene.ids.len() {
+                let id = scene.ids[if pass%2 == 0 { i } else { scene.ids.len()-i-1 }]
+                compose_card(cards,scene,id,mut xy,mut best)
+            }
+            if was == best { break }
+        }
+    }
+    if scene.loose.len() > 0 {
+        let traces:Vec<CableTrace> = []
+        for e in scene.links { traces.push(layout_trace(cards,xy,e)) }
+        let bounds = layout_bounds(cards,scene.ids,xy)
+        let placed = scene.ids.clone()
+        for i in 0..scene.loose.len() {
+            let id = scene.loose[i]
+            let target = point(bounds.x+(i.to_f32()+0.5)/scene.loose.len().to_f32()*bounds.w*0.75,bounds.y+bounds.h*0.5)
+            xy[id] = dock_card(cards,id,placed,traces,xy,target)
+            placed.push(id)
+        }
+    }
+    move xy
+}
+
+// A bank of scenes with individual monitors and a common Switcher. Give
+// each small Output a short return to its source, and use the space between
+// the two rows for the live scene cables. Keep the top and bottom banks in
+// opposite order so they meet the actual Switcher jacks without crossings.
+priv fn monitor_banks(cards:Vec<LayoutCard>,scene:Composition,mut xy:Vec<Point>) -> bool {
+    if scene.loose.len() != 0 || scene.ids.len() < 10 { return false }
+    let hub = for id in scene.ids { if cards[id].kind == SWITCHER { break id } } else { NONE }
+    if hub == NONE { return false }
+    let feeds:Vec<u64> = []
+    let monitors:Vec<u64> = []
+    let main = NONE
+    let width = GROUP_W+8.0
+    let clearance:f32 = 68.0
+    for e in scene.links {
+        if e.src == hub && cards[e.dst].kind == OUTPUT { main = e.dst }
+        if e.dst != hub { continue }
+        if !cards[e.src].bus || feeds.contains(e.src) { return false }
+        let viewer = for link in scene.links {
+            if link.src == e.src && cards[link.dst].kind == OUTPUT { break link.dst }
+        } else { NONE }
+        if viewer == NONE || monitors.contains(viewer) { return false }
+        width = std.f32.max(width,cards[viewer].width)
+        // Many exposed controls make a folded source much taller than
+        // its neighbours. Keep the cable corridor open across both banks.
+        clearance = std.f32.max(clearance,cards[e.src].height-GROUP_BUS)
+        feeds.push(e.src)
+        monitors.push(viewer)
+    }
+    let count = feeds.len()
+    if main == NONE || count < 4 || scene.ids.len() != 2*count+2 || scene.links.len() != 2*count+1 { return false }
+    let cols = (count+1)/2
+    let pitch = width+86.0
+    xy[hub] = point(cols.to_f32()*pitch+30.0,0.0)
+    xy[main] = point(xy[hub].x+cards[hub].width+176.0,(cards[hub].height-cards[main].height)*0.5)
+    for i in 0..count {
+        let top = i < cols
+        let src = feeds[i]
+        let dst = monitors[i]
+        let column = (if top { cols-i-1 } else { i-cols }).to_f32()
+        let x = column*pitch
+        let rise = clearance+64.0*column
+        let y = if top { -rise } else { cards[hub].height+rise-cards[src].height }
+        xy[src] = point(x+8.0,y)
+        xy[dst] = point(x,if top { y-68.0-cards[dst].height } else { y+cards[src].height+68.0 })
+    }
+    true
+}

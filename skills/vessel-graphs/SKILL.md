@@ -102,7 +102,12 @@ For an open board, **Make a player…** saves the visualization for this Mac. If
 
 ## Make the board usable
 
-On an empty board use `arrange:true`. It repositions the whole graph. On an existing board set `arrange:false` and give each new node x and y outside occupied bounds. Feed the main chain left to right. Stack sources in socket order. Keep drivers visible and Output large. Fold related operations into short, named groups. Publish meaningful inputs, a few controls and an outlet. Group ports refer to member IDs. Use lane 2 for controls and 5 for outlets. Pin the controls the user will reach for. Use a short Note near a non-obvious gesture when useful.
+Read `vessel_get_guide` with `topic="layout"`. Make the board readable at fit before showing it. Use `arrange:true` for a new board. On an existing board set `arrange:false` so additions cannot reflow the user's work. On current builds you can omit both coordinates for a new card to find a free space near its connections. For older builds or precise placement, supply both `x` and `y`. Use `set_layout` to move a card. Output camera parameters move the picture.
+
+- **Tell one story from left to right.** Start with the input the user will swap, show what it changes and finish with a large Output. Keep a short, straight finishing run. A useful starting width for the preview is 760.
+- **Compose the cables.** Align similar branches in a column. Stack drivers in the order of the sockets they enter. Leave about 80–120 canvas units between cards horizontally, more for a tall fan, and at least 44 vertically. Run shared signals around a busy branch. Keep negative space for the wires to curve into their next connection.
+- **Edit for clarity.** Fold operations into groups named for their role. Three repeated branches might be Peony, Dahlia and Willow feeding Lake. Leave the live sources visible. Publish useful inputs, a few controls and an outlet. Ports use member IDs, lane 2 for controls and 5 for outlets. Pin the controls the user will reach for. Use one or two short Notes beside non-obvious gestures.
+- **Inspect the actual board.** Call `vessel_preview_patch` with `view:"board"`. Use `layout.cards` for measured rectangles. Fix overlaps, hidden wires and clipped text. Check `crossings`, `returns`, `near_cards` and `fit_percent` when present. A single elegant crossing may be clearer than a detour. If everything is tiny, fold a chain and preview again. Apply the verified draft once.
 
 ## Check performance before review
 

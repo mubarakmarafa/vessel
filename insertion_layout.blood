@@ -1,0 +1,193 @@
+namespace vessel
+
+// A small edit belongs beside the run it touches. Positions supplied in the
+// batch and positions already in the project are both anchors. No part of this
+// pass may move them or depend on the current viewport.
+priv fn beside_card(cards:Vec<LayoutCard>,xy:Vec<Point>,id:u64,e:LayoutLink) -> Point {
+    if e.src == id {
+        return point(xy[e.dst].x-cards[id].width-96.0,xy[e.dst].y+e.to_y-e.from_y)
+    }
+    point(xy[e.src].x+cards[e.src].width+96.0,xy[e.src].y+e.from_y-e.to_y)
+}
+
+priv fn insertion_cost(cards:Vec<LayoutCard>,placed:Vec<u64>,xy:Vec<Point>,id:u64,leads:Vec<LayoutLink>,fixed:Vec<CableTrace>) -> f32 {
+    let box = layout_rect(cards[id],xy[id])
+    for peer in placed {
+        if layout_too_close(box,layout_rect(cards[peer],xy[peer]),ROW_GAP) { return 1e18 }
+    }
+    let cost:f32 = 0.0
+    for wire in fixed { if touches_box(wire,box,24.0) { cost += 10000.0 } }
+    for e in leads {
+        let target = beside_card(cards,xy,id,e)
+        let dx = xy[e.dst].x-xy[e.src].x-cards[e.src].width
+        if dx < ROW_GAP { cost += 1200.0 }
+        let dy = std.f32.abs(xy[id].y-target.y)
+        cost += 0.13*std.f32.abs(xy[id].x-target.x)+0.09*dy
+        let trace = layout_trace(cards,xy,e)
+        for peer in placed {
+            if peer == e.src || peer == e.dst { continue }
+            if touches_box(trace,layout_rect(cards[peer],xy[peer]),22.0) { cost += 2000.0 }
+        }
+        for wire in fixed { if traced_cross(trace,wire) { cost += 128.0 } }
+    }
+    cost
+}
+
+priv fn position_addition(cards:Vec<LayoutCard>,placed:Vec<u64>,known:Vec<bool>,edges:Vec<LayoutLink>,
+                          id:u64,mut xy:Vec<Point>) {
+    let leads:Vec<LayoutLink> = []
+    let fixed:Vec<CableTrace> = []
+    for e in edges {
+        if known[e.src] && known[e.dst] { fixed.push(layout_trace(cards,xy,e)) }
+        if (e.src == id && known[e.dst]) || (e.dst == id && known[e.src]) { leads.push(e) }
+    }
+    let bounds = layout_bounds(cards,placed,xy)
+    if leads.len() == 0 {
+        let center = point(bounds.x+bounds.w*0.5,bounds.y+bounds.h*0.5)
+        xy[id] = dock_card(cards,id,placed,fixed,xy,center)
+        return
+    }
+    let best:f32 = 1e17
+    let keep = point(bounds.x,bounds.y+bounds.h+72.0)
+    let goals:Vec<Point> = []
+    for e in leads {
+        let goal = beside_card(cards,xy,id,e)
+        if goals.len() > 0 {
+            let a = goals[0]
+            let left = if e.src == id { a.x-96.0 } else { goal.x-96.0 }
+            let right = if e.src == id { goal.x+96.0 } else { a.x+96.0 }
+            if right-left >= 2.0*ROW_GAP { goals.push(point((left+right)*0.5,(a.y+goal.y)*0.5)) }
+        }
+        goals.push(goal)
+        if goals.len() >= 8 { break }
+    }
+    for goal in goals {
+        let xs = [goal.x,goal.x-48.0,goal.x+48.0,goal.x-cards[id].width-84.0,goal.x+cards[id].width+84.0]
+        for x in xs {
+            let ys:Vec<f32> = [goal.y]
+            for peer in placed {
+                let r = layout_rect(cards[peer],xy[peer])
+                if x+cards[id].width+ROW_GAP <= r.x || x >= r.x+r.w+ROW_GAP { continue }
+                ys.push(r.y-cards[id].height-64.0)
+                ys.push(r.y+r.h+64.0)
+            }
+            for y in ys {
+                xy[id] = point(x,y)
+                let cost = insertion_cost(cards,placed,xy,id,leads,fixed)
+                if cost < best { best = cost; keep = point(x,y) }
+                if best == 0.0 { return }
+            }
+        }
+    }
+    xy[id] = keep
+}
+
+priv fn fill_openings(cards:Vec<LayoutCard>,free:Vec<bool>,mut xy:Vec<Point>) {
+    let order = card_order(cards)
+    let placed:Vec<u64> = []
+    let pending:Vec<u64> = []
+    let known = std.Vec.filled<bool>(cards.len(),false)
+    for id in 0..cards.len() {
+        if cards[id].width == 0.0 { continue }
+        if free[id] { pending.push(id) } else { placed.push(id); known[id] = true }
+    }
+    if pending.len() == 0 { return }
+    let total = placed.len()+pending.len()
+    if order.ids.len() < total {
+        // A group containing two separated stages can create a cycle in
+        // the projection. Insertion only needs the links, not a depth.
+        order.ids = placed.clone()
+        for id in pending { order.ids.push(id) }
+    } else if placed.len() == 0 {
+        xy = compose_cards(cards,order)
+        return
+    }
+    // Bound worst-case work for a large imported document. A shelf only
+    // changes the new cards and is safer than globally re-flowing the file.
+    if total > 100 || pending.len() > 40 || placed.len() == 0 {
+        let origin = if placed.len() == 0 { point(0.0,0.0) } else {
+            let b = layout_bounds(cards,placed,xy)
+            point(b.x,b.y+b.h+108.0)
+        }
+        let cursor = origin
+        let bottom = origin.y
+        for id in pending {
+            if cursor.x > origin.x+1750.0 { cursor = point(origin.x,bottom+80.0) }
+            xy[id] = cursor
+            bottom = std.f32.max(bottom,cursor.y+cards[id].height)
+            cursor.x += cards[id].width+COLUMN_GAP
+        }
+        return
+    }
+    let scene = composition(cards,order)
+    while pending.len() != 0 {
+        let priority = std.Vec.filled<u64>(cards.len(),0)
+        for e in scene.links {
+            if known[e.src] { priority[e.dst] += 1 }
+            if known[e.dst] { priority[e.src] += 1 }
+        }
+        let id = pending[0]
+        for next in pending { if priority[next] > priority[id] { id = next } }
+        position_addition(cards,placed,known,scene.links,id,mut xy)
+        known[id] = true
+        placed.push(id)
+        pending.retain(|item:u64| -> bool { item != id })
+    }
+}
+
+// A folded face is centred over its members. Adding a node inside it
+// changes that centre even when the agent leaves every old position alone.
+// Compensate on the face only. Opening it still reveals the new layout.
+priv fn anchor_existing_groups(mut s:State,before:Patch,unplaced:Vec<u64>) {
+    if before.groups.len() == 0 { return }
+    let touched = std.Set.new<u16>()
+    for id in unplaced {
+        let group = s.patch.nodes[id].group
+        if folded_group(before,group) { let _ = touched.insert(group) }
+    }
+    for box in group_boxes(before) {
+        if !touched.contains(box.group) { continue }
+        let leader = NONE
+        let intact = for i in 0..before.nodes.len() {
+            let n = before.nodes[i]
+            if n.kind == NONE || n.group != box.group { continue }
+            if i >= s.patch.nodes.len() || !folded(s,i) { break false }
+            let now = s.patch.nodes[i]
+            if now.group != box.group || now.x != n.x || now.y != n.y { break false }
+            leader = s.faces[i].leader
+        } else { true }
+        if !intact || leader == NONE { continue }
+        let f = s.faces[leader]
+        let old = before.groups[group_index(before,box.group)]
+        let dx = (box.left+box.right-GROUP_W)*0.5+old.offset_x-f.x
+        let dy = (box.top+box.bottom-f.height)*0.5+old.offset_y-f.y
+        s.patch.groups[f.index].offset_x = clamp(s.patch.groups[f.index].offset_x+dx,-10000000.0,10000000.0)
+        s.patch.groups[f.index].offset_y = clamp(s.patch.groups[f.index].offset_y+dy,-10000000.0,10000000.0)
+    }
+    sync_faces(mut s)
+}
+
+priv fn position_new_cards(mut s:State,unplaced:Vec<u64>,before:Patch,replaced:bool) {
+    sync_faces(mut s)
+    if !replaced && s.faces.len() > 0 { anchor_existing_groups(mut s,before,unplaced) }
+    let cards = layout_cards(s.patch,s.faces)
+    let free = std.Vec.filled<bool>(cards.len(),true)
+    let xy = std.Vec.filled<Point>(cards.len(),point(0.0,0.0))
+    for id in 0..s.patch.nodes.len() {
+        if !unplaced.contains(id) { free[cue_id(s,id)] = false }
+        let .Some(r) = visible_rect(s,id) else { continue }
+        xy[id] = point(r.x,r.y)
+    }
+    fill_openings(cards,free,mut xy)
+    for id in unplaced {
+        if !free[cue_id(s,id)] { continue }
+        if folded(s,id) {
+            let f = s.faces[id]
+            s.patch.nodes[id].x += xy[f.leader].x-f.x
+            s.patch.nodes[id].y += xy[f.leader].y-f.y
+        } else {
+            s.patch.nodes[id].x = xy[id].x
+            s.patch.nodes[id].y = xy[id].y
+        }
+    }
+}

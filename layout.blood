@@ -10,10 +10,11 @@ priv struct Order {
 // Layout sees a closed group as one card. Its many crossing edges can share
 // the same bus without changing evaluation order or rewriting real sockets.
 @derive(Copy)
-priv struct LayoutEdge { id: u64, y: f32 }
+priv struct LayoutEdge { id: u64, y: f32, outlet: f32 = JACK }
 priv struct LayoutCard {
     width: f32 = 0.0, height: f32 = 0.0, group: u16 = 0
-    jack: f32 = JACK, inputs: Vec<LayoutEdge> = []
+    kind: u64 = NONE, bus: bool = false
+    inputs: Vec<LayoutEdge> = []
 }
 priv fn layout_cards(p: Patch, faces: Vec<GroupFace>) -> Vec<LayoutCard> {
     let cards: Vec<LayoutCard> = []
@@ -22,9 +23,9 @@ priv fn layout_cards(p: Patch, faces: Vec<GroupFace>) -> Vec<LayoutCard> {
         if n.kind == NONE { cards.push(LayoutCard {}); continue }
         if i < faces.len() && faces[i].leader != NONE {
             let f = faces[i]
-            if f.leader == i { cards.push(LayoutCard { width: GROUP_W,height: f.height,jack: GROUP_BUS }) }
+            if f.leader == i { cards.push(LayoutCard { width: GROUP_W,height: f.height,bus:true }) }
             else { cards.push(LayoutCard {}) }
-        } else { cards.push(LayoutCard { width: wide(n),height: tall(n),group: n.group,jack: JACK }) }
+        } else { cards.push(LayoutCard { width: wide(n),height: tall(n),group: n.group,kind:n.kind }) }
     }
     for i in 0..p.nodes.len() {
         let n = p.nodes[i]
@@ -36,7 +37,11 @@ priv fn layout_cards(p: Patch, faces: Vec<GroupFace>) -> Vec<LayoutCard> {
             let id = wire_source(p,i,lane)
             if id == NONE { continue }
             let src = if id < faces.len() && faces[id].leader != NONE { faces[id].leader } else { id }
-            if src != dst { cards[dst].inputs.push(LayoutEdge { id: src,y: if packed { GROUP_BUS } else { port_y(n,lane) } }) }
+            if src == dst { continue }
+            let jack = if cards[src].bus { GROUP_BUS }
+                else if p.nodes[id].kind == LIFETIME { output_y(p.nodes[id],life_channel(p,i,lane)) }
+                else { output_y(p.nodes[id],0) }
+            cards[dst].inputs.push(LayoutEdge { id: src,outlet:jack,y: if packed { GROUP_BUS } else { port_y(n,lane) } })
         }
     }
     move cards
@@ -164,14 +169,15 @@ priv fn arrangement(p: Patch, order: Order) -> Vec<Point> {
     place_cards(layout_cards(p,[]),order)
 }
 
-priv fn place_cards(cards: Vec<LayoutCard>, order: Order) -> Vec<Point> {
+priv fn place_cards(cards: Vec<LayoutCard>, order: Order, space: f32 = 0.0, siblings:bool = false) -> Vec<Point> {
     let count = cards.len()
     let total = order.ids.len()
     let col = std.Vec.filled<u64>(count,NONE)
     let first = std.Vec.filled<u64>(total,NONE)
     let next = std.Vec.filled<u64>(count,NONE)
     let width = std.Vec.filled<f32>(total,0.0)
-    let gap = std.Vec.filled<f32>(total,COLUMN_GAP)
+    let gap = std.Vec.filled<f32>(total,if space == 0.0 { COLUMN_GAP } else { space })
+    let uses = std.Vec.filled<u64>(count,0)
     let loose: Vec<u64> = []
     // A sink keeps its longest upstream depth. Every other card can move
     // right until it sits one column before its earliest consumer.
@@ -181,8 +187,20 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order) -> Vec<Point> {
         let id = order.ids[at]
         if col[id] == NONE && order.level[id] == 0 { loose.push(id); continue }
         if col[id] == NONE { col[id] = order.level[id] }
-        let c = col[id]
         let n = cards[id]
+        // When several folded variations share their sources, align
+        // them even if a binary Join reduces the results in stages.
+        if siblings && n.bus && col[id] > order.level[id] && n.inputs.len() > 0 {
+            for peer in order.ids {
+                if peer == id || !cards[peer].bus || order.level[peer] != order.level[id] { continue }
+                let match_all = for input in n.inputs {
+                    let shares = for other in cards[peer].inputs { if other.id == input.id { break true } } else { false }
+                    if !shares { break false }
+                } else { true }
+                if match_all { col[id] = order.level[id]; break }
+            }
+        }
+        let c = col[id]
         next[id] = first[c]
         first[c] = id
         if n.width > width[c] { width[c] = n.width }
@@ -191,8 +209,15 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order) -> Vec<Point> {
             let src = input.id
             if col[src] >= c { col[src] = c-1 }
             inputs += 1
+            uses[src] += 1
         }
-        if inputs > 1 { gap[c-1] = 66.0 }
+        // Leave a longer run for a fan to open up before the bend.
+        if space == 0.0 {
+            if inputs > 1 { gap[c-1] = COLUMN_GAP+2.0 }
+        } else {
+            if c > 0 { gap[c-1] = std.f32.max(gap[c-1],fan_gap(inputs,space)) }
+            gap[c] = std.f32.max(gap[c],fan_gap(uses[id],space))
+        }
     }
     let origin = std.Vec.filled<f32>(total,0.0)
     let right: f32 = 0.0
@@ -230,7 +255,7 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order) -> Vec<Point> {
                 let src = input.id
                 let y = row.top+input.y
                 let aim = targets[src]
-                let jack = cards[src].jack
+                let jack = input.outlet
                 if col[src]+1 < c {
                     let anchor = if aim.fixed { aim.top+jack } else { y }
                     targets[src] = Aim { top: anchor-jack, first: anchor, fixed: true }
@@ -275,7 +300,7 @@ priv fn framed_positions(s: State) -> Vec<Point> {
     // Folding two disjoint ends of a DAG can form a cycle in its projection.
     // Fall back to the real DAG for positioning in that case.
     if order.ids.len() != count { return arrangement(s.patch,ordered(s.patch)) }
-    let xy = place_cards(cards,order)
+    let xy = compose_cards(cards,order)
     if s.faces.len() == 0 { return move xy }
     let result = xy.clone()
     for i in 0..s.patch.nodes.len() {

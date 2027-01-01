@@ -1,0 +1,88 @@
+namespace vessel
+
+// A folded group can have many logical links running over the same visible
+// cable. Only count that cable once when arranging or inspecting a board.
+@derive(Copy, Eq)
+priv struct LayoutLink {
+    src:u64, dst:u64
+    from_y:f32, to_y:f32
+}
+
+priv fn fan_gap(count:u64,base:f32) -> f32 {
+    if count < 2 { return base }
+    base+std.f32.min(0.75,0.175*count.to_f32())*base
+}
+
+// Use a short polyline of the same cubic that is drawn, including its
+// gravity. A bounding box eliminates almost all pairs before detailed work.
+priv struct CableTrace {
+    link:LayoutLink
+    left:f32, top:f32, right:f32, bottom:f32
+    samples:[Point;17] = [Point { x:0.0,y:0.0 };17]
+}
+
+priv fn trace_link(link:LayoutLink,cable:Cable) -> CableTrace {
+    let path = pieces(cable)
+    let trace = CableTrace { link,left:cable.a.x,top:cable.a.y,right:cable.a.x,bottom:cable.a.y }
+    for i in 0..17 {
+        let p = sample_path(path,i.to_f32()/16.0)
+        trace.samples[i] = p
+        trace.left = std.f32.min(trace.left,p.x)
+        trace.top = std.f32.min(trace.top,p.y)
+        trace.right = std.f32.max(trace.right,p.x)
+        trace.bottom = std.f32.max(trace.bottom,p.y)
+    }
+    move trace
+}
+
+priv fn touches_box(t:CableTrace,r:ui.Rect,pad:f32) -> bool {
+    let left = r.x-pad
+    let right = r.x+r.w+pad
+    let top = r.y-pad
+    let bottom = r.y+r.h+pad
+    if t.left >= right || t.right <= left || t.top >= bottom || t.bottom <= top { return false }
+    for i in 0..16 {
+        let a = t.samples[i]
+        let b = t.samples[i+1]
+        if (a.x <= left && b.x <= left) || (a.x >= right && b.x >= right) ||
+           (a.y <= top && b.y <= top) || (a.y >= bottom && b.y >= bottom) { continue }
+        // The rectangle projected onto the normal of this segment.
+        let nx = a.y-b.y
+        let ny = b.x-a.x
+        let d = nx*(left+right-2.0*a.x)+ny*(top+bottom-2.0*a.y)
+        let radius = std.f32.abs(nx)*(right-left)+std.f32.abs(ny)*(bottom-top)
+        if std.f32.abs(d) <= radius { return true }
+    }
+    false
+}
+
+priv fn orientation(a:Point,b:Point,c:Point) -> f32 {
+    (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)
+}
+
+// A fork from a shared jack is intentional. Two distinct jacks on the
+// same card crossing one another is a real crossing.
+priv fn traced_cross(a:CableTrace,b:CableTrace) -> bool {
+    if a.right < b.left || b.right < a.left || a.bottom < b.top || b.bottom < a.top { return false }
+    if (a.link.src == b.link.src && a.link.from_y == b.link.from_y) ||
+       (a.link.dst == b.link.dst && a.link.to_y == b.link.to_y) { return false }
+    for i in 0..16 {
+        let u = a.samples[i]
+        let v = a.samples[i+1]
+        let left = std.f32.min(u.x,v.x)
+        let right = std.f32.max(u.x,v.x)
+        let top = std.f32.min(u.y,v.y)
+        let bottom = std.f32.max(u.y,v.y)
+        if left > b.right || right < b.left || top > b.bottom || bottom < b.top { continue }
+        for j in 0..16 {
+            let x = b.samples[j]
+            let y = b.samples[j+1]
+            if (x.x < left && y.x < left) || (x.x > right && y.x > right) ||
+               (x.y < top && y.y < top) || (x.y > bottom && y.y > bottom) { continue }
+            if orientation(u,v,x)*orientation(u,v,y) <= 0.0 && orientation(x,y,u)*orientation(x,y,v) <= 0.0 {
+                return true
+            }
+        }
+    }
+    false
+}

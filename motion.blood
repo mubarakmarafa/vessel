@@ -26,6 +26,22 @@ priv struct Cable {
 priv fn direct(a: Point, b: Point, z: f32) -> Cable {
     Cable { a,b,bend: clamp((b.x-a.x)*0.55,36.0*z,130.0*z) }
 }
+// Shared with Arrange so it can evaluate bends and the straight leads of a folded group.
+priv fn forward_span(a:Point,b:Point,left:bool,right:bool,settled:f32,z:f32) -> Cable {
+    if (left || right) && b.x > a.x {
+        // Share a short straight lead, then fan out. Measuring the bend
+        // against the remaining run keeps steep branches from folding
+        // back onto one another in the middle of a narrow gutter.
+        let length = settled*clamp((b.x-a.x)*0.14,0.0,22.0*z)
+        let lead = if left { length } else { 0.0 }
+        let stem = if right { length } else { 0.0 }
+        let base = direct(a,b,z)
+        let spread = clamp((b.x-a.x-lead-stem)*0.47,14.0*z,130.0*z)
+        let bend = base.bend+settled*(spread-base.bend)
+        return Cable { lead,stem,bend,..base }
+    }
+    direct(a,b,z)
+}
 priv fn routed_span(s: State, src: u64, dst: u64, lane: u64) -> Cable {
     let left = folded(s,src)
     let right = folded(s,dst)
@@ -37,11 +53,7 @@ priv fn routed_span(s: State, src: u64, dst: u64, lane: u64) -> Cable {
         else { blend_point(jack_at(s,src,false,false,life_channel(s.patch,dst,lane)),face_bus(s,s.faces[src],false),settled) }
     let b = if !right { input_at(s,dst,lane) } else if !joining { face_bus(s,s.faces[dst],true) }
         else { blend_point(input_at(s,dst,lane),face_bus(s,s.faces[dst],true),settled) }
-    if (left || right) && b.x > a.x {
-        let length = settled*clamp((b.x-a.x)*0.22,0.0,32.0*s.scale)
-        return Cable { lead: if left { length } else { 0.0 },stem: if right { length } else { 0.0 },..direct(a,b,s.scale) }
-    }
-    if a.x <= b.x { return direct(a,b,s.scale) }
+    if a.x <= b.x { return forward_span(a,b,left,right,settled,s.scale) }
     let .Some(n) = visible_rect(s,if left { s.faces[src].leader } else { src }) else { return direct(a,b,s.scale) }
     let .Some(m) = visible_rect(s,if right { s.faces[dst].leader } else { dst }) else { return direct(a,b,s.scale) }
     let top = if n.y < m.y { n } else { m }

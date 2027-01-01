@@ -122,6 +122,8 @@ Start a new board with **⌘N**. Press **Tab**, type **Cube** and press Return. 
 
 Drop a compatible unused node onto a cable. The two sockets light up and **Release to insert** confirms the connection. Vessel makes room and reconnects both ends in one undo step. Press Esc before releasing to cancel.
 
+Press **⌘L** to arrange the board. Vessel lines up connected sockets, looks for ways to uncross cables and tucks notes into free space. Fold a busy section first to arrange it as one card. **⌘Z** restores your layout. When an agent adds nodes to an existing board, Vessel keeps your positions unless the agent explicitly asks to move them.
+
 To monitor several pictures, give each branch an **Output**. Click a preview to make it active. To switch one screen between them, add **Switcher** with **Tab** and click **Gather** on its empty card. Choose a row, **Step** in order or **Shuffle**. [How switching and preview rates work](docs/outputs.md).
 
 To give each layer its own effects, wire two **Render** nodes into **Composite**. Place Glare between one Render and Composite to light just that layer. Place Grain after Composite to finish the whole image.

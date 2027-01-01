@@ -493,15 +493,23 @@ priv fn mcp_prepare(app: State, edit: McpBatch) -> Result<McpPrepared,str> {
         let op = edit.ops[i]
         let problem = mcp_edit(mut stage,op,i == 0)
         if problem != "" { return .Err("Operation ${i+1} failed. $problem") }
-        if op.op == "add_node" && op.x is .None { unplaced.push(op.id.unwrap_or(NONE)) }
+        if op.id is .Some(id) {
+            if op.op == "add_node" && op.x is .None { unplaced.push(id) }
+            if op.op == "set_layout" || op.op == "remove_node" {
+                unplaced.retain(|k:u64| -> bool { k != id })
+            }
+        }
         if op.op == "clear" || op.op == "preset" { replaced = true }
         if op.op == "add_node" || op.op == "set_group" || op.op == "ungroup" || op.op == "set_layout" || op.parameter == .Some("preview") { moved = true }
     }
-    let arrange_all = edit.arrange.unwrap_or(unplaced.len() > 0)
     let count = mcp_node_count(stage.patch)
     if count > 512 { return .Err("Agent patches are limited to 512 nodes.") }
+    let arrange_all = edit.arrange.unwrap_or(unplaced.len() > 0 && unplaced.len() == count)
+    if unplaced.len() > 0 {
+        layout_new_groups(mut stage.patch,unplaced,!arrange_all)
+        if !arrange_all { position_new_cards(mut stage,unplaced,app.patch,replaced) }
+    }
     if arrange_all {
-        if unplaced.len() > 0 { layout_new_groups(mut stage.patch,unplaced) }
         arrange(mut stage,app.viewport.x,app.viewport.y)
     }
     prune_art(mut stage.patch)

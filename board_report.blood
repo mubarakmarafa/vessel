@@ -15,6 +15,11 @@ priv struct BoardReport {
     fit_percent: u64
     left: f32 = 0.0, top: f32 = 0.0, right: f32 = 0.0, bottom: f32 = 0.0
     cards: Vec<BoardCard> = []
+    // Distinct resting paths. Shared group headers count as one lead.
+    cables: u64 = 0
+    crossings: u64 = 0
+    returns: u64 = 0
+    near_cards: u64 = 0
     issues: Vec<str> = []
     truncated: bool = false
 }
@@ -92,27 +97,36 @@ priv fn board_report(p: Patch) -> BoardReport {
         if !copy.is_empty() { report.issues.push(copy.clone()) }
         if report.issues.len() == 8 { report.truncated = true; return move report }
     }
-    let wires: u64 = 0
+    // Work in world coordinates, with the same cable path as the PNG.
+    // The caption and fit tests above depend on the actual fitted scale.
+    s.pan = point(0.0,0.0)
+    s.scale = 1.0
+    let traces:Vec<CableTrace> = []
     for dst in 0..p.nodes.len() {
         if p.nodes[dst].kind == NONE { continue }
         for lane in 0..input_end(p.nodes[dst].kind) {
-            if lane==OUTLET { continue }
+            if lane == OUTLET { continue }
             let src = wire_source(p,dst,lane)
             if src == NONE || inside_group(s,src,dst) { continue }
-            wires += 1
-            if wires > 192 { report.truncated = true; return move report }
             let from = cue_id(s,src)
             let to = cue_id(s,dst)
-            let path = pieces(route(s,src,dst,lane))
-            let obstacle = for step in 1..32 {
-                let a = world(s,sample_path(path,step.to_f32()/32.0))
-                let hit = for i in 0..ids.len() {
-                    if ids[i] == from || ids[i] == to { continue }
-                    let r = report.cards[i]
-                    if a.x > r.x && a.x < r.x+r.width && a.y > r.y && a.y < r.y+r.height { break ids[i] }
-                } else { NONE }
-                if hit != NONE { break hit }
+            let wire = route(s,src,dst,lane)
+            let edge = LayoutLink { src:from,dst:to,from_y:wire.a.y,to_y:wire.b.y }
+            let repeated = for other in traces { if other.link == edge { break true } } else { false }
+            if repeated { continue }
+            if traces.len() >= 192 { report.truncated = true; return move report }
+            let trace = trace_link(edge,wire)
+            report.cables += 1
+            if wire.a.x > wire.b.x { report.returns += 1 }
+            for previous in traces { if traced_cross(previous,trace) { report.crossings += 1 } }
+            let obstacle = for i in 0..ids.len() {
+                if ids[i] == from || ids[i] == to { continue }
+                let r = report.cards[i]
+                let box = ui.Rect { x:r.x,y:r.y,w:r.width,h:r.height }
+                if touches_box(trace,box,0.0) { break ids[i] }
+                if touches_box(trace,box,22.0) { report.near_cards += 1 }
             } else { NONE }
+            traces.push(move trace)
             if obstacle != NONE {
                 report.issues.push("Cable $src → $dst on lane $lane runs behind ${card_name(s,obstacle)}.")
                 if report.issues.len() == 8 { report.truncated = true; return move report }

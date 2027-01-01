@@ -62,7 +62,7 @@ priv fn mcp_group(mut stage: State, request: McpGroup, remove: bool) -> str {
 // The layout engine treats a folded group as a single card and translates
 // its members together. Give newly added members a local layout first, or
 // every unpositioned node will still be at the origin when the user opens it.
-priv fn layout_new_groups(mut p: Patch, unplaced: Vec<u64>) {
+priv fn layout_new_groups(mut p: Patch, unplaced: Vec<u64>,keep:bool = false) {
     let touched = std.Set.new<u16>()
     for id in unplaced {
         if id < p.nodes.len() && p.nodes[id].group != 0 { let _ = touched.insert(p.nodes[id].group) }
@@ -81,21 +81,32 @@ priv fn layout_new_groups(mut p: Patch, unplaced: Vec<u64>) {
         let cards: Vec<LayoutCard> = []
         for id in members {
             let n = p.nodes[id]
-            let card = LayoutCard { width: wide(n),height: tall(n),jack: JACK }
+            let card = LayoutCard { width: wide(n),height: tall(n),kind:n.kind }
             for lane in 0..input_end(p.nodes[id].kind) {
                 if lane==OUTLET { continue }
                 if slots.get_cloned(wire_source(p,id,lane)) is .Some(src) {
-                    card.inputs.push(LayoutEdge { id: src,y: port_y(n,lane) })
+                    let outlet = output_y(p.nodes[members[src]],life_channel(p,id,lane))
+                    card.inputs.push(LayoutEdge { id: src,y: port_y(n,lane),outlet })
                 }
             }
             cards.push(move card)
         }
-        let xy = place_cards(cards,card_order(cards))
+        let xy:Vec<Point> = []
+        if keep {
+            let free:Vec<bool> = []
+            for id in members {
+                free.push(unplaced.contains(id))
+                xy.push(point(p.nodes[id].x,p.nodes[id].y))
+            }
+            fill_openings(cards,free,mut xy)
+        } else { xy = place_cards(cards,card_order(cards)) }
         for i in 0..members.len() {
             let id = members[i]
             p.nodes[id] = Node { x: xy[i].x,y: xy[i].y,..p.nodes[id] }
         }
-        p.groups[j].offset_x = 0.0
-        p.groups[j].offset_y = 0.0
+        if !keep {
+            p.groups[j].offset_x = 0.0
+            p.groups[j].offset_y = 0.0
+        }
     }
 }
