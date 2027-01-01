@@ -1,0 +1,47 @@
+namespace vessel
+
+// A fan from the first tooth would cover the notches and count their
+// area twice in a surface distribution. Check clockwise winding too.
+test "concave polygons keep the same area and winding through the final mesh upload" {
+    for teeth in [2u64,5,7,16] {
+        for reverse in [false,true] {
+            let m = Cage {}
+            let n = teeth*2
+            for i in 0..n {
+                let angle = TAU_PATH*i.to_f32()/n.to_f32()
+                let size = if i%2 == 0 { 1.0 } else { 0.31 }
+                let x = std.f32.cos(angle)*size
+                let y = std.f32.sin(angle)*size
+                let q = if n == 4 && i == 1 { V3 { y: -0.14 } } else { V3 { x,y } }
+                m.points.push(v_add(rotate_point(q,1,1.184),V3 { x: 7.0,y: -2.8,z: 4.5 }))
+                m.corners.push(if reverse { (n-i)%n } else { i })
+            }
+            poly(mut m,n)
+            let area = poly_area(m,m.faces[0])
+            let normal = poly_normal(m,m.faces[0])
+            let .Ok(draw) = pack_cage(MeshModel { cage: m.clone() },[]) else { assert false; return }
+            assert draw.points == n && draw.data.len() == n*8+(n-2)*3
+            let total: f32 = 0.0
+            for j in 0..(n-2) {
+                let points = [V3 {};3]
+                for k in 0..3 {
+                    let v = std.f32.to_bits(draw.data[n*8+j*3+k]).to_u64()
+                    assert v < n
+                    points[k] = m.points[v]
+                }
+                let cross = v_cross(v_sub(points[1],points[0]),v_sub(points[2],points[0]))
+                assert v_dot(cross,normal) > 0.0
+                total += v_length(cross)
+            }
+            assert std.f32.abs(total-v_length(area)) < 0.0001
+        }
+    }
+}
+
+test "displacement that folds a quad keeps its artist selected diagonal" {
+    let m = Cage { points: [V3 { x: 1.0 },V3 { y: -0.14,z: 0.2 },V3 { x: -1.0 },V3 { y: -0.31 }] }
+    quad(mut m,0,1,2,3)
+    let .Ok(draw) = pack_cage(MeshModel { cage: move m },[]) else { assert false; return }
+    let original = [0u32,1,2,0,2,3]
+    for k in 0..6 { assert std.f32.to_bits(draw.data[32+k]) == original[k] }
+}
