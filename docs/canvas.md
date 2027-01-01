@@ -19,7 +19,19 @@ At small scales, point at a value to see its full name and amount. The smallest 
 
 Below 32%, double-click a tile to focus it before editing. If two sockets would touch, the overview shows the short red connection between them. Zoom in to see each socket separately.
 
+## Add a node
+
+![The Add node browser with Geometry expanded and the help for Cube visible](node-browser.png)
+
+- Press **Tab** or double-click empty space. Start typing to search across the library. Hover or move with **↑** and **↓** to read the explanation below the list. The explanation stays in place as the selection changes.
+- To explore by category, clear the search and press **←**. Step through categories with **↑** and **↓**. Use **→** to expand a section and **Return** to browse its nodes.
+- Drag from a socket to empty space to see compatible connections. You can start at either end. When more than one socket fits, read the help before confirming. For example, an Ico Sphere can supply the points or the object that gets copied.
+
+![Choosing whether an Ico Sphere supplies the points or the instance](socket-choice.png)
+
 ## Find a node
+
+![Find matches Render inside the Studio group in Spectrum](find.png)
 
 Type part of a node name, control label or note into **⌘F**. The white corners show the current match on the board. Use **↑** and **↓** to step between matches. Press **Return** to select and frame one. Press **Esc** to return to your starting view and selection. A matching node inside a collapsed group leads to the group, which stays closed.
 
