@@ -1,0 +1,109 @@
+namespace vessel
+
+// Keep file names, palette search, the editor, and the MCP catalogue on the
+// same definitions. Slots 1, 3, 4, 6, 7 and 8 can be wired. Lane 5 is the
+// public group outlet and lane 2 is the node's ordinary pinnable control.
+priv const BEZIER_SEGMENT: u64 = 125
+
+priv fn model_kind(k: u64) -> bool { k >= BEZIER_SEGMENT && k < KINDS }
+priv fn model_title(k: u64) -> str {
+    match k {
+        125 => "Bézier Segment"
+        _ => ""
+    }
+}
+priv fn model_summary(k: u64) -> str {
+    match k {
+        125 => "Draw a cubic 3D path with two endpoints and two movable handles."
+        _ => ""
+    }
+}
+priv fn model_keywords(k: u64) -> str {
+    match k {
+        125 => "bezier segment cubic path handles spline"
+        _ => ""
+    }
+}
+priv fn model_usage(k: u64) -> str {
+    let summary = model_summary(k)
+    match k {
+        125 => "$summary All XYZ coordinates are absolute, in local units. Signals multiply the signed handle coordinates. Resolution sets the sweep segments. Feed Trim Curve, Curve Tube, Ribbon, Flow on Curve or Instance on Points."
+        _ => summary.clone()
+    }
+}
+priv fn model_parameter(k: u64) -> str {
+    match k {
+        125 => "Resolution"
+        _ => ""
+    }
+}
+priv fn model_value(k: u64) -> u32 {
+    match k {
+        125 => 128
+        _ => 100
+    }
+}
+priv fn model_bounds(k: u64) -> (f32,f32) {
+    match k {
+        125 => (4.0,512.0)
+        _ => (0.0,100.0)
+    }
+}
+priv fn model_rows(k: u64) -> u64 {
+    match k {
+        125 => 12
+        _ => 0
+    }
+}
+priv const HANDLE_ROWS: [u64;12] = [9,10,11,1,3,4,6,7,8,12,13,14]
+priv fn model_slot(k: u64,index: u64) -> u64 {
+    if k == BEZIER_SEGMENT { return HANDLE_ROWS[index] }
+    NONE
+}
+
+priv struct ModelDial {
+    key: str
+    label: str
+    lo: f32 = -5.0
+    hi: f32 = 5.0
+    initial: f32 = 0.0
+    integer: bool = false
+}
+priv fn model_dial(k: u64,slot: u64) -> ModelDial {
+    if k == BEZIER_SEGMENT {
+        return match slot {
+            9 => ModelDial { key: "start_x",label: "Start X",initial: -1.0 }
+            10 => ModelDial { key: "start_y",label: "Start Y",initial: -0.35 }
+            11 => ModelDial { key: "start_z",label: "Start Z" }
+            1 => ModelDial { key: "handle1_x",label: "Handle 1 X",initial: -0.4 }
+            3 => ModelDial { key: "handle1_y",label: "Handle 1 Y",initial: 0.95 }
+            4 => ModelDial { key: "handle1_z",label: "Handle 1 Z",initial: 0.7 }
+            6 => ModelDial { key: "handle2_x",label: "Handle 2 X",initial: 0.4 }
+            7 => ModelDial { key: "handle2_y",label: "Handle 2 Y",initial: -0.95 }
+            8 => ModelDial { key: "handle2_z",label: "Handle 2 Z",initial: -0.7 }
+            12 => ModelDial { key: "end_x",label: "End X",initial: 1.0 }
+            13 => ModelDial { key: "end_y",label: "End Y",initial: 0.35 }
+            _ => ModelDial { key: "end_z",label: "End Z" }
+        }
+    }
+    ModelDial { key: "",label: "" }
+}
+priv fn model_tuning(k: u64) -> Tuning {
+    let t = Tuning {}
+    for j in 0..model_rows(k) {
+        let slot = model_slot(k,j)
+        t.values[slot] = model_dial(k,slot).initial
+    }
+    t
+}
+priv fn model_inlet(k: u64,lane: u64) -> bool {
+    if k == BEZIER_SEGMENT { return lane > 0 && lane <= 8 && lane != OUTLET }
+    false
+}
+priv fn model_port(k: u64,lane: u64) -> str {
+    if lane == 2 { return model_parameter(k) }
+    model_dial(k,lane).label
+}
+priv fn tuned_link(k: u64,lane: u64) -> bool {
+    lane >= 3 && lane <= 8 && lane != OUTLET && (k == BURST || model_inlet(k,lane))
+}

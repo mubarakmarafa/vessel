@@ -126,7 +126,7 @@ priv const TRIGGER_DELAY: u64 = 121
 priv const LIFETIME: u64 = 122
 priv const FLOAT_CURVE: u64 = 123
 priv const FIELD_MASK:u64 = 124
-priv const KINDS: u64 = 125
+priv const KINDS: u64 = 126
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -230,6 +230,7 @@ priv struct Patch {
 
 priv fn node(kind: u64, x: f32, y: f32) -> Node {
     let value: u32 = match kind {
+        k if model_kind(k) => model_value(k)
         1 | 33 | 87 => 30
         9 => 52
         10 => 60
@@ -330,7 +331,7 @@ priv fn starter() -> Patch {
 // Follow every input when checking an edge, including branches that rejoin.
 priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
     if src == dst { return true }
-    if !has_input(p.nodes[src].kind) { return false }
+    if !has_input(p.nodes[src].kind) && !model_kind(p.nodes[src].kind) { return false }
     let stack: Vec<u64> = [src]
     let seen = std.Vec.filled<bool>(p.nodes.len(),false)
     while stack.try_pop() is .Some(i) {
@@ -352,7 +353,9 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
-    if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
+    if from == OUTPUT || from == NOTE || from == NONE || depends_on(p,src,dst) { return false }
+    if to == BEZIER_SEGMENT { return field && source_kind(from) }
+    if !has_input(to) { return false }
     if to == BURST || trigger_node(to) { return source_kind(from) && (!field || to == BURST) }
     if to == INSTANCE && field { return scalar(from) || source_kind(from) }
     if to == INSTANCE && from == TRAIL { return true }

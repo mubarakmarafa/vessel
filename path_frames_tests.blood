@@ -1,0 +1,85 @@
+namespace vessel
+
+priv fn cubic_board() -> Patch {
+    Patch { active: 3,nodes: [
+        node(BEZIER_SEGMENT,0.0,0.0),
+        Node { src: 0,value: 8,detail: 8,..node(CURVE_TUBE,290.0,0.0) },
+        Node { src: 1,..node(RENDER,580.0,0.0) },
+        Node { src: 2,..node(OUTPUT,870.0,0.0) }
+    ] }
+}
+
+test "a spatial cubic transports its frame across an inflection and reuses Trim Curve topology" {
+    let p = cubic_board()
+    let m = arc_map(p,0)
+    assert m.frames.len() == PATH_STEPS+1 && m.distance.len() == LENGTH_STEPS+1
+    let prev = m.frames[0].side
+    for f in m.frames {
+        assert std.f32.abs(v_dot(f.side,f.velocity)) < 0.00001
+        assert std.f32.abs(v_length(f.side)-1.0) < 0.00001
+        assert v_dot(prev,f.side) > 0.999
+        prev = f.side
+    }
+    let plan = evaluate(p,0.0)
+    assert plan.count == 1 && plan.warning.is_empty()
+    assert plan.mesh.vertices == 129*8*6 && std.buf.get(plan.mesh.data,302) == TRIM.to_f32()
+    assert std.buf.get(plan.mesh.data,TRIM_SHAPE) == BEZIER_SEGMENT.to_f32()
+    assert std.buf.get(plan.mesh.data,TRIM_SHAPE+PATH_FRAME_BASE) == -1.0
+    p.nodes.push(Node { src: 0,detail: 25,value: 75,..node(TRIM,0.0,0.0) })
+    p.nodes[1].src = 4
+    let cut = evaluate(p,0.0)
+    assert cut.mesh.vertices == 65*8*6
+    p.nodes[1] = Node { src: 4,detail: 180,..node(RIBBON,0.0,0.0) }
+    p.nodes.push(Node { src: 1,..node(SOLIDIFY,0.0,0.0) })
+    p.nodes[2].src = 5
+    assert evaluate(p,0.0).mesh.vertices == 12*(64*4+64+4)
+    p.nodes[2].src = 0
+    assert evaluate(p,0.0).mesh.vertices == 128*6
+    assert bezier_map([V3 {};4]).kind == NONE
+}
+
+test "Bézier handle wiring round trips, remaps, scrubs, groups and invalidates the live map" {
+    let s = State { patch: cubic_board(),mcp_mode: 2 }
+    let original = encode_patch(s.patch)
+    let control = r#"{"base_revision":0,"ops":[
+        {"op":"add_node","kind":"Control","id":4,"label":"Lift","value":50},
+        {"op":"set_param","id":0,"parameter":"handle1_y","value":1.24},
+        {"op":"connect","source":4,"id":0,"lane":3},
+        {"op":"connect","source":4,"id":0,"lane":8},
+        {"op":"set_group","group":{"id":1,"members":[0,1],"name":"Stem","collapsed":true,
+          "ports":[{"node":0,"lane":3,"label":"Rise"},{"node":0,"lane":8,"label":"Depth"},{"node":1,"lane":5,"label":"Stem"}]}}
+    ]}"#
+    assert mcp_apply(mut s,control.replace("1.24","6.2")).failed
+    assert !mcp_apply(mut s,control).failed
+    assert mcp_kind("Bezier Segment") == BEZIER_SEGMENT
+    assert valid_groups(s.patch) && wire_source(s.patch,0,8) == 4
+    let handles = bezier_controls(s.patch,0,Signals {})
+    assert handles[1].y == 0.62 && handles[2].z == -0.35
+    let saved = encode_patch(s.patch)
+    let .Some(reopened) = decode_patch(saved) else { assert false; return }
+    assert encode_patch(reopened) == saved && wire_source(reopened,0,3) == 4
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == saved
+    let clock = CurveClock {}
+    advance_curves(mut clock,s.patch,0,Signals {})
+    assert clock.maps[0].controls == handles
+    s.patch.nodes[4].value = 100
+    advance_curves(mut clock,s.patch,1000000000,Signals {})
+    assert clock.maps[0].controls[1].y == 1.24
+    select_all(mut s.patch,true)
+    duplicate_nodes(mut s)
+    assert wire_source(s.patch,5,3) == 9 && wire_source(s.patch,5,8) == 9
+    select_all(mut s.patch,false)
+    s.patch.nodes[4].selected = true
+    edit_selection(mut s,false)
+    assert wire_source(s.patch,0,3) == NONE && wire_source(s.patch,5,3) == 9
+    let app = State { patch: cubic_board() }
+    let row = point(90.0,tune_top(app.patch.nodes[0],10)+ROW_H*0.5)
+    let _ = start(mut app,row,false,1)
+    motion(mut app,point(row.x+35.0,row.y),true)
+    assert tuning(app.patch,0).values[10] > 0.0 && app.undo.len() == 1
+    let _ = on(mut app,.Undo,ui.Cmds.new<Msg>())
+    assert tuning(app.patch,0).values[10] == -0.35
+}

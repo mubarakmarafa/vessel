@@ -10,6 +10,7 @@ priv fn palette(mut s: State, pending: u64, upstream: bool) {
 }
 
 priv fn port_name(k: u64, lane: u64) -> str {
+    if model_kind(k) { return model_port(k,lane) }
     if k == BURST && lane != 0 && lane != 2 && lane != OUTLET { return tuning_label(k,lane) }
     if (k == BURST || trigger_node(k)) && lane == 0 { return "Trigger" }
     if k == INSTANCE && lane == 1 { return "Opacity" }
@@ -91,6 +92,10 @@ priv fn matches(s: State) -> Vec<u64> {
     for i in 0..KINDS {
         pair.nodes[1] = node(i,0.0,0.0)
         let score = rank(std.text.ascii_lower_str(title(i)),q)
+        if model_kind(i) && !q.is_empty() {
+            let alias = rank(model_keywords(i),q)
+            if alias < score { score = alias }
+        }
         if i == BURST && (q=="emitter" || q=="fireworks" || q=="sparks") { score=0 }
         if i == SAMPLE_HOLD && (q=="sample & hold" || q=="hold" || q=="random signal") { score=0 }
         if i == LIFETIME && (q=="progress" || q=="age" || q=="alive" || q=="remaining") { score=0 }
@@ -155,10 +160,10 @@ priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
 priv fn library(s: State) -> bool { s.pending == NONE && s.query.is_empty() }
 // Note is a separate action in the header. The four shelves contain signal and rendering nodes.
 priv const SHELVED: u64 = KINDS-1
-priv const SHELF_SIZE: u64 = 31
+priv const SHELF_SIZE: u64 = 32
 // The shelves match their names even when a section gains a single item.
 priv fn shelf_start(column: u64) -> u64 {
-    match column { 0 => 0, 1 => 31, 2 => 62, 3 => 93, _ => SHELVED }
+    match column { 0 => 0, 1 => 32, 2 => 63, 3 => 94, _ => SHELVED }
 }
 priv fn shelf_cursor(index: u64,forward: bool) -> u64 {
     for i in 0..4 {
@@ -176,7 +181,7 @@ priv fn shelf(column: u64) -> str {
 priv fn catalogue() -> Vec<u64> {
     [
         SPIRAL, GRID_POINTS, RANDOM, BURST, STARS, STAR_CLOUD, CIRCLE, FLOW, MESH_LINE, MESH_CIRCLE, MESH_GRID, SUBDIVIDE, CUBE, ICO, CYLINDER, CONE, TORUS,
-        HELIX, SPLINE, ARC, SVG_PATH, TRIM, PATH_LIGHTS, RIBBON, CURVE_TUBE, SOLIDIFY, INSTANCE, SMOOTH_MOTION, VOLUME, SMOOTH_UNION, POSITION,
+        HELIX, SPLINE, BEZIER_SEGMENT, ARC, SVG_PATH, TRIM, PATH_LIGHTS, RIBBON, CURVE_TUBE, SOLIDIFY, INSTANCE, SMOOTH_MOTION, VOLUME, SMOOTH_UNION, POSITION,
         SCATTER, TRANSFORM, JOIN, DISPLACE, TWIST, STRETCH, ROTATE, PROXIMITY, WAVE, VECTOR, MATH, NOISE, NOISE_TEXTURE, FRACTAL, VOLUME_NOISE, CURL_NOISE,
         VORONOI, MIX_FIELDS, RANDOM_VALUE, INDEX, SINE, MAP_RANGE, FLOAT_CURVE, LIFETIME, SMOOTH, LESS, RAMP, BUMP, FIELD_MASK, LAYER_TRANSFORM, SPECTRUM,
         CONTROL, CLOCK, TIME_OF_DAY, APPEARANCE, CPU, GPU_LOAD, RAM, HISTORY, RAM_HISTORY, DATA, WEBSOCKET, GITHUB, TYPING, CURSOR_X, CURSOR_Y, CURSOR_SPEED, CURSOR_ACCEL, AGENT_WORK, AGENT_TOOLS, AGENT_TOKENS, AGENT_ATTENTION,

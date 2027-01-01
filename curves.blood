@@ -1,7 +1,7 @@
 namespace vessel
 
 priv fn curve_path(k: u64) -> bool { k == TRIM || original_path(k) }
-priv fn original_path(k: u64) -> bool { k == SVG_PATH || k == HELIX || k == SPLINE || k == ARC }
+priv fn original_path(k: u64) -> bool { k == BEZIER_SEGMENT || k == SVG_PATH || k == HELIX || k == SPLINE || k == ARC }
 priv fn curve_sweep(k: u64) -> bool { k == RIBBON || k == CURVE_TUBE }
 
 // Open paths share N+1 samples including both endpoints. Full circles wrap.
@@ -14,7 +14,7 @@ priv fn curve_mesh(p: Patch, proto: Node, live: Signals, mut data: buf<f32>) -> 
     if !original_path(path.kind) { return 0 }
     let segments = driven(p,path,live).to_u64()
     if path.kind == SVG_PATH { segments=256 }
-    if segments < 32 || segments > 512 { return 0 }
+    if segments < (if path.kind == BEZIER_SEGMENT { 4 } else { 32 }) || segments > 512 { return 0 }
     let detail = primitive_detail(path)
     let tube = proto.kind == CURVE_TUBE
     let sides = primitive_detail(proto).to_u64()

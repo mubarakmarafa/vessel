@@ -1,0 +1,107 @@
+namespace vessel
+
+// A moving orthonormal frame and cumulative chord lengths share one of
+// Trim Curve's 3616-float records. This leaves room for both a curved
+// prototype and a curved distribution in a single draw.
+priv const PATH_FRAME_BASE: u64 = 1044
+priv const PATH_STEPS: u64 = 256
+priv const PATH_STRIDE: u64 = 10
+priv const LENGTH_STEPS: u64 = 1024
+
+@derive(Copy)
+priv struct FramePoint {
+    at: V3
+    velocity: V3
+    side: V3 = V3 {}
+    radius: f32 = 1.0
+}
+
+priv fn v_add(a: V3,b: V3) -> V3 { V3 { x: a.x+b.x,y: a.y+b.y,z: a.z+b.z } }
+priv fn v_sub(a: V3,b: V3) -> V3 { V3 { x: a.x-b.x,y: a.y-b.y,z: a.z-b.z } }
+priv fn v_mul(a: V3,k: f32) -> V3 { V3 { x: a.x*k,y: a.y*k,z: a.z*k } }
+priv fn v_mix(a: V3,b: V3,u: f32) -> V3 { v_add(a,v_mul(v_sub(b,a),u)) }
+priv fn v_dot(a: V3,b: V3) -> f32 { a.x*b.x+a.y*b.y+a.z*b.z }
+priv fn v_cross(a: V3,b: V3) -> V3 {
+    V3 { x: a.y*b.z-a.z*b.y,y: a.z*b.x-a.x*b.z,z: a.x*b.y-a.y*b.x }
+}
+priv fn v_length(a: V3) -> f32 { std.f32.sqrt(v_dot(a,a)) }
+priv fn v_unit(a: V3,fallback: V3) -> V3 {
+    let length = v_length(a)
+    if length < 0.000001 { fallback } else { v_mul(a,1.0/length) }
+}
+priv fn perpendicular(tangent: V3) -> V3 {
+    let ref = if std.f32.abs(tangent.z) > 0.95 { V3 { y: 1.0 } } else { V3 { z: 1.0 } }
+    v_unit(v_cross(ref,tangent),V3 { x: 1.0 })
+}
+
+// Carry the side axis by the minimum rotation between successive tangents.
+// A Frenet normal would flip over at the inflection of an S curve.
+priv fn transport_side(side: V3,prior: V3,tangent: V3) -> V3 {
+    let denom = 1.0+v_dot(prior,tangent)
+    let next = if denom > 0.00001 {
+        v_sub(side,v_mul(v_add(prior,tangent),v_dot(side,tangent)/denom))
+    } else { side }
+    v_unit(v_sub(next,v_mul(tangent,v_dot(next,tangent))),perpendicular(tangent))
+}
+priv fn cubic_3d(p: [V3;4],u: f32) -> FramePoint {
+    let a = v_mix(p[0],p[1],u)
+    let b = v_mix(p[1],p[2],u)
+    let c = v_mix(p[2],p[3],u)
+    let left = v_mix(a,b,u)
+    let right = v_mix(b,c,u)
+    FramePoint { at: v_mix(left,right,u),velocity: v_mul(v_sub(right,left),3.0) }
+}
+priv fn model_control(p: Patch,id: u64,slot: u64,t: Tuning,live: Signals) -> f32 {
+    let v = t.values[slot]
+    if slot > 8 { return v }
+    let src = if slot == 1 { p.nodes[id].field } else { unpack(t.links[slot]) }
+    if src >= p.nodes.len() || !source_active(p,p.nodes[src],live) { return v }
+    v*clamp(source_value(p,p.nodes[src],live,src),0.0,1.0)
+}
+priv fn bezier_controls(p: Patch,id: u64,live: Signals) -> [V3;4] {
+    let t = tuning(p,id)
+    let controls = [V3 {};4]
+    for j in 0..4 {
+        controls[j] = V3 {
+            x: model_control(p,id,HANDLE_ROWS[j*3],t,live)
+            y: model_control(p,id,HANDLE_ROWS[j*3+1],t,live)
+            z: model_control(p,id,HANDLE_ROWS[j*3+2],t,live)
+        }
+    }
+    controls
+}
+priv fn bezier_map(controls: [V3;4]) -> ArcMap {
+    let map = ArcMap { kind: BEZIER_SEGMENT,spans: 1,controls }
+    map.distance.reserve(LENGTH_STEPS+1)
+    map.frames.reserve(PATH_STEPS+1)
+    let total: f64 = 0.0
+    let previous = controls[0]
+    let direction = v_unit(v_sub(controls[1],controls[0]),
+        v_unit(v_sub(controls[2],controls[0]),v_unit(v_sub(controls[3],controls[0]),V3 { x: 1.0 })))
+    let side = perpendicular(direction)
+    for i in 0..(LENGTH_STEPS+1) {
+        let sample = cubic_3d(controls,i.to_f32()/LENGTH_STEPS.to_f32())
+        total += v_length(v_sub(sample.at,previous)).to_f64()
+        previous = sample.at
+        map.distance.push(total.to_f32())
+        if i%(LENGTH_STEPS/PATH_STEPS) != 0 { continue }
+        let tangent = v_unit(sample.velocity,direction)
+        side = transport_side(side,direction,tangent)
+        direction = tangent
+        map.frames.push(FramePoint { side,..sample })
+    }
+    if total < 0.000001 { return ArcMap {} }
+    move map
+}
+priv fn store_frames(map: ArcMap,at: u64,mut data: buf<f32>) -> bool {
+    if map.frames.len() != PATH_STEPS+1 || map.distance.len() > PATH_FRAME_BASE-16 { return false }
+    for i in 0..map.frames.len() {
+        let item = map.frames[i]
+        let base = at+PATH_FRAME_BASE+i*PATH_STRIDE
+        store_v3(mut data,base,item.at)
+        store_v3(mut data,base+3,item.velocity)
+        store_v3(mut data,base+6,item.side)
+        std.buf.set(mut data,base+9,item.radius)
+    }
+    true
+}

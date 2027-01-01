@@ -2,7 +2,7 @@ namespace vessel
 
 // One transform per branch, composed while pulling the graph toward its sources.
 // Instances retain their shared prototype, even when the whole branch is moved.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct V3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
 @derive(Copy)
 priv struct Pose {
@@ -252,14 +252,14 @@ priv fn point_modifiers(p: Patch, start: u64, live: Signals, mut u: Uniforms) ->
 
 priv fn flow_path(p: Patch,id: u64,mut data: buf<f32>,live: Signals = Signals {},clock: CurveClock = CurveClock {}) -> bool {
     let n = p.nodes[id]
-    if n.kind == TRIM { return pack_trim(p,id,live,clock,TRIM_SITES,mut data) }
+    if n.kind == TRIM || n.kind == BEZIER_SEGMENT { return pack_trim(p,id,live,clock,TRIM_SITES,mut data) }
     if n.kind == SVG_PATH { return pack_ink(p,id,INK_SITES,mut data) }
     if n.kind != FLOW { return true }
     if n.src >= p.nodes.len() || !curve_path(p.nodes[n.src].kind) { return false }
     let path = p.nodes[n.src]
-    if path.kind == TRIM && !pack_trim(p,n.src,live,clock,TRIM_SITES,mut data) { return false }
+    if (path.kind == TRIM || path.kind == BEZIER_SEGMENT) && !pack_trim(p,n.src,live,clock,TRIM_SITES,mut data) { return false }
     if path.kind==SVG_PATH && !pack_ink(p,n.src,INK_SITES,mut data) {return false}
-    std.buf.set(mut data,5,path.kind.to_f32())
+    std.buf.set(mut data,5,if path.kind == BEZIER_SEGMENT { TRIM.to_f32() } else { path.kind.to_f32() })
     std.buf.set(mut data,6,n.detail.to_f32())
     std.buf.set(mut data,301,extra(p,id).tube)
     std.buf.set(mut data,307,primitive_detail(path).to_f32())
@@ -271,7 +271,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
     let layers: Vec<Draw> = []
     let emitter=false
     let events=clock.events.tracks.len()>0
-    let trim_space = for entry in p.nodes { if entry.kind == TRIM { break true } } else { false }
+    let trim_space = for entry in p.nodes { if entry.kind == TRIM || entry.kind == BEZIER_SEGMENT { break true } } else { false }
     let ink_space=for entry in p.nodes { if entry.kind == SVG_PATH { break true } } else { false }
     let count: u64 = 0
     let submitted: u64 = 0
@@ -366,7 +366,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                     warning = "This SVG path has no length."
                     continue
                 }
-                if path_id < p.nodes.len() && p.nodes[path_id].kind == TRIM {
+                if path_id < p.nodes.len() && (p.nodes[path_id].kind == TRIM || p.nodes[path_id].kind == BEZIER_SEGMENT) {
                     vertices = trimmed_mesh(p,path_id,proto,live,clock,mut data,b.steps == 0 && model.steps == 0)
                     if vertices == 0 {
                         if std.buf.get(data,302) != TRIM.to_f32() { warning = "Trim needs a source path and supported per-curve fields of at most 32 nodes." }
@@ -374,7 +374,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                     }
                 } else {
                     vertices = curve_mesh(p,proto,live,mut data)
-                    if vertices == 0 { warning = "Connect a Helix, Spline, Arc, SVG Path or Trim Curve to the sweep."; continue }
+                    if vertices == 0 { warning = "Connect a Bézier Segment, Helix, Spline, Arc, SVG Path or Trim Curve to the sweep."; continue }
                 }
             }
             store_pose(mut data,320,model.pose)
@@ -400,7 +400,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 std.buf.set(mut data,7,sites.to_f32())
                 std.buf.set(mut data,301,extra(p,id).tube)
                 if !flow_path(p,id,mut data,live,clock) { warning = "Connect a path to Flow on Curve."; continue }
-                if src.kind == TRIM {
+                if src.kind == TRIM || src.kind == BEZIER_SEGMENT {
+                    std.buf.set(mut data,4,TRIM.to_f32()+1.0)
                     let divisions = std.buf.get(data,TRIM_SITES+7)+std.buf.get(data,TRIM_SITES+8)
                     if divisions < 1.0 { continue }
                     sites = divisions.to_u64()+if std.buf.get(data,TRIM_SITES+5)>0.0 { 0 } else { 1 }
