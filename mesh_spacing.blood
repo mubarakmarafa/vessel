@@ -27,9 +27,15 @@ priv fn placement_scratch(layer: InstanceLayer) -> u64 {
 priv fn filter_sites(c: Obj,pipe: Obj,layer: InstanceLayer,offset: u64) needs { Metal } {
     Metal.setCompute(c,pipe)
     let buckets = spacing_capacity(layer.count)
-    for pass in 0..3 {
-        let settings = [pass.to_f32(),buckets.to_f32(),offset.to_f32(),spacing_radius(layer)]
-        Metal.computeValues(c,settings[0..4],16,6)
+    // Random area samples use their index, so growing the candidate
+    // count preserves the prefix. On a polygon domain, successive ids
+    // often trace a row of neighbors. Break that chain in bit-reversed
+    // order and give the gaps a second deterministic round.
+    let ordered = std.buf.get(layer.data,4) == MESH_POINTS.to_f32()+1.0 || std.buf.get(layer.data,345) == 2.0
+    let passes: u64 = if ordered { 5 } else { 3 }
+    for pass in 0..passes {
+        let settings = [pass.to_f32(),buckets.to_f32(),offset.to_f32(),spacing_radius(layer),if ordered { 1.0 } else { 0.0 }]
+        Metal.computeValues(c,settings[0..5],20,6)
         let count = if pass == 0 { buckets } else { layer.count }
         Metal.dispatch(c,Size3 { width: count,height: 1 },Size3 { width: 64,height: 1 })
     }
@@ -40,10 +46,10 @@ priv fn spacing_shader() -> str {
 bool surfaceSlope(float3 normal,constant float *d) {
     return normal.y>=d[354]-.000001 && normal.y<=d[355]+.000001;
 }
-// A cell diagonal fits within one radius. Keep its lowest active site ID.
-// Linear probing checks full cell coordinates even after a hash collision.
-// The final pass compares representatives out to two cells on each axis.
-// Tests read only immutable positions, so scheduling cannot change winners.
+// A cell diagonal fits within one radius. Each cell stores one site
+// rank, plus two bits for the outcome of the first round. The inverse
+// of a 16-bit reversal is itself. Reversing consecutive indices makes
+// alternate sites outrank their neighbors on a row or ring.
 int3 siteCell(float3 p,float radius) {
     return int3(floor(clamp(p*(1.733/max(radius,1.e-8)),-1.e9,1.e9)));
 }
@@ -53,27 +59,47 @@ uint siteBucket(int3 cell,uint mask) {
     h=(h^(h>>16))*0x7feb352du;
     return (h^(h>>15))&mask;
 }
+uint siteRank(uint index,bool ordered) {
+    return ordered ? reverse_bits(index)>>16 : index;
+}
 kernel void spaceSites(uint i [[thread_position_in_grid]],device ModelSite *sites [[buffer(5)]],
-                       constant float4 &step [[buffer(6)]],device atomic_uint *table [[buffer(7)]]) {
-    constexpr uint empty=0xffffffffu;
-    const uint mask=uint(step.y)-1u;
-    if(step.x==0.) { atomic_store_explicit(table+i,empty,memory_order_relaxed); return; }
-    sites+=uint(step.z);
+                       constant float *params [[buffer(6)]],device atomic_uint *table [[buffer(7)]]) {
+    constexpr uint empty=0xffffffffu, rankMask=0xffffu, accepted=1u<<16, rejected=1u<<17;
+    uint pass=uint(params[0]), mask=uint(params[1])-1u;
+    if(pass==0u) { atomic_store_explicit(table+i,empty,memory_order_relaxed); return; }
+    sites+=uint(params[2]);
     if(sites[i].right.w==0. || sites[i].state.value.w<=0.) return;
+    float radius=params[3];
+    bool ordered=params[4]>0.;
+    uint rank=siteRank(i,ordered);
     float3 p=sites[i].state.value.xyz;
-    int3 key=siteCell(p,step.w);
-    if(step.x==1.) {
-        uint j=siteBucket(key,mask);
+    int3 key=siteCell(p,radius);
+    uint own=siteBucket(key,mask);
+    if(pass==1u) {
         for(;;) {
             uint old=empty;
-            if(atomic_compare_exchange_weak_explicit(table+j,&old,i,memory_order_relaxed,memory_order_relaxed)) return;
+            if(atomic_compare_exchange_weak_explicit(table+own,&old,rank,memory_order_relaxed,memory_order_relaxed)) return;
             if(old==empty) continue;
-            if(all(siteCell(sites[old].state.value.xyz,step.w)==key)) {
-                atomic_fetch_min_explicit(table+j,i,memory_order_relaxed);
+            if(all(siteCell(sites[siteRank(old,ordered)].state.value.xyz,radius)==key)) {
+                atomic_fetch_min_explicit(table+own,rank,memory_order_relaxed);
                 return;
             }
-            j=(j+1)&mask;
+            own=(own+1u)&mask;
         }
+    }
+    // The representative is fixed before this pass. Only the extra
+    // status bits can change, and a pass only reads bits set earlier.
+    for(;;) {
+        uint flags=atomic_load_explicit(table+own,memory_order_relaxed);
+        if((flags&rankMask)==rank) {
+            if(flags&accepted) return;
+            break;
+        }
+        if(flags==empty || all(siteCell(sites[siteRank(flags&rankMask,ordered)].state.value.xyz,radius)==key)) {
+            sites[i].right.w=0.;
+            return;
+        }
+        own=(own+1u)&mask;
     }
     for(int z=-2;z<=2;z++) for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
         int3 cell=key+int3(x,y,z);
@@ -81,17 +107,22 @@ kernel void spaceSites(uint i [[thread_position_in_grid]],device ModelSite *site
         for(;;) {
             uint other=atomic_load_explicit(table+j,memory_order_relaxed);
             if(other==empty) break;
-            float3 q=sites[other].state.value.xyz;
-            if(all(siteCell(q,step.w)==cell)) {
-                if(other<i && (all(cell==key) || distance_squared(p,q)<step.w*step.w)) {
+            uint next=other&rankMask;
+            float3 q=sites[siteRank(next,ordered)].state.value.xyz;
+            if(all(siteCell(q,radius)==cell)) {
+                bool active=pass==2u || (pass==3u ? (other&accepted)!=0u : (other&rejected)==0u);
+                if(next<rank && active && distance_squared(p,q)<radius*radius) {
+                    if(pass==2u && ordered) return;
+                    if(pass==3u) atomic_fetch_or_explicit(table+own,rejected,memory_order_relaxed);
                     sites[i].right.w=0.;
                     return;
                 }
                 break;
             }
-            j=(j+1)&mask;
+            j=(j+1u)&mask;
         }
     }
+    if(pass==2u && ordered) atomic_fetch_or_explicit(table+own,accepted,memory_order_relaxed);
 }
 """
 }
