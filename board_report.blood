@@ -20,6 +20,9 @@ priv struct BoardReport {
     crossings: u64 = 0
     returns: u64 = 0
     near_cards: u64 = 0
+    // A close pair is only a spacing hint. Report separately from actual
+    // overlaps so an agent can leave an intentional cluster untouched.
+    close_pairs: u64 = 0
     issues: Vec<str> = []
     truncated: bool = false
 }
@@ -61,6 +64,10 @@ priv fn board_copy(s: State,id: u64) -> str {
     ""
 }
 
+priv fn report_rect(c:BoardCard) -> ui.Rect {
+    ui.Rect { x:c.x,y:c.y,w:c.width,h:c.height }
+}
+
 priv fn board_report(p: Patch) -> BoardReport {
     let s = State { patch: p.clone(),pointer: point(-500.0,-500.0) }
     fit(mut s,960.0,600.0)
@@ -81,12 +88,15 @@ priv fn board_report(p: Patch) -> BoardReport {
         report.cards.push(BoardCard { node: if group { .None } else { .Some(id) },
             group: if group { .Some(p.nodes[id].group) } else { .None }, x: r.x,y: r.y,width: r.w,height: r.h })
     }
-    if s.scale < 0.28 { report.issues.push("Very small at fit. Fold a run of operations or bring distant cards closer.") }
+    // At 24% a regular tile is 50 pt wide and the jack pitch is still
+    // 10.56 pt. Below that, a full-size inspection is a better guide.
+    if s.scale < 0.24 { report.issues.push("Very small at fit. Fold a run of operations or bring distant cards closer.") }
     for i in 0..ids.len() {
-        let a = report.cards[i]
+        let a = report_rect(report.cards[i])
         for j in 0..i {
-            let b = report.cards[j]
-            if a.x < b.x+b.width && a.x+a.width > b.x && a.y < b.y+b.height && a.y+a.height > b.y {
+            let b = report_rect(report.cards[j])
+            if layout_too_close(a,b,MIN_COLUMN_GAP,MIN_ROW_GAP) { report.close_pairs+=1 }
+            if layout_too_close(a,b,0.0,0.0) {
                 report.issues.push("Overlap between ${card_name(s,ids[j])} and ${card_name(s,ids[i])}.")
                 if report.issues.len() == 8 { report.truncated = true; return move report }
             }

@@ -84,12 +84,12 @@ The server rereads the file on each graph request and rechecks the contents unde
 | Tool | How to use it |
 | --- | --- |
 | `vessel_get_graph` | Read `revision`, `can_patch`, `can_review`, `graph.groups`, `graph.nodes`, `graph.active`, explicit `wires` and hex `colours`. |
-| `vessel_get_guide` | Use `topic` with `start`, `remix`, `layout`, `colour`, `performance`, `illustrations`, `trim`, `volumes`, `beads` or `trails`. The last five include worked patches. |
+| `vessel_get_guide` | Ask for `start`, `remix`, `layout`, `colour` or `performance` for guidance. The `modeling`, `illustrations`, `trim`, `volumes`, `beads`, `trails` and `fireworks` topics include runnable patches. |
 | `vessel_list_nodes` | Discover the 112 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
 | `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
-| `vessel_list_presets` | Read the thirteen gallery names under `presets`. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and six modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
@@ -99,6 +99,21 @@ Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. 
 ## Multiple Outputs
 
 Use `set_output` with an Output ID to choose the main view. Use `view:"board"` to inspect simultaneous previews. To route scenes to a single screen, [connect Switcher](outputs.md#author-with-an-agent) to the textures feeding those Outputs. Read `vessel_describe_node` for the complete lane list.
+
+## Build a kinetic ring
+
+![Glacier, a twisted ring of blue metal fins with warm reflective edges](glacier.png)
+
+1. Start on an empty board and call `vessel_get_graph`. Keep its revision. The example uses node IDs 0–15 and group IDs 1–2. On an existing project, remap every reference and keep the rest of the board intact.
+2. Call `vessel_get_guide` with `{"topic":"modeling"}`. Pass the returned `ops` to `vessel_preview_patch` with `arrange:true`, the current `base_revision`, `time:0.75` and `simulate:{}`. The preview leaves the original untouched.
+3. Supply the same revision and `from_preview` set to the returned `preview_id`. Hold time fixed and use `simulate:{"bass":1}` to see the fins turn. A third preview with `view:"board"` lets you inspect the cables and the layout report.
+4. Apply the chosen draft once, using its revision and `from_preview`. The signal overrides stay in the previews. Confirm the saved graph with `vessel_get_diagnostics` and `vessel_render_frame`.
+
+Open **Inlay** to see how Mesh Bevel shapes the cube before two stretches flatten it into a fin. Noise Texture, Colour Ramp and [PBR Texture](materials.md) shade the prototype. **Orbit** places 90 copies along the tangent of a closed Arc. Change Step roll from 6° to 4° for one full twist. The smoothed bass signal adds to the rotation. Speed moves the fins along the path even in silence.
+
+![The Inlay and Orbit groups in Glacier. Bass passes through Smooth before turning the fins.](glacier-board.png)
+
+[Open the editable board](reference/Glacier.vessel) · [Build a train along a path](procedural-modeling.md#try-a-nine-car-train)
 
 ## Travel, lighting and local signals
 
@@ -198,7 +213,9 @@ For example, if this returns preview 2, send `{"base_revision":12,"from_preview"
 
 Both image tools accept `view: "output"` (default) and `view: "board"` (1920 × 1200). Output normally returns 864 × 540. An Aspect Ratio node produces a centered crop of that image. For example, 1:1 gives 540 × 540 and 9:16 gives 304 × 540. The editor’s Fit and Fill modes only affect the view.
 
-A board preview includes a `layout` report. Use the card bounds, fit percentage and issues to check overlaps, obstructed cables and long labels. Text hints estimate available space. Inspect the actual board PNG too. At most 96 cards, 192 cables and eight issues are inspected or reported before `truncated` signals a partial result. Try `arrange: true` on new boards. On an existing board, use `arrange: false` and place additions explicitly to preserve the artist’s layout.
+Read `vessel_get_guide` with `topic="layout"`. Use a left-to-right run into Output, stack parallel sources in socket order and put longer leads above or below busy branches. Leave 150–210 units between card edges and 104–140 between rows. For a tall bundle, start with 220 across. On an existing board leave both coordinates off a new node for automatic placement near its neighbours. Supply both to place it yourself.
+
+A board preview includes a `layout` report. `close_pairs` counts card pairs with gaps below 112 horizontally and 80 vertically at once. Treat it as a spacing suggestion. `near_cards` counts cables skimming another card. `crossings` and `returns` flag intersecting paths and backward runs. Below 32% zoom the editor uses compact tiles. If the graph feels small, fold a run of operations before tightening every gap. Use the card bounds, fit percentage and issues to check overlaps, obstructed cables and long labels. Text hints estimate available space. Inspect the actual board PNG too. At most 96 cards, 192 cables and eight issues are inspected or reported before `truncated` signals a partial result. Try `arrange: true` on new boards. On an existing board, use `arrange: false` to preserve the artist’s layout.
 
 The optional `simulate` object replaces live levels for this frame. Compare `{"time":0.72,"simulate":{"bass":0}}` and `{"time":0.72,"simulate":{"bass":1}}` on Spectrum. Omitted levels in a simulation are zero. The clock defaults to 17:00. Simulated inputs, `time`, `view` and `review` never carry over to another request.
 

@@ -130,12 +130,23 @@ priv fn group_card(s: State, id: u64, hovered: u64, w: f32, h: f32, mut v: ui.Vi
             v.col("body",ui.Box { w: .Fixed(width),h: .Fixed(f.height*z),style: back }) { v =>
                 let pad_x = ui.Insets.xy(GUTTER*z,0.0)
                 v.row("title",ui.Box { h: .Fixed(GROUP_BAR*z),align: .Center,pad: pad_x,justify: .SpaceBetween }) { v =>
-                    v.row("name",ui.Box { w: .Fixed(171.0*z),align: .Center,gap: 10.0*z }) { v =>
-                        heading(mut v,"chevron","›",18.0*text)
-                        heading(mut v,"name",group_name(g),14.0*text)
-                    }
+                    // Budget the same name width at rest and on hover. For
+                    // longer titles use the arrow alone in the Ports zone.
+                    let title = group_name(g)
+                    let count = "${f.count}"
                     let edit = hovered == id && !s.proof
-                    label(mut v,"edit",if edit { "Ports  ↗" } else { "${f.count}" },if edit { ink() } else { muted() },11.5*text)
+                    let font = ui.Font { size_pt:font_stop(11.5*text) }
+                    let gap = 10.0*z
+                    let lead = v.measure_text("›",ui.Font { size_pt:font_stop(18.0*text),face:ui.FACE_SEMIBOLD })+gap
+                    let needed = lead+v.measure_text(title,ui.Font { size_pt:font_stop(14.0*text),face:ui.FACE_SEMIBOLD })
+                    let room = GROUP_INNER*z-gap-1.0
+                    let link = if needed+v.measure_text("Ports  ↗",font) <= room { "Ports  ↗" } else { "↗" }
+                    let space = room-std.f32.max(v.measure_text(count,font),v.measure_text(link,font))
+                    v.row("name",ui.Box { w: .Fixed(space),align: .Center,gap }) { v =>
+                        heading(mut v,"chevron","›",18.0*text)
+                        heading(mut v,"name",title,14.0*text)
+                    }
+                    label(mut v,"edit",if edit { link } else { count },if edit { ink() } else { muted() },11.5*text)
                 }
                 v.row("separator",ui.Box { h: .Fixed((GROUP_BODY-GROUP_BAR)*z),pad: pad_x }) { v =>
                     v.rect("rule",ui.Box { h: .Fixed(z),w: .Fixed(GROUP_INNER*z),style: v.style(ui.Style { bg: .Some(rgb(61,62,66)) }) })

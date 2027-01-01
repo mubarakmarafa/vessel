@@ -94,14 +94,20 @@ priv struct LayoutRow { id: u64, socket: f32, top: f32, height: f32, weight: f32
 @derive(Copy)
 priv struct LayoutBlock { start: u64, base: f32, weight: f32 }
 
-priv const ROW_GAP: f32 = 44.0
-priv const COLUMN_GAP: f32 = 64.0
+// Leave room to follow a lead across the grid. These are edge-to-edge
+// distances, independent of the variable width of groups and Output.
+priv const ROW_GAP: f32 = 104.0
+priv const COLUMN_GAP: f32 = 156.0
+// Preserve an artist's tighter spacing when there is still enough
+// clearance to follow a cable. Match the MCP layout report.
+priv const MIN_COLUMN_GAP: f32 = 112.0
+priv const MIN_ROW_GAP: f32 = 80.0
 priv const WIRE_WEIGHT: f32 = 256.0
 
 // Group frames extend 36 units above their members and 16 below.
 priv fn row_step(rows: Vec<LayoutRow>, i: u64) -> f32 {
     let frame = i+1 < rows.len() && rows[i].group != rows[i+1].group
-    rows[i].height + if frame { 60.0 } else { ROW_GAP }
+    rows[i].height + ROW_GAP + if frame { 52.0 } else { 0.0 }
 }
 
 // After subtracting the cumulative row heights, non-overlap is simply a
@@ -214,7 +220,7 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order, space: f32 = 0.0, sibl
         }
         // Leave a longer run for a fan to open up before the bend.
         if space == 0.0 {
-            if inputs > 1 { gap[c-1] = COLUMN_GAP+2.0 }
+            if inputs > 1 { gap[c-1] = COLUMN_GAP+24.0 }
         } else {
             if c > 0 { gap[c-1] = std.f32.max(gap[c-1],fan_gap(inputs,space)) }
             gap[c] = std.f32.max(gap[c],fan_gap(uses[id],space))
@@ -276,10 +282,10 @@ priv fn place_cards(cards: Vec<LayoutCard>, order: Order, space: f32 = 0.0, sibl
         }
     }
     // Unplugged cards belong on a separate shelf, not in a single tall column.
-    let span = std.f32.ceil(std.f32.sqrt(loose.len().to_f32()*1.6))*(CARD+COLUMN_GAP)
+    let span = std.f32.ceil(std.f32.sqrt(loose.len().to_f32()*2.0))*(CARD+COLUMN_GAP)
     if right < span { right = span }
     let x: f32 = 0.0
-    let y = if bottom == 0.0 { 0.0 } else { bottom+52.0 }
+    let y = if bottom == 0.0 { 0.0 } else { bottom+ROW_GAP }
     at = loose.len()
     while at > 0 {
         at -= 1
@@ -372,18 +378,18 @@ priv fn keep_composition(s:State,cards:Vec<LayoutCard>,order:Order,proposal:Vec<
     let proposed = layout_bounds(cards,order.ids,proposal)
     let span = std.f32.max(current.w,current.h*2.13)
     let next = std.f32.max(proposed.w,proposed.h*2.13)
-    if span>3072.0 || span>next*1.15 { return false }
+    if span>3880.0 || span>next*1.15 { return false }
     for i in 0..order.ids.len() {
         let a = order.ids[i]
         for j in 0..i {
             let b = order.ids[j]
-            if layout_too_close(layout_rect(cards[a],old[a]),layout_rect(cards[b],old[b]),32.0) { return false }
+            if layout_too_close(layout_rect(cards[a],old[a]),layout_rect(cards[b],old[b]),MIN_COLUMN_GAP,MIN_ROW_GAP) { return false }
         }
     }
     let clean = true
     let leads:Vec<CableTrace> = []
     for link in scene.links {
-        if old[link.src].x+cards[link.src].width+32.0>old[link.dst].x { return false }
+        if old[link.src].x+cards[link.src].width+MIN_COLUMN_GAP>old[link.dst].x { return false }
         let path=layout_trace(cards,old,link)
         for id in order.ids {
             if id!=link.src && id!=link.dst && touches_box(path,layout_rect(cards[id],old[id]),22.0) { return false }
@@ -395,6 +401,20 @@ priv fn keep_composition(s:State,cards:Vec<LayoutCard>,order:Order,proposal:Vec<
     }
     // A hand-routed fork is worth keeping if the alternative tangles it.
     if clean {
+        // An aligned caption over a particular control is authored
+        // information. Keep it with that column on a clean, compact
+        // board, even if a fresh arrangement saves a few pixels.
+        if span <= next*1.10 {
+            for item in scene.loose {
+                if cards[item].kind != NOTE { continue }
+                let floor = old[item].y+cards[item].height
+                for target in scene.ids {
+                    let drop = old[target].y-floor
+                    if drop>=MIN_ROW_GAP && drop<=ROW_GAP*2.0 &&
+                        std.f32.abs(old[target].x-old[item].x)<=16.0 { return true }
+                }
+            }
+        }
         leads = []
         for link in scene.links {
             let path = layout_trace(cards,proposal,link)

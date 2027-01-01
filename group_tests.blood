@@ -405,3 +405,29 @@ test "entering a large fitted group exposes the first editable row and folding r
     assert s.fitted && on_board(s) && s.focused_section == 0
     assert std.f32.abs(s.scale-original)<0.001 && std.f32.abs(origin.x-s.pan.x)<0.001 && std.f32.abs(origin.y-s.pan.y)<0.001
 }
+
+test "a folded frequency band keeps its full title and a stable Ports target" {
+    let s = grouped_pair()
+    edit_group(mut s,1)
+    port_edit(mut s,.Name("1350–7800 Hz"))
+    port_edit(mut s,.Apply(true))
+    fit(mut s,1360.0,790.0)
+    let scene=ui.Scene.open<Msg>(64,1360.0,790.0)
+    defer scene.close()
+    let shell=ui.Window.headless(.Dark)
+    let key=ui.key("root").child("canvas").child("fold4").child("bundle4").child("body").child("title")
+    for z in [0.32f32,0.457,0.68,1.0] {
+        s.scale=z
+        let origin=point(s.faces[4].x,s.faces[4].y)
+        s.pan=point(420.0-origin.x*z,210.0-origin.y*z)
+        s.pointer=point(-5.0,-5.0)
+        let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(plain)=scene.rect_of(key.child("name").child("name")) else {assert false;return}
+        s.pointer=point(420.0+(GROUP_W-30.0)*z,210.0+GROUP_BAR*0.5*z)
+        let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(title)=scene.rect_of(key.child("name").child("name")) else {assert false;return}
+        let .Some(link)=scene.rect_of(key.child("edit")) else {assert false;return}
+        assert title.x==plain.x && title.w==plain.w && title.w>0.0
+        assert title.x+title.w+2.0<link.x && link.x+link.w<=420.0+GROUP_W*z
+    }
+}

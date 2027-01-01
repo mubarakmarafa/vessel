@@ -7,7 +7,7 @@ test "Arrange keeps gallery cables and captions in view and converges in one tra
         let before = encode_patch(s.patch)
         arrange(mut s,1440.0,900.0)
         let layout = board_report(s.patch)
-        assert layout.fit_percent >= 28 && layout.issues.len() == 0
+        assert layout.fit_percent >= 28 && layout.issues.len() == 0 && layout.close_pairs == 0
         assert layout.cables > 0 && layout.returns == 0 && !layout.truncated
         let after = encode_patch(s.patch)
         arrange(mut s,960.0,600.0)
@@ -25,11 +25,11 @@ test "guide boards keep a visible input and individually traceable paths" {
         let .Some(p) = preset(name) else { assert false; return }
         let layout = board_report(p)
         assert layout.crossings == 0 && layout.returns == 0 && layout.near_cards == 0
-        assert layout.fit_percent >= 33 && layout.visible_cards >= 8
+        assert layout.fit_percent >= 28 && layout.visible_cards >= 8 && layout.close_pairs == 0
         let s = State { patch:move p }
         arrange(mut s,960.0,600.0)
         let auto = board_report(s.patch)
-        assert auto.cables == layout.cables && auto.crossings == 0 && auto.fit_percent >= 30
+        assert auto.cables == layout.cables && auto.crossings == 0 && auto.fit_percent >= 28 && auto.close_pairs == 0
     }
 }
 
@@ -164,11 +164,19 @@ test "Arrange preserves legible folded studies and a second Arrange cannot drift
     for entry in library.boards {
         let s = State { patch: entry.patch.clone() }
         let before = board_report(s.patch)
-        assert before.issues.is_empty() && before.near_cards==0 && before.fit_percent>=28
+        assert before.issues.is_empty() && before.near_cards==0 && before.close_pairs==0
+        // On a minimum-size screen folded models can use the overview.
+        // The initial window must still show the actual controls.
+        fit(mut s,1360.0,790.0)
+        assert s.scale>=OVERVIEW_ZOOM && on_board(s)
+        fit(mut s,960.0,600.0)
+        assert s.scale>=0.24 && on_board(s)
         arrange(mut s,960.0,600.0)
         let a = board_report(s.patch)
-        assert a.issues.is_empty() && a.near_cards==0 && a.fit_percent>=28
+        assert a.issues.is_empty() && a.near_cards==0 && a.fit_percent>=24 && a.close_pairs==0
         assert a.cables==before.cables && a.returns==0 && a.crossings<=before.crossings
+        fit(mut s,1360.0,790.0)
+        assert s.scale>=OVERVIEW_ZOOM && on_board(s)
         let once = encode_patch(s.patch)
         arrange(mut s,1440.0,900.0)
         assert encode_patch(s.patch)==once && s.undo.len()<=1
@@ -199,5 +207,94 @@ test "A stack of new groups has no authored positions to preserve" {
             let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
             assert encode_patch(s.patch)==original
         }
+    }
+}
+
+test "layout reports a narrow gutter once and never mistakes it for an overlap" {
+    let p = Patch { nodes:[node(ICO,0.0,0.0),node(CUBE,0.0,0.0)] }
+    p.nodes[1].x = wide(p.nodes[0])+111.0
+    let near = board_report(p)
+    assert near.close_pairs == 1 && near.issues.is_empty()
+    p.nodes[1].x += 1.0
+    assert board_report(p).close_pairs == 0
+    p.nodes[1].x = 0.0
+    p.nodes[1].y = tall(p.nodes[0])+79.0
+    assert board_report(p).close_pairs == 1
+    p.nodes[1].y += 1.0
+    assert board_report(p).close_pairs == 0
+}
+
+test "compact note headings wrap in place on a narrow board" {
+    let p = Patch { nodes:[node(NOTE,120.0,390.0)] }
+    store_note(mut p,0,Note {title:"A working landscape",text:"Try it."})
+    let s = State {patch:move p,viewport:point(960.0,600.0),scale:0.25}
+    let scene=ui.Scene.open<Msg>(64,960.0,600.0)
+    defer scene.close()
+    let shell=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let card=ui.key("root").child("canvas").child("place0").child("plane").child("card")
+    let .Some(box)=scene.rect_of(card) else {assert false; return}
+    for key in ["first","last"] {
+        let .Some(line)=scene.rect_of(card.child("pair").child(key)) else {assert false;return}
+        assert line.y>=box.y && line.y+line.h<=box.y+box.h
+        assert line.w<box.w-4.0 && line.h>7.0
+    }
+}
+
+test "tall overview groups can show a two-line name and their member count" {
+    let s=grouped_pair()
+    edit_group(mut s,1)
+    port_edit(mut s,.Name("Alpine pass"))
+    port_edit(mut s,.Add(4,2))
+    port_edit(mut s,.Apply(true))
+    fit(mut s,960.0,540.0)
+    s.scale=0.208
+    s.pan=point(270.0-s.faces[4].x*s.scale,140.0-s.faces[4].y*s.scale)
+    let scene=ui.Scene.open<Msg>(64,960.0,540.0)
+    defer scene.close()
+    let shell=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let card=ui.key("root").child("canvas").child("place4").child("plane").child("card")
+    let .Some(box)=scene.rect_of(card) else {assert false;return}
+    let .Some(name)=scene.rect_of(card.child("pair").child("last")) else {assert false;return}
+    let .Some(row)=scene.rect_of(card.child("count")) else {assert false;return}
+    assert name.y+name.h<=row.y+0.5 && row.y+row.h<=box.y+box.h
+}
+
+test "existing captions keep their column on a clean arranged graph" {
+    let .Some(p)=preset("Spectrum") else {assert false;return}
+    let s=State {patch:move p}
+    let before=encode_patch(s.patch)
+    arrange(mut s,960.0,600.0)
+    assert encode_patch(s.patch)==before && s.undo.len()==0
+    // Once the layout is damaged, even an aligned note must not
+    // prevent a repair. Undo should recover exactly the user's move.
+    s.patch.nodes[12].y=s.patch.nodes[13].y
+    let crowded=encode_patch(s.patch)
+    assert !board_report(s.patch).issues.is_empty()
+    arrange(mut s,960.0,600.0)
+    let a=board_report(s.patch)
+    assert a.issues.is_empty() && a.close_pairs==0 && s.undo.len()==1
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==crowded
+}
+
+test "two Waves with different modes retain their qualifiers at 23 percent fit" {
+    let s=State { patch:Patch {nodes:[node(WAVE,300.0,500.0),Node {detail:2,..node(WAVE,660.0,500.0)}]},
+        viewport:point(960.0,600.0),scale:0.23 }
+    s.patch.nodes[0].detail=0
+    assert tile_detail(s,0)=="Around" && tile_detail(s,1)=="Y"
+    assert overview_title(CPU)=="CPU" && overview_title(GPU_LOAD)=="GPU" && overview_title(EXPOSURE)=="EV"
+    let scene=ui.Scene.open<Msg>(64,960.0,600.0)
+    defer scene.close()
+    let shell=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    for id in 0..2 {
+        let card=ui.key("root").child("canvas").child("place$id").child("plane").child("card")
+        let .Some(box)=scene.rect_of(card) else {assert false;return}
+        let .Some(title)=scene.rect_of(card.child("title")) else {assert false;return}
+        let .Some(qualifier)=scene.rect_of(card.child("detail")) else {assert false;return}
+        assert qualifier.x>box.x && qualifier.x+qualifier.w<box.x+box.w
+        assert title.y+title.h<=qualifier.y && qualifier.y+qualifier.h<=box.y+box.h
     }
 }

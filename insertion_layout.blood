@@ -5,22 +5,22 @@ namespace vessel
 // pass may move them or depend on the current viewport.
 priv fn beside_card(cards:Vec<LayoutCard>,xy:Vec<Point>,id:u64,e:LayoutLink) -> Point {
     if e.src == id {
-        return point(xy[e.dst].x-cards[id].width-96.0,xy[e.dst].y+e.to_y-e.from_y)
+        return point(xy[e.dst].x-cards[id].width-COLUMN_GAP,xy[e.dst].y+e.to_y-e.from_y)
     }
-    point(xy[e.src].x+cards[e.src].width+96.0,xy[e.src].y+e.from_y-e.to_y)
+    point(xy[e.src].x+cards[e.src].width+COLUMN_GAP,xy[e.src].y+e.from_y-e.to_y)
 }
 
 priv fn insertion_cost(cards:Vec<LayoutCard>,placed:Vec<u64>,xy:Vec<Point>,id:u64,leads:Vec<LayoutLink>,fixed:Vec<CableTrace>) -> f32 {
     let box = layout_rect(cards[id],xy[id])
     for peer in placed {
-        if layout_too_close(box,layout_rect(cards[peer],xy[peer]),ROW_GAP) { return 1e18 }
+        if layout_too_close(box,layout_rect(cards[peer],xy[peer]),MIN_COLUMN_GAP,ROW_GAP) { return 1e18 }
     }
     let cost:f32 = 0.0
     for wire in fixed { if touches_box(wire,box,24.0) { cost += 10000.0 } }
     for e in leads {
         let target = beside_card(cards,xy,id,e)
         let dx = xy[e.dst].x-xy[e.src].x-cards[e.src].width
-        if dx < ROW_GAP { cost += 1200.0 }
+        if dx < MIN_COLUMN_GAP { cost += 1200.0 }
         let dy = std.f32.abs(xy[id].y-target.y)
         cost += 0.13*std.f32.abs(xy[id].x-target.x)+0.09*dy
         let trace = layout_trace(cards,xy,e)
@@ -48,28 +48,28 @@ priv fn position_addition(cards:Vec<LayoutCard>,placed:Vec<u64>,known:Vec<bool>,
         return
     }
     let best:f32 = 1e17
-    let keep = point(bounds.x,bounds.y+bounds.h+72.0)
+    let keep = point(bounds.x,bounds.y+bounds.h+ROW_GAP)
     let goals:Vec<Point> = []
     for e in leads {
         let goal = beside_card(cards,xy,id,e)
         if goals.len() > 0 {
             let a = goals[0]
-            let left = if e.src == id { a.x-96.0 } else { goal.x-96.0 }
-            let right = if e.src == id { goal.x+96.0 } else { a.x+96.0 }
-            if right-left >= 2.0*ROW_GAP { goals.push(point((left+right)*0.5,(a.y+goal.y)*0.5)) }
+            let left = if e.src == id { a.x-COLUMN_GAP } else { goal.x-COLUMN_GAP }
+            let right = if e.src == id { goal.x+COLUMN_GAP } else { a.x+COLUMN_GAP }
+            if right-left >= 2.0*MIN_COLUMN_GAP { goals.push(point((left+right)*0.5,(a.y+goal.y)*0.5)) }
         }
         goals.push(goal)
         if goals.len() >= 8 { break }
     }
     for goal in goals {
-        let xs = [goal.x,goal.x-48.0,goal.x+48.0,goal.x-cards[id].width-84.0,goal.x+cards[id].width+84.0]
+        let xs = [goal.x,goal.x-COLUMN_GAP+MIN_COLUMN_GAP,goal.x+COLUMN_GAP-MIN_COLUMN_GAP,goal.x-cards[id].width-COLUMN_GAP,goal.x+cards[id].width+COLUMN_GAP]
         for x in xs {
             let ys:Vec<f32> = [goal.y]
             for peer in placed {
                 let r = layout_rect(cards[peer],xy[peer])
-                if x+cards[id].width+ROW_GAP <= r.x || x >= r.x+r.w+ROW_GAP { continue }
-                ys.push(r.y-cards[id].height-64.0)
-                ys.push(r.y+r.h+64.0)
+                if x+cards[id].width+MIN_COLUMN_GAP <= r.x || x >= r.x+r.w+MIN_COLUMN_GAP { continue }
+                ys.push(r.y-cards[id].height-ROW_GAP)
+                ys.push(r.y+r.h+ROW_GAP)
             }
             for y in ys {
                 xy[id] = point(x,y)
@@ -112,7 +112,7 @@ priv fn fill_openings(cards:Vec<LayoutCard>,free:Vec<bool>,mut xy:Vec<Point>) {
         let cursor = origin
         let bottom = origin.y
         for id in pending {
-            if cursor.x > origin.x+1750.0 { cursor = point(origin.x,bottom+80.0) }
+            if cursor.x > origin.x+1750.0 { cursor = point(origin.x,bottom+ROW_GAP) }
             xy[id] = cursor
             bottom = std.f32.max(bottom,cursor.y+cards[id].height)
             cursor.x += cards[id].width+COLUMN_GAP

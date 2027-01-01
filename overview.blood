@@ -9,6 +9,10 @@ priv fn overview_title(kind: u64) -> str {
     if kind == CURVE_TUBE { return "Tube" }
     if kind == MESH_CIRCLE { return "Mesh Circ" }
     if kind == CLOCK { return "Time" }
+    if kind == CPU { return "CPU" }
+    if kind == GPU_LOAD { return "GPU" }
+    if kind == RAM { return "RAM" }
+    if kind == EXPOSURE { return "EV" }
     if kind == TRANSFORM { return "Xform" }
     if kind == SWITCHER { return "Switch" }
     if kind == SCATTER { return "Inst." }
@@ -99,33 +103,44 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
     if folded(s,id) || n.kind == NOTE || n.kind == CONTROL {
         if span < 15.0 || height < 13.0 { return }
         let name = board_caption(s,id)
+        let note = !folded(s,id) && n.kind == NOTE
+        let long = (note || folded(s,id)) && v.measure_text(name,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }) > span
         if !folded(s,id) {
-            if height >= 35.0 { node_icon(s,n.kind,0.80,mut v) }
             if n.kind == CONTROL && note_at(s.patch,id).title.is_empty() &&
                 v.measure_text(name,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }) > span { name = "Ctrl ${id+1}" }
         }
-        // A bank of small previews may have only its group names for labels.
-        // Keep full words where possible, including two short lines in the
-        // space otherwise occupied by the hidden member count.
-        if folded(s,id) && v.measure_text(name,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }) > span {
+        // Fit the title before the member count. Two lines let a tall
+        // narrow tile keep a whole name, such as Alpine pass.
+        if long {
             size = 9.0
             let small = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }
             let snug = ui.Font { size_pt: 8.5,face: ui.FACE_SEMIBOLD }
             if v.measure_text(name,small) > span && v.measure_text(name,snug) <= span { size=8.5 }
-            else if v.measure_text(name,small) > span && height >= 22.0 && height < 32.0 {
+            else if v.measure_text(name,small) > span && height >= 22.0 {
+                // Compare rendered widths, not character counts. Avoid
+                // leaving the first word on a line by itself if a later
+                // break balances the heading better.
+                let split:u64 = 0
+                let best = span+1.0
                 for i in 1..name.len {
                     if name.byte(i) != 32 || i+1 == name.len { continue }
-                    let left = name[0..i]
-                    let right = name[i+1..name.len]
-                    if v.measure_text(left,small) > span || v.measure_text(right,small) > span { continue }
+                    let a = v.measure_text(name[0..i],snug)
+                    let b = v.measure_text(name[i+1..name.len],snug)
+                    if a>span || b>span || a==0.0 || b==0.0 { continue }
+                    let score = std.f32.abs(a-b)
+                    if score < best { best=score;split=i }
+                }
+                if split!=0 {
                     v.col("pair",ui.Box { align: .Center,gap: 0.0 }) { v =>
-                        heading(mut v,"first",left,8.5)
-                        heading(mut v,"last",right,8.5)
+                        heading(mut v,"first",name[0..split],8.5)
+                        heading(mut v,"last",name[split+1..name.len],8.5)
                     }
+                    if folded(s,id) && height >= 43.0 { label(mut v,"count","${s.faces[id].count} nodes",muted(),9.0) }
                     return
                 }
             }
         }
+        if !folded(s,id) && height >= 35.0 { node_icon(s,n.kind,0.80,mut v) }
         name = fitted_caption(mut v,name,span,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD })
         heading(mut v,"name",name,size)
         if folded(s,id) && height >= 32.0 { label(mut v,"count","${s.faces[id].count} nodes",muted(),9.0) }
@@ -141,13 +156,15 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
     if size == 10.0 && v.measure_text(name,font) > span { size = 9.0; font = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD } }
     if width >= 44.0 && v.measure_text(name,font) > span { name = fitted_caption(mut v,name,span,font) }
     let named = height >= 13.0 && v.measure_text(name,font) <= span
+    let compact = height >= 41.0 && height < 46.0 && width >= 44.0
     if !named || (width >= 40.0 && height >= 35.0) {
-        let icon = clamp((if width < height { width } else { height })-5.0,6.0,if height < 43.0 { 12.0 } else { 14.0 })
+        let limit = if compact && edit_choices(n.kind,true) { 10.0 } else if height < 43.0 { 12.0 } else { 14.0 }
+        let icon = clamp((if width < height { width } else { height })-5.0,6.0,limit)
         node_icon(s,n.kind,icon/16.0,mut v)
     }
     if named { heading(mut v,"title",name,size) }
     if height >= 37.0 && width >= 36.0 && tile_sample(n) { tile_colour(s,id,width,mut v) }
-    else if height >= 46.0 && width >= 44.0 {
+    else if (height >= 46.0 && width >= 44.0) || (compact && edit_choices(n.kind,true)) {
         let detail = tile_detail(s,id)
         if detail != "" && v.measure_text(detail,ui.Font { size_pt: 9.0 }) <= span {
             label(mut v,"detail",detail,muted(),9.0)
