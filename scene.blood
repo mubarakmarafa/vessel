@@ -130,9 +130,15 @@ priv fn encode_modifiers(p: Patch, branch: Branch, live: Signals, first: u64, en
         let slot = first+i
         let header = draw_size(slot)
         std.buf.set(mut data,header,n.kind.to_f32())
-        std.buf.set(mut data,header+1,n.detail.to_f32())
+        let mode = n.detail.to_f32()
         let amount = control_value(p,unpack(branch.warps[j]),live)
-        std.buf.set(mut data,header+2,if n.kind == TWIST || n.kind == ROTATE { amount*RAD } else { amount*0.01 })
+        if n.kind == BEND {
+            let t = tuning(p,unpack(branch.warps[j]))
+            mode = t.values[9]+6.0*t.values[10]
+            amount *= t.values[1]*0.01
+        }
+        std.buf.set(mut data,header+1,mode)
+        std.buf.set(mut data,header+2,if n.kind == TWIST || n.kind == ROTATE || n.kind == BEND { amount*RAD } else { amount*0.01 })
         if !field_program(p,n.field,live,live.seconds,mut data,FIRST_WARP+slot,life_channel(p,unpack(branch.warps[j]),1)) { return false }
         store_pose(mut data,header+100,branch.after[j])
     }

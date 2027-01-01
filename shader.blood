@@ -801,6 +801,7 @@ float3 transformPosition(constant float* m, float3 v) {
 float3 unitOr(float3 p, float3 fallback) {
     return dot(p,p) > 1.e-12 ? normalize(p) : fallback;
 }
+${bend_shader()}
 // The same field program works on a placement site, a shared prototype or
 // an entire object. For an instance, the site operation leaves its mesh rigid.
 float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,uint end,uint id,float time,
@@ -810,7 +811,7 @@ float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,ui
         uint mode=uint(d[ptr+1]), count=uint(d[ptr+3]);
         // Every vertex of a shared prototype sees the same scale and rotation.
         // This lets a spatial field articulate instances without tearing faces.
-        float3 domain=(prototype && (d[ptr]==65 || d[ptr]==68)) ? site : p;
+        float3 domain=(prototype && (d[ptr]==65 || d[ptr]==68 || (d[ptr]==$BEND && mode<6))) ? site : p;
         float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram,lattice,life,distance);
         float amount=d[ptr+2]*clamp(w,-10.,10.);
         if (d[ptr]==65) {
@@ -820,6 +821,8 @@ float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,ui
                 p[mode]*=factor;
                 n[mode]/=max(factor,1.e-4);
             }
+        } else if (d[ptr]==$BEND) {
+            bendPoint(p,n,mode%6,amount);
         } else if (d[ptr]==54 || d[ptr]==68) {
             uint j=(mode+1)%3, k=(mode+2)%3;
             float a=d[ptr]==68 ? amount : p[mode]*amount;

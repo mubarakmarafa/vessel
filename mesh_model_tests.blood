@@ -157,3 +157,58 @@ test "Metal samples and instances indexed meshes and reuses the static buffer ac
         assert frame(mut gpu,plan,zero,zero,true) != 0
     }
 }
+
+test "Bend keeps the root plane fixed and maps a neutral unit to a quarter circle in all six planes" {
+    let angles = [0u64,1,2,3,4,5]
+    let axes = [2u64,2,1,1,3,3]
+    let targets = [1u64,3,2,3,1,2]
+    for mode in angles {
+        let axis = mesh_direction(axes[mode])
+        let toward = mesh_direction(targets[mode])
+        assert bend_point(toward,mode,1.0) == toward
+        let q = bend_point(axis,mode,90.0*RAD)
+        let r = 2.0/3.14159265f32
+        assert v_length(v_sub(q,v_mul(v_add(axis,toward),r))) < 0.00001
+        let back = bend_point(axis,mode,-90.0*RAD)
+        assert v_length(v_sub(back,v_mul(v_sub(axis,toward),r))) < 0.00001
+    }
+    let p = mesh_board(BEND)
+    assert accepts(p,0,1,false)
+    assert typed_value(BEND,false,"57°") == .Some(57)
+    let t = tuning(p,1)
+    t.values[1] = -75.0
+    t.values[9] = 3.0
+    t.values[10] = 1.0
+    store_tuning(mut p,1,t)
+    let .Some(loaded) = decode_patch(encode_patch(p)) else { assert false; return }
+    let plan = evaluate(loaded,0.0)
+    assert plan.warning.is_empty() && std.buf.get(plan.mesh.data,MODIFIERS+1) == 9.0
+    assert near_cut(std.buf.get(plan.mesh.data,MODIFIERS+2),-0.75*45.0*RAD)
+}
+
+@timeout(ms: 60000)
+test "Metal bends placement positions along the same circular arc as the CPU cage" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = path_train()
+        p.nodes.push(Node { value: 90,src: 1,..node(BEND,0.0,0.0) })
+        let before = read_model_sites(mut gpu,p,0.0)
+        assert before.len() == 9*16
+        p.nodes[3].src = 6
+        for mode in 0..6 {
+            let t = tuning(p,6)
+            t.values[9] = mode.to_f32()
+            store_tuning(mut p,6,t)
+            let after = read_model_sites(mut gpu,p,0.0)
+            assert after.len() == before.len()
+            for i in 0..9 {
+                let expected = bend_point(model_xyz(before,16*i),mode,90.0*RAD)
+                assert v_length(v_sub(expected,model_xyz(after,16*i))) < 0.00001
+            }
+        }
+    }
+}

@@ -47,6 +47,11 @@ priv fn modify_cage(p: Patch,id: u64,live: Signals,mut m: Cage) -> bool {
         return true
     }
     let mode = n.detail.to_u64()
+    if n.kind == BEND {
+        let t = tuning(p,id)
+        mode = t.values[9].to_u64()
+        amount *= t.values[1]*0.01
+    }
     let normals: Vec<V3> = if n.kind == DISPLACE && mode == 0 { point_normals(m,false) } else { [] }
     let ctx = CurveSample { index: 0,phase: 0.0,live: live.clone() }
     for i in 0..m.points.len() {
@@ -57,6 +62,8 @@ priv fn modify_cage(p: Patch,id: u64,live: Signals,mut m: Cage) -> bool {
             m.points[i] = if mode == 3 { v_mul(q,factor) } else {
                 v_add(q,v_mul(mesh_direction(mode+1),component(q,mode)*(factor-1.0)))
             }
+        } else if n.kind == BEND {
+            m.points[i] = bend_point(q,mode,amount*RAD*w)
         } else if n.kind == TWIST || n.kind == ROTATE {
             let angle = amount*RAD*w*if n.kind == TWIST { component(q,mode) } else { 1.0 }
             m.points[i] = rotate_point(q,mode,angle)
