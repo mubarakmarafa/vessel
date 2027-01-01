@@ -135,3 +135,24 @@ test "ten individually monitored scenes form two cable banks with no crossed Swi
     assert d.fit_percent >= 19 && d.crossings == 0 && d.near_cards == 0
     for hint in d.issues { assert hint.starts_with("Very small") }
 }
+
+test "tiny monitor banks keep the Switch caption and a two-word group name inside the card" {
+    let p = Patch {nodes:[node(CUBE,220.0,390.0),node(RENDER,500.0,390.0),node(SWITCHER,680.0,390.0)]}
+    section(mut p,"Nebula Flight",[0,1],[port(1,"View",OUTLET)])
+    let s = State { patch:move p,viewport:point(960.0,600.0),scale:0.195 }
+    sync_faces(mut s)
+    let scene=ui.Scene.open<Msg>(64,960.0,600.0)
+    defer scene.close()
+    let shell=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let canvas=ui.key("root").child("canvas")
+    let card=canvas.child("place0").child("plane").child("card")
+    let .Some(box)=scene.rect_of(card) else {assert false; return}
+    for key in ["first","last"] {
+        let .Some(line)=scene.rect_of(card.child("pair").child(key)) else {assert false; return}
+        assert line.y>=box.y-0.5 && line.y+line.h<=box.y+box.h+0.5
+        assert line.w<box.w-4.0 && line.h>7.0
+    }
+    assert overview_title(SWITCHER)=="Switch"
+    assert scene.rect_of(canvas.child("place2").child("plane").child("card").child("title")).is_some()
+}

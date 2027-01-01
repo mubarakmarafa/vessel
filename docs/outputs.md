@@ -1,6 +1,6 @@
 # A wall of live pictures
 
-[Download Signal Room](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.12/Signal-Room.vessel) and open it with **⌘O** in Preview 12 or later. It contains ten editable groups and eleven Outputs. The big one on the right starts on Quill. Click **Lightwell** in the Switcher to cut to refracted light, or **Nebula Flight** to move through the stars. Use **Audio → Test bands** to try the audio connections in silence.
+[Download Signal Room](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Signal-Room.vessel) and open it with **⌘O** in Preview 12 or later. It contains ten editable groups and eleven Outputs. The big one on the right starts on Quill. Double-click Switch to zoom in. Click **Lightwell** in the Switcher to cut to refracted light, or **Nebula Flight** to move through the stars. Use **Audio → Test bands** to try the audio connections in silence.
 
 ![Ten feeds and the current scene in the native Vessel editor](signal-room.png)
 

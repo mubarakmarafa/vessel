@@ -10,6 +10,7 @@ priv fn overview_title(kind: u64) -> str {
     if kind == MESH_CIRCLE { return "Mesh Circ" }
     if kind == CLOCK { return "Time" }
     if kind == TRANSFORM { return "Xform" }
+    if kind == SWITCHER { return "Switch" }
     if kind == SCATTER { return "Inst." }
     if kind == VECTOR { return "Vec." }
     if kind == MATERIAL { return "Mat." }
@@ -94,7 +95,7 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
     let size = if width < 44.0 { 9.0 } else { 10.0 }
     // Reserve the actual jack and one point of breathing room at either
     // edge. A fixed ten-point inset unnecessarily shortens Transform at 27%.
-    let span = width-if s.scale >= MIN_SOCKET_ZOOM { 15.0*socket_scale(s.scale)+2.0 } else { 6.0 }
+    let span = width-if s.scale >= MIN_SOCKET_ZOOM { 15.0*socket_scale(s.scale)+2.0 } else if folded(s,id) { 4.0 } else { 6.0 }
     if folded(s,id) || n.kind == NOTE || n.kind == CONTROL {
         if span < 15.0 || height < 13.0 { return }
         let name = board_caption(s,id)
@@ -102,6 +103,28 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
             if height >= 35.0 { node_icon(s,n.kind,0.80,mut v) }
             if n.kind == CONTROL && note_at(s.patch,id).title.is_empty() &&
                 v.measure_text(name,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }) > span { name = "Ctrl ${id+1}" }
+        }
+        // A bank of small previews may have only its group names for labels.
+        // Keep full words where possible, including two short lines in the
+        // space otherwise occupied by the hidden member count.
+        if folded(s,id) && v.measure_text(name,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }) > span {
+            size = 9.0
+            let small = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }
+            let snug = ui.Font { size_pt: 8.5,face: ui.FACE_SEMIBOLD }
+            if v.measure_text(name,small) > span && v.measure_text(name,snug) <= span { size=8.5 }
+            else if v.measure_text(name,small) > span && height >= 22.0 && height < 32.0 {
+                for i in 1..name.len {
+                    if name.byte(i) != 32 || i+1 == name.len { continue }
+                    let left = name[0..i]
+                    let right = name[i+1..name.len]
+                    if v.measure_text(left,small) > span || v.measure_text(right,small) > span { continue }
+                    v.col("pair",ui.Box { align: .Center,gap: 0.0 }) { v =>
+                        heading(mut v,"first",left,8.5)
+                        heading(mut v,"last",right,8.5)
+                    }
+                    return
+                }
+            }
         }
         name = fitted_caption(mut v,name,span,ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD })
         heading(mut v,"name",name,size)
