@@ -10,16 +10,14 @@ struct SiteFrame { float3 center, right, axis; float size, spin; };
 
 SiteFrame curvePoint(uint id,constant Params &u,constant float* d,constant float* samples,
                      constant float* ram,texture3d<half> lattice) {
-    float t=d[300]+float(id)*d[301];
-    // Keep an inclusive last sample on a stationary open curve.
-    if(t>1.0000005 || (d[307]>0. && t>=1.)) t=fract(t);
+    float t=siteFactor(id,d);
     float taper=1.;
     PathFrame f=siteFrame($TRIM,min(t,1.),0.,d,taper);
     float3 p=transformPosition(d+320,1.15*f.point);
     float3 right=transformVector(d+320,f.side);
     float3 axis=transformVector(d+320,f.velocity);
     float spin=d[304]+float(id)*d[305];
-    if(d[356]>0.) spin+=6.2831853*fieldValueAt($RAMP_PROGRAM,uint(d[356]),id,u.time,p,d,samples,ram,lattice);
+    if(d[356]>0.) spin+=6.2831853*fieldValueAt($RAMP_PROGRAM,uint(d[356]),id,u.time,p,d,samples,ram,lattice,float2(0.),t);
     return {p,right,axis,taper*d[303],spin};
 }
 
@@ -29,6 +27,7 @@ void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,con
     float3 center, x, y;
     float size;
     bool visible;
+    float distance=siteFactor(id,d);
     if(d[4]==$CURVE_POINTS+1 || d[4]==$DISTRIBUTE_FACES+1) {
         SiteFrame f=d[4]==$DISTRIBUTE_FACES+1 ? facePoint(id,u,d,samples,ram,lattice,surface) : curvePoint(id,u,d,samples,ram,lattice);
         float3 p=transformPosition(d+332,f.center);
@@ -39,15 +38,15 @@ void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,con
             // Differentiate the entire source deformation at the site.
             // The copy stays rigid even when the underlying path bends.
             float3 n=x, a=x, b=x;
-            center=deform(p,n,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
-            float3 tip=deform(p+.001*z,a,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
-            float3 edge=deform(p+.001*x,b,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice);
+            center=deform(p,n,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice,float2(0.),distance);
+            float3 tip=deform(p+.001*z,a,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice,float2(0.),distance);
+            float3 edge=deform(p+.001*x,b,p,false,0,uint(d[372]),id,u.time,d,samples,ram,lattice,float2(0.),distance);
             z=unitOr(tip-center,z);
             x=unitOr(edge-center,x);
         }
-        visible=fieldValue(2,id,u.time,center,d,samples,ram,lattice)>=.5;
-        size=f.size*d[3]*fieldValue(0,id,u.time,center,d,samples,ram,lattice);
-        float roll=f.spin+fieldValue(1,id,u.time,center,d,samples,ram,lattice);
+        visible=fieldValue(2,id,u.time,center,d,samples,ram,lattice,distance)>=.5;
+        size=f.size*d[3]*fieldValue(0,id,u.time,center,d,samples,ram,lattice,distance);
+        float roll=f.spin+fieldValue(1,id,u.time,center,d,samples,ram,lattice,distance);
         if(d[344]==3.) { x=float3(1,0,0); z=float3(0,0,1); }
         float3 pole=abs(z.y)<.95 ? float3(0,1,0) : float3(1,0,0);
         y=unitOr(cross(z,x),normalize(cross(z,pole)));
@@ -66,14 +65,15 @@ void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,con
     }
     settle(out.state,float4(center,size),step);
     out.right=float4(x,visible?1.:0.);
-    out.up=float4(y,0.);
+    out.up=float4(y,distance);
 }
 
 float3 modelTarget(uint v,uint id,constant Params &u,constant float *d,constant float *samples,
                    constant float *ram,constant float *shot,texture3d<half> lattice,
                    device const ModelSite *sites,thread float3 &normal,thread float3 &center,
-                   thread float3 &pattern,thread bool &visible) {
+                   thread float3 &pattern,thread float3 &objectNormal,thread bool &visible) {
     pattern=unitMesh(v,d,normal,shot);
+    objectNormal=prototypeNormal(normal,v,d);
     float3 p=pattern*d[1];
     uint index=id;
     for(uint i=0;i<uint(d[375]);i++) {
@@ -86,7 +86,7 @@ float3 modelTarget(uint v,uint id,constant Params &u,constant float *d,constant 
         center=site.state.value.xyz;
         p=transformPosition(stage+4,p);
         normal=transformVector(stage+4,normal);
-        p=deform(p,normal,center,true,uint(stage[2]),uint(stage[3]),local,u.time,d,samples,ram,lattice);
+        p=deform(p,normal,center,true,uint(stage[2]),uint(stage[3]),local,u.time,d,samples,ram,lattice,float2(0.),site.up.w);
         float3 x=site.right.xyz,y=site.up.xyz;
         float3x3 basis=float3x3(x,y,cross(x,y));
         p=center+(basis*p)*site.state.value.w;
@@ -94,7 +94,7 @@ float3 modelTarget(uint v,uint id,constant Params &u,constant float *d,constant 
     }
     p=transformPosition(d+308,p);
     normal=transformVector(d+308,normal);
-    return deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram,lattice);
+    return deform(p,normal,p,false,uint(d[373]),uint(d[374]),id,u.time,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
 }
 """
 }

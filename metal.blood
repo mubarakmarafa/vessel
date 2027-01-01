@@ -113,6 +113,7 @@ priv linear struct Renderer {
     library: Obj
     follower: Option<Obj> = .None
     face_scan: Option<Obj> = .None
+    models: Option<ModelPipelines> = .None
     caustics: Option<CausticGPU> = .None
     art: Illustrator = Illustrator {}
     media: Option<MediumGPU> = .None
@@ -352,9 +353,10 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _, library, follower, face_scan, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _, library, follower, face_scan, models, caustics, art, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if follower is .Some(pipe) { Metal.release(pipe) }
     if face_scan is .Some(pipe) { Metal.release(pipe) }
+    if models is .Some(m) { close_models(m) }
     if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
     if media is .Some(resources) { close_medium(resources) }
@@ -408,10 +410,15 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     Metal.values(r,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     let height = std.buf.get(mesh.data,PAINT+3).to_u64()
     let mapped = !shadow && (height > 0 || std.buf.get(mesh.data,PAINT) > 0.0)
-    if !shadow && mesh.vertices > 0 {
+    if shadow {
+        if mesh.motion.mode == MODEL_SITES && gpu.models is .Some(m) { Metal.setRender(r,m.shadow) }
+        else { Metal.setRender(r,gpu.shadow_pipe) }
+    } else if mesh.vertices > 0 {
         let gas = mapped && std.buf.get(mesh.data,379) == 4.0 && std.buf.get(mesh.data,PAINT) > 0.0 && std.buf.get(mesh.data,356) > 0.0
-        if gpu.coverage is .Some(aa) {
-            let diffuse = std.buf.get(mesh.data,354) >= 0.88 && std.buf.get(mesh.data,355) <= 0.03
+        let diffuse = std.buf.get(mesh.data,354) >= 0.88 && std.buf.get(mesh.data,355) <= 0.03
+        if mesh.motion.mode == MODEL_SITES && gpu.models is .Some(m) {
+            Metal.setRender(r,if gas { m.scatter } else if mapped { m.textured } else if diffuse { m.matte } else { m.solid })
+        } else if gpu.coverage is .Some(aa) {
             Metal.setRender(r,if gas { aa.scatter } else if mapped { aa.textured } else if diffuse { aa.matte } else { aa.solids })
         } else { Metal.setRender(r,if gas { gpu.scatter } else if mapped { gpu.textured } else { gpu.solids }) }
     }
@@ -493,7 +500,6 @@ priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram:
         if !solid && shadow { break }
         if solid {
             Metal.setDepth(r,gpu.state)
-            if shadow { Metal.setRender(r,gpu.shadow_pipe) }
         } else {
             Metal.setDepth(r,gpu.additive)
             Metal.setRender(r,if coverage is .Some(aa) { aa.points } else { gpu.points })

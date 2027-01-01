@@ -1,0 +1,248 @@
+namespace vessel
+
+// Profile edits operate on the moving frame, before a trim or sweep. A
+// complete path (including a profiled path) occupies one bounded ArcMap.
+// The same measured distances are used by sweeps, motion and instancing.
+priv const PROFILE_DEPTH: u64 = 8
+priv const TAU_PATH: f32 = 6.28318530718
+
+priv fn profile_segments(p: Patch,start: u64,live: Signals) -> u64 {
+    let id = start
+    let steps: u64 = 4
+    for _ in 0..(PROFILE_DEPTH+1) {
+        if id >= p.nodes.len() { return 0 }
+        let n = p.nodes[id]
+        if !curve_profile(n.kind) {
+            let base = if n.kind == SVG_PATH { 512 } else { driven(p,n,live).to_u64() }
+            return if base > steps { base } else { steps }
+        }
+        let t = tuning(p,id)
+        let turns = std.f32.abs(t.values[if n.kind == OFFSET_CURVE { 3 } else { 8 }])
+        let required = clamp(std.f32.ceil(turns*24.0),4.0,512.0).to_u64()
+        if required > steps { steps = required }
+        id = n.src
+    }
+    0
+}
+priv fn profile_phase(p: Patch,t: Tuning,live: Signals) -> f32 {
+    let angle = t.values[4]*RAD
+    let src = unpack(t.links[4])
+    if src >= p.nodes.len() { return angle }
+    let n = p.nodes[src]
+    if n.kind == CLOCK { return angle+live.seconds*0.0078539816*driven(p,n,live) }
+    angle+TAU_PATH*source_value(p,n,live,src)
+}
+
+// Cache keys use evaluated inputs. A stationary board with an advancing
+// scene clock can keep its map. Only connected clock or spectrum fields
+// make it time dependent. The graph revision also clears the cache.
+priv fn field_stamp(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64) {
+    if left == 0 || id >= p.nodes.len() { return }
+    left -= 1
+    let n = p.nodes[id]
+    key.push(id.to_f32())
+    key.push(n.kind.to_f32())
+    if source_kind(n.kind) {
+        key.push(source_value(p,n,live,id))
+        return
+    }
+    key.push(driven(p,n,live))
+    key.push(n.detail.to_f32())
+    if n.kind == CLOCK { key.push(live.seconds) }
+    if n.kind == SPECTRUM {
+        for i in 0..SPECTRUM_BINS { key.push(if live.listening { spectrum_bin(live,i) } else { 0.0 }) }
+    }
+    if n.kind == FLOAT_CURVE {
+        let t = tuning(p,id)
+        for slot in PROFILE_ROWS { key.push(t.values[slot]) }
+    }
+    field_stamp(p,n.src,live,mut key,mut left)
+    field_stamp(p,n.field,live,mut key,mut left)
+}
+priv fn profile_stamp(p: Patch,start: u64,live: Signals) -> Vec<f32> {
+    let key: Vec<f32> = []
+    let id = start
+    for _ in 0..(PROFILE_DEPTH+1) {
+        if id >= p.nodes.len() { break }
+        let n = p.nodes[id]
+        key.push(id.to_f32())
+        key.push(n.kind.to_f32())
+        key.push(n.detail.to_f32())
+        if !curve_profile(n.kind) {
+            if n.kind == BEZIER_SEGMENT {
+                for a in bezier_controls(p,id,live) { key.push(a.x); key.push(a.y); key.push(a.z) }
+            }
+            break
+        }
+        let t = tuning(p,id)
+        key.push(driven(p,n,live))
+        key.push(t.values[1])
+        for i in 1..model_rows(n.kind) {
+            let slot = PROFILE_ROWS[i]
+            key.push(if n.kind == OFFSET_CURVE && slot == 4 { profile_phase(p,t,live) } else { model_control(p,id,slot,t,live) })
+        }
+        let left: u64 = 32
+        field_stamp(p,n.field,live,mut key,mut left)
+        id = n.src
+    }
+    move key
+}
+
+priv fn profile_fraction(map: ArcMap,i: u64) -> f32 {
+    let u = i.to_f32()/PATH_STEPS.to_f32()
+    if map.distance.len() < 2 { return u }
+    let n = map.distance.len()-1
+    if i == PATH_STEPS { return 1.0 }
+    let t = u*n.to_f32()
+    let k = t.to_u64()
+    let distance = map.distance[k]+(t-k.to_f32())*(map.distance[k+1]-map.distance[k])
+    distance/map.distance[n]
+}
+priv fn spline_point(u: f32,detail: u16) -> V3 {
+    let x = u*5.0
+    let span = if x >= 5.0 { 4 } else { x.to_u64() }
+    spline_sample(span,x-span.to_f32(),detail)
+}
+priv fn profile_frame(map: ArcMap,i: u64) -> FramePoint {
+    if !map.frames.is_empty() { return map.frames[i] }
+    let u = i.to_f32()/PATH_STEPS.to_f32()
+    let detail = map.detail.to_f32()
+    if map.kind == ARC {
+        let sweep = detail*RAD
+        let angle = sweep*u
+        let side = V3 { x: std.f32.cos(angle),y: std.f32.sin(angle) }
+        return FramePoint { at: v_mul(side,0.76),velocity: v_mul(V3 { x: -side.y,y: side.x },0.76*sweep),side }
+    }
+    if map.kind == HELIX {
+        let rate = detail*0.62831853
+        let angle = rate*u+3.6
+        let side = V3 { y: std.f32.cos(angle),z: std.f32.sin(angle) }
+        return FramePoint { at: V3 { x: 2.0*u-1.0,y: 0.34*side.y,z: 0.34*side.z },
+            velocity: V3 { x: 2.0,y: -0.34*side.z*rate,z: 0.34*side.y*rate },side }
+    }
+    if map.kind == SPLINE {
+        let a = std.f32.max(0.0,u-0.00048828125)
+        let b = std.f32.min(1.0,u+0.00048828125)
+        let velocity = v_mul(v_sub(spline_point(b,map.detail),spline_point(a,map.detail)),1.0/(b-a))
+        return FramePoint { at: spline_point(u,map.detail),velocity,side: perpendicular(v_unit(velocity,V3 { x: 1.0 })) }
+    }
+    let x = u*map.spans.to_f32()
+    let span = if i == PATH_STEPS { map.spans-1 } else { x.to_u64() }
+    let points = [V3 {};4]
+    for j in 0..4 {
+        let a = map.points[span*3+j]
+        points[j] = V3 { x: a.x,y: a.y }
+    }
+    let frame = cubic_3d(points,x-span.to_f32())
+    let velocity = v_mul(frame.velocity,map.spans.to_f32())
+    if v_length(velocity) < 0.00001 { velocity = v_sub(points[3],points[0]) }
+    FramePoint { velocity,side: perpendicular(v_unit(velocity,V3 { x: 1.0 })),..frame }
+}
+priv fn turned_side(f: FramePoint,angle: f32) -> V3 {
+    let tangent = v_unit(f.velocity,V3 { x: 1.0 })
+    v_add(v_mul(f.side,std.f32.cos(angle)),v_mul(v_cross(tangent,f.side),std.f32.sin(angle)))
+}
+
+// Carry a minimum-twist frame on the displaced path. Close the residual
+// roll gradually around a loop, instead of leaving a jump at its seam.
+priv fn rebuild_frame(mut map: ArcMap) {
+    let last = PATH_STEPS
+    if map.closed && v_length(v_sub(map.frames[0].at,map.frames[last].at)) > 0.0001 { map.closed = false }
+    let reference = map.frames[0]
+    let prev = v_unit(reference.velocity,V3 { x: 1.0 })
+    let side = reference.side
+    for i in 0..(last+1) {
+        let a = if i > 0 { i-1 } else if map.closed { last-1 } else { 0 }
+        let b = if i < last { i+1 } else if map.closed { 1 } else { last }
+        let speed = if a == i || b == i { last.to_f32() } else { 0.5*last.to_f32() }
+        let velocity = v_mul(v_sub(map.frames[b].at,map.frames[a].at),speed)
+        let tangent = v_unit(velocity,prev)
+        side = transport_side(side,prev,tangent)
+        map.frames[i].velocity = velocity
+        map.frames[i].side = side
+        prev = tangent
+    }
+    if !map.closed { return }
+    let first = map.frames[0].side
+    let end = map.frames[last].side
+    let correction = std.f32.atan2(v_dot(v_cross(end,first),prev),v_dot(end,first))
+    for i in 1..last {
+        map.frames[i].side = turned_side(map.frames[i],correction*i.to_f32()/last.to_f32())
+    }
+    map.frames[last] = map.frames[0]
+}
+
+priv fn measure_profile(mut map: ArcMap) -> bool {
+    let count = LENGTH_STEPS/PATH_STEPS
+    let scale = 1.0/PATH_STEPS.to_f32()
+    let total: f64 = 0.0
+    let prev = map.frames[0].at
+    map.distance.reserve(LENGTH_STEPS+1)
+    map.distance.push(0.0)
+    for i in 0..PATH_STEPS {
+        let a = map.frames[i]
+        let b = map.frames[i+1]
+        let controls = [a.at,v_add(a.at,v_mul(a.velocity,scale/3.0)),v_sub(b.at,v_mul(b.velocity,scale/3.0)),b.at]
+        for j in 1..(count+1) {
+            let p = cubic_3d(controls,j.to_f32()/count.to_f32()).at
+            total += v_length(v_sub(p,prev)).to_f64()
+            map.distance.push(total.to_f32())
+            prev = p
+        }
+    }
+    total > 0.000001 && std.f64.is_finite(total)
+}
+
+priv fn profiled_path(p: Patch,id: u64,source: ArcMap,live: Signals) -> ArcMap {
+    if !original_path(source.kind) { return ArcMap {} }
+    let n = p.nodes[id]
+    let t = tuning(p,id)
+    let result = ArcMap { kind: n.kind,closed: source.closed,spans: 1 }
+    result.frames.reserve(PATH_STEPS+1)
+    let offset = n.kind == OFFSET_CURVE
+    let amount = driven(p,n,live)*0.01*t.values[1]*0.01
+    let start = if offset { 1.0 } else { model_control(p,id,3,t,live)*0.01 }
+    let tip = model_control(p,id,if offset { 6 } else { 4 },t,live)*0.01
+    let exponent = if offset { 1.0 } else { std.f32.max(0.1,model_control(p,id,6,t,live)) }
+    let angle = if offset { profile_phase(p,t,live) } else { model_control(p,id,7,t,live)*RAD }
+    let turns = model_control(p,id,if offset { 3 } else { 8 },t,live)
+    if !offset && source.closed { turns = std.f32.round(turns) }
+    let ctx = CurveSample { phase: 0.0,index: 0,live: live.clone() }
+    for i in 0..(PATH_STEPS+1) {
+        let f = profile_frame(source,i)
+        let u = profile_fraction(source,i)
+        let weight: f32 = 1.0
+        if n.field != NONE {
+            ctx.phase = u
+            ctx.index = i
+            let budget: u64 = 32
+            weight = trim_field(p,n.field,ctx,mut budget) ?? return ArcMap {}
+        }
+        let scale = amount*(start+(tip-start)*std.f32.pow(u,exponent))*weight
+        let side = turned_side(f,angle+TAU_PATH*turns*u)
+        if offset { f.at = v_add(f.at,v_mul(side,clamp(scale,-24.0,24.0))) }
+        else {
+            f.radius = clamp(f.radius*scale,0.0,16.0)
+            f.side = side
+        }
+        result.frames.push(f)
+    }
+    if offset { rebuild_frame(mut result) }
+    if result.closed { result.frames[PATH_STEPS] = result.frames[0] }
+    if !measure_profile(mut result) { return ArcMap {} }
+    move result
+}
+priv fn profile_map(p: Patch,start: u64,live: Signals) -> ArcMap {
+    let chain: Vec<u64> = []
+    let id = start
+    while id < p.nodes.len() && curve_profile(p.nodes[id].kind) {
+        if chain.len() == PROFILE_DEPTH { return ArcMap {} }
+        chain.push(id)
+        id = p.nodes[id].src
+    }
+    if id >= p.nodes.len() || !original_path(p.nodes[id].kind) { return ArcMap {} }
+    let map = arc_map(p,id,live)
+    while chain.try_pop() is .Some(next) { map = profiled_path(p,next,map,live) }
+    map.stamp = profile_stamp(p,start,live)
+    move map
+}

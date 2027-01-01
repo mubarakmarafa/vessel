@@ -17,6 +17,7 @@ priv struct ArcMap {
     points: Vec<Point> = []
     controls: [V3;4] = [V3 {};4]
     frames: Vec<FramePoint> = []
+    stamp: Vec<f32> = []
 }
 
 // Match the five uniform cubic spans in pathFrame. Arc and Helix already
@@ -38,6 +39,7 @@ priv fn spline_sample(i: u64,u: f32,detail: u16) -> V3 {
 priv fn arc_map(p: Patch,src: u64,live: Signals = Signals {}) -> ArcMap {
     if src >= p.nodes.len() { return ArcMap {} }
     let n = p.nodes[src]
+    if curve_profile(n.kind) { return profile_map(p,src,live) }
     if n.kind == BEZIER_SEGMENT { return bezier_map(bezier_controls(p,src,live)) }
     let detail = primitive_detail(n)
     let map = ArcMap { kind: n.kind,detail,closed: n.kind == ARC && detail == 360 }
@@ -87,7 +89,19 @@ priv fn cache_curve(mut clock: CurveClock,p: Patch,src: u64,live: Signals = Sign
         while clock.maps.len() <= src { clock.maps.push(ArcMap {}) }
     }
     let n = p.nodes[src]
-    if n.kind == BEZIER_SEGMENT {
+    if curve_profile(n.kind) {
+        let stamp = profile_stamp(p,src,live)
+        if clock.maps[src].kind != n.kind || clock.maps[src].stamp != stamp {
+            if profile_segments(p,src,live) == 0 || n.src >= p.nodes.len() || !original_path(p.nodes[n.src].kind) {
+                clock.maps[src] = ArcMap {}
+                return
+            }
+            cache_curve(mut clock,p,n.src,live)
+            let next = profiled_path(p,src,clock.maps[n.src],live)
+            next.stamp = move stamp
+            clock.maps[src] = move next
+        }
+    } else if n.kind == BEZIER_SEGMENT {
         let controls = bezier_controls(p,src,live)
         if clock.maps[src].kind != n.kind || clock.maps[src].controls != controls {
             clock.maps[src] = bezier_map(controls)
@@ -130,11 +144,12 @@ priv fn pack_trim(p: Patch,id: u64,live: Signals,clock: CurveClock,at: u64,mut d
     let src = if trimmed { p.nodes[id].src } else { id }
     if src >= p.nodes.len() || !original_path(p.nodes[src].kind) { return false }
     let path = p.nodes[src]
-    let segments = if path.kind == SVG_PATH && at == TRIM_SHAPE { 512 } else { driven(p,path,live).to_u64() }
+    let segments = if curve_profile(path.kind) { profile_segments(p,src,live) } else if path.kind == SVG_PATH && at == TRIM_SHAPE { 512 } else { driven(p,path,live).to_u64() }
     if segments < 2 || segments > 512 { return false }
     let cut = Cut { span: 1.0 }
     if trimmed { cut = trim_cut(p,id,live,clock) ?? return false }
     if src < clock.maps.len() && clock.maps[src].kind == path.kind &&
+       (!curve_profile(path.kind) || clock.maps[src].stamp == profile_stamp(p,src,live)) &&
        (path.kind != BEZIER_SEGMENT || clock.maps[src].controls == bezier_controls(p,src,live)) {
         return pack_arc(clock.maps[src],cut,segments,at,mut data)
     }

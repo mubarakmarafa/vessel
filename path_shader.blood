@@ -6,7 +6,8 @@ float3 readFrame3(constant float *p) { return float3(p[0],p[1],p[2]); }
 
 // Interpolate position and its derivatives from Hermite data. Storing
 // velocities in path units also preserves the cubic at low draw resolution.
-PathFrame sampledFrame(constant float *h,float t) {
+bool sampledPath(int k) { return k==$BEZIER_SEGMENT || k==$OFFSET_CURVE || k==$CURVE_RADIUS; }
+PathFrame sampledFrame(constant float *h,float t,thread float& radius,thread float& slope) {
     float x=saturate(t)*$PATH_STEPS;
     uint i=min(uint(x),uint($PATH_STEPS-1));
     constant float *a=h+$PATH_FRAME_BASE+i*$PATH_STRIDE;
@@ -29,7 +30,11 @@ PathFrame sampledFrame(constant float *h,float t) {
     side-=f*dot(f,side);
     if(dot(side,side)<1.e-10) side=cross(abs(f.z)>.95 ? float3(0,1,0) : float3(0,0,1),f);
     side=normalize(side);
-    return {pos,v,accel,side,-dot(side,unitSlope(v,accel))*f};
+    radius=mix(a[9],b[9],u);
+    slope=(b[9]-a[9])*float($PATH_STEPS);
+    float3 up=cross(f,side);
+    float spin=dot(up,readFrame3(b+6)-readFrame3(a+6))*float($PATH_STEPS);
+    return {pos,v,accel,side,-dot(side,unitSlope(v,accel))*f+spin*up};
 }
 """
 }

@@ -1,7 +1,7 @@
 namespace vessel
 
 priv fn primitive(k: u64) -> bool { (k >= MESH_GRID && k <= ICO) || (k >= MESH_LINE && k <= TORUS) || curve_path(k) }
-priv fn scalar(k: u64) -> bool { k == LIFETIME || k == FLOAT_CURVE || (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == FRACTAL || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI || k == MIX_FIELDS }
+priv fn scalar(k: u64) -> bool { k == SPLINE_PARAMETER || k == LIFETIME || k == FLOAT_CURVE || (k >= INDEX && k <= LESS) || k == RANDOM_VALUE || k == NOISE_TEXTURE || k == FRACTAL || k == RAM_HISTORY || k == WAVE || k == MATH || k == VECTOR || k == SPECTRUM || k == PROXIMITY || k == VORONOI || k == MIX_FIELDS }
 
 // Compact optional links. Zero means unplugged, patch IDs are bounded to 4095.
 priv fn packed(id: u64) -> u16 { if id == NONE { 0 } else { (id+1).to_u16() } }
@@ -31,6 +31,8 @@ priv fn compatible(p: Patch, src: u64, dst: u64, lane: u64) -> bool {
     if lane >= 3 {
         if depends_on(p,src,dst) { return false }
         let k = p.nodes[src].kind
+        if p.nodes[dst].kind == OFFSET_CURVE && lane == 4 { return source_kind(k) || k == CLOCK }
+        if curve_profile(p.nodes[dst].kind) { return source_kind(k) }
         if p.nodes[dst].kind == CURVE_POINTS && lane == 3 { return scalar(k) || source_kind(k) }
         if p.nodes[dst].kind == BURST || model_points(p.nodes[dst].kind) || p.nodes[dst].kind == BEZIER_SEGMENT { return source_kind(k) }
         if p.nodes[dst].kind == TRIM || p.nodes[dst].kind == CAMERA { return trim_input(k) }

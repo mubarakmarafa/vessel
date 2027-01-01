@@ -412,7 +412,7 @@ float3 pathVertex(uint v,constant float* d,thread float3& normal,constant float*
     PathFrame f=sweepFrame(d,piece,t,taper,fadeSlope);
     float3 tangent=normalize(f.velocity);
     float offset=taper*(float(v/6%strips+(q>>1))/float(strips)-.5)*d[303];
-    if(d[0]==48 || d[0]==49 || d[0]==70 || d[0]==101 || d[0]==$BEZIER_SEGMENT) {
+    if(d[0]==48 || d[0]==49 || d[0]==70 || d[0]==101 || sampledPath(int(d[0]))) {
         // Keep the fine path preview legible edge-on. A real Ribbon follows
         // its own twist and is independent of the viewing direction.
         float yaw=.53+d[348], pitch=-.46+d[347];
@@ -487,7 +487,7 @@ float3 solidVertex(uint v,constant float* d,thread float3& normal) {
 }
 float3 unitMesh(uint v,constant float* d,thread float3& normal,constant float* shot) {
     if(d[0]==73) return solidVertex(v,d,normal);
-    if((d[0]>=48 && d[0]<=51) || d[0]==70 || d[0]==101 || d[0]==$BEZIER_SEGMENT) return pathVertex(v,d,normal,shot);
+    if((d[0]>=48 && d[0]<=51) || d[0]==70 || d[0]==101 || sampledPath(int(d[0]))) return pathVertex(v,d,normal,shot);
     normal=float3(0,0,1);
     if(d[0]==17 && d[2]>0) return bevelVertex(v,uint(d[11]),d[2]*.01,normal);
     if(d[0]==18) {
@@ -522,7 +522,7 @@ float meshSmoothness(float kind, float detail) {
     if(kind==73) return 1.0;
     if(kind==17 && detail>0) return 1.0;
     if(kind==18) return detail>=3 ? 1. : .78;
-    if((kind>=48 && kind<=51) || kind==70 || kind==101 || kind==$BEZIER_SEGMENT) return 1.0;
+    if((kind>=48 && kind<=51) || kind==70 || kind==101 || sampledPath(int(kind))) return 1.0;
     return kind>=29 && kind<=31 ? 1.0 : 0.0;
 }
 
@@ -654,9 +654,22 @@ float volumeCells(float3 site,float frequency,float phase,int mode) {
 }
 
 ${bezier_shader()}
+// A layer evaluates fields at its own sample distance. Surface and
+// material stages can also recover the outer site of a nested assembly.
+float siteFactor(uint id,constant float *d) {
+    if(d[4]==$CURVE_POINTS+1) {
+        bool model=d[375]>0.;
+        uint first=model ? 332 : 300;
+        uint site=model ? id/max(1u,uint(d[335])) : id;
+        float t=d[first]+float(site)*d[first+1];
+        if(t>1.0000005 || (d[model?334:307]>0. && t>=1.)) t=fract(t);
+        return min(t,1.);
+    }
+    return saturate(float(id)/max(1.,d[7]-1.));
+}
 float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 site,
                    constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,
-                   float2 life=float2(0.)) {
+                   float2 life=float2(0.),float distance=-1.) {
     float v=0;
     float4 held=0;
     for(int i=int(instructionCount)-1;i>=0;i--) {
@@ -684,6 +697,7 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
                 i-=2;
                 break;
             }
+            case $SPLINE_PARAMETER: v=(distance>=0. ? distance : saturate(float(id)/max(1.,d[7]-1.)))*x; break;
             case 20: v=float(id)*x; break;
             case 21: v=time*.78539816*x; break;
             case 22: v=sin(v+d[ptr+2])*x; break;
@@ -769,10 +783,10 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
     return v;
 }
 float fieldValue(uint slot,uint id,float time,float3 site,constant float* d,
-                 constant float* samples,constant float* ram,texture3d<half> lattice) {
+                 constant float* samples,constant float* ram,texture3d<half> lattice,float distance=-1.) {
     uint count=uint(d[8+slot]);
     if(count==0) return slot==1 ? 0 : 1;
-    return fieldValueAt(12+slot*96,count,id,time,site,d,samples,ram,lattice);
+    return fieldValueAt(12+slot*96,count,id,time,site,d,samples,ram,lattice,float2(0.),distance);
 }
 float2 turn(float2 p,float a) {
     return float2(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a));
@@ -789,14 +803,14 @@ float3 unitOr(float3 p, float3 fallback) {
 // The same field program works on a placement site, a shared prototype or
 // an entire object. For an instance, the site operation leaves its mesh rigid.
 float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,uint end,uint id,float time,
-              constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.)) {
+              constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.),float distance=-1.) {
     for(uint i=first;i<end;i++) {
         uint ptr=$MODIFIERS+i*$WARP_FLOATS;
         uint mode=uint(d[ptr+1]), count=uint(d[ptr+3]);
         // Every vertex of a shared prototype sees the same scale and rotation.
         // This lets a spatial field articulate instances without tearing faces.
         float3 domain=(prototype && (d[ptr]==65 || d[ptr]==68)) ? site : p;
-        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram,lattice,life);
+        float w=count==0 ? 1. : fieldValueAt(ptr+4,count,id,time,domain,d,samples,ram,lattice,life,distance);
         float amount=d[ptr+2]*clamp(w,-10.,10.);
         if (d[ptr]==65) {
             float factor=mix(1.,d[ptr+2],saturate(w));
@@ -831,15 +845,15 @@ float3 deform(float3 p,thread float3 &n,float3 site,bool prototype,uint first,ui
     }
     return p;
 }
-float emissionAt(uint id,float time,float3 site,constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.)) {
+float emissionAt(uint id,float time,float3 site,constant float* d,constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.),float distance=-1.) {
     if(d[378]==0) return 0;
     uint count=uint(d[306]);
-    return d[378]*(count==0 ? 1. : saturate(fieldValueAt($LIGHT_PROGRAM,count,id,time,site,d,samples,ram,lattice,life)));
+    return d[378]*(count==0 ? 1. : saturate(fieldValueAt($LIGHT_PROGRAM,count,id,time,site,d,samples,ram,lattice,life,distance)));
 }
 float3 materialRamp(float3 base,uint id,float time,float3 site,constant float* d,
-                    constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.)) {
+                    constant float* samples,constant float* ram,texture3d<half> lattice,float2 life=float2(0.),float distance=-1.) {
     if (d[356] == 0) return base;
-    float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice,life);
+    float t = fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice,life,distance);
     t = saturate((t+d[359])/(1.0+d[359]));
     float m = clamp(d[358],.01,.99);
     if (d[376] < 0) {
@@ -1040,14 +1054,22 @@ Site placement(uint id,constant Params &u,constant float *d,constant float *samp
     return {center,fit,scale,spin,d[1],visible};
 }
 
+// Keep object coordinates and their normals together for object-space
+// material sampling, even after deforming and nesting the prototype.
+float3 prototypeNormal(float3 normal,uint v,constant float *d) {
+    if(d[0]!=17 || d[2]>0.) return normal;
+    float3 z=float3(0,0,(v/6)%2 ? 1 : -1);
+    return v<12 ? z : v<24 ? z.zxy : z.yzx;
+}
 float3 surfaceTarget(uint v,uint id,Site site,constant Params &u,constant float *d,constant float *samples,
                      constant float *ram,constant float *shot,texture3d<half> lattice,
-                     thread float3 &normal,thread float3 &localPoint,thread float3 &pattern) {
+                     thread float3 &normal,thread float3 &localPoint,thread float3 &pattern,thread float3 &objectNormal) {
     float3 center=site.center;
     localPoint=unitMesh(v,d,normal,shot);
     // Object space is the prototype before the instance and its modifiers.
     // Perspective-correct interpolation keeps the ink glued to the shape.
     pattern=localPoint;
+    objectNormal=prototypeNormal(normal,v,d);
     localPoint=transformPosition(d+320,localPoint*site.radius);
     normal=transformVector(d+320,normal);
     localPoint=deform(localPoint,normal,center,true,uint(d[372]),uint(d[373]),id,u.time,d,samples,ram,lattice);
@@ -1061,33 +1083,10 @@ float3 surfaceTarget(uint v,uint id,Site site,constant Params &u,constant float 
 
 ${motion_shader()}
 
-vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
-    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
-    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
-    constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
-    constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
+Surface finishSurface(uint id,constant Params &u,constant float *d,constant float *samples,constant float *ram,
+                      constant float *shot,texture3d<half> lattice,float3 p,float3 normal,
+                      float3 localPoint,float3 pattern,float3 center,float3 objectNormal,float distance=-1.) {
     int source=int(d[4])-1;
-    float3 p,center,normal,localPoint,pattern;
-    bool visible=true;
-    if(mode==$MODEL_SITES) {
-        p=modelTarget(v,id,u,d,samples,ram,shot,lattice,(device const ModelSite *)motion,normal,center,pattern,visible);
-        localPoint=pattern;
-    } else {
-        float3 offset=0;
-        Site site;
-        if(mode==$PLACEMENTS) {
-            device const PlacedMotion &m=((device const PlacedMotion *)motion)[id];
-            site=Site{m.centerFit.xyz,m.centerFit.w,m.size.x,m.offsetSpin.w,m.size.y,m.size.z>0};
-            offset=m.offsetSpin.xyz;
-        } else {
-            site=placement(id,u,d,samples,ram,lattice);
-        }
-        visible=site.visible;
-        center=site.center;
-        if(visible) p=surfaceTarget(v,id,site,u,d,samples,ram,shot,lattice,normal,localPoint,pattern)+offset;
-        if(mode==$SURFACE) p=motion[2*v].xyz;
-    }
-    if(!visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
     if(d[$PAINT+1]==1) pattern+=11.*float3(fieldRandom(id,1783),fieldRandom(id,1999),fieldRandom(id,9011));
     if(d[$PAINT+1]==2) pattern=p;
     if(d[$PAINT]>0) pattern*=d[$PAINT];
@@ -1125,10 +1124,43 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     if (u.tint < 0) color = customColor(u.tint);
     float2 clip=4.5*p.xy*float2(.625,1)*d[346]*(shot[12]>0. ? shot[12] : 1.)+w*float2(d[344],d[345]);
-    if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice);
+    if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice,float2(0.),distance);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
             float4(d[354],d[355],d[349],d[350]),float4(shadow,softness),
-            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal};
+            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice,float2(0.),distance),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal};
+}
+
+vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
+    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
+    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
+    constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
+    constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
+    float3 offset=0;
+    Site site;
+    if(mode==$PLACEMENTS) {
+        device const PlacedMotion &m=((device const PlacedMotion *)motion)[id];
+        site=Site{m.centerFit.xyz,m.centerFit.w,m.size.x,m.offsetSpin.w,m.size.y,m.size.z>0};
+        offset=m.offsetSpin.xyz;
+    } else {
+        site=placement(id,u,d,samples,ram,lattice);
+    }
+    if(!site.visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
+    float3 normal,localPoint,pattern,objectNormal;
+    float3 center=site.center;
+    float3 p=surfaceTarget(v,id,site,u,d,samples,ram,shot,lattice,normal,localPoint,pattern,objectNormal)+offset;
+    if(mode==$SURFACE) p=motion[2*v].xyz;
+    return finishSurface(id,u,d,samples,ram,shot,lattice,p,normal,localPoint,pattern,center,objectNormal);
+}
+vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
+    constant Params &u [[buffer(0)]],constant float* d [[buffer(1)]],
+    constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
+    constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
+    constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
+    float3 center,normal,pattern,objectNormal;
+    bool visible=true;
+    float3 p=modelTarget(v,id,u,d,samples,ram,shot,lattice,(device const ModelSite *)motion,normal,center,pattern,objectNormal,visible);
+    if(!visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
+    return finishSurface(id,u,d,samples,ram,shot,lattice,p,normal,pattern,pattern,center,objectNormal,siteFactor(id,d));
 }
 
 // Integrate a smooth, separable footprint. The hardware performs each
@@ -1248,9 +1280,9 @@ float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height) {
 // are evaluated in material space, including on a moving mesh.
 float3 contourLight(float3 low,float time,float3 site,uint id,constant float* d,
                     constant float* samples,constant float* ram,texture3d<half> lattice) {
-    float h=fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice);
+    float h=fieldValueAt(380,uint(d[356]),id,time,site,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
     float v=(h+d[359])/(1.+d[359])-d[358];
-    float weight=d[306]>0 ? saturate(fieldValueAt($LIGHT_PROGRAM,uint(d[306]),id,time,site,d,samples,ram,lattice)) : 1.;
+    float weight=d[306]>0 ? saturate(fieldValueAt($LIGHT_PROGRAM,uint(d[306]),id,time,site,d,samples,ram,lattice,float2(0.),siteFactor(id,d))) : 1.;
     float3 high=customColor(d[357]);
     float3 rim=d[376]<0 ? customColor(d[376]) : mix(low,high,.5);
     float diffusion=.4+1.6*d[354];
@@ -1306,12 +1338,12 @@ fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[textu
     texture3d<half> lattice [[texture(1)]]) {
     uint id=uint(s.siteTime.x);
     float time=s.siteTime.y;
-    if(d[$PAINT]>0) s.albedo=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram,lattice);
+    if(d[$PAINT]>0) s.albedo=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
     uint count=uint(d[$PAINT+3]);
     float h=0;
     if(count>0) {
         uint start=$MODIFIERS+uint(d[374])*$WARP_FLOATS;
-        h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice);
+        h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
     }
     return litSurface(s,shadowMap,count>0,h);
 }
