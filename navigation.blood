@@ -1,0 +1,233 @@
+namespace vessel
+
+// The board view is transient. None of it belongs to a saved Output camera,
+// the patch, or its undo stack. A drag starts in the view actually on screen.
+priv const VIEW_TIME: f32 = 0.19
+priv const DRAG_SLOP: f32 = 3.0
+priv const OVERVIEW_ZOOM: f32 = 0.32
+
+@derive(Copy)
+priv struct BoardView {
+    pan: Point = point(0.0,0.0)
+    scale: f32 = 1.0
+    fitted: bool = false
+    section: u16 = 0
+}
+@derive(Copy)
+priv struct BoardFlight { start: BoardView, goal: BoardView, age: f32 = 0.0 }
+priv struct Navigation {
+    flight: Option<BoardFlight> = .None
+    press: BoardView = BoardView {}
+    dragged: bool = false
+    clear_on_click: bool = false
+    hand: bool = false
+    panel: bool = false
+    focus: u64 = NONE
+    nudge: f32 = 0.0
+    nudge_revision: u64 = NONE
+    over: BoardTarget = .Blank
+    picked: Option<BoardLead> = .None
+    drop: WireDrop = WireDrop {}
+    notice: str = ""
+    notice_time: f32 = 0.0
+    find: BoardSearch = BoardSearch {}
+}
+@derive(Copy)
+priv enum Navigate { Panel, Actual, Hand(bool), Arrow(ui.KeyIn,bool,bool) }
+
+priv fn board_view(s: State) -> BoardView {
+    BoardView { pan: s.pan,scale: s.scale,fitted: s.fitted,section: s.focused_section }
+}
+priv fn apply_view(mut s: State, view: BoardView) {
+    s.pan = view.pan
+    s.scale = view.scale
+    s.fitted = view.fitted
+    s.focused_section = view.section
+    s.nav.flight = .None
+    s.nav.over = .Blank
+}
+priv fn board_ready(s: State) -> bool {
+    !s.full && !s.proof && !s.palette && s.menu == 0 && s.picker == NONE && s.studio == NONE && !watching(s) && !s.nav.find.open
+}
+
+// fit and fit_selection have synchronous callers in agent previews, loading,
+// groups and layout. Only user-initiated jumps animate between the two views.
+priv fn animate_view(mut s: State, from: BoardView) {
+    let goal = board_view(s)
+    s.nav.flight = .None
+    if s.reduced_motion || empty_patch(s.patch) ||
+        (from.scale == goal.scale && from.pan.x == goal.pan.x && from.pan.y == goal.pan.y) { return }
+    apply_view(mut s,from)
+    s.fitted = false
+    s.nav.flight = .Some(BoardFlight { start: from,goal })
+}
+priv fn frame_board(mut s: State,w: f32,h: f32,selection: bool) {
+    let from = board_view(s)
+    if selection { fit_selection(mut s,w,h) } else { fit(mut s,w,h) }
+    animate_view(mut s,from)
+}
+priv fn step_view(mut s: State,dt: f32) -> bool {
+    let .Some(f) = s.nav.flight else { return false }
+    let age = f.age+dt
+    if age >= VIEW_TIME || s.reduced_motion {
+        apply_view(mut s,f.goal)
+    } else {
+        // Interpolate one shared transform. A point visible at both ends
+        // stays on the segment between its projected positions.
+        let remain = 1.0-age/VIEW_TIME
+        let amount = 1.0-remain*remain*remain
+        s.scale = f.start.scale+(f.goal.scale-f.start.scale)*amount
+        s.pan = blend_point(f.start.pan,f.goal.pan,amount)
+        s.nav.flight = .Some(BoardFlight { age,..f })
+    }
+    true
+}
+priv fn board_bounds(s: State,selected: bool) -> SelectionBox {
+    let box = SelectionBox {}
+    for id in 0..s.patch.nodes.len() {
+        if selected && !s.patch.nodes[id].selected { continue }
+        let .Some(r) = visible_rect(s,id) else { continue }
+        if r.x < box.left { box.left = r.x }
+        if r.y < box.top { box.top = r.y }
+        if r.x+r.w > box.right { box.right = r.x+r.w }
+        if r.y+r.h > box.bottom { box.bottom = r.y+r.h }
+        box.count += 1
+    }
+    box
+}
+priv fn actual_size(mut s: State) {
+    let from = board_view(s)
+    let box = board_bounds(s,true)
+    let center = point(s.viewport.x*0.5,s.viewport.y*0.5)
+    let at = if box.count == 0 { world(s,center) } else { point((box.left+box.right)*0.5,(box.top+box.bottom)*0.5) }
+    s.scale = 1.0
+    s.fitted = false
+    s.pan = point(center.x-at.x,center.y-at.y)
+    animate_view(mut s,from)
+}
+priv fn board_lost(s: State) -> bool {
+    if !board_ready(s) || s.action != .Idle || s.nav.flight.is_some() || s.nav.panel { return false }
+    let content = false
+    for id in 0..s.patch.nodes.len() {
+        let .Some(r) = visible_rect(s,id) else { continue }
+        content = true
+        let a = screen(s,r.x,r.y)
+        if a.x < s.viewport.x && a.y < s.viewport.y && a.x+r.w*s.scale > 0.0 && a.y+r.h*s.scale > 0.0 { return false }
+    }
+    content
+}
+
+priv fn begin_board_drag(mut s: State,p: Point) {
+    s.nav.flight = .None
+    s.nav.press = board_view(s)
+    s.nav.dragged = false
+    s.nav.drop = WireDrop {}
+    s.nav.notice_time = 0.0
+    s.nav.clear_on_click = false
+    s.nav.focus = NONE
+    s.nav.over = .Blank
+    s.origin = p
+    s.pointer = p
+}
+priv fn pan_board(mut s: State,end: bool) {
+    if s.nav.dragged {
+        s.fitted = false
+        s.pan = point(s.nav.press.pan.x+s.pointer.x-s.origin.x,s.nav.press.pan.y+s.pointer.y-s.origin.y)
+    } else if end && s.nav.clear_on_click {
+        board_tap(mut s)
+    }
+}
+
+// The box and lasso share a snapshot of the original membership. Recompute
+// from that snapshot as the box shrinks, including every folded follower.
+priv fn begin_box(mut s: State) {
+    s.action = .Box
+    s.lasso = Lasso {}
+    for n in s.patch.nodes { s.lasso.cards.push(LassoCard { initial: n.selected }) }
+}
+priv fn preview_box(mut s: State,end: bool) {
+    let a = world(s,s.origin)
+    let b = world(s,s.pointer)
+    for id in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[id]
+        if n.kind == NONE { continue }
+        let selected = if folded(s,id) && s.faces[id].leader != id {
+            s.patch.nodes[s.faces[id].leader].selected
+        } else {
+            let .Some(r) = visible_rect(s,id) else { continue }
+            s.lasso.cards[id].initial || !((a.x < r.x && b.x < r.x) || (a.x > r.x+r.w && b.x > r.x+r.w) ||
+                (a.y < r.y && b.y < r.y) || (a.y > r.y+r.h && b.y > r.y+r.h))
+        }
+        if selected != n.selected { s.patch.nodes[id] = Node { selected,..n } }
+    }
+    if end { s.lasso = Lasso {} }
+}
+
+// A gesture can reach an offscreen socket without letting go. Coordinates
+// are in points per second, independent of graph zoom and display refresh.
+priv fn edge_velocity(x: f32,span: f32) -> f32 {
+    let inset: f32 = 32.0
+    let d = if x < inset { inset-x } else if x > span-inset { span-inset-x } else { 0.0 }
+    let speed = clamp(d/inset,-1.0,1.0)
+    620.0*speed*std.f32.abs(speed)
+}
+priv fn edge_pan(s: State) -> Point {
+    if !s.nav.dragged || !(s.action == .Move || s.action == .FromInput || s.action == .FromOutput || s.action == .Box) ||
+        !board_ready(s) { return point(0.0,0.0) }
+    point(edge_velocity(s.pointer.x,s.viewport.x),edge_velocity(s.pointer.y,s.viewport.y))
+}
+priv fn board_moving(s: State) -> bool {
+    let speed = edge_pan(s)
+    s.nav.flight.is_some() || speed.x != 0.0 || speed.y != 0.0
+}
+priv fn board_tick(mut s: State,dt: f32) -> bool {
+    if s.nav.find.open && s.nav.find.revision != s.revision {
+        s.nav.find = BoardSearch {}
+        s.nav.flight = .None
+        return true
+    }
+    if s.nav.nudge > 0.0 { s.nav.nudge -= dt }
+    let clear = s.nav.notice_time > 0.0 && dt >= s.nav.notice_time
+    if s.nav.notice_time > 0.0 { s.nav.notice_time -= dt }
+    if step_view(mut s,dt) { return true }
+    let speed = edge_pan(s)
+    if speed.x == 0.0 && speed.y == 0.0 { return clear }
+    let step = clamp(dt,0.0,0.05)
+    let d = point(speed.x*step,speed.y*step)
+    s.pan = point(s.pan.x+d.x,s.pan.y+d.y)
+    s.origin = point(s.origin.x+d.x,s.origin.y+d.y)
+    s.fitted = false
+    if s.action == .Move || s.action == .Box {
+        let at = s.pointer
+        motion(mut s,at,false)
+        if s.action == .Move { sync_faces(mut s) }
+    } else { s.nav.drop = wire_drop(s) }
+    true
+}
+
+priv fn board_wheel(mut s: State,p: Point,dx: f32,dy: f32,magnify: bool) {
+    if s.action != .Idle || !board_ready(s) || s.nav.panel || over_deck(s,p,s.viewport.x,s.viewport.y) { return }
+    s.nav.over = .Blank
+    s.pointer = p
+    s.nav.notice_time = 0.0
+    if magnify {
+        if dy == 0.0 { return }
+        s.nav.flight = .None
+        if camera_zoom(mut s,p,-dy*0.009) { return }
+        // Reciprocal steps give a wheel round trip the same scale. Clamp a
+        // single bad spike, not the gain of high-resolution scroll events.
+        zoom(mut s,std.f32.exp2(clamp(-dy*0.009,-3.0,3.0)),p)
+    } else if dx != 0.0 || dy != 0.0 {
+        s.nav.flight = .None
+        s.fitted = false
+        s.pan = point(s.pan.x-dx,s.pan.y-dy)
+    }
+}
+priv fn board_pinch(mut s: State,anchor: Point,delta: f32) -> bool {
+    if !board_ready(s) || s.nav.panel || s.action != .Idle || over_deck(s,anchor,s.viewport.x,s.viewport.y) { return false }
+    if !std.f32.is_finite(delta) || delta == 0.0 { return false }
+    s.nav.flight = .None
+    s.nav.notice_time = 0.0
+    if !camera_zoom(mut s,anchor,delta*1.44) { zoom(mut s,if delta < 0.0 { 1.0/(1.0-delta) } else { 1.0+delta },anchor) }
+    true
+}

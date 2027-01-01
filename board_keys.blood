@@ -1,0 +1,128 @@
+namespace vessel
+
+priv fn node_caption(s: State,id: u64) -> str {
+    if folded(s,id) { return group_name(s.patch.groups[s.faces[id].index]) }
+    let kind = s.patch.nodes[id].kind
+    if kind == NOTE {
+        let note = note_at(s.patch,id)
+        if !note.title.is_empty() { return note.title.clone() }
+    }
+    if kind == CONTROL { return control_name(s.patch,id) }
+    title(kind)
+}
+
+priv fn board_keys(mut v: ui.View<Msg>,w: f32,h: f32) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Space,ui.Mods {},.Navigate(.Hand(true)))
+    v.key(.Char { ch: 102 },cmd,.Find(.Open))
+    v.key(.Char { ch: 48 },cmd,.Fit(w,h))
+    v.key(.Char { ch: 49 },cmd,.Navigate(.Actual))
+    v.key(.Char { ch: 50 },cmd,.Focus(w,h))
+    v.key(.Char { ch: 61 },cmd,.Scale(1.2))
+    v.key(.Char { ch: 43 },cmd,.Scale(1.2))
+    v.key(.Char { ch: 43 },ui.Mods { cmd: true,shift: true },.Scale(1.2))
+    v.key(.Char { ch: 61 },ui.Mods { cmd: true,shift: true },.Scale(1.2))
+    v.key(.Char { ch: 45 },cmd,.Scale(1.0/1.2))
+    for key in [ui.KeyIn.Left,.Right,.Up,.Down] {
+        v.key(key,ui.Mods {},.Navigate(.Arrow(key,false,false)))
+        v.key(key,ui.Mods { shift: true },.Navigate(.Arrow(key,true,false)))
+        v.key(key,cmd,.Navigate(.Arrow(key,false,true)))
+        v.key(key,ui.Mods { cmd: true,shift: true },.Navigate(.Arrow(key,true,true)))
+    }
+}
+
+// Use the visible rectangles of folded groups and the compact Output. A
+// selection never drills through a group or changes which Output is live.
+priv fn reveal_card(mut s: State,id: u64) {
+    let .Some(r) = visible_rect(s,id) else { return }
+    let a = screen(s,r.x,r.y)
+    let b = screen(s,r.x+r.w,r.y+r.h)
+    let left: f32 = 36.0
+    let right = s.viewport.x-left
+    let top: f32 = 94.0
+    let bottom = s.viewport.y-110.0
+    let from = board_view(s)
+    let x = if a.x < left || b.x > right { if b.x-a.x > right-left { left-a.x } else { (left+right-a.x-b.x)*0.5 } } else { 0.0 }
+    let y = if a.y < top || b.y > bottom { if b.y-a.y > bottom-top { top-a.y } else { (top+bottom-a.y-b.y)*0.5 } } else { 0.0 }
+    if x == 0.0 && y == 0.0 { return }
+    s.pan = point(s.pan.x+x,s.pan.y+y)
+    s.fitted = false
+    animate_view(mut s,from)
+}
+
+priv fn card_in_direction(s: State,dir: Point) -> u64 {
+    let pivot = s.nav.focus
+    if pivot >= s.patch.nodes.len() || !s.patch.nodes[pivot].selected || visible_rect(s,pivot).is_none() {
+        pivot = NONE
+        for i in 0..s.patch.nodes.len() {
+            if s.patch.nodes[i].selected && visible_rect(s,i).is_some() { pivot = i; break }
+        }
+    }
+    let at = world(s,point(s.viewport.x*0.5,s.viewport.y*0.5))
+    if pivot != NONE && visible_rect(s,pivot) is .Some(r) { at = point(r.x+r.w*0.5,r.y+r.h*0.5) }
+    let best = NONE
+    let distance: f32 = 1.0e30
+    for i in 0..s.patch.nodes.len() {
+        if i == pivot { continue }
+        let .Some(r) = visible_rect(s,i) else { continue }
+        let x = r.x+r.w*0.5-at.x
+        let y = r.y+r.h*0.5-at.y
+        let forward = x*dir.x+y*dir.y
+        if pivot != NONE && forward <= 0.0 { continue }
+        let side = x*dir.y-y*dir.x
+        let score = if pivot == NONE { x*x+y*y } else { forward*forward+4.0*side*side }
+        if score < distance { distance = score; best = i }
+    }
+    best
+}
+
+priv fn move_selection(mut s: State,by: Point) {
+    if !can_place(s.patch,by) { s.note = "Selection would leave the board"; return }
+    // Auto-repeat is one gesture. The next independent input ends the batch.
+    if s.nav.nudge <= 0.0 || s.nav.nudge_revision != s.revision { save(mut s,s.patch.clone()) }
+    else { s.revision += 1 }
+    s.nav.nudge = 0.32
+    s.nav.nudge_revision = s.revision
+    s.fitted = false
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if !n.selected || n.kind == NONE { continue }
+        s.patch.nodes[i] = Node { x: n.x+by.x,y: n.y+by.y,..n }
+        if !s.reduced_motion { pull_anchor(mut s.cables,s.revision,i,by.x,by.y) }
+    }
+    sync_faces(mut s)
+    let box = board_bounds(s,true)
+    if box.count == 0 { return }
+    let a = screen(s,box.left,box.top)
+    let b = screen(s,box.right,box.bottom)
+    // Keep the leading edge of a nudged selection within reach.
+    if by.x < 0.0 && a.x < 18.0 { s.pan.x += 18.0-a.x }
+    if by.x > 0.0 && b.x > s.viewport.x-18.0 { s.pan.x += s.viewport.x-18.0-b.x }
+    if by.y < 0.0 && a.y < 90.0 { s.pan.y += 90.0-a.y }
+    if by.y > 0.0 && b.y > s.viewport.y-80.0 { s.pan.y += s.viewport.y-80.0-b.y }
+}
+
+priv fn board_arrow(mut s: State,key: ui.KeyIn,shift: bool,select: bool) {
+    let dir = match key {
+        .Left => point(-1.0,0.0)
+        .Right => point(1.0,0.0)
+        .Up => point(0.0,-1.0)
+        _ => point(0.0,1.0)
+    }
+    if select {
+        let id = card_in_direction(s,dir)
+        if id == NONE { return }
+        if !shift { select_all(mut s.patch,false) }
+        s.patch.nodes[id] = Node { selected: true,..s.patch.nodes[id] }
+        if folded(s,id) { expand_box_selection(mut s.patch) }
+        s.nav.focus = id
+        reveal_card(mut s,id)
+    } else if selection_box(s.patch).count > 0 {
+        let step: f32 = if shift { 10.0 } else { 1.0 }
+        move_selection(mut s,point(dir.x*step,dir.y*step))
+    } else if !empty_patch(s.patch) {
+        let step: f32 = if shift { 220.0 } else { 52.0 }
+        s.fitted = false
+        s.pan = point(s.pan.x-dir.x*step,s.pan.y-dir.y*step)
+    }
+}

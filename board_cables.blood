@@ -1,0 +1,102 @@
+namespace vessel
+
+// A destination and inlet uniquely identify one connection, even if a source
+// fans out. Revalidate both ends before Delete, including the Lifetime outlet.
+@derive(Copy)
+priv struct BoardLead { src: u64,dst: u64,lane: u64,out: u64,revision: u64 }
+@derive(Copy)
+priv enum BoardTarget { Blank, Cable(BoardLead), Socket(u64,u64,bool), Bundle }
+
+priv fn current_lead(s: State,lead: BoardLead) -> bool {
+    lead.revision == s.revision && lead.dst < s.patch.nodes.len() && lead.src < s.patch.nodes.len() &&
+        wire_source(s.patch,lead.dst,lead.lane) == lead.src && life_channel(s.patch,lead.dst,lead.lane) == lead.out &&
+        !inside_group(s,lead.src,lead.dst)
+}
+priv fn picked_lead(s: State) -> Option<BoardLead> {
+    if s.nav.picked is .Some(lead) && current_lead(s,lead) { return .Some(lead) }
+    .None
+}
+priv fn active_lead(s: State) -> Option<BoardLead> {
+    if !board_ready(s) || s.nav.panel || s.nav.hand || s.action != .Idle { return .None }
+    if picked_lead(s) is .Some(lead) { return .Some(lead) }
+    if s.nav.over is .Cable(lead) && current_lead(s,lead) { return .Some(lead) }
+    .None
+}
+priv fn board_target(s: State,p: Point) -> BoardTarget {
+    if !board_ready(s) || s.nav.panel || s.nav.hand || s.nav.flight.is_some() || s.lasso_on { return .Blank }
+    // The drawn sockets are in front of the cards. A path passing behind a
+    // card can never steal a click on its title, empty body, or controls.
+    for input in [true,false] {
+        let (id,lane) = socket(s,p,input)
+        if id != NONE { return .Socket(id,lane,input) }
+    }
+    if hit(s,p) != NONE { return .Blank }
+    let radius = clamp(16.0*s.scale,9.0,19.0)
+    let closest = (5.5*5.5)/(radius*radius)
+    let target = BoardTarget.Blank
+    let bundled = false
+    for dst in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[dst]
+        if n.kind == NONE { continue }
+        for lane in 0..input_end(n.kind) {
+            if lane == OUTLET { continue }
+            let src = wire_source(s.patch,dst,lane)
+            if src == NONE || inside_group(s,src,dst) || wire_progress(s,dst,lane) < 1.0 { continue }
+            let path = route(s,src,dst,lane)
+            let pad = 360.0*s.scale+6.0
+            if (path.a.x < p.x-pad && path.b.x < p.x-pad) || (path.a.x > p.x+pad && path.b.x > p.x+pad) { continue }
+            let (distance,_) = cable_hit(path,p,p,s.scale)
+            if distance > closest { continue }
+            if distance == closest && target is .Cable(lead) && (folded(s,src) || folded(s,dst)) &&
+                cue_id(s,lead.src) == cue_id(s,src) && cue_id(s,lead.dst) == cue_id(s,dst) {
+                bundled = true
+                continue
+            }
+            bundled = false
+            closest = distance
+            target = .Cable(BoardLead { src,dst,lane,out: life_channel(s.patch,dst,lane),revision: s.revision })
+        }
+    }
+    if bundled { .Bundle } else { target }
+}
+priv fn board_tap(mut s: State) {
+    let target = board_target(s,s.origin)
+    select_all(mut s.patch,false)
+    s.nav.over = target
+    s.nav.picked = if target is .Cable(lead) { .Some(lead) } else { .None }
+}
+priv fn remove_lead(mut s: State) {
+    let .Some(lead) = picked_lead(s) else { return }
+    checkpoint(mut s)
+    attach(mut s,NONE,lead.dst,lead.lane)
+    s.nav.picked = .None
+    s.nav.over = .Blank
+}
+priv fn lead_source(s: State,src: u64,out: u64) -> str {
+    if s.patch.nodes[src].kind == LIFETIME { return life_name(out) }
+    short_title(node_caption(s,src),22)
+}
+priv fn lead_name(s: State,lead: BoardLead) -> str {
+    let from = lead_source(s,lead.src,lead.out)
+    let to = short_title(node_caption(s,lead.dst),22)
+    let port = port_name(s.patch.nodes[lead.dst].kind,lead.lane)
+    if port == to { return "$from  →  $to" }
+    "$from  →  $to  ·  $port"
+}
+priv fn lead_tip(s: State) -> str {
+    if active_lead(s) is .Some(lead) {
+        let name = lead_name(s,lead)
+        return if picked_lead(s).is_some() { "$name    ·    Delete to disconnect    ·    Esc clear" } else { "$name    ·    Click to select" }
+    }
+    if s.nav.over is .Bundle { return "Grouped cables    ·    Expand the group to select one" }
+    if s.nav.over is .Socket(id,lane,input) && id < s.patch.nodes.len() {
+        let kind = s.patch.nodes[id].kind
+        if !input { return "${lead_source(s,id,lane)}    ·    Drag to connect" }
+        let name = port_name(kind,lane)
+        let src = wire_source(s.patch,id,lane)
+        if src == NONE { return "$name    ·    Drag to connect" }
+        let from = lead_source(s,src,life_channel(s.patch,id,lane))
+        return "$from  →  $name    ·    Drag to reconnect or pull away to disconnect"
+    }
+    ""
+}

@@ -440,6 +440,7 @@ priv fn chip_y(k: u64) -> f32 {
 @derive(Copy, Eq)
 priv enum Action { Idle, Move, Orbit, Track, Dial, Hue, Shade, Resize, Detail, Slider, Scrub, FromOutput, FromInput, Pan, Box, Lasso }
 priv struct State {
+    nav: Navigation = Navigation {}
     art_pad:ArtPad=ArtPad {}
     projects: Projects = Projects {}
     picker_projects: ProjectPicker = ProjectPicker {}
@@ -549,6 +550,8 @@ priv struct State {
 }
 
 priv enum Msg {
+    Navigate(Navigate),
+    Find(BoardFind),
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
     CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
@@ -562,16 +565,19 @@ priv fn world(s: State, p: Point) -> Point {
     point((p.x - s.pan.x)/s.scale, (p.y - s.pan.y)/s.scale)
 }
 priv fn zoom(mut s: State, factor: f32, anchor: Point) {
+    if !std.f32.is_finite(factor) || factor == 1.0 { return }
     let at = world(s, anchor)
+    s.nav.flight = .None
+    s.nav.over = .Blank
     s.fitted = false
-    // A very dense graph may have been fitted below the regular zoom limit.
-    s.scale = clamp(s.scale * factor,if s.scale < 0.22 { s.scale } else { 0.22 },2.0)
+    s.scale = clamp(s.scale*factor,0.01,2.0)
     s.pan = point(anchor.x - at.x*s.scale, anchor.y - at.y*s.scale)
 }
 // Keep an overview framed through a window resize. A hand-positioned
 // canvas stays anchored to its origin, including during presentation.
 priv fn resize_board(mut s: State, w: f32, h: f32) -> bool {
     if w <= 0.0 || h <= 0.0 || (w == s.viewport.x && h == s.viewport.y) { return false }
+    if s.nav.flight is .Some(f) { apply_view(mut s,f.goal) }
     s.viewport = point(w,h)
     if s.fitted && !s.full && s.action == .Idle { fit(mut s,w,h) }
     if s.menu == 1 { reveal_example(mut s.gallery,gallery_box(w,h,preset_names().len()),s.gallery.cursor) }
@@ -579,40 +585,25 @@ priv fn resize_board(mut s: State, w: f32, h: f32) -> bool {
 }
 
 priv fn fit(mut s: State, w: f32, h: f32) {
+    s.nav.flight = .None
+    s.nav.over = .Blank
     s.viewport = point(w,h)
     s.fitted = true
     s.focused_section = 0
-    let l: f32 = 1.0e20
-    let t: f32 = 1.0e20
-    let r: f32 = -1.0e20
-    let b: f32 = -1.0e20
     sync_faces(mut s)
-    for i in 0..s.patch.nodes.len() {
-        let .Some(rect) = visible_rect(s,i) else { continue }
-        if rect.x < l { l = rect.x }
-        if rect.y < t { t = rect.y }
-        if rect.x + rect.w > r { r = rect.x + rect.w }
-        if rect.y + rect.h > b { b = rect.y + rect.h }
-    }
-    if r < l { s.scale = 1.0; s.pan = point(0.0, 0.0); return }
-    let sx = (w - 100.0)/(r-l)
-    let sy = (h - 196.0)/(b-t)
+    let box = board_bounds(s,false)
+    if box.count == 0 { s.scale = 1.0; s.pan = point(0.0, 0.0); return }
+    let sx = (w - 100.0)/(box.right-box.left)
+    let sy = (h - 196.0)/(box.bottom-box.top)
     s.scale = clamp(if sx < sy { sx } else { sy }, 0.01, 1.5)
-    s.pan = point((w - (r+l)*s.scale)*0.5, (h - (b+t)*s.scale)*0.5 + 6.0)
+    s.pan = point((w - (box.right+box.left)*s.scale)*0.5, (h - (box.bottom+box.top)*s.scale)*0.5 + 6.0)
 }
 
 priv fn fit_selection(mut s: State,w: f32,h: f32) {
+    s.nav.flight = .None
+    s.nav.over = .Blank
     sync_faces(mut s)
-    let box = SelectionBox {}
-    for id in 0..s.patch.nodes.len() {
-        if !s.patch.nodes[id].selected { continue }
-        let .Some(r) = visible_rect(s,id) else { continue }
-        if r.x < box.left { box.left = r.x }
-        if r.y < box.top { box.top = r.y }
-        if r.x+r.w > box.right { box.right = r.x+r.w }
-        if r.y+r.h > box.bottom { box.bottom = r.y+r.h }
-        box.count += 1
-    }
+    let box = board_bounds(s,true)
     if box.count == 0 { fit(mut s,w,h); return }
     s.fitted = false
     s.viewport = point(w,h)
@@ -766,8 +757,9 @@ priv fn input_at(s: State, id: u64, lane: u64) -> Point {
 }
 // The hit area is larger than the drawn connector. At overview zoom a single
 // pointer can cover several adjacent inputs, so resolve by centre distance.
-priv fn socket_scale(zoom: f32) -> f32 { clamp(zoom*1.2,0.50,1.0) }
+priv fn socket_scale(zoom: f32) -> f32 { clamp(zoom*1.5,0.30,clamp(zoom*1.2,0.50,1.0)) }
 priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
+    if s.scale < MIN_SOCKET_ZOOM { return (NONE,0) }
     let radius = 11.0*socket_scale(s.scale)
     let best = NONE
     let lane: u64 = 0
@@ -805,9 +797,8 @@ priv fn hit(s: State, p: Point) -> u64 {
 priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = false) -> bool {
     stop_flow(mut s)
     s.splice = .None
-    s.origin = p
+    begin_board_drag(mut s,p)
     s.travel = 0.0
-    s.pointer = p
     s.note = ""
     s.action = .Idle
     s.zoom_id = NONE
@@ -823,6 +814,8 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
     let open_middle = s.middle_stop
     if s.picker != NONE && picker_down(mut s,p) { return false }
     s.middle_stop = false
+    let picked = s.nav.picked
+    s.nav.picked = .None
     for k in 0..2 {
         let (id, lane) = socket(s, p, k == 0)
         if id != NONE {
@@ -836,12 +829,16 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
     }
     if group_start(mut s,p,shift,clicks) { return false }
     let id = hit(s, p)
+    if id != NONE && s.scale < OVERVIEW_ZOOM && preview_at(s,p) != id {
+        overview_down(mut s,id,shift,clicks)
+        return false
+    }
     if folded(s,id) { return face_down(mut s,id,p,shift,clicks) }
     if id == NONE {
         if clicks >= 2 && !shift && !option { palette(mut s,NONE,false); return false }
         if s.lasso_on || option { begin_lasso(mut s,shift); return false }
-        if !shift { select_all(mut s.patch, false) }
-        s.action = if shift { .Box } else { .Pan }
+        if shift { begin_box(mut s) }
+        else { s.action = .Pan; s.nav.clear_on_click = true; s.nav.picked = picked }
     } else {
         let n = board_node(s,id)
         if (n.kind == NOTE || (n.kind == CONTROL && world(s,p).y < n.y+BODY_START)) && clicks >= 2 && !shift { note_begin(mut s,id); return false }
@@ -1036,28 +1033,6 @@ priv fn magnet(s: State) -> (u64,u64) {
     }
     (best,lane)
 }
-priv fn connect(mut s: State) {
-    let reverse = s.action == .FromInput
-    let (other, port) = magnet(s)
-    let src = if reverse { other } else { s.pin }
-    let dst = if reverse { s.pin } else { other }
-    let lane = if reverse { s.lane } else { port }
-    if !compatible(s.patch,src,dst,lane) {
-        let (same, _) = socket(s, s.pointer, reverse)
-        if other == NONE && same == NONE && hit(s,s.pointer) == NONE &&
-            (!reverse || wire_source(s.patch,s.pin,lane) == NONE) {
-            palette(mut s,s.pin,reverse)
-            return
-        }
-        if !reverse || src != NONE || same != NONE || hit(s, s.pointer) != NONE {
-            s.note = "Connect matching sockets without creating a cycle."
-            return
-        }
-    }
-    checkpoint(mut s)
-    attach(mut s,src,dst,lane,if reverse {port} else {s.lane})
-    if src != NONE { seat_tip(mut s.cables,s.revision,dst,lane) }
-}
 priv fn attach(mut s: State, src: u64, dst: u64, lane: u64,out:u64=0) {
     plug(mut s.patch,src,dst,lane,true,out)
     if src != NONE {
@@ -1112,8 +1087,21 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     let delta = point(pos.x - s.pointer.x, pos.y - s.pointer.y)
     s.pointer = pos
     if s.action == .Lasso { trace_lasso(mut s,end); return }
+    if s.action == .Idle {
+        if !end {
+            s.nav.over = board_target(s,pos)
+            if delta.x != 0.0 || delta.y != 0.0 { s.nav.focus = NONE }
+        }
+        return
+    }
+    if !s.nav.dragged {
+        let x = pos.x-s.origin.x
+        let y = pos.y-s.origin.y
+        s.nav.dragged = x*x+y*y >= DRAG_SLOP*DRAG_SLOP
+    }
     if s.action == .FromInput || s.action == .FromOutput {
-        pull_tip(mut s.cables,s.revision,s.action == .FromInput,delta.x/s.scale,delta.y/s.scale)
+        if !s.reduced_motion { pull_tip(mut s.cables,s.revision,s.action == .FromInput,delta.x/s.scale,delta.y/s.scale) }
+        s.nav.drop = wire_drop(s)
     }
     // Discrete modes keep the same drag gesture as other value rows.
     // A tap opens the named choices without moving the value or dirtying the board.
@@ -1139,23 +1127,14 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         s.middle_stop = false
     }
     if s.action == .Scrub || s.action == .Dial || s.action == .Detail { s.travel += delta.x*s.precision }
-    let dx = (pos.x - s.origin.x)/s.scale
-    let dy = (pos.y - s.origin.y)/s.scale
+    let tap = s.action == .Move && !s.nav.dragged
+    let dx = if tap { 0.0 } else { (pos.x - s.origin.x)/s.scale }
+    let dy = if tap { 0.0 } else { (pos.y - s.origin.y)/s.scale }
     let picking = s.action == .Hue || s.action == .Shade
     if picking { pick(mut s,pos) } else if s.action == .Pan {
-        if delta.x != 0.0 || delta.y != 0.0 { s.fitted = false }
-        s.pan = point(s.pan.x + delta.x, s.pan.y + delta.y)
-    } else if s.action == .Box && end {
-        let a = world(s, s.origin)
-        let b = world(s, pos)
-        for i in 0..s.patch.nodes.len() {
-            let n = s.patch.nodes[i]
-            let .Some(r) = visible_rect(s,i) else { continue }
-            if (a.x < r.x && b.x < r.x) || (a.x > r.x+r.w && b.x > r.x+r.w) { continue }
-            if (a.y < r.y && b.y < r.y) || (a.y > r.y+r.h && b.y > r.y+r.h) { continue }
-            s.patch.nodes[i] = Node { selected: true, ..n }
-        }
-        expand_box_selection(mut s.patch)
+        pan_board(mut s,end)
+    } else if s.action == .Box {
+        preview_box(mut s,end)
     } else if s.before is .Some(old) {
         if s.action == .Orbit || s.action == .Track {
             let t = extra(old,s.pin)
@@ -1177,7 +1156,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
                 let n = old.nodes[i]
                 if n.selected {
                     let prev = s.patch.nodes[i]
-                    pull_anchor(mut s.cables,s.revision,i,n.x+dx-prev.x,n.y+dy-prev.y)
+                    if !s.reduced_motion { pull_anchor(mut s.cables,s.revision,i,n.x+dx-prev.x,n.y+dy-prev.y) }
                     s.patch.nodes[i] = Node { x: n.x+dx, y: n.y+dy, ..n }
                 }
             }
@@ -1236,7 +1215,11 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 priv fn cancel(mut s: State) {
     s.framing = FrameDrag {}
     s.splice = .None
-    if s.action == .Lasso { cancel_lasso(mut s); return }
+    if s.action == .Move || s.action == .Pan || s.action == .Box || s.action == .FromInput || s.action == .FromOutput {
+        let pressed = s.nav.press
+        apply_view(mut s,pressed)
+    }
+    if s.action == .Lasso || s.action == .Box { cancel_lasso(mut s); return }
     s.cables = CableMotion {}
     if s.before is .Some(old) { s.patch = old.clone(); s.dirty = true; sync_faces(mut s) }
     if s.picker != NONE { s.end_hsv = picker_colour(s); s.hex = hex_colour(s.end_hsv) }
@@ -1315,6 +1298,38 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         }
         return move cmds
     }
+    if msg is .Navigate(.Hand(held)) {
+        s.nav.hand = held && board_ready(s) && s.action == .Idle
+        if s.nav.hand { cmds.focus(ui.key("root").child("canvas").child("gestures")) }
+        return move cmds
+    }
+    if s.nav.hand && s.action == .Idle && msg is .Escape { s.nav.hand = false; return move cmds }
+    if s.nav.find.open && !(msg is .Find) {
+        if msg is .Pointer(ev,_,_) {
+            if ev.kind is .Down {
+                let result = find_result(s)
+                close_find(mut s,result != NONE && hit(s,point(ev.x,ev.y)) == result)
+            }
+            return move cmds
+        }
+        close_find(mut s,false)
+        if msg is .Escape { return move cmds }
+    }
+    if s.nav.panel && (msg is .Escape || (msg is .Pointer(ev,_,_) && ev.kind is .Down)) {
+        s.nav.panel = false
+        return move cmds
+    }
+    if !(msg is .Pointer || msg is .Navigate(.Panel) || msg is .Scale) { s.nav.panel = false }
+    if !(msg is .Navigate(.Arrow(_,_,false))) { s.nav.nudge = 0.0 }
+    if !(msg is .Pointer) {
+        s.nav.notice_time = 0.0
+        s.nav.over = .Blank
+        if !(msg is .Delete || msg is .Escape || msg is .Fit || msg is .Focus || msg is .Scale || msg is .Find || msg is .Navigate(.Actual) || msg is .Navigate(.Panel)) {
+            s.nav.picked = .None
+        }
+        s.nav.hand = false
+        s.nav.flight = .None
+    }
     if msg is .Pointer(ev,w,h) {
         // A second window can still produce hover events during a drag.
         if s.framing.surface == DETACHED { return move cmds }
@@ -1340,6 +1355,14 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         s.pending = NONE
     }
     match move msg {
+        .Find(action) => {
+            search_board(mut s,move action)
+            if s.nav.find.open { cmds.focus(ui.key("root").child("hud").child("bottom").child("find").child("query")) }
+        }
+        .Navigate(.Hand(_)) => ()
+        .Navigate(.Panel) => s.nav.panel = !s.nav.panel
+        .Navigate(.Actual) => actual_size(mut s)
+        .Navigate(.Arrow(key,shift,select)) => board_arrow(mut s,key,shift,select)
         .Amount(.Open(id)) => open_value(mut s,id,false,s.pointer)
         .Amount(_) | .Project(_) | .Art(_) => ()
         .OpenArt(id) => if id!=NONE && selected_art(s)==id {show_art(mut s,id)}
@@ -1437,10 +1460,16 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             let was_open = s.palette
             if !(ev.kind is .Move) { s.build = Assembly {} }
             match ev.kind {
-                .Down { clicks, .. } => {
+                .Down { clicks, button } => {
                     s.precision = drag_gain(ev.mods)
                     s.pointer = p
                     if s.palette { s.palette = false; s.pending = NONE }
+                    else if button != .Left || s.nav.hand {
+                        if board_ready(s) && s.action == .Idle && !over_deck(s,p,w,h) {
+                            begin_board_drag(mut s,p)
+                            s.action = .Pan
+                        }
+                    }
                     else if start(mut s,p,ev.mods.shift,clicks,ev.mods.opt && !ev.mods.cmd && !ev.mods.ctrl) { toggle_stage(mut s) }
                 }
                 .Move => {
@@ -1448,9 +1477,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                     if !s.palette && s.menu != 1 { motion(mut s,p,false) }
                 }
                 .Up => motion(mut s, p, true)
-                .Cancel => cancel(mut s)
+                .Cancel => { s.nav.hand = false; cancel(mut s) }
                 .Wheel { dx, dy, precise } => {
-                    s.picker = NONE
                     if s.menu == 1 {
                         let count = preset_names().len()
                         let box = gallery_box(w,h,count)
@@ -1458,12 +1486,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                         let hovered = gallery_at(box,point(p.x+ev.rect.x,p.y+ev.rect.y),count,s.gallery.scroll)
                         if hovered != NONE { s.gallery.cursor = hovered }
                     }
-                    if s.action == .Idle && !s.palette && s.menu == 0 {
-                        if ev.mods.cmd || ev.mods.ctrl || !precise {
-                            if !camera_zoom(mut s,p,-dy*0.009) { zoom(mut s, 1.0 - dy*0.006, p) }
-                        }
-                        else if dx != 0.0 || dy != 0.0 { s.fitted = false; s.pan = point(s.pan.x-dx, s.pan.y-dy) }
-                    }
+                    board_wheel(mut s,p,dx,dy,ev.mods.cmd || ev.mods.ctrl || !precise)
                 }
                 _ => ()
             }
@@ -1475,7 +1498,10 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             else if s.picker != NONE { s.picker = NONE }
             else if s.full { toggle_stage(mut s) }
             else if s.palette { s.palette = false; s.pending = NONE }
-            else if lassoing || s.lasso_on { s.lasso_on = false }
+            else if lassoing { s.lasso_on = false }
+            else if !was_idle { return move cmds }
+            else if picked_lead(s).is_some() { s.nav.picked = .None }
+            else if s.lasso_on { s.lasso_on = false }
             else if s.canvas_output && was_idle { toggle_canvas_output(mut s) }
             else { s.palette = false; s.note = ""; select_all(mut s.patch, false) }
         }
@@ -1484,9 +1510,14 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .New => { s.controls = false; s.elapsed = 0; checkpoint(mut s); s.patch = Patch {}; projects_baseline(mut s); s.fitted = false; s.scale = 1.0; s.pan = point(0.0,0.0) }
         .Screen => toggle_stage(mut s)
         .FrameFit => s.stage_fit = !s.stage_fit
-        .Fit(w,h) => fit(mut s, w, h)
-        .Focus(w,h) => fit_selection(mut s,w,h)
-        .Scale(f) => { let p = s.pointer; zoom(mut s, f, p) }
+        .Fit(w,h) => frame_board(mut s,w,h,false)
+        .Focus(w,h) => frame_board(mut s,w,h,true)
+        .Scale(f) => {
+            let p = if s.menu == 0 && !s.nav.panel && s.pointer.x >= 0.0 && s.pointer.y >= 0.0 && s.pointer.x < s.viewport.x && s.pointer.y < s.viewport.y {
+                s.pointer
+            } else { point(s.viewport.x*0.5,s.viewport.y*0.5) }
+            zoom(mut s,f,p)
+        }
         .Toggle => s.paused = !s.paused
         .CursorAccess(allow) => choose_cursor(mut s,allow)
         .SocketAccess(allow) => choose_socket(mut s,allow)
@@ -1526,7 +1557,10 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Ports(edit) => port_edit(mut s,move edit)
         .All => select_all(mut s.patch, true)
         .Duplicate => edit_selection(mut s, true)
-        .Delete => edit_selection(mut s, false)
+        .Delete => {
+            if picked_lead(s).is_some() { remove_lead(mut s) }
+            else { edit_selection(mut s,false) }
+        }
         .Add => {
             palette(mut s,NONE,false)
             cmds.focus(ui.key("root").child("dialog").child("palette").child("search").child("query"))
@@ -1545,7 +1579,13 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         cmds.focus(ui.key("amount").child("place").child("panel").child("entry").child("value"))
     }
     if s.menu == NOTE_MENU { cmds.focus(ui.key("write").child("shade").child("note").child("title")) }
-    if revision != s.revision { s.review = Review {}; s.draft = AgentDraft {}; s.build = Assembly {} }
+    if revision != s.revision {
+        s.nav.over = .Blank
+        s.nav.picked = .None
+        s.review = Review {}
+        s.draft = AgentDraft {}
+        s.build = Assembly {}
+    }
     if moving || revision != s.revision ||
        ((s.action == .Slider || s.action == .Scrub) && s.pin < s.patch.nodes.len() && s.patch.nodes[s.pin].kind == ASPECT) { sync_faces(mut s) }
     if s.patch.active == NONE { s.popped = false; s.canvas_output = false }

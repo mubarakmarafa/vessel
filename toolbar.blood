@@ -189,7 +189,8 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
     if v.is_hovered(edit.child("redo")) { return tool_name(.Redo) }
     if v.is_hovered(edit.child("add")) { return tool_name(.Add) }
     if v.is_hovered(edit.child("lasso")) { return tool_name(.Lasso,s.lasso_on) }
-    if v.is_hovered(edit.child("fit")) { return tool_name(.Fit) }
+    if v.is_hovered(edit.child("fit")) { return if selected == 0 { "Fit graph   ⌘0" } else { tool_name(.Fit) } }
+    if v.is_hovered(edit.child("zoom")) { return "View options    ·    Actual size   ⌘1" }
     if v.is_hovered(edit.child("layout")) { return tool_name(.Arrange) }
     if v.is_hovered(edit.child("pin")) && selected == 1 && id < s.patch.nodes.len() { return tool_name(.Pin,s.patch.nodes[id].pinned) }
     if v.is_hovered(edit.child("copy")) { return tool_name(.Copy) }
@@ -197,10 +198,10 @@ priv fn tool_tip(mut v: ui.View<Msg>, s: State, selected: u64, id: u64) -> str {
     if v.is_hovered(edit.child("fold")) { return tool_name(if folded(s,id) { .Unfold } else { .Fold }) }
     if v.is_hovered(edit.child("ports")) { return tool_name(.Ports) }
     if v.is_hovered(edit.child("ungroup")) { return tool_name(.Ungroup) }
-    if v.is_hovered(edit.child("delete")) { return tool_name(.Trash) }
+    if v.is_hovered(edit.child("delete")) { return if picked_lead(s).is_some() { "Disconnect cable    Delete" } else { tool_name(.Trash) } }
     if v.is_hovered(play.child("play")) { return tool_name(if s.paused { .Play } else { .Pause }) }
     if v.is_hovered(play.child("screen")) { return tool_name(.Present) }
-    scrub_tip(s)
+    ""
 }
 
 priv fn watch_button(mut v: ui.View<Msg>,s: State) {
@@ -241,7 +242,7 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         if s.patch.nodes[i].kind == NONE { continue }
         if s.patch.nodes[i].selected { live += 1 }
         // Keep the tools stationary while the live count and card outlines change.
-        let chosen = if s.action == .Lasso { s.lasso.cards[i].initial } else { s.patch.nodes[i].selected }
+        let chosen = if s.action == .Lasso || s.action == .Box { s.lasso.cards[i].initial } else { s.patch.nodes[i].selected }
         if chosen {
             if selected > 0 && s.patch.nodes[id].group != s.patch.nodes[i].group { same = false }
             if s.patch.nodes[i].group != 0 { grouped = true }
@@ -308,11 +309,26 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 tool_button(mut v,"screen",.Present,.Screen,false,false)
             }
         }
-        v.col("bottom",ui.Box { h: .Hug,align: .Center,gap: 8.0 }) { v =>
-            let hint = if s.action == .Lasso { "Lasso    ·    $live selected    ·    Esc cancel" } else { tool_tip(mut v,s,selected,id) }
+        let pin = selected == 1 && has_value(s.patch.nodes[id].kind)
+        let group_action = selected > 1 && (!grouped || !same)
+        let tools: u64 = 2+(if pin { 1 } else { 0 })+(if group_action { 1 } else { 0 })+
+            (if grouped && same { 2 } else { 0 })+(if grouped { 1 } else { 0 })
+        // Counterbalance the extra controls on the right. The shared buttons
+        // stay in exactly the same place when a selection comes and goes.
+        let cable = picked_lead(s).is_some()
+        let extension = if cable { 47.0 } else if selected == 0 { 0.0 } else { 11.0+36.0*tools.to_f32() }
+        v.col("bottom",ui.Box { h: .Hug,pad: ui.Insets { left: extension },align: .Center,gap: hint_gap(s,w,h) }) { v =>
+            let hint = tool_tip(mut v,s,selected,id)
+            let board = board_tip(s,selected,live)
+            let help = scrub_tip(s)
             let message = if hint != "" { hint.clone() } else if s.note != "" { s.note.clone() }
+                else if board != "" { board.clone() } else if help != "" { help.clone() }
                 else if s.lasso_on { "Lasso    ·    Drag on empty space    ·    ⇧ add    ·    Esc exit" } else { s.warning.clone() }
-            if s.menu == 0 && !s.palette && message != "" {
+            if s.nav.find.open { find_bar(mut v,s) }
+            else if s.nav.panel && board_ready(s) { board_view_menu(mut v,s,selected) }
+            else if board_lost(s) {
+                button(mut v,"recover","Fit graph   ⌘0",132.0,.Fit(w,h),true)
+            } else if s.menu == 0 && !s.palette && message != "" {
                 v.row("hint",ui.Box { h: .Fixed(28.0),w: .Hug,pad: ui.Insets.xy(10.0,0.0),align: .Center,style: v.style(ui.Style { bg: .Some(rgb(35,35,37)) }) }) { v =>
                     label(mut v,"message",message,ink(),12.0)
                 }
@@ -325,13 +341,17 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 divider(mut v,"right")
                 tool_button(mut v,"lasso",.Lasso,.Lasso,false,s.lasso_on || s.action == .Lasso)
                 tool_button(mut v,"fit",.Fit,.Fit(w,h),false,false)
+                board_scale_button(mut v,s)
                 tool_button(mut v,"layout",.Arrange,.Arrange(w,h),false,false)
-                if selected > 0 {
+                if cable {
                     divider(mut v,"tools")
-                    if selected == 1 && has_value(s.patch.nodes[id].kind) {
+                    tool_button(mut v,"delete",.Trash,.Delete,false,false)
+                } else if selected > 0 {
+                    divider(mut v,"tools")
+                    if pin {
                         tool_button(mut v,"pin",.Pin,.Pin(id),false,s.patch.nodes[id].pinned)
                     }
-                    if selected > 1 && (!grouped || !same) { tool_button(mut v,"group",.Group,.Group(false),false,false) }
+                    if group_action { tool_button(mut v,"group",.Group,.Group(false),false,false) }
                     if same && grouped {
                         let g = s.patch.nodes[id].group
                         tool_button(mut v,"fold",if folded(s,id) { .Unfold } else { .Fold },.Fold(g),false,false)
@@ -384,7 +404,7 @@ priv fn project_menu(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     menu_item(mut v,"playback","Timing","›",.Menu(5))
     rule(mut v,"second")
     v.row("scale",ui.Box { align: .Center,justify: .SpaceBetween }) { v =>
-        button(mut v,"minus","−",32.0,.Scale(0.83333),false)
+        button(mut v,"minus","−",32.0,.Scale(1.0/1.2),false)
         label(mut v,"percent","${(s.scale*100.0+0.5).to_u64()}%",ink(),12.0)
         button(mut v,"plus","+",32.0,.Scale(1.2),false)
         button(mut v,"fit","Fit graph",92.0,.Fit(w,h),false)

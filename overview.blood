@@ -1,0 +1,92 @@
+namespace vessel
+
+// Below this scale a jack covers more than one control. Keep the diagram
+// and real cable positions, but reserve tiny card bodies for navigation.
+priv const MIN_SOCKET_ZOOM: f32 = 0.20
+
+priv fn overview_title(kind: u64) -> str {
+    if kind == MESH_LINE { return "Line" }
+    if kind == CURVE_TUBE { return "Tube" }
+    if kind == MESH_CIRCLE { return "Circle" }
+    if kind == CLOCK { return "Time" }
+    if kind == TRANSFORM { return "Xform" }
+    if kind == SCATTER { return "Inst." }
+    if kind == VECTOR { return "Vec." }
+    if kind == MATERIAL { return "Mat." }
+    if kind == JOIN { return "Join" }
+    if kind == AGENT_WORK { return "Work" }
+    if kind == AGENT_TOKENS { return "Tokens" }
+    if kind == ICO { return "Ico" }
+    card_title(kind,OVERVIEW_ZOOM)
+}
+
+priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg>) {
+    let n = board_node(s,id)
+    if width < 10.0 || height < 9.0 { return }
+    if !folded(s,id) && n.kind == OUTPUT && n.preview != 0 {
+        v.row("header",ui.Box { h: .Fixed(BODY_START*s.scale),align: .Center,justify: .Center }) { v =>
+            if BODY_START*s.scale >= 12.0 { heading(mut v,"title","Output",10.0) }
+        }
+        let span = n.preview.to_f32()*s.scale
+        if id == s.patch.active { output_surface(s,span,mut v) }
+        else if monitor_index(s,id) != NONE { picture(mut v,span,format_ratio(n.format.to_u16()),monitor_slot(monitor_index(s,id))) }
+        return
+    }
+    let size = if width < 44.0 { 9.0 } else { 10.0 }
+    let font = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }
+    let span = width-6.0
+    if folded(s,id) || n.kind == NOTE || n.kind == CONTROL {
+        if span < 15.0 || height < 13.0 { return }
+        let name = fitted_project(mut v,node_caption(s,id),span,size)
+        heading(mut v,"name",name,size)
+        if folded(s,id) && height >= 32.0 { label(mut v,"count","${s.faces[id].count} nodes",muted(),9.0) }
+        return
+    }
+    let title = card_title(n.kind,s.scale)
+    let name = if v.measure_text(title,font) <= span { title.clone() } else { overview_title(n.kind) }
+    let label = height >= 13.0 && v.measure_text(name,font) <= span
+    if !label || (width >= 40.0 && height >= 35.0) {
+        let icon = clamp((if width < height { width } else { height })-5.0,6.0,14.0)
+        node_icon(s,n.kind,icon/16.0,mut v)
+    }
+    if label { heading(mut v,"title",name,size) }
+}
+
+priv fn overview_card(s: State,id: u64,hovered: u64,w: f32,h: f32,mut v: ui.View<Msg>) {
+    let .Some(r) = visible_rect(s,id) else { return }
+    let a = screen(s,r.x,r.y)
+    let width = r.w*s.scale
+    let height = r.h*s.scale
+    if a.x > w || a.y > h || a.x+width < 0.0 || a.y+height < 0.0 { return }
+    let selected = s.patch.nodes[id].selected
+    let edge = if selected { ink() } else if hovered == id { rgb(164,164,167) } else { rgb(66,68,73) }
+    let back = v.style(ui.Style { bg: .Some(rgb(32,33,35)),opacity: card_alpha(s,id),
+        border: .Some(edge),border_w: if selected { 2.0 } else { 1.0 },clip_children: true })
+    let pad = ui.Insets { left: a.x+2400.0,top: a.y+1800.0 }
+    let picture = !folded(s,id) && s.patch.nodes[id].kind == OUTPUT && board_node(s,id).preview != 0
+    v.col("place$id",ui.Box { w: .Fixed(w),h: .Fixed(h),align: .Center,justify: .Center,snap: true }) { v =>
+        v.col("plane",ui.Box { w: .Fixed(w+4800.0),h: .Fixed(h+3600.0),pad,snap: true }) { v =>
+            v.col("card",ui.Box { w: .Fixed(width),h: .Fixed(height),style: back,
+                align: .Center,justify: if picture { .Start } else { .Center },gap: if picture { 0.0 } else { 2.0 } }) { v =>
+                overview_body(s,id,width,height,mut v)
+            }
+        }
+    }
+}
+priv fn overview_down(mut s: State,id: u64,shift: bool,clicks: u32) {
+    let n = s.patch.nodes[id]
+    if folded(s,id) {
+        if shift || !n.selected || clicks > 1 { select_group(mut s.patch,n.group,shift) }
+    } else {
+        if !shift && (!n.selected || clicks > 1) { select_all(mut s.patch,false) }
+        s.patch.nodes[id] = Node { selected: !shift || !n.selected,..n }
+    }
+    if shift { return }
+    if clicks > 1 { frame_board(mut s,s.viewport.x,s.viewport.y,true); return }
+    s.action = .Move
+    s.pin = id
+    s.before = .Some(s.patch.clone())
+}
+priv fn lifted(s: State,id: u64) -> bool {
+    s.action == .Move && s.nav.dragged && s.patch.nodes[id].selected
+}

@@ -1,0 +1,123 @@
+namespace vessel
+
+test "canvas cables select the painted curve and remove just one wire with undo" {
+    let s = navigation_state()
+    let scene = ui.Scene.open<Msg>(64,960.0,600.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let before = encode_patch(s.patch)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let curve = route(s,0,6,0)
+    let p = along(curve,0.54)
+    nav_host(mut scene,mut s,3,p)
+    assert active_lead(s) is .Some(hot) && hot.src == 0 && hot.dst == 6 && hot.lane == 0
+    assert picked_lead(s).is_none() && lead_tip(s).contains("Grid")
+    for i in 0..2 {
+        nav_host(mut scene,mut s,4,p)
+        nav_host(mut scene,mut s,5,p)
+        assert picked_lead(s).is_some() && selection_box(s.patch).count == 0
+        assert lead_tip(s).contains("Delete") && s.undo.len() == 0
+        if i == 0 {
+            let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+            assert active_lead(s).is_none() && s.revision == 0
+            // A rapid double-click on the cable still opens Add for a splice.
+            s.elapsed += 1000000000
+            scene.input_with(mut s,.Tick { now_ns: s.elapsed },draw,on)
+        }
+    }
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key: .Backspace },draw,on)
+    assert s.revision == 1 && s.undo.len() == 1 && picked_lead(s).is_none()
+    assert s.patch.nodes[6].src == NONE && s.patch.nodes[6].field == 1 && s.patch.nodes[6].signal == 5
+    scene.input_with(mut s,.Key { key: .Char { ch: 122 },mods: ui.Mods { cmd: true } },draw,on)
+    assert encode_patch(s.patch) == before
+}
+
+test "canvas cables use screen points, respect occlusion and yield to connector hit areas" {
+    for scale in [0.45f32,1.0,1.8] {
+        let s = State { patch: Patch { nodes: [node(CUBE,80.0,180.0),Node { src: 0,..node(RENDER,700.0,180.0) }] },scale }
+        let path = route(s,0,1,0)
+        let at = along(path,0.5)
+        assert board_target(s,point(at.x,at.y+5.0)) is .Cable
+        assert board_target(s,point(at.x,at.y+6.5)) is .Blank
+        assert board_target(s,path.a) is .Socket(0,0,false)
+        assert board_target(s,path.b) is .Socket(1,0,true)
+        let middle = world(s,at)
+        s.patch.nodes.push(node(ICO,middle.x-60.0,middle.y-30.0))
+        assert board_target(s,at) is .Blank
+    }
+}
+
+test "canvas cables protect a folded bundle and never disconnect a stale selection" {
+    let s = navigation_state()
+    for i in [0u64,1] { s.patch.nodes[i] = Node { selected: true,..s.patch.nodes[i] } }
+    group_nodes(mut s,false)
+    toggle_group(mut s,1)
+    select_all(mut s.patch,false)
+    for i in [6u64,7] { s.patch.nodes[i] = Node { selected: true,..s.patch.nodes[i] } }
+    group_nodes(mut s,false)
+    toggle_group(mut s,2)
+    let p = along(route(s,0,6,0),0.5)
+    assert board_target(s,p) is .Bundle
+    let t = navigation_state()
+    let q = along(route(t,0,6,0),0.5)
+    let _ = start(mut t,q,false,1)
+    motion(mut t,q,true)
+    assert picked_lead(t).is_some()
+    t.patch.nodes[6] = Node { src: 1,..t.patch.nodes[6] }
+    remove_lead(mut t)
+    assert t.patch.nodes[6].src == 1 && t.undo.len() == 0 && picked_lead(t).is_none()
+}
+
+test "canvas cables preview a replacement, ignore identical ends and avoid undo for a tap" {
+    for reverse in [false,true] {
+        let s = navigation_state()
+        let from = jack_at(s,0,false,false)
+        let to = input_at(s,6,1)
+        let start_at = if reverse { to } else { from }
+        let end = if reverse { from } else { to }
+        let _ = start(mut s,start_at,false,1)
+        motion(mut s,start_at,true)
+        assert s.undo.len() == 0 && !s.palette && s.nav.notice_time == 0.0
+        let _ = start(mut s,start_at,false,1)
+        motion(mut s,end,false)
+        assert s.nav.drop.mode == .Replace && s.nav.drop.prior == 1
+        assert drop_tip(s).contains("Replace Ico Sphere with Grid")
+        assert s.patch.nodes[6].field == 1 && s.revision == 0
+        motion(mut s,end,true)
+        assert s.patch.nodes[6].field == 0 && s.revision == 1 && s.pulse_end <= 0.25
+        let _ = start(mut s,start_at,false,1)
+        motion(mut s,end,false)
+        assert s.nav.drop.mode == .Same
+        motion(mut s,end,true)
+        assert s.revision == 1 && s.undo.len() == 1
+    }
+}
+
+test "canvas cables explain invalid targets and cancel unplugging outside the viewport" {
+    let s = navigation_state()
+    let from = jack_at(s,0,false,false)
+    let to = input_at(s,6,2)
+    let _ = start(mut s,from,false,1)
+    motion(mut s,to,false)
+    assert s.nav.drop.mode == .Reject && drop_tip(s).contains("Scale needs a number")
+    motion(mut s,to,true)
+    assert s.patch.nodes[6].signal == 5 && s.revision == 0 && s.undo.len() == 0
+    motion(mut s,point(to.x+20.0,to.y),false)
+    assert !board_tick(mut s,1.4) && board_tip(s,0,0) == "Scale needs a number"
+    assert board_tick(mut s,0.11) && s.nav.notice_time <= 0.0
+    let _ = start(mut s,to,false,1)
+    motion(mut s,point(-10.0,300.0),false)
+    assert s.nav.drop.mode == .Outside
+    motion(mut s,point(-10.0,300.0),true)
+    assert s.patch.nodes[6].signal == 5 && s.revision == 0
+    let _ = start(mut s,to,false,1)
+    motion(mut s,point(78.0,210.0),false)
+    assert s.nav.drop.mode == .Disconnect && s.patch.nodes[6].signal == 5
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[6].signal == 5 && s.revision == 0 && s.action == .Idle
+    s.reduced_motion = true
+    let _ = start(mut s,from,false,1)
+    motion(mut s,input_at(s,6,1),true)
+    assert s.patch.nodes[6].field == 0 && s.revision == 1 && !s.cables.active && s.pulse_age >= s.pulse_end
+}
