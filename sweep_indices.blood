@@ -41,3 +41,21 @@ priv fn sweep_indices(id: u64,clock: CurveClock,data: buf<f32>,vertices: u64) ->
     if words.len() != vertices { return PackedMesh {} }
     PackedMesh { key: move stamp,data: move words }
 }
+
+// ico_cage subdivides faces in the same order as the procedural ico()
+// vertex function. Only the connectivity is needed. Metal still evaluates
+// the original local vertex and normal, once per shared representative.
+priv fn sphere_indices(id: u64,clock: CurveClock,level: u64,vertices: u64) -> PackedMesh {
+    let key: Vec<f32> = [-1.0-id.to_f32(),ICO.to_f32(),level.to_f32()]
+    for old in clock.cages { if old.key == key { return old.clone() } }
+    let .Ok(m) = ico_cage(1.0,level) else { return PackedMesh {} }
+    if m.corners.len() != vertices { return PackedMesh {} }
+    let first = std.Vec.filled<u64>(m.points.len(),NONE)
+    let words = std.Vec.with_capacity<f32>(vertices)
+    for i in 0..vertices {
+        let k = m.corners[i]
+        if first[k] == NONE { first[k] = i }
+        words.push(std.f32.from_bits(first[k].to_u32()))
+    }
+    PackedMesh { key: move key,data: move words }
+}

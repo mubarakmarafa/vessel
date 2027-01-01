@@ -41,7 +41,7 @@ test "instanced sweeps cache their index streams, separating the caps of each wr
 }
 
 @timeout(ms: 60000)
-test "indexed ribbons and tubes retain the original single-level pipeline and identical Metal samples" {
+test "indexed prototypes retain the original single-level pipeline and identical Metal samples" {
     provide { Metal } {
         let pool = Metal.push()
         defer Metal.pop(pool)
@@ -62,10 +62,20 @@ test "indexed ribbons and tubes retain the original single-level pipeline and id
         let bytes = GRID.width*rows*8
         let original = std.Vec.filled<u8>(bytes,0)
         let indexed = std.Vec.filled<u8>(bytes,0)
-        for kind in [RIBBON,CURVE_TUBE] {
-            p.nodes[2] = Node { src: 0,value: 14,detail: if kind == RIBBON { 150 } else { 9 },..node(kind,0.0,0.0) }
+        for example in 0..7 {
+            let count: u64 = 9
+            if example < 2 {
+                let kind = if example == 0 { RIBBON } else { CURVE_TUBE }
+                p.nodes[2] = Node { src: 0,value: 14,detail: if kind == RIBBON { 150 } else { 9 },..node(kind,0.0,0.0) }
+            } else {
+                let sizes = [35u64,17,9,5,5]
+                let sites = sizes[example-2]
+                count = sites*sites
+                p.nodes[1] = Node { value: sites.to_u32(),detail: sites.to_u16(),..node(MESH_GRID,0.0,0.0) }
+                p.nodes[2] = Node { value: 85,detail: (example-1).to_u16(),..node(ICO,0.0,0.0) }
+            }
             let plan = evaluate(p,0.0)
-            assert plan.warning.is_empty() && plan.count == 9
+            assert plan.warning.is_empty() && plan.count == count
             assert !packed_draw(plan.mesh) && plan.mesh.cage.points == 0
             assert plan.mesh.vertices == plan.mesh.cage.data.len() && plan.mesh.vertices > 0
             assert frame(mut gpu,plan,zero,zero,true) != 0 && gpu.models.is_none()
