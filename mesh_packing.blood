@@ -10,11 +10,16 @@ priv struct PackedMesh {
     fit: f32 = 1.15
     shading: f32 = 0.0
 }
-priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64,clock: CurveClock) -> bool {
+priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64,clock: CurveClock,surface: bool = false) -> bool {
     if left == 0 || id >= p.nodes.len() { return false }
     left -= 1
     let n = p.nodes[id]
     let k = n.kind
+    // Surface queries skip color and lighting. A mesh edit still needs
+    // bare geometry, even when that edit itself feeds a surface query.
+    if surface && wrapper(k) && k != TRANSFORM {
+        return mesh_key(p,n.src,live,mut key,mut left,clock,true)
+    }
     if !cage_input(k) { return false }
     key.push(id.to_f32())
     key.push(k.to_f32())
@@ -50,9 +55,14 @@ priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64,
             field_stamp(p,f,live,mut key,mut budget)
         }
     }
-    if k == JOIN && !mesh_key(p,n.field,live,mut key,mut left,clock) { return false }
+    if k == JOIN {
+        if surface && (n.field == NONE || n.src == NONE) {
+            return mesh_key(p,if n.field == NONE { n.src } else { n.field },live,mut key,mut left,clock,true)
+        }
+        if !mesh_key(p,n.field,live,mut key,mut left,clock,surface) { return false }
+    }
     if k == JOIN || cage_node(k) || k == TRANSFORM || deformation(k) || k == SUBDIVIDE {
-        return mesh_key(p,n.src,live,mut key,mut left,clock)
+        return mesh_key(p,n.src,live,mut key,mut left,clock,surface && !cage_node(k))
     }
     true
 }
@@ -87,9 +97,16 @@ priv fn pack_cage(model: MeshModel,move key: Vec<f32>) -> Result<PackedMesh,str>
 priv fn prepared_cage(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Result<PackedMesh,str> {
     let key: Vec<f32> = []
     let left: u64 = 64
-    if !mesh_key(p,id,live,mut key,mut left,clock) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
+    let joined = id < p.nodes.len() && p.nodes[id].kind == JOIN
+    if !mesh_key(p,id,live,mut key,mut left,clock,joined) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
     for old in clock.cages { if old.key == key { return .Ok(old.clone()) } }
     left = 64
+    if joined {
+        return match surface_cage(p,Branch { id },live,mut left,clock) {
+            .Err(reason) => .Err(move reason)
+            .Ok(model) => pack_cage(model,move key)
+        }
+    }
     match cage_at(p,id,live,mut left,clock) {
         .Err(reason) => .Err(move reason)
         .Ok(model) => pack_cage(model,move key)
