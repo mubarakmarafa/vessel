@@ -31,6 +31,8 @@ The guide uses local units. An untransformed Bézier starts at (−1, −0.35, 0
 
 ## Sweep an I-beam
 
+![A Bézier route and an I-shaped SVG path feed the two Curve Tube sockets.](profiles/beam-board.png)
+
 Open the [six-node beam](profiles/beam.vessel) or build it from scratch. The **Curve** input of Curve Tube sets the route. Its optional **Profile Curve** input sets the cross section. Search for *Curve to Mesh* to find the card.
 
 1. Create a **Bézier Segment** and connect it to **Curve** at the top of **Curve Tube**. Set Radius to 0.14 and **Profile sides** to 12. Look at the round beam through Render and Output.
@@ -43,6 +45,8 @@ The section origin is the guide, even on asymmetric shapes. Radius multiplies th
 **Profile sides** gives the number of intervals, from 3 to 32. A directly connected SVG Path keeps each authored anchor when there are enough intervals. Extra intervals split long spans. A smaller budget samples the parameter range and can round off corners. Use a simple closed outline in XY for solid beams. Vessel checks this projection for crossings. It does not test whether the finished sweep intersects itself at tight bends.
 
 ## Five editable studies
+
+[Open the illustrated gallery](../examples/modeling/README.md) for all six scenes, including the [Armillary material study](materials.md).
 
 The graphs are original Vessel constructions. The [Blender demo collection](https://www.blender.org/download/demo-files/) supplied examples to inspect. I loaded just the node groups from the linked files with automatic script execution disabled in Blender 5.0.1. Group sizes below describe that import. I inspected sockets, links and defaults. I did not run or render the downloaded scenes. The tutorial connections below come from the authors' published explanations, descriptions or chapter lists. The numerical tests later in this guide use separate small graphs built and evaluated locally.
 
