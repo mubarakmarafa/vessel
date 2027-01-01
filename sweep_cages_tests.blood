@@ -1,0 +1,209 @@
+namespace vessel
+
+priv fn editable_sweep(k: u64) -> Patch {
+    let p = mesh_board(k)
+    p.nodes[0] = Node { src: 4,value: 8,detail: 8,..node(CURVE_TUBE,0.0,0.0) }
+    p.nodes.push(Node { value: 32,detail: 360,..node(ARC,0.0,0.0) })
+    p
+}
+
+test "editable curve sweeps have shared rings, real end polygons and no seam points" {
+    let p = editable_sweep(MESH_POINTS)
+    let .Ok(looped) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(looped.cage,256,512,256,512,true)
+    assert accepts(p,0,1,false) && evaluate(p,0.0).count == 256
+    p.nodes[4] = Node { value: 32,..node(BEZIER_SEGMENT,0.0,0.0) }
+    let .Ok(open) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(open.cage,264,520,258,524,true)
+    let t = tuning(p,1)
+    t.values[9] = 2.0
+    store_tuning(mut p,1,t)
+    let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert evaluate(saved,0.0).count == 258
+    p.nodes[4].value = 512
+    let .Ok(fine) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    // Blender Curve to Mesh. Bézier resolution 512, 8-sided profile,
+    // Fill Caps. Both caps remain n-gons until final triangulation.
+    check_mesh(fine.cage,4104,8200,4098,8204,true)
+    for k in [MESH_BEVEL,SUBDIVISION_SURFACE,EXTRUDE_FACES] {
+        let q = editable_sweep(k)
+        assert compatible(q,0,1,0)
+        let plan = evaluate(q,0.0)
+        assert plan.warning.is_empty() && plan.mesh.cage.points >= 256
+    }
+}
+
+test "solid ribbons close opposite skins on a half-turn and keep the corners of grid walls shared" {
+    let p = editable_sweep(SUBDIVISION_SURFACE)
+    p.nodes[0] = Node { src: 4,value: 22,detail: 360,..node(RIBBON,0.0,0.0) }
+    let .Ok(strip) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(strip.cage,160,288,128,256,false)
+    p.nodes[0].detail = 180
+    let .Ok(cut) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(cut.cage,165,292,128,256,false)
+    p.nodes.push(Node { src: 0,value: 4,..node(SOLIDIFY,0.0,0.0) })
+    p.nodes[1].src = 5
+    let .Ok(looped) = sweep_cage(p,5,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(looped.cage,320,640,320,640,true)
+    let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+    let plan = evaluate(saved,0.0)
+    assert plan.warning.is_empty() && plan.mesh.cage.points == 5120
+    p.nodes[0] = Node { value: 4,detail: 3,..node(MESH_GRID,0.0,0.0) }
+    let .Ok(slab) = sweep_cage(p,5,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(slab.cage,24,44,22,44,true)
+    for f in slab.cage.faces { assert v_dot(poly_center(slab.cage,f),poly_normal(slab.cage,f)) > 0.0 }
+    p.nodes.push(Node { src: 0,value: 5,..node(SUBDIVIDE,0.0,0.0) })
+    p.nodes[5].src = 6
+    let .Ok(dense) = sweep_cage(p,5,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(dense.cage,97*65*2,25216,12608,25216,true)
+    p.nodes[0].value = 16
+    p.nodes[0].detail = 16
+    assert sweep_cage(p,5,Signals {},CurveClock {}) is .Err(_)
+}
+
+test "trimmed sweep edits split the gap, weld tapered ends and invalidate cached geometry on travel" {
+    let p = editable_sweep(SUBDIVISION_SURFACE)
+    p.nodes[1].value = 0
+    p.nodes[4] = Node { value: 32,..node(BEZIER_SEGMENT,0.0,0.0) }
+    p.nodes.push(Node { src: 4,value: 25,detail: 75,..node(TRIM,0.0,0.0) })
+    p.nodes[0].src = 5
+    store_trim(mut p,5,Trim { loop_mode: 1,speed: 10.0 })
+    let .Ok(parts) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+    check_mesh(parts.cage,144,272,132,280,true)
+    let clock = CurveClock {}
+    let a = evaluate(p,0.0)
+    assert a.warning.is_empty() && a.mesh.cage.points == 144
+    cache_meshes(mut clock,a)
+    let b = live_plan(p,1.0,Signals {},clock)
+    assert b.warning.is_empty() && b.mesh.cage.data != a.mesh.cage.data
+    assert b.mesh.cage.key != a.mesh.cage.key
+    store_trim(mut p,5,Trim { loop_mode: 1,feather: 20.0 })
+    let .Ok(tips) = sweep_cage(p,0,Signals {},clock) else { assert false; return }
+    check_mesh(tips.cage,258,512,258,508,true)
+    store_trim(mut p,5,Trim {})
+    let empty = live_plan(p,0.0,Signals {},clock)
+    assert empty.warning.is_empty() && empty.count == 0
+}
+
+// Read the existing draw shader's local points, before fit, lights and
+// projection. Every control point must coincide with a drawn vertex. The
+// reverse need not hold because the direct shader inserts cap centers.
+priv fn check_sweep_vertices(gpu: Renderer,pipe: Obj,p: Patch,id: u64) -> bool needs { Metal, ModelReadback } {
+    let q = p.clone()
+    q.nodes[2].src = id
+    let plan = evaluate(q,0.0)
+    let n = plan.mesh.vertices
+    if n == 0 || !plan.warning.is_empty() { return false }
+    let .Ok(model) = sweep_cage(q,id,Signals {},CurveClock {}) else { return false }
+    let width: u64 = 256
+    let rows = (n+width-1)/width
+    let desc = Metal.descriptor(Metal.textureClass(),125,width,rows,false)
+    Metal.usage(desc,SHADER_WRITE)
+    Metal.storage(desc,0)
+    let .Some(out) = Metal.texture(gpu.device,desc) else { return false }
+    defer Metal.release(out)
+    let cb = Metal.buffer(gpu.queue)
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,pipe)
+    let data = plan.mesh.data
+    if !compute_draw_data(gpu.device,c,data,std.buf.len(data)) { Metal.end(c); return false }
+    Metal.bind(c,out,0)
+    Metal.dispatch(c,Size3 { width: n,height: 1 },Size3 { width: 32,height: 1 })
+    Metal.end(c)
+    Metal.commit(cb)
+    Metal.wait(cb)
+    if Metal.status(cb) != 4 { return false }
+    let values = std.Vec.filled<f32>(width*rows*4,0.0)
+    ModelReadback.fetch(out,mut values.slice_mut(0,values.len()),width*16,Region { width,height: rows },0)
+    let points = model.cage.points
+    let stride = 1+points.len()/128
+    for i in 0..points.len() {
+        if i%stride != 0 && i+1 != points.len() { continue }
+        let found = for v in 0..n {
+            let delta = v_sub(points[i],model_xyz(values,4*v))
+            if v_dot(delta,delta) < 1.0e-8 { break true }
+        } else { false }
+        if !found { return false }
+    }
+    !points.is_empty()
+}
+
+@timeout(ms: 60000)
+test "Metal sweep vertices and modeling cages coincide on analytical, authored, trimmed and profiled paths" {
+    provide { Metal,ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let kernel = """
+${shader()}
+kernel void probeSweep(uint i [[thread_position_in_grid]],constant float *d [[buffer(1)]],
+                       texture2d<float,access::write> out [[texture(0)]]) {
+    float3 n;
+    out.write(float4(unitMesh(i,d,n,d),1.),uint2(i%256,i/256));
+}
+"""
+        let error: u64 = 0
+        let code = provide { std.mem.Arena } {
+            Metal.string(Metal.stringClass(),std.ffi.CStr.from_str(kernel) ?? c"")
+        }
+        let .Some(lib) = Metal.library(gpu.device,code,0,mut error) else { assert false; return }
+        defer Metal.release(lib)
+        let .Some(pipe) = compute_pipeline(gpu.device,lib,c"probeSweep") else { assert false; return }
+        defer Metal.release(pipe)
+        let p = editable_sweep(MESH_POINTS)
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        p.nodes[4] = Node { value: 45,detail: 31,..node(HELIX,0.0,0.0) }
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        p.nodes[4] = Node { value: 48,detail: 80,..node(SPLINE,0.0,0.0) }
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        p.nodes[4] = node(SVG_PATH,0.0,0.0)
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        p.nodes.push(Node { src: 4,value: 38,detail: 83,..node(TRIM,0.0,0.0) })
+        store_trim(mut p,5,Trim { loop_mode: 1,feather: 15.0 })
+        p.nodes[0].src = 5
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        set_ink(mut p,4,InkPath { points: [point(0.1,0.5),point(0.1,0.5),point(0.3,0.2),point(0.8,0.9)] })
+        p.nodes[5].detail = 0
+        store_trim(mut p,5,Trim {})
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        p.nodes[4] = Node { value: 64,..node(BEZIER_SEGMENT,0.0,0.0) }
+        p.nodes[5].detail = 83
+        store_trim(mut p,5,Trim { loop_mode: 1,feather: 15.0 })
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        p.nodes.push(Node { src: 4,value: 8,..node(OFFSET_CURVE,0.0,0.0) })
+        p.nodes.push(Node { src: 6,..node(CURVE_RADIUS,0.0,0.0) })
+        p.nodes[5].src = 7
+        p.nodes[0] = Node { src: 5,value: 12,detail: 220,..node(RIBBON,0.0,0.0) }
+        assert check_sweep_vertices(gpu,pipe,p,0)
+        p.nodes.push(Node { src: 0,value: 4,..node(SOLIDIFY,0.0,0.0) })
+        assert check_sweep_vertices(gpu,pipe,p,8)
+        p.nodes[0].src = 4
+        p.nodes[0].detail = 180
+        p.nodes[4] = Node { value: 32,detail: 360,..node(ARC,0.0,0.0) }
+        assert check_sweep_vertices(gpu,pipe,p,8)
+        p.nodes[0] = Node { value: 4,detail: 12,..node(MESH_GRID,0.0,0.0) }
+        assert check_sweep_vertices(gpu,pipe,p,8)
+    }
+}
+
+test "coincident profile sections cannot create floating instances or rails shared by four faces" {
+    let p = editable_sweep(MESH_POINTS)
+    p.nodes.push(Node { src: 4,value: 0,..node(CURVE_RADIUS,0.0,0.0) })
+    p.nodes[0].src = 5
+    let empty = evaluate(p,0.0)
+    assert empty.count == 0 && empty.warning.is_empty()
+    p.nodes[1] = Node { src: 0,..node(SUBDIVISION_SURFACE,0.0,0.0) }
+    let no_mesh = evaluate(p,0.0)
+    assert no_mesh.count == 0 && no_mesh.warning.is_empty()
+    let map = bezier_map(bezier_controls(Patch { nodes: [node(BEZIER_SEGMENT,0.0,0.0)] },0,Signals {}))
+    map.frames[PATH_STEPS/2].radius = 0.0
+    let s = Sweep { path: 0,segments: 8,strips: 4,width: 0.2,thickness: 0.05 }
+    let m = Cage {}
+    assert sweep_piece(mut m,s,map,0.0,1.0,false)
+    // Eight full 10-point sections and two separate 2-point tips.
+    check_mesh(m,84,168,88,160,true)
+    let .Ok(smoothed) = refine_cage(m,1.0) else { assert false; return }
+    assert smoothed.points.len() == 340
+}

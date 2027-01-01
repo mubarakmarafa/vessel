@@ -100,14 +100,16 @@ priv fn profile_fraction(map: ArcMap,i: u64) -> f32 {
     let distance = map.distance[k]+(t-k.to_f32())*(map.distance[k+1]-map.distance[k])
     distance/map.distance[n]
 }
-priv fn spline_point(u: f32,detail: u16) -> V3 {
+priv fn spline_point(u: f32,detail: u16,velocity: bool = false) -> V3 {
     let x = u*5.0
     let span = if x >= 5.0 { 4 } else { x.to_u64() }
-    spline_sample(span,x-span.to_f32(),detail)
+    spline_sample(span,x-span.to_f32(),detail,velocity)
 }
 priv fn profile_frame(map: ArcMap,i: u64) -> FramePoint {
     if !map.frames.is_empty() { return map.frames[i] }
-    let u = i.to_f32()/PATH_STEPS.to_f32()
+    analytic_frame(map,i.to_f32()/PATH_STEPS.to_f32())
+}
+priv fn analytic_frame(map: ArcMap,u: f32) -> FramePoint {
     let detail = map.detail.to_f32()
     if map.kind == ARC {
         let sweep = detail*RAD
@@ -123,13 +125,12 @@ priv fn profile_frame(map: ArcMap,i: u64) -> FramePoint {
             velocity: V3 { x: 2.0,y: -0.34*side.z*rate,z: 0.34*side.y*rate },side }
     }
     if map.kind == SPLINE {
-        let a = std.f32.max(0.0,u-0.00048828125)
-        let b = std.f32.min(1.0,u+0.00048828125)
-        let velocity = v_mul(v_sub(spline_point(b,map.detail),spline_point(a,map.detail)),1.0/(b-a))
-        return FramePoint { at: spline_point(u,map.detail),velocity,side: perpendicular(v_unit(velocity,V3 { x: 1.0 })) }
+        let velocity = spline_point(u,map.detail,true)
+        let side = v_unit(V3 { x: -velocity.y,y: velocity.x },V3 { y: 1.0 })
+        return FramePoint { at: spline_point(u,map.detail),velocity,side }
     }
     let x = u*map.spans.to_f32()
-    let span = if i == PATH_STEPS { map.spans-1 } else { x.to_u64() }
+    let span = if u >= 1.0 { map.spans-1 } else { x.to_u64() }
     let points = [V3 {};4]
     for j in 0..4 {
         let a = map.points[span*3+j]
@@ -137,7 +138,12 @@ priv fn profile_frame(map: ArcMap,i: u64) -> FramePoint {
     }
     let frame = cubic_3d(points,x-span.to_f32())
     let velocity = v_mul(frame.velocity,map.spans.to_f32())
-    if v_length(velocity) < 0.00001 { velocity = v_sub(points[3],points[0]) }
+    if v_dot(velocity,velocity) < 1.0e-12 {
+        velocity = if x-span.to_f32() < 0.5 { v_sub(points[2],points[0]) } else { v_sub(points[3],points[1]) }
+        if v_dot(velocity,velocity) < 1.0e-12 { velocity = v_sub(points[3],points[0]) }
+        if v_dot(velocity,velocity) < 1.0e-12 { velocity = V3 { x: 0.0001 } }
+        velocity = v_mul(velocity,map.spans.to_f32())
+    }
     FramePoint { velocity,side: perpendicular(v_unit(velocity,V3 { x: 1.0 })),..frame }
 }
 priv fn turned_side(f: FramePoint,angle: f32) -> V3 {

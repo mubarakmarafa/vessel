@@ -1,0 +1,133 @@
+namespace vessel
+
+// The draw-only sweep stays on the GPU. A topology edit or Mesh to Points
+// needs the same samples as a shared polygon cage. Keep the path resolution
+// and trim clock in the cache key, even when all its handles stand still.
+@derive(Copy)
+priv struct Sweep {
+    path: u64 = NONE
+    tube: bool = false
+    cropped: bool = false
+    width: f32 = 1.0
+    thickness: f32 = 0.0
+    twist: f32 = 0.0
+    segments: u64
+    strips: u64
+    cut: Cut = Cut { span: 1.0 }
+}
+priv fn sweep_settings(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Option<Sweep> {
+    let n = p.nodes[id]
+    let thickness: f32 = 0.0
+    let shell = n.kind == SOLIDIFY
+    if shell {
+        if n.src >= p.nodes.len() || !solidify_input(p.nodes[n.src].kind) { return .None }
+        thickness = driven(p,n,live)*0.01
+        n = split_grid(p,p.nodes[n.src],live) ?? return .None
+        if n.kind == MESH_GRID {
+            let columns = driven(p,n,live).to_u64()
+            let rows = primitive_detail(n).to_u64()
+            if columns < 2 || rows < 2 { return .None }
+            return .Some(Sweep { segments: columns-1,strips: rows-1,thickness })
+        }
+    }
+    let trim = n.kind == TRIM
+    let src = if trim { p.nodes[id].src } else { n.src }
+    if src >= p.nodes.len() || !curve_path(p.nodes[src].kind) { return .None }
+    let cut = Cut { span: 1.0 }
+    let cropped = p.nodes[src].kind == TRIM
+    if cropped {
+        cut = trim_cut(p,src,live,clock) ?? return .None
+        src = p.nodes[src].src
+    }
+    if src >= p.nodes.len() || !original_path(p.nodes[src].kind) { return .None }
+    let kind = p.nodes[src].kind
+    cropped = cropped || sampled_path(kind)
+    let segments = if !cropped && kind == SVG_PATH { 256 } else { sweep_segments(p,src,live,true) }
+    if segments < 2 || segments > 512 { return .None }
+    let tube = n.kind == CURVE_TUBE
+    let strips = if tube { primitive_detail(n).to_u64() } else if trim { 1 } else { 4 }
+    if tube && (strips < 3 || strips > 32) { return .None }
+    let width = if trim { 0.018 } else { driven(p,n,live)*0.01 }
+    let twist = if n.kind == RIBBON { n.detail.to_f32() } else { 0.0 }
+    .Some(Sweep { path: src,tube,cropped,width,thickness,twist,segments,strips,cut })
+}
+priv fn sweep_key(p: Patch,id: u64,live: Signals,clock: CurveClock,mut key: Vec<f32>) -> bool {
+    let .Some(s) = sweep_settings(p,id,live,clock) else { return false }
+    for x in [s.segments.to_f32(),s.strips.to_f32(),s.width,s.thickness,s.twist,s.cut.start,s.cut.span,s.cut.feather] {
+        key.push(x)
+    }
+    if s.path == NONE { return true }
+    key.push(if s.cropped { 1.0 } else { 0.0 })
+    for v in profile_stamp(p,s.path,live) { key.push(v) }
+    let base = s.path
+    for _ in 0..PROFILE_DEPTH {
+        if base >= p.nodes.len() || !curve_profile(p.nodes[base].kind) { break }
+        base = p.nodes[base].src
+    }
+    if base >= p.nodes.len() { return false }
+    if p.nodes[base].kind == SVG_PATH {
+        let path = ink_path(p,base)
+        key.push(path.ratio)
+        key.push(path.points.len().to_f32())
+        for q in path.points { key.push(q.x); key.push(q.y) }
+    }
+    true
+}
+
+priv fn arc_parameter(map: ArcMap,s: f32) -> f32 {
+    if map.distance.len() < 2 || s <= 0.0 || s >= 1.0 { return clamp(s,0.0,1.0) }
+    let count = map.distance.len()-1
+    let goal = map.distance[count]*s
+    let a: u64 = 0
+    let b = count
+    while b-a > 1 {
+        let i = (a+b)/2
+        if map.distance[i] <= goal { a = i } else { b = i }
+    }
+    let t = (goal-map.distance[a])/std.f32.max(map.distance[b]-map.distance[a],1.0e-12)
+    (a.to_f32()+clamp(t,0.0,1.0))/count.to_f32()
+}
+
+// Hermite interpolation of the stored samples, including the frame spin
+// and taper. A cubic remains a cubic even with very few output segments.
+priv fn sampled_frame(map: ArcMap,t: f32) -> FramePoint {
+    if map.frames.is_empty() { return analytic_frame(map,t) }
+    let count = PATH_STEPS.to_f32()
+    let x = t*count
+    let i = if x >= count { PATH_STEPS-1 } else { x.to_u64() }
+    let u = x-i.to_f32()
+    let a = map.frames[i]
+    let b = map.frames[i+1]
+    let q = v_sub(b.at,a.at)
+    let m = v_mul(a.velocity,1.0/count)
+    let n = v_mul(b.velocity,1.0/count)
+    let s = v_sub(v_sub(v_mul(q,3.0),v_mul(m,2.0)),n)
+    let r = v_sub(v_add(m,n),v_mul(q,2.0))
+    let at = v_add(a.at,v_mul(v_add(m,v_mul(v_add(s,v_mul(r,u)),u)),u))
+    let velocity = v_mul(v_add(m,v_mul(v_add(v_mul(s,2.0),v_mul(r,3.0*u)),u)),count)
+    if v_dot(velocity,velocity) < 1.0e-10 { velocity = v_mul(q,count) }
+    let tangent = v_unit(velocity,V3 { x: 1.0 })
+    let across = v_mix(a.side,b.side,u)
+    let side = v_unit(v_sub(across,v_mul(tangent,v_dot(across,tangent))),perpendicular(tangent))
+    FramePoint { at,velocity,side,radius: a.radius+u*(b.radius-a.radius) }
+}
+
+// The original, untrimmed SVG sweep uses a uniform 257-entry polyline.
+// The trimmed path instead measures and samples its actual Bézier spans.
+priv fn polyline_map(path: InkPath) -> ArcMap {
+    let points = ink_samples(path,257,false)
+    if points.len() != 257 { return ArcMap {} }
+    let scale = 2.0/std.f32.max(1.0,path.ratio)
+    let map = ArcMap { kind: SVG_PATH,closed: ink_closed(path) }
+    for q in points {
+        map.frames.push(FramePoint { at: V3 { x: (q.x-0.5)*scale*path.ratio,y: (0.5-q.y)*scale },velocity: V3 {} })
+    }
+    for i in 0..257 {
+        let a = if i != 0 { i-1 } else if map.closed { 255 } else { 0 }
+        let b = if i != 256 { i+1 } else if map.closed { 1 } else { 256 }
+        let v = v_sub(map.frames[b].at,map.frames[a].at)
+        map.frames[i].velocity = v
+        map.frames[i].side = perpendicular(v_unit(v,V3 { x: 1.0 }))
+    }
+    move map
+}

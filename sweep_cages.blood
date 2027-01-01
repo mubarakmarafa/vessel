@@ -1,0 +1,164 @@
+namespace vessel
+
+// A sweep is a series of parallel sections. Each section keeps one ring,
+// one ribbon edge row or two rows linked by rails. Consecutive sections
+// share their points, including the wrap on closed paths. An odd half-turn
+// on a solid strip closes across both the opposite side and opposite skin.
+@derive(Copy)
+priv struct Section {
+    base: u64
+    count: u64
+    flipped: bool = false
+    tip: bool = false
+}
+priv fn section_point(row: Section,i: u64,top: bool = false) -> u64 {
+    let k = if row.flipped { row.count-1-i } else { i }
+    row.base+(if row.tip { 0 } else { k })+(if top == row.flipped { 0 } else if row.tip { 1 } else { row.count })
+}
+
+priv fn sweep_section(mut m: Cage,s: Sweep,map: ArcMap,distance: f32,second: bool) -> Section {
+    let t = distance
+    if s.cropped {
+        let u = s.cut.start+distance
+        if map.closed { u -= std.f32.floor(u) }
+        else if second { u = distance-(1.0-s.cut.start) }
+        t = arc_parameter(map,u)
+    }
+    let f = if s.path == NONE {
+        FramePoint { at: V3 { x: t-0.5 },velocity: V3 { x: 1.0 },side: V3 { y: 1.0 } }
+    } else if !s.cropped && map.kind == SVG_PATH {
+        map.frames[std.f32.round(t*256.0).to_u64()]
+    } else { sampled_frame(map,t) }
+    if s.cut.feather > 0.0 {
+        let edge = std.f32.min(distance,s.cut.span-distance)
+        let u = clamp(edge/(s.cut.feather*s.cut.span),0.0,1.0)
+        f.radius *= u*u*(3.0-2.0*u)
+    }
+    let size = f.radius*s.width
+    let tip = std.f32.abs(size) < 1.0e-7
+    let count = if s.tube { s.strips } else { s.strips+1 }
+    let row = Section { base: m.points.len(),count,tip }
+    let tangent = v_unit(f.velocity,V3 { x: 1.0 })
+    if s.tube {
+        let up = v_cross(tangent,f.side)
+        for i in 0..(if tip { 1u64 } else { count }) {
+            let angle = TAU_PATH*i.to_f32()/count.to_f32()
+            let rim = v_add(v_mul(f.side,std.f32.cos(angle)),v_mul(up,std.f32.sin(angle)))
+            m.points.push(v_add(f.at,v_mul(rim,size)))
+        }
+    } else {
+        let across = turned_side(f,s.twist*RAD*t)
+        let depth = v_cross(tangent,across)
+        for h in 0..(if s.thickness > 0.0 { 2u64 } else { 1u64 }) {
+            let center = v_add(f.at,v_mul(depth,(h.to_f32()-0.5)*s.thickness))
+            for i in 0..(if tip { 1u64 } else { count }) {
+                let w = i.to_f32()/s.strips.to_f32()-0.5
+                m.points.push(v_add(center,v_mul(across,w*size)))
+            }
+        }
+    }
+    row
+}
+priv fn sweep_end(mut m: Cage,s: Sweep,row: Section,end: bool) {
+    if row.tip { return }
+    if s.tube {
+        // One polygon per cap. A center fan would leak extra edges and
+        // vertices into Mesh to Points and create a subdivision pole.
+        for i in 0..s.strips { m.corners.push(section_point(row,if end { i } else { s.strips-1-i })) }
+        poly(mut m,s.strips)
+    } else if s.thickness > 0.0 {
+        for i in 0..s.strips {
+            let a = section_point(row,i)
+            let b = section_point(row,i+1)
+            let c = section_point(row,i+1,true)
+            let d = section_point(row,i,true)
+            if end { quad(mut m,a,b,c,d) } else { quad(mut m,a,d,c,b) }
+        }
+    }
+}
+
+priv fn sweep_panel(mut m: Cage,a: u64,b: u64,c: u64,d: u64) {
+    if a == b { tri(mut m,a,c,d) }
+    else if c == d { tri(mut m,a,b,c) }
+    else { quad(mut m,a,b,c,d) }
+}
+priv fn sweep_band(mut m: Cage,s: Sweep,start: Section,b: Section) {
+    if start.tip && b.tip { return }
+    let solid = s.thickness > 0.0
+    let a = start
+    if start.tip {
+        // If the profile pinches in the middle, keep the two fans
+        // separate. A solid's rail edge would otherwise have four faces.
+        a.base = m.points.len()
+        let bottom = m.points[start.base]
+        m.points.push(bottom)
+        if solid {
+            let top = m.points[start.base+1]
+            m.points.push(top)
+        }
+    }
+    for i in 0..s.strips {
+        let j = (i+1)%a.count
+        if s.tube || solid {
+            sweep_panel(mut m,section_point(a,i),section_point(a,j),section_point(b,j),section_point(b,i))
+        }
+        if !s.tube {
+            sweep_panel(mut m,section_point(a,j,solid),section_point(a,i,solid),section_point(b,i,solid),section_point(b,j,solid))
+        }
+    }
+    if solid {
+        let j = s.strips
+        quad(mut m,section_point(a,0),section_point(b,0),section_point(b,0,true),section_point(a,0,true))
+        quad(mut m,section_point(a,j),section_point(a,j,true),section_point(b,j,true),section_point(b,j))
+    }
+}
+priv fn sweep_piece(mut m: Cage,s: Sweep,map: ArcMap,start: f32,span: f32,closed: bool) -> bool {
+    if span <= 0.0 { return true }
+    let count = if s.cropped { trim_steps(s.segments,span,s.cut.feather) } else { s.segments }
+    let solid = s.thickness > 0.0
+    let columns = if s.tube { s.strips } else { s.strips+1 }
+    let rows = if closed { count } else { count+1 }
+    let points = columns*rows*(if solid { 2 } else { 1 })
+    let corners = if solid { 8*(count*columns+if closed { 0 } else { s.strips }) }
+        else { 4*count*s.strips+if s.tube && !closed { 2*s.strips } else { 0 } }
+    if points+m.points.len() > CAGE_POINTS || corners+m.corners.len() > CAGE_CORNERS { return false }
+    m.points.reserve(points)
+    m.corners.reserve(corners)
+    let first = sweep_section(mut m,s,map,start,start > 0.0)
+    let prev = first
+    let tapered = first.tip
+    for i in 1..rows {
+        let distance = start+span*(i.to_f32()/count.to_f32())
+        let next = sweep_section(mut m,s,map,distance,start > 0.0)
+        if next.tip { tapered = true }
+        sweep_band(mut m,s,prev,next)
+        prev = next
+    }
+    if closed {
+        let flipped = solid && std.f32.round(s.twist/180.0).to_u64()%2 == 1
+        sweep_band(mut m,s,prev,Section { flipped,..first })
+    } else {
+        sweep_end(mut m,s,first,false)
+        sweep_end(mut m,s,prev,true)
+    }
+    if tapered { compact_cage(mut m) }
+    true
+}
+
+priv fn sweep_cage(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Result<MeshModel,str> {
+    let .Some(s) = sweep_settings(p,id,live,clock) else { return .Err(CAGE_SOURCE) }
+    let map = if s.path == NONE { ArcMap {} }
+        else if !s.cropped && p.nodes[s.path].kind == SVG_PATH { polyline_map(ink_path(p,s.path)) }
+        else { arc_map(p,s.path,live) }
+    if s.path != NONE && !original_path(map.kind) { return .Err("This curve needs a valid path with nonzero length.") }
+    let closed = map.closed && s.cut.span >= 1.0 && s.cut.feather == 0.0
+    if map.closed && s.cropped { s.twist = 360.0*std.f32.round(s.twist/360.0) }
+    else if closed && s.thickness > 0.0 { s.twist = 180.0*std.f32.round(s.twist/180.0) }
+    else if s.twist.to_u64()%360 != 0 { closed = false }
+    // A wrapped trim on an open guide produces two separate solids.
+    let first = if !map.closed && s.cut.start+s.cut.span > 1.0 { 1.0-s.cut.start } else { s.cut.span }
+    let cage = Cage {}
+    if !sweep_piece(mut cage,s,map,0.0,first,closed) ||
+       !sweep_piece(mut cage,s,map,first,s.cut.span-first,false) { return .Err(CAGE_LIMIT) }
+    .Ok(MeshModel { cage: move cage,shading: if s.thickness > 0.0 { 0.0 } else { 1.0 } })
+}
