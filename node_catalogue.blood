@@ -1,0 +1,92 @@
+namespace vessel
+
+// Menu order follows the work. These categories are independent of saved
+// kind IDs and the four broad families used by canvas icons and the agent API.
+priv struct NodeCategory {
+    name: str
+    kinds: Vec<u64>
+    parent: u64 = NONE
+    expandable: bool = false
+}
+
+priv fn category(move name: str, move kinds: Vec<u64>) -> NodeCategory {
+    NodeCategory { name: move name, kinds: move kinds }
+}
+
+priv fn category_tree(mut list: Vec<NodeCategory>, move name: str, move parts: Vec<NodeCategory>) {
+    let parent = list.len()
+    let kinds: Vec<u64> = []
+    for part in parts {
+        for k in part.kinds { kinds.push(k) }
+    }
+    list.push(NodeCategory { name: move name, kinds: move kinds, expandable: true })
+    for part in parts {
+        list.push(NodeCategory { name: part.name.clone(), kinds: part.kinds.clone(), parent })
+    }
+}
+
+priv fn node_categories() -> Vec<NodeCategory> {
+    let list: Vec<NodeCategory> = [category("All nodes",[])]
+    let shapes: Vec<u64> = [MESH_GRID,CUBE,ICO,CYLINDER,CONE,TORUS,MESH_LINE,MESH_CIRCLE,SUBDIVIDE,SOLIDIFY]
+    // New modelling kinds are appended to the file format. Keep them
+    // browsable until assigned a more specific home below.
+    for k in (FIELD_MASK+1)..KINDS { shapes.push(k) }
+    category_tree(mut list,"Geometry",[
+        category("Meshes",move shapes),
+        category("Curves",[ARC,HELIX,SPLINE,SVG_PATH,TRIM,CURVE_TUBE,RIBBON,FLOW]),
+        category("Modify",[SCATTER,JOIN,TRANSFORM,ROTATE,STRETCH,TWIST,DISPLACE,POSITION,SMOOTH_MOTION])
+    ])
+    list.push(category("Points & particles",[GRID_POINTS,CIRCLE,SPIRAL,RANDOM,STARS,STAR_CLOUD,BURST,LIFETIME,INSTANCE,TRAIL]))
+    category_tree(mut list,"Fields & math",[
+        category("Patterns",[NOISE,NOISE_TEXTURE,FRACTAL,VORONOI,WAVE,PROXIMITY,RANDOM_VALUE]),
+        category("Math & logic",[INDEX,MATH,VECTOR,MIX_FIELDS,SINE,MAP_RANGE,FLOAT_CURVE,LESS])
+    ])
+    list.push(category("Materials & light",[MATERIAL,RAMP,SURFACE_TEXTURE,BUMP,EMISSION,CAUSTICS,PATH_LIGHTS]))
+    list.push(category("Volumes",[VOLUME,VOLUME_NOISE,CURL_NOISE,SMOOTH_UNION,VOLUME_MATERIAL,VOLUME_LIGHT,MULTIPLE_SCATTER]))
+    list.push(category("Time & control",[CONTROL,CLOCK,TIME_OF_DAY,LFO,ENVELOPE,SAMPLE_HOLD,TRIGGER_DELAY,SMOOTH]))
+    category_tree(mut list,"Inputs",[
+        category("Audio",[AUDIO,MICROPHONE,BASS,MID,TREBLE,BEAT,BAND,SPECTRUM]),
+        category("Mac & pointer",[CPU,GPU_LOAD,RAM,HISTORY,RAM_HISTORY,APPEARANCE,TYPING,CURSOR_X,CURSOR_Y,CURSOR_SPEED,CURSOR_ACCEL]),
+        category("Data & agents",[DATA,WEBSOCKET,GITHUB,AGENT_WORK,AGENT_TOOLS,AGENT_TOKENS,AGENT_ATTENTION])
+    ])
+    category_tree(mut list,"Images & effects",[
+        category("Layers",[SVG_LAYER,PNG_IMAGE,LAYER_TRANSFORM,FIELD_MASK,COMPOSITE,BACKDROP]),
+        category("Colour & light",[COLOUR,EXPOSURE,GLARE,VIGNETTE,GRAIN]),
+        category("Effects",[BLUR,FOCUS,CHROMATIC,FLUTED,KALEIDOSCOPE,LENS,FEEDBACK,STORM])
+    ])
+    list.push(category("Render & output",[CAMERA,RENDER,SWITCHER,ASPECT,OUTPUT]))
+    let all: Vec<u64> = []
+    for i in 1..list.len() {
+        if list[i].parent == NONE { for k in list[i].kinds { all.push(k) } }
+    }
+    all.push(NOTE)
+    list[0].kinds = move all
+    move list
+}
+
+priv fn node_category(groups: Vec<NodeCategory>, k: u64, full: bool = false) -> str {
+    if k == NOTE { return "Notes" }
+    for i in 1..groups.len() {
+        let g = groups[i]
+        if g.expandable || !g.kinds.contains(k) { continue }
+        if full && g.parent != NONE { return "${groups[g.parent].name} ${g.name}" }
+        return g.name.clone()
+    }
+    ""
+}
+
+// Preview a category from the keyboard before entering the list.
+priv fn category_hint(b: NodeBrowser) -> str {
+    let g = b.groups[b.active]
+    if g.expandable {
+        let parts = ""
+        for child in b.groups {
+            if child.parent != b.active { continue }
+            if !parts.is_empty() { parts = "$parts   ·   " }
+            parts = "$parts${child.name}"
+        }
+        return parts
+    }
+    if g.kinds.len() < 3 { return "Press Return to browse this category." }
+    "Includes ${title(g.kinds[0])}, ${title(g.kinds[1])} and ${title(g.kinds[2])}."
+}

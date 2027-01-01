@@ -1,0 +1,100 @@
+namespace vessel
+
+// Names, common spellings and keyboard-friendly versions of accented terms
+// share one path. The editable text always stays exactly as it was entered.
+priv fn search_text(text: str) -> str {
+    std.text.ascii_lower_str(text.trim()).replace("É","e").replace("é","e").replace("color","colour").replace("-"," ").replace("_"," ")
+}
+
+priv fn contains_words(haystack: str, query: str) -> bool {
+    if !query.contains(" ") { return false }
+    for part in query.split(" ") {
+        if !part.is_empty() && !haystack.contains(part) { return false }
+    }
+    true
+}
+
+// Keep exact titles ahead of aliases, and ordinary words ahead of loose
+// subsequences. Multiple words may describe both the node and its socket.
+priv fn node_score(name: str, info: NodeHint, group: str, query: str) -> u64 {
+    if query.is_empty() || name == query { return 0 }
+    if name.starts_with(query) { return 1 }
+    if !info.keywords.is_empty() {
+        for term in info.keywords.split("|") { if query == term { return 2 } }
+    }
+    if name.contains(" $query") { return 3 }
+    if name.contains(query) || contains_words(name,query) { return 4 }
+    if query.len >= 2 && info.keywords.contains(query) { return 6 }
+    if query.len >= 3 && group.contains(query) { return 7 }
+    if contains_words("$name ${info.keywords} $group",query) { return 8 }
+    if query.len > 1 && rank(name,query) != NONE { return 9 }
+    NONE
+}
+
+// A node name alone preserves socket order. A user who types an alias and
+// a socket ("iop inst") can land on that socket directly with Return.
+priv fn node_port_score(name: str, info: NodeHint, port: str, query: str, score: u64) -> u64 {
+    if score == 0 || port == query || "$name $port" == query { return 0 }
+    if query.contains(" ") && contains_words("$name ${info.keywords} $port",query) {
+        let words = query.split(" ")
+        let last = words[words.len()-1]
+        if !last.is_empty() && port.starts_with(last) { return 1 }
+        if score > 5 && port.contains(last) { return 5 }
+    }
+    if score < 5 { return score }
+    if port.starts_with(query) || contains_words("$name $port",query) { return 5 }
+    if score > 8 && port.contains(query) { return 8 }
+    score
+}
+
+priv fn matches(s: State) -> Vec<u64> {
+    if library(s) {
+        if s.browser.active < s.browser.groups.len() { return s.browser.groups[s.browser.active].kinds.clone() }
+        return node_categories()[0].kinds.clone()
+    }
+    let found: Vec<u64> = []
+    let scores: Vec<u64> = []
+    let q = search_text(s.query)
+    let linked = s.pending < s.patch.nodes.len()
+    let pair = Patch { nodes: [node(NONE,0.0,0.0),node(NONE,0.0,0.0)] }
+    if linked { pair.nodes[0] = node(s.patch.nodes[s.pending].kind,0.0,0.0) }
+    for k in 0..KINDS {
+        if linked {
+            pair.nodes[1] = node(k,0.0,0.0)
+            if s.upstream && !compatible(pair,1,0,s.lane) { continue }
+        }
+        let name = search_text(title(k))
+        let group = search_text(node_category(s.browser.groups,k,true))
+        let outlets = linked && s.upstream && k == LIFETIME
+        let info = if outlets { hint("","particles") } else { node_hint(k) }
+        let score = node_score(name,info,group,q)
+        // A new Switcher has one empty scene bank. Any texture first
+        // goes into Scene 1. Its separate Select / Trigger input is lane 2.
+        for lane in INPUT_LANES {
+            let weight = score
+            if outlets {
+                if lane > 4 { break }
+                weight = node_port_score(name,info,search_text(life_name(lane)),q,score)
+            } else if !linked || s.upstream {
+                if lane != 0 { break }
+            } else {
+                if k == SWITCHER && lane != 0 && lane != 2 { continue }
+                if !compatible(pair,0,1,lane) { continue }
+                weight = node_port_score(name,info,search_text(port_name(k,lane)),q,score)
+            }
+            if weight == NONE { continue }
+            let option = k+lane*KINDS
+            let at = found.len()
+            found.push(option)
+            scores.push(weight)
+            while at > 0 && scores[at-1] > weight {
+                found[at] = found[at-1]
+                scores[at] = scores[at-1]
+                at -= 1
+            }
+            found[at] = option
+            scores[at] = weight
+        }
+    }
+    move found
+}

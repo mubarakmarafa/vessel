@@ -1,0 +1,197 @@
+namespace vessel
+
+// Keep the text field focused while browsing. Navigation is a selection
+// inside this menu and must never become canvas selection or a text edit.
+priv struct NodeBrowser {
+    groups: Vec<NodeCategory> = []
+    options: Vec<u64> = []
+    available: u64 = 0
+    active: u64 = 1
+    expanded: u64 = 1
+    in_groups: bool = false
+    over_note: bool = false
+    over_group: u64 = NONE
+    last_click: Option<Point> = .None
+    // Accumulate precise wheel deltas without drifting across a long list.
+    offset: f64 = 0.0
+    drag_start: f32 = 0.0
+}
+
+@derive(Copy)
+priv enum NodeAction {
+    Navigate(ui.KeyIn), Category(u64,Option<Point>), GroupHover(u64), Hover(u64), Note(bool), Focus,
+    Wheel(f64,f64,bool), Drag(ui.DragEvent), Clear
+}
+
+priv fn query_id() -> ui.Id {
+    ui.key("root").child("dialog").child("palette").child("search").child("query")
+}
+
+priv fn refresh_nodes(mut s: State) {
+    s.browser.over_group = NONE
+    s.browser.over_note = false
+    s.browser.options = matches(s)
+    s.browser.offset = 0.0
+    s.cursor = 0
+}
+
+priv fn node_first(b: NodeBrowser) -> u64 { b.offset.to_u64() }
+priv fn node_limit(s: State) -> u64 {
+    let n = s.browser.options.len()
+    let rows = node_capacity(s)
+    if n > rows { n-rows } else { 0 }
+}
+
+priv fn reveal_node(mut s: State, index: u64) {
+    let limit = node_limit(s).to_f64()
+    let nearest = std.f64.round(s.browser.offset)
+    s.browser.offset = if nearest > limit { limit } else { nearest }
+    let b = node_first(s.browser)
+    let rows = node_capacity(s)
+    if index < b { s.browser.offset = index.to_f64() }
+    else if index >= b+rows { s.browser.offset = (index+1-rows).to_f64() }
+    s.cursor = index
+}
+
+// Keep exact row boundaries stable when a point delta is divided by 28 or 30.
+priv fn exact_row(position: f64) -> f64 {
+    let nearest = std.f64.round(position)
+    if (nearest-position).abs() < 0.00000001 { nearest } else { position }
+}
+
+// The thumb, virtual list and pointer hit all use the same fractional row.
+// When dragging the thumb, keep the selection on a fully visible item.
+priv fn scroll_nodes(mut s: State, offset: f64, hover: f64) {
+    let limit = node_limit(s).to_f64()
+    if limit == 0.0 { return }
+    s.browser.offset = if offset < 0.0 { 0.0 } else if offset > limit { limit } else { exact_row(offset) }
+    let first = node_first(s.browser)
+    let rows = node_capacity(s)
+    if hover >= 0.0 && hover < rows.to_f64() {
+        let at = exact_row(s.browser.offset+hover).to_u64()
+        s.cursor = if at < s.browser.options.len() { at } else { s.browser.options.len()-1 }
+    }
+    else if s.cursor.to_f64() < s.browser.offset { s.cursor = std.f64.ceil(s.browser.offset).to_u64() }
+    else if s.cursor >= first+rows { s.cursor = first+rows-1 }
+    s.browser.in_groups = false
+}
+
+priv fn drag_nodes(mut s: State, ev: ui.DragEvent) {
+    let limit = node_limit(s)
+    if limit == 0 || ev.rect.h <= 0.0 { return }
+    let ratio = s.browser.options.len().to_f32()/ev.rect.h
+    if ev.kind is .Start {
+        let pointer = (ev.start_y-ev.rect.y)*ratio
+        let rows = node_capacity(s).to_f32()
+        let first = s.browser.offset.to_f32()
+        s.browser.drag_start = if pointer < first || pointer > first+rows { pointer-rows*0.5 } else { first }
+    }
+    if !(ev.kind is .Cancel) { scroll_nodes(mut s,(s.browser.drag_start+ev.dy*ratio).to_f64(),-1.0) }
+}
+
+priv fn group_visible(b: NodeBrowser, i: u64) -> bool {
+    b.groups[i].parent == NONE || b.groups[i].parent == b.expanded
+}
+
+priv fn group_under_pointer(b: NodeBrowser, index: u64) -> u64 {
+    let row: u64 = 0
+    for i in 0..b.groups.len() {
+        if !group_visible(b,i) { continue }
+        if row == index { return i }
+        row += 1
+    }
+    NONE
+}
+
+priv fn navigate_groups(mut s: State, key: ui.KeyIn) {
+    let i = s.browser.active
+    let count = s.browser.groups.len()
+    if i >= count { return }
+    if key is .Right || key is .Enter {
+        if s.browser.groups[i].expandable && s.browser.expanded != i {
+            s.browser.expanded = i
+            if key is .Right { return }
+        }
+        s.browser.in_groups = false
+        return
+    }
+    let next = i
+    if key is .Left {
+        let parent = s.browser.groups[i].parent
+        if parent != NONE { next = parent }
+        else if s.browser.expanded == i { s.browser.expanded = NONE }
+    } else if key is .Home || key is .PageUp { next = 0 }
+    else if key is .End || key is .PageDown { next = count-1 }
+    else {
+        for _ in 0..count {
+            next = if key is .Up { (next+count-1)%count } else { (next+1)%count }
+            if group_visible(s.browser,next) { break }
+        }
+    }
+    if next != i {
+        s.browser.active = next
+        refresh_nodes(mut s)
+    }
+}
+
+priv fn navigate_nodes(mut s: State, key: ui.KeyIn) {
+    if library(s) {
+        if key is .Tab { s.browser.in_groups = !s.browser.in_groups; return }
+        if s.browser.in_groups { navigate_groups(mut s,key); return }
+        if key is .Left { s.browser.in_groups = true; return }
+        if key is .Right { return }
+    }
+    let n = s.browser.options.len()
+    if n == 0 { return }
+    let step = if key is .Home || key is .End { n }
+        else if key is .PageUp || key is .PageDown { node_capacity(s) }
+        else { 1 }
+    if key is .Home || key is .PageUp || key is .Up {
+        reveal_node(mut s,if s.cursor > step { s.cursor-step } else { 0 })
+    } else {
+        reveal_node(mut s,if s.cursor+step < n { s.cursor+step } else { n-1 })
+    }
+}
+
+priv fn node_action(mut s: State, move action: NodeAction, mut cmds: ui.Cmds<Msg>) {
+    if !s.palette { return }
+    s.browser.over_note = false
+    s.browser.over_group = NONE
+    match move action {
+        .Note(hover) => s.browser.over_note = hover
+        .Focus => cmds.focus(query_id())
+        .Clear => {
+            s.query = ""
+            refresh_nodes(mut s)
+            cmds.focus(query_id())
+        }
+        .GroupHover(i) => { s.browser.last_click = .None; s.browser.over_group = i }
+        .Category(i,at) => {
+            if !library(s) || i >= s.browser.groups.len() { return }
+            s.browser.last_click = .None
+            if s.browser.groups[i].expandable {
+                if s.browser.expanded < i { s.browser.last_click = at }
+                s.browser.expanded = if s.browser.expanded == i { NONE } else { i }
+            }
+            s.browser.in_groups = false
+            s.browser.active = i
+            refresh_nodes(mut s)
+            cmds.focus(query_id())
+        }
+        .Hover(i) => if i < s.browser.options.len() {
+            s.browser.in_groups = false
+            s.cursor = i
+        }
+        .Navigate(key) => navigate_nodes(mut s,key)
+        .Wheel(rows,y,precise) => {
+            if rows == 0.0 { return }
+            let step = if rows.abs() >= 1.0 { std.f64.round(rows) } else if rows < 0.0 { -1.0 } else { 1.0 }
+            let offset = if precise { s.browser.offset+rows } else { std.f64.round(s.browser.offset)+step }
+            scroll_nodes(mut s,offset,y)
+        }
+        .Drag(ev) => {
+            drag_nodes(mut s,ev)
+            if ev.kind is .End || ev.kind is .Cancel { cmds.focus(query_id()) }
+        }
+    }
+}

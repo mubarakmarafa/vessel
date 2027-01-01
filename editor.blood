@@ -537,6 +537,7 @@ priv struct State {
     sites: u64 = 0
     volume_layers: u64 = 0
     palette: bool = false
+    browser: NodeBrowser = NodeBrowser {}
     query: str = ""
     cursor: u64 = 0
     full: bool = false
@@ -552,7 +553,7 @@ priv enum Msg {
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
     CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Next, Prev, Cursor(u64), Choose(f32,f32)
+    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -575,6 +576,7 @@ priv fn resize_board(mut s: State, w: f32, h: f32) -> bool {
     s.viewport = point(w,h)
     if s.fitted && !s.full && s.action == .Idle { fit(mut s,w,h) }
     if s.menu == 1 { reveal_example(mut s.gallery,gallery_box(w,h,preset_names().len()),s.gallery.cursor) }
+    if s.palette { reveal_node(mut s,s.cursor) }
     true
 }
 
@@ -674,7 +676,7 @@ priv fn add(mut s: State, option: u64) {
     let linked = s.palette && s.pending < s.patch.nodes.len()
     let lane = if s.upstream { s.lane } else { option/KINDS }
     let x = if !linked { pos.x-CARD*0.5 } else if s.upstream { pos.x-CARD } else { pos.x }
-    let y = if !linked { pos.y-CAP*0.5 } else if s.upstream { pos.y-JACK } else {
+    let y = if !linked { pos.y-CAP*0.5 } else if s.upstream { pos.y-output_y(node(kind,0.0,0.0),option/KINDS) } else {
         pos.y-port_y(node(kind,0.0,0.0),lane)
     }
     let group = frame_at(s.patch,pos)
@@ -684,7 +686,7 @@ priv fn add(mut s: State, option: u64) {
     if linked {
         let src = if s.upstream { i } else { s.pending }
         let dst = if s.upstream { s.pending } else { i }
-        if compatible(s.patch,src,dst,lane) { attach(mut s,src,dst,lane,if s.upstream {0} else {s.lane}) }
+        if compatible(s.patch,src,dst,lane) { attach(mut s,src,dst,lane,if s.upstream {option/KINDS} else {s.lane}) }
     } else if s.palette && find_splice(s,i,s.insert_at) is .Some(lead) {
         insert_lead(mut s,lead)
     }
@@ -1335,7 +1337,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
     if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
-    if s.palette && !(msg is .Search || msg is .Choose || msg is .Next || msg is .Cursor || msg is .Prev || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
+    if s.palette && !(msg is .Search || msg is .Choose || msg is .Nodes || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
         s.pending = NONE
     }
@@ -1467,7 +1469,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 }
                 _ => ()
             }
-            if !was_open && s.palette { cmds.focus(ui.key("root").child("dialog").child("palette").child("search").child("query")) }
+            if !was_open && s.palette { cmds.focus(query_id()) }
         }
         .Escape => {
             if s.menu != 0 { s.menu = 0 }
@@ -1529,17 +1531,19 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Delete => edit_selection(mut s, false)
         .Add => {
             palette(mut s,NONE,false)
-            cmds.focus(ui.key("root").child("dialog").child("palette").child("search").child("query"))
+            cmds.focus(query_id())
         }
         .Hex(text) => s.hex = move text
         .ApplyHex => apply_hex(mut s)
         .RemoveStop(id) => remove_stop(mut s,id)
-        .Search(q) => { s.query = move q; s.cursor = 0 }
-        .Cursor(pos) => { if pos < matches(s).len() { s.cursor = pos } }
-        .Next => { if s.cursor + 1 < matches(s).len() { s.cursor += 1 } }
-        .Prev => { if s.cursor > 0 { s.cursor -= 1 } }
+        .Search(q) => { s.query = move q; s.browser.in_groups = false; refresh_nodes(mut s) }
+        .Nodes(action) => node_action(mut s,move action,mut cmds)
         .Insert(k,w,h) => insert_visible(mut s,k,w,h)
-        .Choose(w,h) => { if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) } }
+        .Choose(w,h) => {
+            if s.browser.over_note { insert_visible(mut s,NOTE,w,h) }
+            else if s.browser.in_groups { navigate_groups(mut s,.Enter) }
+            else if matches(s).get_cloned(s.cursor) is .Some(k) { insert_visible(mut s,k,w,h) }
+        }
     }
     if s.menu == VALUE_MENU {
         cmds.focus(ui.key("amount").child("place").child("panel").child("entry").child("value"))
