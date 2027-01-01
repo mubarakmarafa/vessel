@@ -362,3 +362,31 @@ test "Metal upright and tracked axes support sloping paths, vertical normals and
         }
     }
 }
+
+@timeout(ms: 60000)
+test "Metal smoothing cannot reuse another instance layer when equal totals move the boundary" {
+    provide { Metal,ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = path_train()
+        p.nodes[1].value = 4
+        p.nodes.push(Node { detail: 360,..node(ARC,0.0,0.0) })
+        p.nodes.push(Node { src: 6,value: 8,..node(CURVE_POINTS,0.0,0.0) })
+        p.nodes.push(Node { src: 7,field: 3,value: 100,..node(SCATTER,0.0,0.0) })
+        p.nodes.push(Node { src: 8,value: 400,..node(SMOOTH_MOTION,0.0,0.0) })
+        p.nodes[4].src = 9
+        let a = read_model_sites(mut gpu,p,0.0)
+        assert a.len() == 12*16
+        p.nodes[1].value = 8
+        p.nodes[7].value = 4
+        let b = read_model_sites(mut gpu,p,0.025,false)
+        let fresh = read_model_sites(mut gpu,p,0.025,true)
+        assert b.len() == 12*16 && fresh.len() == 12*16
+        for i in 8..12 {
+            assert v_length(v_sub(model_xyz(b,i*16),model_xyz(fresh,i*16))) < 0.00001
+        }
+    }
+}

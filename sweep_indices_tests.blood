@@ -39,3 +39,43 @@ test "instanced sweeps cache their index streams, separating the caps of each wr
     assert c.mesh.cage.key != b.mesh.cage.key
     assert c.mesh.vertices > 0 && c.mesh.cage.data.len() == c.mesh.vertices
 }
+
+@timeout(ms: 60000)
+test "indexed ribbons and tubes retain the original single-level pipeline and identical Metal samples" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let desc = Metal.descriptor(Metal.textureClass(),RGBA16_FLOAT,GRID.width,GRID.height,false)
+        Metal.storage(desc,0)
+        Metal.usage(desc,RENDER_TARGET | SHADER_READ)
+        let .Some(field) = Metal.texture(gpu.device,desc) else { assert false; return }
+        Metal.release(gpu.field)
+        gpu.field = field
+        let p = path_train()
+        p.nodes[1] = Node { value: 9,detail: 76,..node(MESH_LINE,0.0,0.0) }
+        let zero = std.buf.filled<f32>(1024,0.0)
+        let rows: u64 = 96
+        let area = Region { width: GRID.width,y: GRID.height/2-rows/2,height: rows }
+        let bytes = GRID.width*rows*8
+        let original = std.Vec.filled<u8>(bytes,0)
+        let indexed = std.Vec.filled<u8>(bytes,0)
+        for kind in [RIBBON,CURVE_TUBE] {
+            p.nodes[2] = Node { src: 0,value: 14,detail: if kind == RIBBON { 150 } else { 9 },..node(kind,0.0,0.0) }
+            let plan = evaluate(p,0.0)
+            assert plan.warning.is_empty() && plan.count == 9
+            assert !packed_draw(plan.mesh) && plan.mesh.cage.points == 0
+            assert plan.mesh.vertices == plan.mesh.cage.data.len() && plan.mesh.vertices > 0
+            assert frame(mut gpu,plan,zero,zero,true) != 0 && gpu.models.is_none()
+            Metal.readback(field,mut indexed.slice_mut(0,bytes),GRID.width*8,area,0)
+            let visible = for i in 0..(bytes/8) { if indexed[8*i+7] != 0 { break true } } else { false }
+            assert visible
+            plan.mesh.cage = PackedMesh {}
+            assert frame(mut gpu,plan,zero,zero,true) != 0
+            Metal.readback(field,mut original.slice_mut(0,bytes),GRID.width*8,area,0)
+            assert indexed == original
+        }
+    }
+}

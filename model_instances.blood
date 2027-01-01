@@ -16,12 +16,20 @@ priv struct InstanceLayer {
     triangles: u64 = 0
     ms: f32 = 0.0
 }
+// History spans are laid side by side in the same Metal buffer. Two
+// changing counts can keep the total fixed but move a layer's start.
+@derive(Copy, Eq)
+priv struct InstanceSpan {
+    node: u16 = 0
+    smooth: u16 = 0
+    count: u32 = 0
+}
 priv struct AssemblyDraw {
     layers: Vec<InstanceLayer> = []
     count: u64 = 1
     items: u64 = 0
     scratch: u64 = 0
-    sources: [u16;16] = [0;16]
+    sources: [InstanceSpan;8] = [InstanceSpan {};8]
     steps: u64 = 0
 }
 
@@ -195,8 +203,7 @@ priv fn instance_draw(p: Patch,parents: Vec<Branch>,leaf: Branch,base: Uniforms,
                 out.count *= layer.count
                 out.items += layer.count
                 out.steps += model.steps
-                out.sources[2*i] = packed(parent.id)
-                out.sources[2*i+1] = packed(parent.smooth)
+                out.sources[i] = InstanceSpan { node: packed(parent.id),smooth: packed(parent.smooth),count: layer.count.to_u32() }
                 let bytes = placement_scratch(layer)
                 if bytes > out.scratch { out.scratch = bytes }
                 std.buf.set(mut data,4,std.buf.get(layer.data,4))
