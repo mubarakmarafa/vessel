@@ -2,7 +2,7 @@
 
 Bend the guide in [Viaduct](../examples/modeling/Viaduct.vessel) and the sleepers, train, piers and arches all follow it. Each has its own spacing, orientation and size. The train is an assembly of meshes, including smaller arrays of objects. The same tools place leaves on a twig or windows on a tower.
 
-[Build a train](#try-a-nine-car-train) · [Explore the five scenes](#five-editable-studies) · [Compare with Blender](#what-carries-over-from-geometry-nodes) · [Troubleshoot](#when-the-result-surprises-you) · [Reproduce measurements](#reproduce-the-checks) · [Plan for performance](#cost-and-practical-limits)
+[Build a train](#try-a-nine-car-train) · [Sweep an I-beam](#sweep-an-i-beam) · [Explore the five scenes](#five-editable-studies) · [Compare with Blender](#what-carries-over-from-geometry-nodes) · [Troubleshoot](#when-the-result-surprises-you) · [Reproduce measurements](#reproduce-the-checks) · [Plan for performance](#cost-and-practical-limits)
 
 ## Try a nine-car train
 
@@ -28,6 +28,19 @@ The guide uses local units. An untransformed Bézier starts at (−1, −0.35, 0
 **Count** includes both ends on a stationary open path. At full span a loop or circulating train omits the duplicate endpoint. Positive **Spacing** replaces Count. Vessel divides the available length by Spacing, rounds the number of intervals down, then spreads the sites evenly over the available span. This keeps the ends anchored. **Offset** moves the start, **Span** sets the occupied fraction, and **Speed** advances that window. The live player integrates changes in speed. A frozen frame with no motion history uses its supplied time and current speed.
 
 **Align** selects which local axis follows a tangent or surface normal. The first three modes use Z, X and Y. **Fixed** keeps a common orientation. **Upright** holds Y vertical and projects the direction into the ground plane, useful on sloping banks. **Z track** aims Z along the full direction while keeping Y as vertical as possible. At a pole the guide frame supplies a reference. **Roll** turns around the selected direction, or yaws an upright copy. A Step roll of 90° alternates chain links.
+
+## Sweep an I-beam
+
+Open the [six-node beam](profiles/beam.vessel) or build it from scratch. The **Curve** input of Curve Tube sets the route. Its optional **Profile Curve** input sets the cross section. Search for *Curve to Mesh* to find the card.
+
+1. Create a **Bézier Segment** and connect it to **Curve** at the top of **Curve Tube**. Set Radius to 0.14 and **Profile sides** to 12. Look at the round beam through Render and Output.
+2. Add **SVG Path** and use **Load SVG** to import [this I-beam outline](profiles/beam.svg). Connect its Curve outlet to the jack beside **Profile sides**. Both inputs can now be edited independently. Change either Bézier handle to bend the beam, or open **Edit Profile** to change its web or flanges.
+3. Insert **Set Curve Radius** on the route and try half a turn of Twist. Put a **Control** on Twist to vary the turn without moving the ends of the guide. Branch the resulting mesh to **Mesh to Points** for attachment sites, or add **Mesh Bevel** before the material to soften sharp edges.
+4. Replace the section with an open **Bézier Segment** to make a channel. Try endpoints (−1, 0, 0) and (1, 0, 0), with handles (−1, 0.8, 0.27) and (1, 0.8, 0.27). X and Y span the moving cross section. Z advances a point along the route's tangent. Increase the side count for a smoother arch.
+
+The section origin is the guide, even on asymmetric shapes. Radius multiplies the profile coordinates. A closed section on an open guide gets one polygon per end. An open section makes a sheet. A full loop shares its first and last ring. Trim the guide to animate the reveal. A trimmed section must stay continuous.
+
+**Profile sides** gives the number of intervals, from 3 to 32. A directly connected SVG Path keeps each authored anchor when there are enough intervals. Extra intervals split long spans. A smaller budget samples the parameter range and can round off corners. Use a simple closed outline in XY for solid beams. Vessel checks this projection for crossings. It does not test whether the finished sweep intersects itself at tight bends.
 
 ## Five editable studies
 
@@ -98,7 +111,7 @@ Blender evaluates a field where a consumer needs it. Vessel uses a smaller set o
 | [Bézier Segment](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/primitives/bezier_segment.html) and [its control storage](https://github.com/blender/blender/blob/v5.0.1/source/blender/nodes/geometry/nodes/node_geo_curve_primitive_bezier_segment.cc#L62-L96) | The manual's introduction says 2D. Its Position mode, the three-component inputs and the measured nonzero Z positions all support a spatial curve. Use absolute controls on all three axes. |
 | [Curve to Points](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/operations/curve_to_points.html), [rotation construction](https://github.com/blender/blender/blob/v5.0.1/source/blender/nodes/geometry/nodes/node_geo_curve_to_points.cc#L78-L88) and [Align Rotation to Vector](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/utilities/rotation/align_rotation_to_vector.html) | Carry an orthogonal frame per site. A tangent alone leaves roll undefined. Vessel's default Z follows the tangent. The side axis comes from its transported frame and can differ from Blender's normal. |
 | [Spline Parameter](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/read/spline_parameter.html), [Set Curve Radius](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/write/set_curve_radius.html), [Set Curve Tilt](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/write/set_curve_tilt.html) | Use measured distance over the profile, with Roll and Twist on Set Curve Radius. Radius affects tubes, ribbon width and instance size. Profile before Trim. Away from a curve, Spline Parameter falls back to normalized site index. |
-| [Curve to Mesh](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/operations/curve_to_mesh.html) and [profile handling](https://github.com/blender/blender/blob/v5.0.1/source/blender/nodes/geometry/nodes/node_geo_curve_to_mesh.cc#L120-L149) | Sweep circular tubes, ribbons or solid strips. A topology consumer gets shared vertices and polygons. Arbitrary profile curves, named attributes and face sets are outside this implementation. |
+| [Curve to Mesh](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/curve/operations/curve_to_mesh.html) and [profile handling](https://github.com/blender/blender/blob/v5.0.1/source/blender/nodes/geometry/nodes/node_geo_curve_to_mesh.cc#L120-L149) | Sweep a circular tube, ribbon, solid strip or a second curve. Blender's [profile transform](https://github.com/blender/blender/blob/v5.0.1/source/blender/blenkernel/intern/curve_to_mesh_convert.cc#L182-L229) carries all three coordinates into the local frame. Vessel also lets a radius field on the section scale those coordinates. It handles one profile at a time and has no general named attributes or face sets. |
 | [Instance on Points](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/instances/instance_on_points.html), [instance references](https://github.com/blender/blender/blob/v5.0.1/source/blender/nodes/geometry/nodes/node_geo_instance_on_points.cc#L46-L110) and [Join Geometry](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/geometry/join_geometry.html) | Share prototypes and keep nested transforms. Join combines separate branches. It neither welds coincident points nor computes a Boolean union. Instancing a Join repeats the whole assembly. |
 | [Mesh to Points](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/mesh/operations/mesh_to_points.html) and [domain evaluation](https://github.com/blender/blender/blob/v5.0.1/source/blender/nodes/geometry/nodes/node_geo_mesh_to_points.cc#L147-L197) | Choose a vertex, an edge midpoint or the arithmetic mean of a polygon's vertices. Selection must exceed 0.5. In Z normal mode local X follows the edge or a face's first edge. Mesh to Points on a cube gives 6 face sites. Distribute Points on Faces in Centers mode gives 12 triangle sites. |
 | [Distribute Points on Faces](https://docs.blender.org/manual/en/5.0/modeling/geometry_nodes/point/distribute_points_on_faces.html) and [random sampling](https://github.com/blender/blender/blob/v5.0.1/source/blender/nodes/geometry/nodes/node_geo_distribute_points_on_faces.cc#L126-L151) | Blender's Random mode converts density and triangle area into a probabilistically rounded point count per triangle. Vessel uses a fixed upper budget, an area scan over triangles, seeded barycentric samples, then a probability mask. The same seed does not predict Blender's exact sites. |
@@ -125,12 +138,18 @@ For Viaduct, use resolution 2,048 and two Sample Curve nodes in Length mode. At 
 
 ### Polygon checks
 
-The table gives reference counts verified by the [mesh topology](../mesh_topology_tests.blood) and [sweep](../sweep_cages_tests.blood) tests. The tube counts describe editable cages. The direct tube draw uses a center fan at each cap and can submit more triangles.
+The table gives reference counts verified by the [mesh topology](../mesh_topology_tests.blood) and [sweep](../sweep_cages_tests.blood) tests. The tube counts describe editable cages. The direct circular tube draw uses a center fan at each cap and can submit more triangles. A custom profile draws the cage itself. See the [profile tests](../profile_curve_tests.blood) for the six line and loop cases and the imported beam.
 
 | Input and operation | Vertices | Edges | Faces | Triangles |
 | --- | ---: | ---: | ---: | ---: |
 | 32-segment circle, 8-sided circular profile | 256 | 512 | 256 | 512 |
 | 512-segment open Bézier, 8 sides, filled caps | 4,104 | 8,200 | 4,098 | 8,204 |
+| 32-segment open guide, 8-segment open arch | 297 | 552 | 256 | 512 |
+| 32-segment loop, same open arch | 288 | 544 | 256 | 512 |
+| 32-segment open guide, hexagon with caps | 198 | 390 | 194 | 392 |
+| 32-segment loop, same hexagon | 192 | 384 | 192 | 384 |
+| 32-segment open guide, five-point star with caps | 330 | 650 | 322 | 656 |
+| 32-segment loop, same star | 320 | 640 | 320 | 640 |
 | Unit cube, subdivision level 1 | 26 | 48 | 24 | 48 |
 | Unit cube, subdivision level 2 | 98 | 192 | 96 | 192 |
 | Unit cube, bevel width 0.1, 1 segment | 24 | 48 | 26 | 44 |
@@ -142,6 +161,10 @@ The table gives reference counts verified by the [mesh topology](../mesh_topolog
 | Same cube, all faces extruded as one region | 8 | 12 | 6 | 12 |
 
 Counts alone can hide geometry errors. With Limit off, each coordinate of a unit cube's original positive corner moves to 0.277778 after one subdivision. With Limit on, it reaches 0.25. The bevel tests also check winding, shared edges and distance to the inner box. The Metal sweep test compares sampled control vertices with the actual draw shader on analytical curves, SVG, trimmed spatial curves and solid strips. It caught an endpoint discrepancy caused by estimating a spline tangent from adjacent samples. The evaluator now differentiates the cubic.
+
+For the profile tests in Blender 5.0.1 I swept the arch from the beam recipe, a six-point circle of radius 0.76, and a five-point star with inner and outer radii 0.35 and 1. The routes were a straight unit Bézier along Z and a circle of radius 0.76. I set Scale to 0.12 and enabled Fill Caps. At the arch midpoint I measured 0.072 across the guide and 0.0243 along it. The matching Vessel test checks every sample in the first ring within 0.000002 local units. The comparison uses radial distance because the initial roll can differ.
+
+A fan from the first corner can cover a notch in a star or I-beam. For planar faces up to 128 corners, Vessel uses [ear clipping](https://www.geometrictools.com/Documentation/TriangulationByEarClipping.pdf) if the fan would reverse a triangle or give it zero area. The [triangulation tests](../mesh_triangulation_tests.blood) check both windings and keep a folded quad's original diagonal. A nonplanar face or one with no safe ear retains the original fan.
 
 ### Placement checks
 
@@ -158,7 +181,7 @@ Start at the outermost count or the most repeated prototype when simplifying a s
 - Curve to Points allows 4,096 sites. Surface queries support 65,536 candidate points and the area scan supports 65,536 input triangles. The counters describe sites before masking. A joined prototype adds one copy per leaf mesh to the scene count.
 - A polygon edit accepts up to 131,072 shared points and 262,144 corners. The input graph budget is 64 nodes, including joined branches. Each field has a 32-instruction budget. A mesh supports 16 deformation stages. Five subdivision levels or eight bevel segments may hit the mesh limit well before reaching those settings.
 - A scene can traverse 256 branches and submit 64 draws, with up to 8 instance levels, 12 million submitted vertex or index entries and a 64 MiB tracking budget. The CPU keeps a separate bounded 32 MiB cache for packed mesh data. An over-budget graph reports a warning. Reduce the busiest count or one level of subdivision.
-- Direct paths, sweeps and shading remain GPU work. Topology edits, profile construction and polygon-domain point frames run in Blood on the CPU. Static mesh inputs can reuse an indexed upload. Driving a topology control from Scene Time can make it rebuild every frame. Prefer moving the finished mesh or modulating a downstream field when that gives the intended result.
+- Direct paths, circular tubes, ribbons and shading remain GPU work. Custom sections, topology edits, curve frame construction and polygon-domain point frames run in Blood on the CPU. Static mesh inputs can reuse an indexed upload. Driving a topology control from Scene Time can make it rebuild every frame. Prefer moving the finished mesh or modulating a downstream field when that gives the intended result.
 
 ### Local optimization experiments
 
@@ -170,8 +193,12 @@ These are paired diagnostic runs on an Apple M4 with Blood 0.0.26, using Vessel'
 | Same indexing change | Three-ply cable | 9.67 ms | 9.92 ms |
 | Reuse unchanged placement buffers | 128 × 128 grid vertices, distance 0.00987 | 6.31 ms | 4.56 ms |
 | Same placement reuse | 65,536 area candidates, distance 0.012 | 5.06 ms | 3.91 ms |
+| Index dense grids in eight-column strips | 257 × 257 displaced terrain | 6.42 ms | 4.68 ms |
+| Same grid change | 513 × 513 displaced terrain | 18.25 ms | 10.47 ms |
 
 The index change helped the repeated blades. The rope has little repeated geometry and showed no clear benefit. The placement cache keys evaluated inputs and the packed source mesh. It bypasses time-dependent field programs, live history, active smoothing and direct swept surfaces. A separate experiment computed each short sweep once per frame before instancing. The output matched at two sample times across five examples and one meadow draft, but the denser meadow slowed from 18.68 to 19.62 ms. That change was discarded.
+
+For the terrain check, subdivide a 65 × 65 Grid by two or three levels. Displace on Z twice. Drive the first displacement (18%) with Fractal Noise at Frequency 4.2, five octaves and a Scene Time input at 51%. Drive the second (4%) with Noise Texture at Frequency 1.9 and Seed 31. Render with shadows. A row-by-row index stream did poorly on smaller grids, so the shipped version processes narrow strips, skips small grids and reuses the uploaded buffer while the dimensions stay fixed. The [index tests](../sweep_indices_tests.blood) verify corner identities, triangle winding, buffer reuse and 16-bit Metal samples. The time to evaluate the graph and construct the plan for the larger grid stayed near 0.01 ms after warm-up in a separate instrumented build. This measurement excludes command encoding and the initial buffer upload.
 
 For the earlier field and instance experiments, read [Geometry Nodes research](geometry-nodes-research.md). The [MCP guide](mcp.md) covers catalog lookup, edits, diagnostics and rendering at a requested time. To run these checks from the repository root with the toolchain pinned in [package.blood](../package.blood), use the following commands on a Mac with Metal available.
 
