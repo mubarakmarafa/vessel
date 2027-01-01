@@ -1,0 +1,132 @@
+namespace vessel
+
+test "Source space is a trailing editor choice, an MCP parameter and defaults to Display on old files" {
+    for k in [CURVE_POINTS,MESH_POINTS,DISTRIBUTE_FACES] {
+        let p = path_train()
+        p.nodes[2].y = 920.0
+        if k != CURVE_POINTS {
+            p.nodes[0] = node(CUBE,0.0,0.0)
+            p.nodes[1] = Node { src: 0,..node(k,300.0,0.0) }
+        }
+        assert model_slot(k,model_rows(k)-1) == SOURCE_SPACE && !model_inlet(k,SOURCE_SPACE)
+        assert model_options(k,SOURCE_SPACE).contains("0 Display  1 Local")
+        assert tuning_slot(k,"source_space") == SOURCE_SPACE
+        let .Some(old) = saved_tuning(p,1) else { assert false; return }
+        assert old.len()+1 == model_rows(k)
+        let s = State { patch: p,mcp_mode: 2 }
+        let change = r#"{"base_revision":0,"ops":[{"op":"set_param","id":1,"parameter":"source_space","value":1}]}"#
+        assert mcp_apply(mut s,change.replace("\"value\":1","\"value\":0.5")).failed
+        assert !mcp_apply(mut s,change).failed
+        let .Some(q) = decode_patch(encode_patch(s.patch)) else { assert false; return }
+        assert tuning(q,1).values[SOURCE_SPACE] == 1.0 && q.nodes[1].src == 0
+        assert restore_tuning(mut q,1,old) && tuning(q,1).values[SOURCE_SPACE] == 0.0
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert tuning(s.patch,1).values[SOURCE_SPACE] == 0.0
+        let app = State { patch: q }
+        let n = app.patch.nodes[1]
+        let _ = start(mut app,point(n.x+95.0,n.y+tune_top(n,SOURCE_SPACE)+ROW_H*0.5),false,1)
+        assert app.amount.id == 1 && app.amount.tune == SOURCE_SPACE
+        value_input(mut app,.Amount(.Choose(1)))
+        assert tuning(app.patch,1).values[SOURCE_SPACE] == 1.0
+        let _ = on(mut app,.Undo,ui.Cmds.new<Msg>())
+        assert tuning(app.patch,1).values[SOURCE_SPACE] == 0.0
+    }
+}
+
+priv fn nested_source() -> Patch {
+    let p = path_train()
+    p.nodes.push(Node { detail: 360,..node(ARC,0.0,0.0) })
+    p.nodes.push(Node { src: 6,value: 5,..node(CURVE_POINTS,0.0,0.0) })
+    p.nodes.push(Node { src: 7,field: 3,value: 100,..node(SCATTER,0.0,0.0) })
+    p.nodes[4].src = 8
+    p
+}
+
+@timeout(ms: 60000)
+test "Metal Local curve sites coincide with the rings of a nested tube for the same spatial path" {
+    provide { Metal,ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = nested_source()
+        p.nodes[0].value = 8
+        p.nodes.push(Node { src: 0,value: 3,detail: 8,..node(CURVE_TUBE,0.0,0.0) })
+        p.nodes.push(Node { src: 0,value: 70,..node(TRANSFORM,0.0,0.0) })
+        set_extra(mut p,10,Settings { x: 0.22,y: 0.07,z: -0.2,ry: 39.0 })
+        p.nodes[1].src = 10
+        let .Ok(m) = sweep_cage(p,9,Signals {},CurveClock {}) else { assert false; return }
+        assert m.cage.points.len() == 9*8
+        let pose = compose(Pose {},extra(p,10),0.7,0.0)
+        let display = read_model_sites(mut gpu,p,0.0)
+        let t = tuning(p,1)
+        t.values[SOURCE_SPACE] = 1.0
+        store_tuning(mut p,1,t)
+        let local = read_model_sites(mut gpu,p,0.0,false)
+        assert local.len() == 14*16 && display.len() == local.len()
+        for i in 0..9 {
+            let center = V3 {}
+            for j in 0..8 { center = v_add(center,v_mul(m.cage.points[8*i+j],0.125)) }
+            let expected = projected(pose,center,pose.origin)
+            let visible = projected(pose,v_mul(center,1.15),pose.origin)
+            assert v_length(v_sub(model_xyz(local,i*16),expected)) < 0.0001
+            assert v_length(v_sub(model_xyz(display,i*16),visible)) < 0.0001
+        }
+        // The outer orientation, motion and scale remain unchanged.
+        for i in 9*16..14*16 { assert display[i] == local[i] }
+    }
+}
+
+@timeout(ms: 60000)
+test "Metal Local mesh sites skip the right fit for each joined child and keep object transforms" {
+    provide { Metal,ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        for k in [MESH_POINTS,DISTRIBUTE_FACES] {
+            let p = nested_source()
+            p.nodes[0] = Node { value: 100,..node(CUBE,0.0,0.0) }
+            p.nodes.push(Node { src: 0,value: 82,..node(TRANSFORM,0.0,0.0) })
+            set_extra(mut p,9,Settings { x: -1.5,rz: 25.0 })
+            p.nodes.push(Node { value: 100,detail: 1,..node(ICO,0.0,0.0) })
+            p.nodes.push(Node { src: 10,value: 74,..node(TRANSFORM,0.0,0.0) })
+            set_extra(mut p,11,Settings { x: 1.5 })
+            p.nodes.push(Node { src: 9,field: 11,..node(JOIN,0.0,0.0) })
+            for id in [9u64,11u64,12u64] {
+                p.nodes[1] = Node { src: id,value: if k == MESH_POINTS { 8 } else { 512 },..node(k,300.0,0.0) }
+                let t = tuning(p,1)
+                t.values[9] = 2.0
+                t.values[SOURCE_SPACE] = 0.0
+                store_tuning(mut p,1,t)
+                let clock = CurveClock {}
+                let a = evaluate(p,0.0)
+                cache_meshes(mut clock,a)
+                let display = read_model_sites(mut gpu,p,0.0)
+                t.values[SOURCE_SPACE] = 1.0
+                store_tuning(mut p,1,t)
+                let b = live_plan(p,0.0,Signals {},clock)
+                assert b.warning.is_empty() && b.count == a.count
+                if k == MESH_POINTS || id == 12 {
+                    assert b.mesh.instances[0].cage.key != a.mesh.instances[0].cage.key
+                }
+                if k == DISTRIBUTE_FACES && id == 12 {
+                    cache_meshes(mut clock,b)
+                    assert clock.cages.len() == 2
+                }
+                let local = read_model_sites(mut gpu,p,0.0,false)
+                let count = b.mesh.instances[0].count
+                assert count >= 6 && display.len() == (count+5)*16 && display.len() == local.len()
+                for i in 0..count {
+                    let q = model_xyz(local,i*16)
+                    let origin = V3 { x: if q.x < 0.0 { -1.5 } else { 1.5 } }
+                    let fit: f32 = if q.x < 0.0 { 1.15 } else { 0.78 }
+                    let expected = v_add(v_mul(v_sub(q,origin),fit),origin)
+                    assert v_length(v_sub(model_xyz(display,i*16),expected)) < 0.0001
+                }
+            }
+        }
+    }
+}
