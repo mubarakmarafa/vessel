@@ -1,7 +1,9 @@
 namespace vessel
 
 priv fn socket_inside(s: State,p: Point,w: f32,h: f32) -> bool {
-    p.x >= 23.99 && p.x <= w-23.99 && p.y >= 93.99 && p.y <= h-99.99 && !over_deck(s,p,w,h)
+    let (left,right) = toolbar_gap(s,w)
+    let clear = p.y >= 93.99 || (p.x >= left && p.x <= right && p.y >= 15.99)
+    p.x >= 23.99 && p.x <= w-23.99 && clear && p.y <= h-99.99 && !over_deck(s,p,w,h)
 }
 priv fn same_placements(a: Patch,b: Patch) -> bool {
     if a.nodes.len() > b.nodes.len() { return false }
@@ -24,10 +26,51 @@ test "canvas compatible Add keeps a free drop exact, even behind the source" {
     assert !stacked_cards(s.patch) && s.patch.nodes[11].src == 0
     assert s.pan.x == old.x && s.pan.y == old.y && s.nav.flight.is_none()
     assert s.undo.len() == 1 && same_placements(s.undo[0].patch,s.patch)
+    for zoom in [0.27f32,0.455,1.0,1.8] {
+        s.scale = zoom
+        let path = route(s,0,11,0)
+        assert path.wrap == 1.0 && path.gap.is_some()
+        let middle = along(path,0.5)
+        assert middle.y < screen(s,0.0,0.0).y
+        assert along(path,0.125).x > path.a.x && along(path,0.875).x < path.b.x
+        for j in 1..96 {
+            let p = along(path,j.to_f32()/96.0)
+            assert hit(s,p) == NONE
+        }
+        assert board_target(s,middle) is .Cable(lead) && lead.src == 0 && lead.dst == 11
+        let beam = Beams {}
+        wire_light(mut beam,path,0.5,1.0)
+        assert beam.records[2] == middle.x && beam.records[3] == middle.y
+    }
+}
+
+test "canvas reverse wiring follows the outside of adjacent cards without snapping at a row transition" {
+    let s = State { patch: Patch { nodes: [node(MESH_GRID,292.0,60.0),Node {src: 0,..node(TRANSFORM,0.0,60.0)}] } }
+    let n = s.patch.nodes[0]
+    let dest = s.patch.nodes[1]
+    assert route(s,0,1,0).wrap == 1.0
+    for vertical in [false,true] {
+        let previous = route(s,0,1,0)
+        for i in 0..=1500 {
+            let d = i.to_f32()*0.08
+            s.patch.nodes[1] = Node { x: if vertical { 0.0 } else { n.x-CARD-20.0+d },
+                y: if vertical { n.y+tall(n)-96.0+d } else { n.y },..dest }
+            let path = route(s,0,1,0)
+            if i>0 {
+                for t in [0.14f32,0.3,0.5,0.72,0.9] {
+                    let a = along(previous,t)
+                    let b = along(path,t)
+                    assert std.f32.abs(a.x-b.x) < 1.0 && std.f32.abs(a.y-b.y) < 1.0
+                }
+            }
+            previous = path
+        }
+    }
 }
 
 test "canvas compatible Add fits a blocked card between existing leads and undoes once" {
     let s = navigation_state()
+    let view = board_view(s)
     let before = encode_patch(s.patch)
     let pos = screen(s,665.0,376.0)
     let _ = start(mut s,jack_at(s,0,false,false),false,1)
@@ -36,6 +79,8 @@ test "canvas compatible Add fits a blocked card between existing leads and undoe
     insert_visible(mut s,TRANSFORM,960.0,600.0)
     assert !s.palette && s.patch.nodes[11].src == 0 && s.patch.nodes[11].selected
     assert !stacked_cards(s.patch) && s.undo.len() == 1 && same_placements(s.undo[0].patch,s.patch)
+    assert s.nav.flight.is_none() && s.pan.x == view.pan.x && s.pan.y == view.pan.y
+    assert join_light(s,11,0) == 1.0 && s.arrivals.len() == 0 && s.pulse_end == JOIN_TIME
     let _ = board_tick(mut s,VIEW_TIME)
     assert socket_inside(s,input_at(s,11,0),960.0,600.0)
     let .Some(box) = visible_rect(s,11) else { assert false; return }
@@ -48,6 +93,7 @@ test "canvas compatible Add fits a blocked card between existing leads and undoe
     }
     let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
     assert s.undo.len() == 0 && encode_patch(s.patch) == before
+    assert s.pan.x == view.pan.x && s.pan.y == view.pan.y
 }
 
 test "canvas reverse compatible Add routes around occupied cards, with a visible output socket" {
@@ -89,14 +135,16 @@ test "canvas pending placement respects a folded face and leaves its members in 
 test "canvas a camera taller than the window reveals the selected lane away from the deck" {
     for reduced in [false,true] {
         let s = State { patch: Patch { nodes: [node(CLOCK,0.0,0.0)] },scale: 2.0,reduced_motion: reduced,
-            controls: true,deck: .Some(point(485.0,405.0)) }
+            controls: true,deck: .Some(point(485.0,452.0)) }
         s.pointer = point(850.0,423.0)
         palette(mut s,0,false)
         insert_visible(mut s,CAMERA+2*KINDS,960.0,600.0)
         assert s.nav.flight.is_some() != reduced
+        assert (join_light(s,1,2)>0.0) != reduced && s.arrivals.len() == 0
         let _ = board_tick(mut s,VIEW_TIME)
         assert s.scale == 2.0 && wire_source(s.patch,1,2) == 0
         assert socket_inside(s,input_at(s,1,2),960.0,600.0)
+        assert std.f32.abs(input_at(s,1,2).y-432.0) < 0.01
         assert s.undo.len() == 1 && s.patch.nodes[0].x == 0.0 && s.patch.nodes[0].y == 0.0
     }
 }
@@ -115,6 +163,9 @@ test "canvas the exact Output action seams move with its compact and standard he
         assert output_header(n,point(right-PRESENT_W-DETACH_W-0.02,y),false) == .Reset
         assert output_header(n,point(right-OUTPUT_ACTIONS+0.02,y),false) == .Reset
         assert output_header(n,point(right-OUTPUT_ACTIONS-0.02,y),false) == .Move
+        assert output_header(n,point(right-12.0,n.y-0.02),false) == .Move
+        assert output_header(n,point(right-12.0,n.y),false) == .Present
+        assert output_header(n,point(right-12.0,n.y+CAP-0.02),false) == .Present
         assert output_header(n,point(right-12.0,n.y+CAP),false) == .Move
     }
 }
@@ -153,4 +204,11 @@ test "canvas card and hover text use the same specialised outlet names" {
     assert port_name(BURST,OUTLET) == "Points"
     assert port_name(SWITCHER,OUTLET) == "Texture"
     assert port_name(SURFACE_TEXTURE,OUTLET) == "Colour"
+}
+
+test "canvas narrow names preserve axes, point origins and texture type" {
+    assert narrow_caption("Mesh Points") == "Mesh Pts" && narrow_caption("Curve Points") == "Curve Pts"
+    assert narrow_caption("Spline Factor") == "Spline" && narrow_caption("PBR Texture") == "PBR Tex"
+    assert narrow_key("Handle 1 X") == "H1 X" && narrow_key("Handle 2 Z") == "H2 Z"
+    assert narrow_key("Start X") == "Start X" && narrow_caption("Points") == "Points"
 }

@@ -101,6 +101,13 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, size: ui
 priv fn loose_wire(s: State) -> Cable {
     let d = s.nav.drop
     let snap = d.mode == .Connect || d.mode == .Replace || d.mode == .Same
+    if snap && !folded(s,d.src) && !folded(s,d.dst) {
+        let path = routed_span(s,d.src,d.dst,d.lane,d.out)
+        if path.gap.is_some() {
+            let rest = point(0.0,0.0)
+            return suspended(path,s.scale,rest,rest)
+        }
+    }
     if s.action == .FromOutput {
         let b = if snap { pull(s.pointer,input_at(s,d.dst,d.lane)) } else { s.pointer }
         flying(s,jack_at(s,s.pin,false,false,s.lane),b)
@@ -111,7 +118,8 @@ priv fn loose_wire(s: State) -> Cable {
 }
 priv fn loose_stroke(s: State,offset: Point,mut c: ui.canvas.Ctx) {
     let line = loose_wire(s)
-    let path = Cable { a: point(line.a.x-offset.x,line.a.y-offset.y),b: point(line.b.x-offset.x,line.b.y-offset.y),..line }
+    let gap: Option<f32> = if line.gap is .Some(y) { .Some(y-offset.y) } else { .None }
+    let path = Cable { a: point(line.a.x-offset.x,line.a.y-offset.y),b: point(line.b.x-offset.x,line.b.y-offset.y),gap,..line }
     wire(mut c,path,ui.Color.srgb(16,16,17,0.90),s.scale,1.0,2.6)
     wire(mut c,path,ink(),s.scale)
 }
@@ -238,8 +246,13 @@ priv fn numeric_row(mut v: ui.View<Msg>, key: str, name: str, number: str, level
     // the width of signs, units, or the widest letters at a small zoom.
     if z < 0.85 && key_text.len+number.len >= 8 {
         let available = width-20.0*z-clamp(8.0*z,4.0,8.0)
-        let used = v.measure_text(key_text,ui.Font { size_pt: font_stop(12.0*size) }) +
-            v.measure_text(number,ui.Font { size_pt: font_stop(12.5*size) })
+        let key_font = ui.Font { size_pt: font_stop(12.0*size) }
+        let value_width = v.measure_text(number,ui.Font { size_pt: font_stop(12.5*size) })
+        let used = v.measure_text(key_text,key_font)+value_width
+        if used > available {
+            key_text = narrow_key(key_text)
+            used = v.measure_text(key_text,key_font)+value_width
+        }
         if used > available {
             size = clamp(size*(available-2.0)/used,z,size)
             let remaining = available-v.measure_text(number,ui.Font { size_pt: font_stop(12.5*size) })
@@ -318,7 +331,15 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         let caption = note_lines(mut v,name,ui.Font { size_pt: font_stop(size),face: ui.FACE_SEMIBOLD },(INNER-30.0)*z,1)
                         if caption.len() > 0 { heading(mut v,"title",caption[0],size) }
                     } else {
-                        heading(mut v, "title", card_title(k,z), if compact { 13.0*line } else if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE || k==CURSOR_ACCEL) && z >= 0.84 { 13.0*z } else { 14.0*text })
+                        let size = if compact { 13.0*line } else if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE || k==CURSOR_ACCEL) && z >= 0.84 { 13.0*z } else { 14.0*text }
+                        let name = card_title(k,z)
+                        if z < 0.78 && name.len >= 10 {
+                            let room = (INNER-10.0)*z-16.0*clamp(text,z,1.35*z)
+                            if v.measure_text(name,ui.Font { size_pt: font_stop(size),face: ui.FACE_SEMIBOLD }) > room {
+                                name = narrow_caption(name)
+                            }
+                        }
+                        heading(mut v,"title",name,size)
                     }
                     if k == RENDER && editable {
                         v.rect("space",ui.Box { h: .Fixed(1.0) })
@@ -331,7 +352,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         } else {
                             let small = clamp(text,z,1.23*z)
                             let over = if hovered == i { output_header(n,world(s,s.pointer),false) } else { OutputHeader.Move }
-                            v.row("actions",ui.Box { w: .Fixed(OUTPUT_ACTIONS*z),h: .Fixed(30.0*z),align: .Center }) { v =>
+                            let height = if z < 0.55 { CAP-4.0 } else { 30.0f32 }
+                            v.row("actions",ui.Box { w: .Fixed(OUTPUT_ACTIONS*z),h: .Fixed(height*z),align: .Center }) { v =>
                                 output_action(mut v,"reset",if hovered == i || n.selected { "Reset" } else { "" },RESET_W,z,11.5*small,muted(),over == .Reset)
                                 output_action(mut v,"pop",if z < 0.55 { "Pop" } else { "Pop out" },DETACH_W,z,12.0*small,muted(),over == .Detach)
                                 output_action(mut v,"full",if z < 0.88 { "Present" } else { "Present  ↗" },PRESENT_W,z,12.0*small,color,over == .Present)
