@@ -13,6 +13,7 @@ priv fn overview_title(kind: u64) -> str {
     if kind == SCATTER { return "Inst." }
     if kind == VECTOR { return "Vec." }
     if kind == MATERIAL { return "Mat." }
+    if kind == MAP_RANGE { return "Range" }
     if kind == JOIN { return "Join" }
     if kind == AGENT_WORK { return "Work" }
     if kind == AGENT_TOKENS { return "Tokens" }
@@ -20,11 +21,53 @@ priv fn overview_title(kind: u64) -> str {
     card_title(kind,OVERVIEW_ZOOM)
 }
 
+priv fn tile_sample(n: Node) -> bool {
+    let part = node_body(n)
+    part == .Colour || part == .Ramp || (part == .Surface && n.field == NONE) ||
+        medium_rows(n.kind) > 0 || n.kind == PATH_LIGHTS
+}
+priv fn tile_detail(s: State,id: u64) -> str {
+    let n = s.patch.nodes[id]
+    if edit_choices(n.kind,true) { return detail_value(n.kind,n.detail) }
+    if n.kind == EXPOSURE || edit_choices(n.kind,false) { return display(n.kind,(editable_value(s,id)+0.5).to_u64()) }
+    ""
+}
+
+// Retain identity at a distance. Colour samples use the same paint,
+// midpoint and driving value as the editable cards.
+priv fn tile_colour(s: State,id: u64,width: f32,mut v: ui.View<Msg>) {
+    let n = s.patch.nodes[id]
+    let start = sample_colour(colour_of(n))
+    let size = clamp(width*0.60,8.0,38.0)
+    if n.kind != RAMP {
+        v.rect("sample",ui.Box { w: .Fixed(size),h: .Fixed(7.0),style: v.style(ui.Style {
+            bg: .Some(start),border_w: 0.5,border: .Some(rgb(92,92,94)) }) })
+        return
+    }
+    let settings = extra(s.patch,id)
+    let end = stop_colour(settings.end_colour)
+    let mid = ramp_middle(start,end,settings)
+    let split = size*driven(s.patch,n,s.live)/100.0
+    v.row("ramp",ui.Box.fixed(size,7.0)) { v =>
+        v.rect("left",ui.Box { w: .Fixed(split),h: .Fill,style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: start,to: mid }) }) })
+        v.rect("right",ui.Box { w: .Fixed(size-split),h: .Fill,style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: mid,to: end }) }) })
+    }
+}
+priv fn overview_tip(s: State,id: u64) -> str {
+    let name = short_title(node_caption(s,id),36)
+    let n = s.patch.nodes[id]
+    let detail = if folded(s,id) { "" } else if tile_sample(n) && n.kind != RAMP { hex_colour(colour_of(n)) }
+        else if edit_choices(n.kind,true) { "${detail_name(n.kind)}   ${detail_value(n.kind,n.detail)}" } else { tile_detail(s,id) }
+    if detail == "" { return "$name    ·    Double-click to focus" }
+    "$name    ·    $detail    ·    Double-click to focus"
+}
+
 priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg>) {
     let n = board_node(s,id)
     if width < 10.0 || height < 9.0 { return }
     if !folded(s,id) && n.kind == OUTPUT && n.preview != 0 {
-        v.row("header",ui.Box { h: .Fixed(BODY_START*s.scale),align: .Center,justify: .Center }) { v =>
+        v.row("header",ui.Box { h: .Fixed(BODY_START*s.scale),align: .Center,justify: .Center,gap: 4.0 }) { v =>
+            if BODY_START*s.scale >= 12.0 && width >= 64.0 { node_icon(s,n.kind,0.65,mut v) }
             if BODY_START*s.scale >= 12.0 { heading(mut v,"title","Output",10.0) }
         }
         let span = n.preview.to_f32()*s.scale
@@ -33,8 +76,7 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
         return
     }
     let size = if width < 44.0 { 9.0 } else { 10.0 }
-    let font = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }
-    let span = width-6.0
+    let span = width-if s.scale >= MIN_SOCKET_ZOOM { 10.0 } else { 6.0 }
     if folded(s,id) || n.kind == NOTE || n.kind == CONTROL {
         if span < 15.0 || height < 13.0 { return }
         let name = fitted_project(mut v,node_caption(s,id),span,size)
@@ -43,13 +85,26 @@ priv fn overview_body(s: State,id: u64,width: f32,height: f32,mut v: ui.View<Msg
         return
     }
     let title = card_title(n.kind,s.scale)
+    let font = ui.Font { size_pt: size,face: ui.FACE_SEMIBOLD }
+    if size == 10.0 && v.measure_text(title,font) > span {
+        let compact = ui.Font { size_pt: 9.0,face: ui.FACE_SEMIBOLD }
+        if v.measure_text(title,compact) <= span { font = compact; size = 9.0 }
+    }
     let name = if v.measure_text(title,font) <= span { title.clone() } else { overview_title(n.kind) }
-    let label = height >= 13.0 && v.measure_text(name,font) <= span
-    if !label || (width >= 40.0 && height >= 35.0) {
+    if width >= 44.0 && v.measure_text(name,font) > span { name = fitted_project(mut v,name,span,size) }
+    let named = height >= 13.0 && v.measure_text(name,font) <= span
+    if !named || (width >= 40.0 && height >= 35.0) {
         let icon = clamp((if width < height { width } else { height })-5.0,6.0,14.0)
         node_icon(s,n.kind,icon/16.0,mut v)
     }
-    if label { heading(mut v,"title",name,size) }
+    if named { heading(mut v,"title",name,size) }
+    if height >= 43.0 && width >= 36.0 && tile_sample(n) { tile_colour(s,id,width,mut v) }
+    else if height >= 46.0 && width >= 44.0 {
+        let detail = tile_detail(s,id)
+        if detail != "" && v.measure_text(detail,ui.Font { size_pt: 9.0 }) <= span {
+            label(mut v,"detail",detail,muted(),9.0)
+        }
+    }
 }
 
 priv fn overview_card(s: State,id: u64,hovered: u64,w: f32,h: f32,mut v: ui.View<Msg>) {

@@ -194,8 +194,21 @@ priv fn numeric_row(mut v: ui.View<Msg>, key: str, name: str, number: str, level
     let width = span*z
     let height = ROW_H*z
     let key_text = if span == INNER { short_label(name,z) } else { name.clone() }
-    let count = key_text.len+number.len
-    let size = if count > 13 && z < 0.75 { clamp(type_scale(z),z,1.31*z) } else { type_scale(z) }
+    let size = type_scale(z)
+    // Reserve the value's full measured width. Byte counts cannot predict
+    // the width of signs, units, or the widest letters at a small zoom.
+    if z < 0.85 && key_text.len+number.len >= 8 {
+        let available = width-20.0*z-clamp(8.0*z,4.0,8.0)
+        let used = v.measure_text(key_text,ui.Font { size_pt: font_stop(12.0*size) }) +
+            v.measure_text(number,ui.Font { size_pt: font_stop(12.5*size) })
+        if used > available {
+            size = clamp(size*(available-2.0)/used,z,size)
+            let remaining = available-v.measure_text(number,ui.Font { size_pt: font_stop(12.5*size) })
+            if v.measure_text(key_text,ui.Font { size_pt: font_stop(12.0*size) }) > remaining {
+                key_text = if remaining < 14.0 { "" } else { fitted_project(mut v,key_text,remaining,font_stop(12.0*size)) }
+            }
+        }
+    }
     let fill = if linked { rgb(46,47,50) } else if selected { rgb(60,61,65) } else { rgb(44,45,48) }
     let rail = if linked { rgb(119,121,127) } else if selected { rgb(211,213,217) } else { rgb(103,105,111) }
     v.stack(key,ui.Box { w: .Fixed(width),h: .Fixed(height),style: slot }) { v =>
@@ -273,7 +286,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                                     if hovered == i || n.selected { label(mut v,"home","Reset",if over && inset > 172.0 { ink() } else { muted() },11.5*small) }
                                 }
                                 v.row("pop",ui.Box { w: .Fixed(70.0*z),justify: .Center }) { v =>
-                                    label(mut v,"label","Pop out",if over && inset >= 102.0 && inset < 172.0 { ink() } else { muted() },12.0*small)
+                                    label(mut v,"label",if z < 0.55 { "Pop" } else { "Pop out" },if over && inset >= 102.0 && inset < 172.0 { ink() } else { muted() },12.0*small)
                                 }
                                 v.row("full",ui.Box { w: .Fixed(88.0*z),justify: .Center }) { v =>
                                     label(mut v,"label",if z < 0.88 { "Present" } else { "Present  ↗" },if over && inset < 102.0 { ink() } else { color },12.0*small)

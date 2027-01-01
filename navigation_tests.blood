@@ -494,3 +494,38 @@ test "canvas find closing a cleared query continues the same return flight" {
     assert board_tick(mut s,VIEW_TIME*0.61) && s.nav.flight.is_none()
     assert s.pan.x == initial.pan.x && s.pan.y == initial.pan.y
 }
+
+test "canvas overview retains LFO mode, exposure units, material paint and ramp across a 27 percent fit" {
+    let s = State { patch: Patch { nodes: [
+        node(LFO,30.0,510.0),node(EXPOSURE,300.0,510.0),node(MATERIAL,570.0,510.0),
+        node(RAMP,840.0,510.0),node(MAP_RANGE,1110.0,510.0)
+    ] },viewport: point(960.0,600.0),scale: 0.27 }
+    let scene = ui.Scene.open<Msg>(64,960.0,600.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let canvas = ui.key("root").child("canvas")
+    assert overview_tip(s,0).contains("Waveform") && overview_tip(s,0).contains("Sine")
+    assert overview_tip(s,1).contains(" EV") && overview_tip(s,2).contains("#")
+    assert overview_title(MAP_RANGE) == "Range" && short_label("Exposure",0.32) == "Exp."
+    for i in 0..5 {
+        let card = canvas.child("place$i").child("plane").child("card")
+        let .Some(r) = scene.rect_of(card) else { assert false; return }
+        let .Some(t) = scene.rect_of(card.child("title")) else { assert false; return }
+        assert t.x >= r.x+3.0 && t.x+t.w < r.x+r.w-2.0
+        if i == 4 { continue }
+        let .Some(b) = scene.rect_of(card.child(if i == 2 { "sample" } else if i == 3 { "ramp" } else { "detail" })) else { assert false; return }
+        assert b.y >= t.y+t.h && b.y+b.h <= r.y+r.h-1.0 && b.w > 5.0
+    }
+    for z in [0.32f32,0.34,0.455468,0.65] {
+        s.scale = z
+        scene.invalidate()
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        for id in [0u64,1] {
+            let readout = canvas.child("place$id").child("plane").child("card").child(if id == 0 { "detail" } else { "parameter" }).child("readout")
+            let .Some(a) = scene.rect_of(readout.child("key")) else { assert false; return }
+            let .Some(b) = scene.rect_of(readout.child("number")) else { assert false; return }
+            assert b.x-a.x-a.w >= 3.0 && a.w > 3.0 && b.w > 5.0
+        }
+    }
+}
