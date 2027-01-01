@@ -8,6 +8,8 @@ Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and
 
 [**Lacquer**](Lacquer.vessel) grows a portrait out of a moving tide of pigment. Unplug **Progress** from **Liquid Surface** to place the tide by hand. Change the colour of the glaze on the node, or open *Porcelain* to adjust the grain and the stone underneath. Try another closed, evenly triangulated GLB with up to 65,536 faces. The portrait uses the same CC0 geometry as *Gilt* with a separate studio panorama.
 
+[**Anthesis**](Anthesis.vessel) opens an original hibiscus and follows the pollen into a close-up. Disconnect the slow LFO from **Bloom** to scrub the whole shot by hand. **Motion Trace** follows vertices after both shape keys, checks that the camera can still see them and draws their IDs and image coordinates. Turn *Labels* down for a quieter view. Try *Image* on a flat illustration. *Fast* shading on the opaque model shares lighting across each pixel while retaining antialiased edges.
+
 [**Conservatory**](Conservatory.vessel) turns the free space on your Mac into a pose. Drag Free Space from 20% to 5% to see the heads bow. The plant, including the pollen and petal veins, is an original embedded model. [Try the signal and clip controls](../../docs/reactivity.md#let-a-plant-show-how-much-storage-is-free).
 
 | [Viaduct](Viaduct.vessel) | [Hawser](Hawser.vessel) |

@@ -1,0 +1,94 @@
+namespace vessel
+
+test "Motion Trace keeps its pins, tracking mode and model shading through editing" {
+    provide {std.sys.Host} {
+        let .Some(board)=decode_patch(std.sys.Fs.read_text("examples/modeling/Anthesis.vessel")?) else {assert false;return}
+        let s=State {patch:move board,mcp_mode:2}
+        assert s.patch.nodes[8].kind==MOTION_TRACE && s.patch.nodes[8].pinned
+        assert tuning(s.patch,0).values[11]==1.0 && tuning(s.patch,8).values[10]==0.0
+        assert accepts(s.patch,7,8,false) && !accepts(s.patch,0,8,false)
+        let before=encode_patch(s.patch)
+        let edit=r#"{"base_revision":0,"ops":[
+            {"op":"set_param","id":0,"parameter":"shading","value":0},
+            {"op":"set_param","id":8,"parameter":"tracking","value":1},
+            {"op":"set_param","id":8,"parameter":"targets","value":16},
+            {"op":"set_param","id":8,"parameter":"marker_size","value":84},
+            {"op":"set_param","id":8,"parameter":"motion_bias","value":100},
+            {"op":"set_param","id":8,"parameter":"hold_ms","value":180},
+            {"op":"set_param","id":8,"parameter":"link_opacity","value":0}]}"#
+        assert !mcp_apply(mut s,edit).failed && s.undo.len()==1
+        let .Some(p)=decode_patch(encode_patch(s.patch)) else {assert false;return}
+        assert tuning(p,0).values[11]==0.0
+        let plan=evaluate(p,13.0)
+        assert plan.warning.is_empty() && plan.passes.len()==2 && !focus_active(plan)
+        let op=plan.passes[0]
+        assert op.kind==MOTION_TRACE && op.profile[1]==16.0 && op.profile[2]==84.0 && op.profile[7]==1.0
+        assert op.profile[3]==0.0 && op.profile[5]==1.0 && std.f32.abs(op.profile[6]-0.18)<0.0001
+        let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert encode_patch(s.patch)==before
+    }
+}
+
+priv fn trace_frame(mut gpu:Renderer,p:Patch,t:f32,reset:bool) -> Vec<u8> needs {Metal} {
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    let plan=live_plan(p,t,Signals {seconds:t})
+    let zero=std.buf.filled<f32>(1024,0.0)
+    if !plan.warning.is_empty() || frame(mut gpu,plan,zero,zero,reset,0,p.art)==0 {return []}
+    let .Some(pic)=captured_pixels(gpu,plan,Size3 {width:432,height:270}) else {return []}
+    move pic.pixels
+}
+
+@timeout(ms:45000)
+test "Motion Trace hides occluded vertices and lets a motion-only overlay decay" {
+    provide {std.sys.Host,Metal} {
+        let .Some(study)=decode_patch(std.sys.Fs.read_text("examples/modeling/Anthesis.vessel")?) else {assert false;return}
+        let p=Patch {active:3,art:move study.art,nodes:[
+            Node {asset:1,value:54,..node(MODEL_3D,0.0,0.0)},
+            Node {src:0,..node(RENDER,300.0,0.0)},
+            Node {src:1,value:100,..node(MOTION_TRACE,600.0,0.0)},
+            Node {src:2,..node(OUTPUT,900.0,0.0)},
+            Node {value:220,detail:0,..node(CUBE,0.0,360.0)},
+            Node {src:4,value:100,..node(TRANSFORM,300.0,360.0)},
+            Node {src:0,field:5,..node(JOIN,620.0,360.0)}
+        ]}
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        set_extra(mut p,5,Settings {z:1.35})
+        p.nodes[3].src=1
+        let clean=trace_frame(mut gpu,p,0.0,true)
+        p.nodes[3].src=2
+        p.nodes[2].value=0
+        let bypass=trace_frame(mut gpu,p,0.0,true)
+        assert !clean.is_empty() && bypass==clean
+        p.nodes[2].value=100
+        let marks=trace_frame(mut gpu,p,0.0,true)
+        assert !marks.is_empty() && marks!=clean
+        assert trace_frame(mut gpu,p,0.0,false)==marks
+        // Render the same layers completely behind the front of the block.
+        p.nodes[1].src=6
+        let hidden=trace_frame(mut gpu,p,0.0,true)
+        p.nodes[3].src=1
+        assert !hidden.is_empty() && hidden!=clean
+        assert trace_frame(mut gpu,p,0.0,true)==hidden
+        p.nodes[1].src=0
+        p.nodes[3].src=2
+        let tuning_values=tuning(p,2)
+        tuning_values.values[7]=100.0
+        tuning_values.values[8]=120.0
+        for track in [0.0f32,1.0] {
+            tuning_values.values[10]=track
+            store_tuning(mut p,2,tuning_values)
+            let shown=trace_frame(mut gpu,p,0.0,true)
+            assert !shown.is_empty() && shown!=clean
+            for i in 1..7 {
+                let fading=trace_frame(mut gpu,p,i.to_f32()*0.1,false)
+                assert fading.len()==clean.len()
+                if i==6 {assert fading==clean}
+            }
+            assert trace_frame(mut gpu,p,0.0,false)==shown
+        }
+    }
+}

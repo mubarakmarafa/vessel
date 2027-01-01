@@ -1,0 +1,46 @@
+namespace vessel
+
+// The rendering path can anchor on posed mesh vertices or work from image
+// features alone. All values are in reference pixels at 1728 × 1080.
+priv fn trace_dial(slot:u64) -> ModelDial {
+    match slot {
+        1 => ModelDial {key:"targets",label:"Targets",lo:1.0,hi:24.0,initial:12.0,integer:true}
+        3 => ModelDial {key:"marker_size",label:"Box",lo:12.0,hi:152.0,initial:56.0}
+        4 => ModelDial {key:"link_opacity",label:"Links",lo:0.0,hi:100.0,initial:53.0}
+        6 => ModelDial {key:"label_opacity",label:"Labels",lo:0.0,hi:100.0,initial:88.0}
+        7 => ModelDial {key:"motion_bias",label:"Motion",lo:0.0,hi:100.0,initial:65.0}
+        8 => ModelDial {key:"hold_ms",label:"Hold",lo:50.0,hi:3000.0,initial:580.0,integer:true}
+        _ => ModelDial {key:"tracking",label:"Track",lo:0.0,hi:1.0,initial:0.0,integer:true}
+    }
+}
+
+priv fn marker_hint(lane:u64) -> str {
+    match lane {
+        0 => "Connect the image. Use a direct Render for depth-tested 3D targets."
+        1 => "Limit the number of simultaneous markers. The image can have fewer visible targets."
+        2 => "Fade the entire overlay. At zero the image passes through unchanged."
+        3 => "Set the typical width of the brackets in pixels at full resolution."
+        4 => "Fade the lines between neighbours. Zero leaves just the boxes and labels."
+        6 => "Set the brightness of the target IDs and image coordinates."
+        7 => "Prefer moving features. At 100% resting marks fade away after Hold."
+        8 => "Set how long a mark lingers after movement slows, in milliseconds."
+        _ => "Auto follows visible 3D vertices on direct meshes and falls back to image features. Image always tracks the picture."
+    }
+}
+
+priv fn marker_pass(p:Patch,id:u64,live:Signals,value:f32) -> Pass {
+    let n=p.nodes[id]
+    let t=tuning(p,id)
+    let info:[f32;12]=[0.0;12]
+    info[0]=render_colour(n)
+    info[1]=std.f32.round(rig_amount(p,id,t,1,live))
+    info[2]=std.f32.max(6.0,rig_amount(p,id,t,3,live))
+    info[3]=rig_amount(p,id,t,4,live)*0.01
+    info[4]=rig_amount(p,id,t,6,live)*0.01
+    info[5]=rig_amount(p,id,t,7,live)*0.01
+    info[6]=std.f32.max(0.05,rig_amount(p,id,t,8,live)*0.001)
+    info[7]=t.values[10]
+    info[8]=id.to_f32()
+    info[9]=n.src.to_f32()
+    Pass {kind:MOTION_TRACE,value:value*0.01,profile:info}
+}

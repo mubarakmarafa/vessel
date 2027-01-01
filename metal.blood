@@ -125,6 +125,7 @@ priv linear struct Renderer {
     skinner: Option<Obj> = .None
     peeler:Option<Obj> = .None
     liquid:LiquidPipes=LiquidPipes {}
+    marks:TracePipes=TracePipes {}
     face_scan: Option<Obj> = .None
     spacing: Option<Obj> = .None
     models: Option<ModelPipelines> = .None
@@ -372,11 +373,12 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, marks, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if paint.plain is .Some(pipe) {Metal.release(pipe)}
     if paint.placed is .Some(pipe) {Metal.release(pipe)}
     if skinner is .Some(pipe) {Metal.release(pipe)}
     close_liquid(liquid)
+    close_trace(marks)
     if peeler is .Some(pipe) {Metal.release(pipe)}
     if follower is .Some(pipe) { Metal.release(pipe) }
     if face_scan is .Some(pipe) { Metal.release(pipe) }
@@ -709,7 +711,11 @@ priv fn encode_layer(mut gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, 
                 }
                 auxiliary = fog
             }
-            if illustrative(op.kind) {
+            if op.kind==MOTION_TRACE {
+                if op.value<=0.0 || op.profile[1]<1.0 {
+                    filter_pass(gpu,cb,input,auxiliary,target,Uniforms {operation:96.0,..uniforms})
+                } else if !encode_markers(mut gpu,cb,plan,path,reset,depth_aligned,input,target,op,history,ram,mut next) {return false}
+            } else if illustrative(op.kind) {
                 let pass=Uniforms {tint:op.profile[0],size:op.profile[1],shape:op.profile[2],instanced:if depth_aligned {1.0} else {0.0},..uniforms}
                 illustrate_image(gpu,cb,input,target,pass)
             } else if op.kind==LAYER_TRANSFORM {

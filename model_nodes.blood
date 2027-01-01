@@ -32,9 +32,10 @@ priv fn model_points(k: u64) -> bool { k == CURVE_POINTS || k == DISTRIBUTE_FACE
 priv fn rig_kind(k:u64) -> bool {k>=MODEL_3D && k<=APPLY_ANIMATION}
 priv fn animation_kind(k:u64) -> bool {k==ANIMATION_CLIP || k==BLEND_ANIMATIONS}
 priv fn rig_source(k:u64) -> bool {k==MODEL_3D || k==ANIMATION_CLIP}
-priv fn model_kind(k: u64) -> bool { k==LIQUID_SURFACE || k==PEEL_FACES || (k >= BEZIER_SEGMENT && k <= MESH_POINTS) || rig_kind(k) || light_node(k) }
+priv fn model_kind(k: u64) -> bool { k==MOTION_TRACE || k==LIQUID_SURFACE || k==PEEL_FACES || (k >= BEZIER_SEGMENT && k <= MESH_POINTS) || rig_kind(k) || light_node(k) }
 priv fn model_title(k: u64) -> str {
     match k {
+        159 => "Motion Trace"
         158 => "Liquid Surface"
         157 => "Peel Faces"
         143 => "World"
@@ -62,6 +63,7 @@ priv fn model_title(k: u64) -> str {
 }
 priv fn model_summary(k: u64) -> str {
     match k {
+        159 => "Follow details as they move. Draw brackets, short links and live coordinates over the picture."
         158 => "Grow a closed model out of a rippling, glossy liquid. Set Progress or drive it with a signal."
         157 => "Lift and turn separate triangles, then shrink them to reveal the surface underneath."
         143 => "Light a scene from all sides with a tint or a local HDR panorama."
@@ -89,6 +91,7 @@ priv fn model_summary(k: u64) -> str {
 }
 priv fn model_keywords(k: u64) -> str {
     match k {
+        159 => "tracking points motion overlay marker annotation hud bounding boxes coordinates computer vision detect image labels tracking lines vertex"
         158 => "liquid lacquer reveal melt wax glaze fill grow drip flow level fluid sdf morph"
         157 => "fracture shatter explode dissolve split triangles flake breakup reveal scatter chips"
         143 => "hdri environment panorama ambient lighting hdr sky background radiance"
@@ -115,6 +118,9 @@ priv fn model_keywords(k: u64) -> str {
     }
 }
 priv fn model_usage(k: u64) -> str {
+    if k==MOTION_TRACE {
+        return "Place directly after Render to follow visible mesh vertices with depth testing. After a composite or warp, or in Image mode, follow high-contrast image features. Set Targets to the maximum marker count, Box for bracket size and Hold for persistence in milliseconds. Set Motion to 100 to let resting markers fade. Zero Links or Labels hides that part. Opacity zero bypasses. The first frame seeds targets without prior history."
+    }
     if k==LIQUID_SURFACE {
         return "Connect a watertight 3D Model directly. Use Progress to reveal it in its own Y direction or drive Progress with a signal. Swell shapes the lip, Flow circulates the ripples and Colour tints the glaze. Follow with Set Material for the solid underneath, then Transform and Render. The moving surface is generated from a cached distance field in the rest pose."
     }
@@ -123,7 +129,7 @@ priv fn model_usage(k: u64) -> str {
     }
     if light_node(k) {return light_usage(k)}
     if rig_kind(k) {return match k {
-        137 => "Use set_model with a GLB asset ID or inline artwork.glb_base64. Import once, then share the asset with Animation Clip nodes. Output to Apply Animation, Pose Bone, Set Material or Render. Size (2) scales the mesh."
+        137 => "Use set_model with a GLB asset ID or inline artwork.glb_base64. Shading 0 (Fine) shades each covered sample. For a close-up of an opaque, diffuse model use shading 1 (Fast) to share lighting and UV lookups per pixel while keeping multisampled edges. Import once, then share the asset with Animation Clip nodes. Output to Apply Animation, Pose Bone, Set Material or Render. Size (2) scales the mesh."
         140 => "Use set_model for a GLB or share a 3D Model asset. Select clip by 1-based index, 0 for Rest. A signal at Speed (1) changes travel continuously. Phase (2) adds a normalized offset. Scrub follows Phase alone. Output to Blend Animations or Apply Animation."
         141 => "Mix animations on lanes 0 and 1 by Blend (2). A gain of 100 maps an incoming 0–1 signal to the entire transition. Either empty side means the rest pose. Chain to combine more than two."
         142 => "Model (0) takes 3D Model or another Apply Animation. Animation (1) takes a clip or blend. Influence (2) mixes only the channels written by that animation. Match target names, hierarchy and bind pose for a separate file. Pose Bone and Shape Key come after."
@@ -154,6 +160,7 @@ priv fn model_usage(k: u64) -> str {
 }
 priv fn model_parameter(k: u64) -> str {
     match k {
+        159 => "Opacity"
         158 => "Progress"
         157 => "Progress"
         143 => "Strength"
@@ -179,6 +186,7 @@ priv fn model_parameter(k: u64) -> str {
 }
 priv fn model_value(k: u64) -> u32 {
     match k {
+        159 => 93
         158 => 50
         157 => 50
         140 => 0
@@ -196,7 +204,7 @@ priv fn model_value(k: u64) -> u32 {
 }
 priv fn model_bounds(k: u64) -> (f32,f32) {
     match k {
-        158 => (0.0,100.0)
+        158 | 159 => (0.0,100.0)
         157 => (0.0,100.0)
         143 | 144 | 145 => (0.0,1000.0)
         137 => (0.0,500.0)
@@ -214,13 +222,13 @@ priv fn model_bounds(k: u64) -> (f32,f32) {
 }
 priv fn model_rows(k: u64) -> u64 {
     match k {
-        158 => 7
+        158 | 159 => 7
         157 => 8
         143 | 145 => 2
         144 => 4
         140 => 3
         138 => 4
-        139 => 1
+        137 | 139 => 1
         125 => 12
         126 => 10
         127 => 13
@@ -241,9 +249,11 @@ priv const SURFACE_ROWS: [u64;3] = [1,9,3]
 priv const BEVEL_ROWS: [u64;4] = [1,6,3,4]
 priv const EXTRUDE_ROWS: [u64;6] = [9,10,1,3,4,6]
 priv fn model_slot(k: u64,index: u64) -> u64 {
+    if k==MOTION_TRACE {return ([1u64,3,4,6,7,8,10])[index]}
     if k==LIQUID_SURFACE {return ([1u64,3,4,6,7,8,9])[index]}
     if k==PEEL_FACES {return ([1u64,3,4,6,7,8,10,9])[index]}
     if light_node(k) {return ([1u64,3,4,6])[index]}
+    if k==MODEL_3D {return 11}
     if k==ANIMATION_CLIP {return ([9u64,11,1])[index]}
     if k==POSE_BONE {return ([9u64,1,3,4])[index]}
     if k==SHAPE_KEY {return 9}
@@ -268,6 +278,7 @@ priv struct ModelDial {
     integer: bool = false
 }
 priv fn model_dial(k: u64,slot: u64) -> ModelDial {
+    if k==MOTION_TRACE {return trace_dial(slot)}
     if k==LIQUID_SURFACE {return liquid_dial(slot)}
     if k==PEEL_FACES {return peel_dial(slot)}
     if light_node(k) {return lamp_dial(k,slot)}
@@ -390,7 +401,7 @@ priv fn model_tuning(k: u64) -> Tuning {
     t
 }
 priv fn model_inlet(k: u64,lane: u64) -> bool {
-    if k==LIQUID_SURFACE {return lane<=8 && lane!=OUTLET}
+    if k==MOTION_TRACE || k==LIQUID_SURFACE {return lane<=8 && lane!=OUTLET}
     if k==PEEL_FACES {return lane<=4 || lane==6 || lane==7}
     if k==WORLD {return lane==1 || lane==2 || lane==3}
     if k==SUN_LIGHT {return lane<=3}
@@ -411,6 +422,7 @@ priv fn model_inlet(k: u64,lane: u64) -> bool {
     false
 }
 priv fn model_port(k: u64,lane: u64) -> str {
+    if k==MOTION_TRACE && (lane==0 || lane==OUTLET) {return "Texture"}
     if k==LIQUID_SURFACE && (lane==0 || lane==OUTLET) {return if lane==0 {"Model"} else {"Mesh"}}
     if k==PEEL_FACES && (lane==0 || lane==OUTLET) {return "Mesh"}
     if light_node(k) && (lane==OUTLET || lane==0) {return "Lights"}
@@ -431,10 +443,17 @@ priv fn tuned_link(k: u64,lane: u64) -> bool {
     lane >= 3 && lane <= 8 && lane != OUTLET && (k == BURST || model_inlet(k,lane))
 }
 priv fn model_choice(k: u64,slot: u64) -> bool {
-    (rig_kind(k) && slot>=9) || (model_points(k) && (slot == 10 || slot == SOURCE_SPACE)) || ((k == DISTRIBUTE_FACES || k == MESH_POINTS) && slot == 9) ||
+    (k==MOTION_TRACE && slot==10) || (rig_kind(k) && slot>=9) || (model_points(k) && (slot == 10 || slot == SOURCE_SPACE)) || ((k == DISTRIBUTE_FACES || k == MESH_POINTS) && slot == 9) ||
         (k == SUBDIVISION_SURFACE && slot == 9) || ((k == EXTRUDE_FACES || k == BEND) && (slot == 9 || slot == 10))
 }
 priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
+    if k==MOTION_TRACE {
+        if slot==10 {return if value==0.0 {"Auto"} else {"Image"}}
+        if slot==3 {return "$amount px"}
+        if slot==8 {return "$amount ms"}
+        if slot==1 {return amount.clone()}
+        return "$amount%"
+    }
     if k==LIQUID_SURFACE {
         if slot==1 || slot==4 || slot==7 || slot==8 {return "$amount%"}
         return amount.clone()
@@ -503,6 +522,7 @@ priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
     amount.clone()
 }
 priv fn model_options(k: u64,slot: u64) -> str {
+    if k==MODEL_3D && slot==11 {return "0 Fine  1 Fast"}
     if k==ANIMATION_CLIP && slot==11 {return "Loop, Once, Ping-pong, Scrub"}
     if rig_kind(k) {return "${tuning_label(k,slot)} · choose from the imported GLB"}
     let label = tuning_label(k,slot)

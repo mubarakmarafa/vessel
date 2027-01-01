@@ -1,0 +1,369 @@
+namespace vessel
+
+priv fn marker_shader() -> str {
+    """
+// All point and stroke coordinates use the same 1728 × 1080 reference
+// space, including on the small preview cards and during quality changes.
+constant float2 paper=float2(1728.,1080.);
+constant uint regionBase=$TRACE_SAMPLES, markLimit=$TRACE_LIMIT;
+constant uint markWidth=$TRACE_W, markHeight=$TRACE_H;
+struct Mark {
+    float2 p;
+    float alpha;
+    float rest;
+    float radius;
+    uint anchor;
+    uint serial;
+    uint link;
+    uint neighbour; // a serial, independent of compaction
+    uint placement;
+    float2 label;
+    float2 target;
+};
+struct Marks {
+    float4 probe[$TRACE_SAMPLES+$TRACE_LIMIT];
+    Mark items[$TRACE_LIMIT];
+    uint count;
+    uint serial;
+    uint bins[64*40];
+    half picture[2][$TRACE_W*$TRACE_H];
+};
+static_assert(sizeof(Marks)<=$TRACE_BYTES,"Motion Trace storage");
+float markLevel(float3 rgb) {
+    float peak=max(rgb.r,max(rgb.g,rgb.b));
+    float light=max(0.f,.5*peak+dot(rgb,float3(.15,.3,.05)));
+    return light/(.22+light);
+}
+bool markOnPaper(float2 p) {
+    return all(p>float2(27,31)) && all(p<paper-27.);
+}
+kernel void anchorMarks(uint v [[thread_position_in_grid]],constant Params &u [[buffer(0)]],
+    constant float *d [[buffer(1)]],constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
+    constant float *shot [[buffer(4)]],device const float4 *positions [[buffer(5)]],
+    constant float *which [[buffer(6)]],device const float4 *mesh [[buffer(7)]],
+    device Marks &state [[buffer(8)]],texture2d<float,access::read> image [[texture(0)]],
+    texture3d<half> lattice [[texture(1)]],depth2d<float,access::read> depth [[texture(2)]]) {
+    uint index=uint(which[0])+v;
+    // Stratify in vertex order. The exact same bind vertex is recovered
+    // after every pose, orbit and change of render resolution.
+    uint id=min(uint(which[2])-1,uint((float(v)+fieldRandom(v,716))*which[2]/which[1]));
+    float3 normal,pattern,objectNormal;
+    float3 point=directMeshTarget(id,u,d,samples,ram,lattice,mesh,normal,pattern,objectNormal);
+    if(which[3]==$SURFACE) point=positions[2*id].xyz;
+    float4 clip=finishSurface(0,u,d,samples,ram,shot,lattice,point,normal,pattern,pattern,0,objectNormal).pos;
+    float2 uv=clip.xy/clip.w*float2(.5,-.5)+.5;
+    float2 pos=uv*paper;
+    float4 prev=which[4]<0. ? float4(0) : state.probe[index];
+    state.probe[index]=float4(0);
+    if(!all(isfinite(clip)) || clip.w<=.1 || clip.z<0. || clip.z>=clip.w || !markOnPaper(pos)) return;
+    float2 size=float2(image.get_width(),image.get_height());
+    // A vertex on a silhouette often lands just outside the nearest
+    // covered sample. Test the surrounding texel centres, never the sky.
+    uint2 first=uint2(max(uv*size-.5,0.f)),q=first;
+    float error=2.;
+    for(uint k=0;k<4;k++) {
+        uint2 test=min(first+uint2(k&1,k>>1),uint2(size)-1);
+        float z=depth.read(test);
+        float gap=abs(clip.z/clip.w-z);
+        if(z<1. && gap<error) {error=gap;q=test;}
+    }
+    if(error>.000065*max(1.f,1728./size.x)) return;
+    float3 colour=image.read(q).rgb;
+    float light=markLevel(colour);
+    float detail=0.;
+    for(uint k=0;k<4;k++){
+        float2 offset=float2(k&1 ? 1 : -1,k&2 ? 1 : -1)*float2(5.,4.)/paper;
+        detail=max(detail,abs(light-markLevel(image.read(uint2((uv+offset)*size)).rgb)));
+    }
+    // Prefer distinctive lit landmarks and moving contours.
+    float amount=.064+.52*light+.42*detail;
+    float speed=0.;
+    if(prev.z>0.) {
+        float motion=distance(pos,prev.xy)/max(which[4],.002f);
+        speed=which[4]==0. ? prev.w : mix(prev.w,smoothstep(1.f,62.f,motion),1.-exp(-which[4]*17.));
+    }
+    state.probe[index]=float4(pos,amount,speed);
+}
+
+kernel void mapMarks(uint2 q [[thread_position_in_grid]],texture2d<float> image [[texture(0)]],
+    device Marks &state [[buffer(8)]],constant float *args [[buffer(9)]]) {
+    constexpr sampler lin(coord::normalized,filter::linear,address::clamp_to_edge);
+    float2 uv=(float2(q)+.5)/float2(markWidth,markHeight);
+    float2 h=.24/float2(markWidth,markHeight);
+    float3 c=image.sample(lin,uv-h).rgb+image.sample(lin,uv+h).rgb;
+    h.x=-h.x;
+    c+=image.sample(lin,uv-h).rgb+image.sample(lin,uv+h).rgb;
+    state.picture[uint(args[13])][q.x+q.y*markWidth]=half(markLevel(c*.25));
+}
+float markSample(device const half *src,int2 p) {
+    uint2 q=uint2(clamp(p,int2(0),int2(markWidth-1,markHeight-1)));
+    return float(src[q.x+q.y*markWidth]);
+}
+float markCorner(device const half *src,int2 p) {
+    float h=markSample(src,p+int2(1,0))-markSample(src,p-int2(1,0));
+    float v=markSample(src,p+int2(0,1))-markSample(src,p-int2(0,1));
+    float lap=2.*markSample(src,p)-markSample(src,p+1)-markSample(src,p-1);
+    return .36*(abs(h)+abs(v))+.19*abs(lap)+.28*min(abs(h),abs(v));
+}
+// Candidates for composites, still artwork, analytic particles and
+// procedurally shaded images. Never guess a depth for a warped picture.
+kernel void findMarks(uint2 q [[thread_position_in_grid]],device Marks &state [[buffer(8)]],
+                       constant float *args [[buffer(9)]]) {
+    uint page=uint(args[13]);
+    device const half *now=state.picture[page];
+    device const half *last=state.picture[1-page];
+    float4 best=0.;
+    for(int y=0;y<8;++y) for(int x=0;x<8;++x) {
+        int2 p=int2(q)*8+int2(x,y);
+        float2 pos=(float2(p)+.5)*6.75;
+        if(!markOnPaper(pos)) continue;
+        float score=markCorner(now,p);
+        if(score<.028) continue;
+        float change=args[10]<0. ? 0. : smoothstep(.008f,.14f,abs(markSample(now,p)-markSample(last,p)));
+        if(score*(1.+change)>best.z*(1.+best.w)) best=float4(pos,score,change);
+    }
+    state.probe[q.x+q.y*32]=best;
+}
+// Follow each previous patch by local luminance error. Reject a bad
+// match across cuts. Refine the displacement below one map pixel.
+kernel void followMarks(uint i [[thread_position_in_grid]],device Marks &state [[buffer(8)]],
+                         constant float *args [[buffer(9)]]) {
+    if(i>=state.count) return;
+    uint page=uint(args[13]);
+    device const half *now=state.picture[page];
+    device const half *last=state.picture[1-page];
+    float2 pos=state.items[i].target;
+    int2 p=int2(pos/6.75);
+    float best=1.e6,still=0.;
+    int2 shift=0;
+    float costs[49];
+    for(int y=-3;y<=3;++y) for(int x=-3;x<=3;++x) {
+        int2 offset=int2(x,y);
+        float error=.00019*float(x*x+y*y);
+        for(int a=-2;a<=2;a++) for(int b=-2;b<=2;b++) {
+            int2 sample=p+int2(a,b);
+            float gap=markSample(now,sample+offset)-markSample(last,sample);
+            error+=gap*gap;
+        }
+        costs[(y+3)*7+x+3]=error;
+        if(x==0 && y==0) still=error;
+        if(error<best) {best=error;shift=offset;}
+    }
+    uint j=(shift.y+3)*7+shift.x+3;
+    float2 delta=float2(shift);
+    for(int axis=0;axis<2;axis++) {
+        if(abs(shift[axis])==3) continue;
+        uint stride=axis==0 ? 1 : 7;
+        float l=costs[j-stride],r=costs[j+stride];
+        delta[axis]+=.5*(l-r)/max(1.e-6f,l+r-2.*best)*smoothstep(.0005f,.04f,still);
+    }
+    pos+=delta*6.75;
+    float score=markCorner(now,p+shift);
+    if(best>.6 || score<.012 || !markOnPaper(pos)) score=0.;
+    state.probe[regionBase+i]=float4(pos,score,smoothstep(.0004f,.068f,still));
+}
+
+// First take a parallel shortlist, then give incumbents priority. The
+// identity of an existing label survives changes in salience and sorting.
+bool freeSpaceForMark(device Marks &s,uint n,float2 p,float radius,float spacing) {
+    if(any(p<radius+3.) || any(p>paper-radius-3.)) return false;
+    for(uint j=0;j<n;++j) {
+        float2 ds=abs(p-s.items[j].p);
+        if(max(ds.x,ds.y)<(radius+s.items[j].radius)*spacing+8.) return false;
+    }
+    return true;
+}
+kernel void selectMarks(uint t [[thread_index_in_threadgroup]],device Marks &state [[buffer(8)]],
+                       constant float *args [[buffer(9)]]) {
+    threadgroup float4 shortlist[96];
+    threadgroup uint keys[96];
+    bool image=args[11]==0.;
+    uint n=image ? 640u : uint(args[11]);
+    float bias=args[5],hold=args[6],dt=args[10];
+    bool reset=dt<0.;
+    float4 top=0.;
+    uint key=0;
+    for(uint j=t;j<n;j+=96) {
+        float4 c=state.probe[j];
+        float weight=c.z*(.53+.47*fieldRandom(j,266))*(1.+bias*c.w*2.4);
+        if(c.z>0. && weight>top.z) {top=float4(c.xy,weight,c.w);key=j;}
+    }
+    shortlist[t]=top;
+    keys[t]=key;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(t!=0) return;
+    uint count=0;
+    uint limit=min(markLimit,uint(args[1]));
+    if(reset) {state.count=0;state.serial=0;}
+    float r=args[2]*.5;
+    for(uint i=0;i<state.count && count<limit;++i) {
+        Mark m=state.items[i];
+        if(!image && m.anchor>=n) continue;
+        float4 obs=state.probe[image ? regionBase+i : m.anchor];
+        if(obs.z<=0.) continue;
+        m.target=obs.xy;
+        m.p=image && dt>0. ? mix(m.p,obs.xy,1.-exp(-dt*26.)) : obs.xy;
+        m.radius=r*(.65+.72*fieldRandom(m.serial,31));
+        if(!freeSpaceForMark(state,count,m.p,m.radius,.91)) continue;
+        m.rest=obs.w>.037 ? 0.f : m.rest+dt;
+        float sustain=1.-smoothstep(.40*hold,hold,m.rest);
+        float desired=mix(1.f,sustain,bias);
+        m.alpha=mix(m.alpha,desired,1.-exp(-dt*(desired>m.alpha?19.:11.)));
+        if(m.alpha<.025 && m.rest>=hold) continue;
+        state.items[count++]=m;
+    }
+    // Choose the strongest diverse highlights. Spread first acquisition
+    // evenly over a flower, rather than concentrating on a single glint.
+    for(uint slot=count;slot<limit;++slot) {
+        float best=0.;
+        int pick=-1;
+        for(uint j=0;j<96;++j) {
+            float4 a=shortlist[j];
+            if(a.z<=0.) continue;
+            if(bias>.98 && !reset && a.w<.04) continue;
+            float distance2=1.e8;
+            for(uint k=0;k<count;++k) {
+                float2 gap=state.items[k].p-a.xy;
+                distance2=min(distance2,dot(gap,gap));
+            }
+            if(!freeSpaceForMark(state,count,a.xy,r*1.4,1.30)) {shortlist[j].z=0.;continue;}
+            float weight=a.z*(.55+.45*smoothstep(12000.f,118000.f,distance2));
+            if(weight>best) {best=weight;pick=int(j);}
+        }
+        if(pick<0) break;
+        Mark m={};
+        m.target=m.p=shortlist[pick].xy;
+        m.anchor=keys[pick];
+        m.serial=image ? (state.serial++%9999u+1) : (m.anchor+1);
+        m.rest=0.;
+        m.alpha=dt<=0. ? 1.f : .035;
+        m.radius=r*(.65+.72*fieldRandom(m.serial,31));
+        state.items[count++]=m;
+        shortlist[pick].z=0.;
+    }
+    state.count=count;
+    // One short incoming edge per mark keeps a thicket of lines from
+    // obscuring the subject. Label candidates avoid every visible box.
+    for(uint i=0;i<count;++i) {
+        Mark m=state.items[i];
+        uint other=i;
+        float best=458.;
+        for(uint j=0;j<i;j++) {
+            float gap=distance(state.items[j].p,m.p);
+            float cost=gap<458. && state.items[j].serial==m.neighbour ? gap*.72 : gap;
+            if(cost<best) {best=cost;other=j;}
+        }
+        state.items[i].link=other;
+        state.items[i].neighbour=state.items[other].serial;
+        float2 origin= -200.;
+        for(uint candidate=0;candidate<4;++candidate) {
+            uint k=(candidate+m.placement)&3u;
+            float2 a=m.p+float2((k&2)?m.radius-125.:-m.radius,(k&1)?m.radius+3.:-m.radius-24.);
+            if(any(a<4.) || any(a+float2(126,21)>paper-4.)) continue;
+            bool good=true;
+            for(uint j=0;j<count;j++) {
+                if(i==j) continue;
+                Mark z=state.items[j];
+                float2 size=float2(63.,10.5);
+                if(all(abs(a+size-z.p)<size+z.radius+2.)) {good=false;break;}
+                if(j<i && all(abs(a-z.label)<size*2.+2.)) {good=false;break;}
+            }
+            if(good) {origin=a;state.items[i].placement=k;break;}
+        }
+        state.items[i].label=origin;
+    }
+}
+
+// Each 27-pixel tile keeps a bitset of strokes that can actually touch it.
+float markLine(float2 p,float2 a,float2 b) {
+    float2 v=b-a;
+    float f=saturate(dot(p-a,v)/max(dot(v,v),1.e-7f));
+    return length(p-a-v*f);
+}
+kernel void binMarks(uint2 q [[thread_position_in_grid]],device Marks &s [[buffer(8)]],
+                      constant float *args [[buffer(9)]]) {
+    float2 p=(float2(q)+.5)*27.;
+    uint bits=0;
+    for(uint i=0;i<s.count;++i) {
+        Mark m=s.items[i];
+        if(all(abs(m.p-p)<m.radius+20.) ||
+           (args[4]>0. && all(abs(m.label+float2(63,10)-p)<float2(83,30))) ||
+           (args[3]>0. && m.link!=i && markLine(p,m.p,s.items[m.link].p)<26.)) bits|=1u<<i;
+    }
+    s.bins[q.x+64*q.y]=bits;
+}
+
+// Four by seven monospaced numerals, plus # and comma. Numbers describe
+// real target coordinates with a top-left origin in the reference image.
+constant uint markGlyph[12]={0x6999996,0x2622227,0x691248f,0xe11611e,0x1359f11,
+    0xf88e11e,0x688e996,0xf112244,0x6996996,0x6997116,0x55f55f5,0x0000024};
+uint markDigit(uint v,uint column) {
+    uint scale=column==0 ? 1000u : column==1 ? 100u : column==2 ? 10u : 1u;
+    return v/scale%10;
+}
+float markNumber(float2 p,uint serial,float2 pos) {
+    if(any(p<0.) || any(p>=float2(120.,11.2))) return 0.;
+    uint2 cell=uint2(p/1.6);
+    uint col=cell.x/5;
+    if(col==5 || cell.x%5==4 || cell.y>=7) return 0.;
+    uint symbol=col==0 ? 10u : col<5 ? markDigit(serial,col-1) :
+           col<10 ? markDigit(uint(pos.x),col-6) : col==10 ? 11u : markDigit(uint(pos.y),col-11);
+    uint bit=27u-(cell.y*4u+cell.x%5u);
+    return float((markGlyph[symbol]>>bit)&1u);
+}
+kernel void printMarks(uint2 q [[thread_position_in_grid]],device const Marks &s [[buffer(8)]],
+        constant float *args [[buffer(9)]],texture2d<half,access::read> src [[texture(0)]],
+        texture2d<half,access::write> dst [[texture(3)]]) {
+    float pixel=1728./args[14];
+    float2 p=(float2(q)+.5)*paper/float2(args[14],args[15]);
+    uint2 cell=min(uint2(p/27.),uint2(63,39));
+    uint bits=s.bins[cell.x+64*cell.y];
+    half4 sample=src.read(q);
+    if(bits==0) {dst.write(sample,q);return;}
+    float paperInk=0.,typeInk=0.,shadowInk=0.;
+    bool type=args[4]>0. && pixel<=2.5;
+    while(bits!=0u) {
+        uint i=ctz(bits);
+        bits&=bits-1;
+        Mark m=s.items[i];
+        float2 toEdge=min(m.p,paper-m.p);
+        m.alpha*=smoothstep(max(29.f,m.radius+3.),max(29.f,m.radius+3.)+62.,min(toEdge.x,toEdge.y));
+        float2 delta=abs(p-m.p);
+        float radius=m.radius;
+        float edge=max(delta.x,delta.y);
+        float gap=abs(edge-radius);
+        float corners=smoothstep(radius*.38,radius*.46,min(delta.x,delta.y));
+        float stroke=mix(.42,1.72,corners);
+        float weight=mix(.46,1.,corners);
+        float box=weight*saturate(.5+(.5*stroke-gap)/pixel);
+        float connect=0.;
+        if(m.link!=i && args[3]>0.) {
+            Mark next=s.items[m.link];
+            float2 away=abs(p-next.p);
+            if(edge>=radius && max(away.x,away.y)>=next.radius) {
+                float d=markLine(p,m.p,next.p);
+                connect=saturate(.50+(.46-d)/pixel)*next.alpha*args[3]*
+                      (1.-smoothstep(380.f,458.f,distance(m.p,next.p)));
+            }
+        }
+        paperInk=max(paperInk,m.alpha*max(connect,box));
+        if(type) {
+            float2 from=p-round(m.label/pixel)*pixel;
+            if(all(from>=0.f)&&all(from<=float2(126,21))) {
+                float2 at=from-float2(3.,5.);
+                float h=pixel*.25;
+                float mask=markNumber(at-h,m.serial,m.p)+markNumber(at+h,m.serial,m.p)+
+                           markNumber(at+float2(-h,h),m.serial,m.p)+markNumber(at+float2(h,-h),m.serial,m.p);
+                typeInk=max(typeInk,mask*.25*m.alpha*args[4]);
+                shadowInk=max(shadowInk,m.alpha*args[4]*.69);
+            }
+        }
+    }
+    float ink=saturate(args[12]*max(typeInk,paperInk*(1.-shadowInk)));
+    float4 base=float4(sample);
+    float cover=shadowInk*args[12];
+    base=mix(base,float4(.001,.001,.002,1.),cover);
+    dst.write(half4(mix(base,float4(customColor(args[0])*1.7,1.),ink)),q);
+}
+"""
+}

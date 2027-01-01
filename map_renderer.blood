@@ -47,6 +47,7 @@ priv struct MapPipeline {
     // Non-owning alias into the renderer's artwork cache.
     sky:Option<Obj> = .None
     rigged:Option<Obj> = .None
+    pixel:Option<Obj> = .None
     cutout:Option<Obj> = .None
     standard:Option<Obj> = .None
     placed:Option<Obj> = .None
@@ -69,6 +70,7 @@ priv fn map_pass(gpu:Renderer,vertex:std.ffi.CStr,fragment:std.ffi.CStr=c"paintP
 priv fn close_maps(m:MapPipeline) needs {Metal} {
     if m.background is .Some(pipe) {Metal.release(pipe)}
     if m.cutout is .Some(pipe) {Metal.release(pipe)}
+    if m.pixel is .Some(pipe) {Metal.release(pipe)}
     if m.rigged is .Some(pipe) {Metal.release(pipe)}
     if m.standard is .Some(pipe) { Metal.release(pipe) }
     if m.placed is .Some(pipe) { Metal.release(pipe) }
@@ -77,11 +79,13 @@ priv fn close_maps(m:MapPipeline) needs {Metal} {
 
 priv fn prepare_maps(mut gpu:Renderer,cb:Obj,plan:Plan,art:Vec<Artwork>) -> bool needs {Metal} {
     let masked=needs_cutout(plan.mesh)
-    let rig=rig_finish(plan.mesh) && !masked
+    let quick=pixel_rig(plan.mesh)
+    let rig=rig_finish(plan.mesh) && !masked && !quick
     let plain = plan.mesh.coat.is_some() && !packed_draw(plan.mesh)
     let packed = plan.mesh.coat.is_some() && packed_draw(plan.mesh)
     for layer in plan.layers {
         if needs_cutout(layer.mesh) {masked=true}
+        else if pixel_rig(layer.mesh) {quick=true}
         else if rig_finish(layer.mesh) {rig=true}
         if layer.mesh.coat.is_none() { continue }
         if packed_draw(layer.mesh) { packed=true } else { plain=true }
@@ -104,6 +108,8 @@ priv fn prepare_maps(mut gpu:Renderer,cb:Obj,plan:Plan,art:Vec<Artwork>) -> bool
         background=sky_scene(gpu)
         if background.is_none() {return false}
     }
+    let pixel=pipe.pixel
+    if quick && pixel.is_none() {pixel=map_pass(gpu,c"placedSolid",c"rigPixel")}
     let rigged=pipe.rigged
     if rig && rigged.is_none() {rigged=map_pass(gpu,c"placedSolid",c"rigPaint")}
     let cutout=pipe.cutout
@@ -113,7 +119,7 @@ priv fn prepare_maps(mut gpu:Renderer,cb:Obj,plan:Plan,art:Vec<Artwork>) -> bool
     if plain && standard.is_none() { standard = map_pass(gpu,c"solid") }
     if packed && placed.is_none() { placed = map_pass(gpu,c"placedSolid") }
     let slots:Vec<u64> = []
-    let ok = (!masked || cutout.is_some()) && (!rig || rigged.is_some()) && (!plain || standard.is_some()) && (!packed || placed.is_some())
+    let ok = (!quick || pixel.is_some()) && (!masked || cutout.is_some()) && (!rig || rigged.is_some()) && (!plain || standard.is_some()) && (!packed || placed.is_some())
     for src in plan.map_sources {
         let id=src.asset.to_u64()
         if id==0 || id>art.len() {ok=false;break}
@@ -126,7 +132,7 @@ priv fn prepare_maps(mut gpu:Renderer,cb:Obj,plan:Plan,art:Vec<Artwork>) -> bool
         if slot == NONE { ok=false; break }
         slots.push(slot)
     }
-    gpu.maps = .Some(MapPipeline { background,sky,standard,placed,rigged,cutout,empty:pipe.empty,slots:move slots })
+    gpu.maps = .Some(MapPipeline { background,sky,standard,placed,rigged,pixel,cutout,empty:pipe.empty,slots:move slots })
     ok
 }
 

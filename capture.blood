@@ -23,8 +23,13 @@ priv fn snapshot_pixels(p: Patch, time: f32, live: Signals) -> Option<image.Imag
     defer close_gpu(move gpu)
     let empty = std.buf.filled<f32>(1024,0.0)
     if frame(mut gpu,plan,empty,empty,true,0,p.art) == 0 { return .None }
+    captured_pixels(gpu,plan,proof_size(picture_ratio(p)))
+}
+
+// Read just the current rendered image. A time-dependent effect must
+// be observable without advancing its history or redrawing the scene.
+priv fn captured_pixels(gpu:Renderer,plan:Plan,size:Size3) -> Option<image.Image> needs {Metal} {
     let .Some(src) = gpu.previous else { return .None }
-    let size = proof_size(picture_ratio(p))
     let desc = Metal.descriptor(Metal.textureClass(),70,size.width,size.height,false) // RGBA8Unorm
     Metal.usage(desc,SHADER_WRITE)
     Metal.storage(desc,0)

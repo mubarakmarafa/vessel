@@ -61,10 +61,13 @@ priv fn rig_finish(mesh:Mesh) -> bool {
 priv fn needs_cutout(mesh:Mesh) -> bool {
     if mesh.cage.rig is .Some(skin) {skin.original && skin.masked} else {false}
 }
+priv fn pixel_rig(mesh:Mesh) -> bool {
+    if mesh.cage.rig is .Some(skin) {skin.original && skin.per_pixel && !skin.masked} else {false}
+}
 priv fn bind_rig(gpu:Renderer,r:Obj,mesh:Mesh) -> bool needs {Metal} {
     let .Some(skin)=mesh.cage.rig else {return false}
     let .Some(material)=gpu.maps else {return false}
-    let .Some(pipe)=(if skin.masked {material.cutout} else {material.rigged}) else {return false}
+    let .Some(pipe)=(if skin.masked {material.cutout} else if skin.per_pixel {material.pixel} else {material.rigged}) else {return false}
     Metal.setRender(r,pipe)
     for i in 0..RIG_MAPS {
         let slot=skin.maps[i].to_u64()

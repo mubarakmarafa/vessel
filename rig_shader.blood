@@ -47,7 +47,7 @@ kernel void poseModel(device const float4 *bind [[buffer(0)]],
 float rigPigment(thread Surface &s,array<texture2d<float>,8> pigment) {
     uint code=uint(s.siteTime.x+.5);
     uint map=code&15u;
-    float coverage=s.centroid.x;
+    float coverage=s.paintCoord.z;
     if(map>0 && map<=8) {
         float2 uv=s.pattern.xy;
         float2 dx=dfdx(uv),dy=dfdy(uv);
@@ -68,6 +68,18 @@ float rigPigment(thread Surface &s,array<texture2d<float>,8> pigment) {
 fragment float4 rigPaint(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
                          constant float4 &cel [[buffer(6)]],constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
                          array<texture2d<float>,8> pigment [[texture(2)]]) {
+    rigPigment(s,pigment);
+    float4 result=litSurface(s,shadowMap,false,0.,lights,environment,cel);
+    return float4(result.rgb+s.objectNormal,1.);
+}
+
+// Compute colour once inside the covered part of a pixel. Subsample
+// depth and coverage still resolve the silhouette at the chosen MSAA rate.
+fragment float4 rigPixel(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant float4 &cel [[buffer(6)]],constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
+                         array<texture2d<float>,8> pigment [[texture(2)]]) {
+    s.normal=s.centroid;
+    s.pattern=float3(s.paintCoord.xy,0);
     rigPigment(s,pigment);
     float4 result=litSurface(s,shadowMap,false,0.,lights,environment,cel);
     return float4(result.rgb+s.objectNormal,1.);

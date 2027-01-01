@@ -1,0 +1,146 @@
+namespace vessel
+
+priv const TRACE_BUFFER:u64=10
+priv const TRACE_SAMPLES:u64=1536
+priv const TRACE_LIMIT:u64=24
+priv const TRACE_W:u64=256
+priv const TRACE_H:u64=160
+
+// A table of projected observations, chosen markers, their tile
+// masks, and two small luminance maps. Keep the byte counts tied to MSL.
+priv const TRACE_BYTES:u64=256+32*(TRACE_SAMPLES+TRACE_LIMIT)+64*TRACE_LIMIT+4*TRACE_W*TRACE_H+4*64*40
+priv struct TracePipes {
+    project:Option<Obj>=.None
+    reduce:Option<Obj>=.None
+    pick:Option<Obj>=.None
+    follow:Option<Obj>=.None
+    choose:Option<Obj>=.None
+    bin:Option<Obj>=.None
+    draw:Option<Obj>=.None
+}
+priv fn close_trace(p:TracePipes) needs {Metal} {
+    for item in [p.project,p.reduce,p.pick,p.follow,p.choose,p.bin,p.draw] {
+        if item is .Some(pipe) {Metal.release(pipe)}
+    }
+}
+
+// Prefer vertices already posed by skinning, subdivision and morphing.
+// Each changing-topology surface or sprite can fall back to the picture.
+priv fn marker_count(mesh:Mesh) -> u64 {
+    if mesh.cage.points==0 || !mesh.instances.is_empty() {return 0}
+    if mesh.motion.mode!=0 && mesh.motion.mode!=SURFACE {return 0}
+    mesh.cage.points
+}
+priv fn project_markers(gpu:Renderer,c:Obj,mesh:Mesh,u:Uniforms,path:u64,slot:u64,
+                       entries:Vec<LayerHistory>,base:u64,count:u64,dt:f32) -> bool needs {Metal} {
+    if count==0 {return true}
+    let .Some(cage)=posed_cage(entries,mesh.cage,path,slot) else {return false}
+    let positions=cage
+    if mesh.motion.mode==SURFACE {
+        for h in entries {
+            if h.path==path && h.slot==slot && h.motion.mode==SURFACE {positions=h.texture;break}
+        }
+    }
+    Metal.computeParams(c,u,48,0)
+    let size=draw_size(std.buf.get(mesh.data,374).to_u64())
+    if !compute_draw_data(gpu.device,c,mesh.data,size) {return false}
+    Metal.computeValues(c,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
+    Metal.dataBuffer(c,positions,0,5)
+    Metal.dataBuffer(c,cage,0,7)
+    let which:[f32;6]=[base.to_f32(),count.to_f32(),mesh.cage.points.to_f32(),mesh.motion.mode.to_f32(),dt,slot.to_f32()]
+    Metal.computeValues(c,which[0..6],24,6)
+    Metal.dispatch(c,Size3 {width:count,height:1},Size3 {width:64,height:1})
+    true
+}
+
+priv fn encode_markers(mut gpu:Renderer,cb:Obj,plan:Plan,path:u64,reset:bool,depth:bool,
+                       input:Obj,target:Obj,op:Pass,history:buf<f32>,ram:buf<f32>,mut next:Vec<LayerHistory>) -> bool needs {Metal} {
+    let all:u64=0
+    if depth && op.profile[7]==0.0 {
+        if plan.layers.is_empty() {all=marker_count(plan.mesh)}
+        else {for draw in plan.layers {all+=marker_count(draw.mesh)}}
+    }
+    let samples=if all>TRACE_SAMPLES {TRACE_SAMPLES} else {all}
+    let desc=Motion {node:op.profile[8].to_u64(),source:op.profile[9].to_u64(),mode:TRACE_BUFFER,items:all,shape:plan.count}
+    let saved:Option<Obj>=.None
+    let dt:f32= -1.0
+    let page:u64=0
+    let time=plan.uniforms.time
+    for h in gpu.trails {
+        if h.path!=path || !same_motion(h.motion,desc) {continue}
+        let elapsed=time-h.seconds
+        if !reset && elapsed>=0.0 && elapsed<=0.35 {
+            dt=elapsed
+            page=1-h.sample
+        }
+        saved=.Some(Metal.retain(h.texture))
+        break
+    }
+    if saved.is_none() {saved=Metal.scratch(gpu.device,TRACE_BYTES,32)}
+    let .Some(state)=saved else {return false}
+    next.push(LayerHistory {path,slot:desc.node,texture:state,motion:desc,seconds:time,sample:page})
+    if gpu.marks.choose.is_none() {gpu.marks.choose=compute_pipeline(gpu.device,gpu.library,c"selectMarks")}
+    if gpu.marks.bin.is_none() {gpu.marks.bin=compute_pipeline(gpu.device,gpu.library,c"binMarks")}
+    if gpu.marks.draw.is_none() {gpu.marks.draw=compute_pipeline(gpu.device,gpu.library,c"printMarks")}
+    let .Some(choose)=gpu.marks.choose else {return false}
+    let .Some(bin)=gpu.marks.bin else {return false}
+    let .Some(draw)=gpu.marks.draw else {return false}
+    let c=Metal.compute(cb)
+    defer Metal.end(c)
+    let params:[f32;16]=[0.0;16]
+    for i in 0..12 {params[i]=op.profile[i]}
+    params[10]=dt
+    params[11]=samples.to_f32()
+    params[12]=op.value
+    params[13]=page.to_f32()
+    params[14]=gpu.grid.width.to_f32()
+    params[15]=gpu.grid.height.to_f32()
+    Metal.computeValues(c,params[0..16],64,9)
+    Metal.dataBuffer(c,state,0,8)
+    Metal.bind(c,input,0)
+    if samples>0 {
+        if gpu.marks.project.is_none() {gpu.marks.project=compute_pipeline(gpu.device,gpu.library,c"anchorMarks")}
+        let .Some(project)=gpu.marks.project else {return false}
+        Metal.setCompute(c,project)
+        Metal.bind(c,gpu.lattice,1)
+        Metal.bind(c,gpu.depth,2)
+        Metal.computeValues(c,std.buf.slice<f32>(history,0,1024),4096,2)
+        Metal.computeValues(c,std.buf.slice<f32>(ram,0,1024),4096,3)
+        if plan.layers.is_empty() {
+            if !project_markers(gpu,c,plan.mesh,plan.uniforms,path,0,next,0,samples,dt) {return false}
+        } else {
+            let begin:u64=0
+            let budget:u64=0
+            for slot in 0..plan.layers.len() {
+                let layer=plan.layers[slot]
+                budget+=marker_count(layer.mesh)
+                let end=budget*samples/all
+                if !project_markers(gpu,c,layer.mesh,layer.uniforms,path,slot,next,begin,end-begin,dt) {return false}
+                begin=end
+            }
+        }
+    } else {
+        if gpu.marks.reduce.is_none() {gpu.marks.reduce=compute_pipeline(gpu.device,gpu.library,c"mapMarks")}
+        if gpu.marks.pick.is_none() {gpu.marks.pick=compute_pipeline(gpu.device,gpu.library,c"findMarks")}
+        if gpu.marks.follow.is_none() {gpu.marks.follow=compute_pipeline(gpu.device,gpu.library,c"followMarks")}
+        let .Some(reduce)=gpu.marks.reduce else {return false}
+        let .Some(pick)=gpu.marks.pick else {return false}
+        let .Some(follow)=gpu.marks.follow else {return false}
+        Metal.setCompute(c,reduce)
+        Metal.dispatch(c,Size3 {width:TRACE_W,height:TRACE_H},Size3 {width:16,height:8})
+        Metal.setCompute(c,pick)
+        Metal.dispatch(c,Size3 {width:32,height:20},Size3 {width:16,height:4})
+        if dt>=0.0 {
+            Metal.setCompute(c,follow)
+            Metal.dispatch(c,Size3 {width:TRACE_LIMIT,height:1},Size3 {width:TRACE_LIMIT,height:1})
+        }
+    }
+    Metal.setCompute(c,choose)
+    Metal.dispatch(c,Size3 {width:96,height:1},Size3 {width:96,height:1})
+    Metal.setCompute(c,bin)
+    Metal.dispatch(c,Size3 {width:64,height:40},Size3 {width:16,height:8})
+    Metal.setCompute(c,draw)
+    Metal.bind(c,target,3)
+    Metal.dispatch(c,gpu.grid,Size3 {width:16,height:8})
+    true
+}
