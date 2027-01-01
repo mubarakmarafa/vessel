@@ -107,6 +107,9 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
     let s = State { patch:move board,popped:true,dirty:true }
     let .Some(gpu) = open_gpu() else { return 3 }
     defer close_gpu(move gpu)
+    gpu.measured_ns=.Some(0)
+    let monitors=Monitors {}
+    defer close_monitors(move monitors)
     let viewer: Option<Viewer> = .None
     defer close_viewer(mut viewer)
     let wallpaper:Option<Wallpaper> = .None
@@ -176,12 +179,21 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
         audio_tick(mut tap,mut s,now,dt)
         tick_scene(mut s,mut metrics,mut history,mut ram,now,last,dt)
         last = now
-        if !s.paused || s.dirty {
+        // A wrapped player has no access to the editor's choice. Use
+        // Auto in a window and respect the wallpaper's own power clock.
+        let _=playback_tick(mut s.playback,now,"")
+        let due=desktop || playback_due(mut s.playback,now,s.dirty)
+        if (!s.paused && due) || s.dirty {
             advance_curves(mut s.curves,s.patch,s.elapsed,s.live,s.revision)
             let plan = live_plan(s.patch,s.live.seconds,s.live,s.curves)
             cache_meshes(mut s.curves,plan)
             let width = if viewer is .Some(v) { v.window.pixel_size().w.to_u64() } else { 0u64 }
-            if frame(mut gpu,plan,history,ram,s.dirty,width,s.patch.art) == 0 { return 3 }
+            let compact=width>0 && width<=BOARD_GRID.width*4/5
+            let target=preview_width(preview_level(s.playback,compact))
+            if board_frame(mut monitors,mut gpu,plan,history,ram,s.dirty,width,compact,s.patch.art,target)==0 {return 3}
+            let actual=if monitors.program is .Some(aux) {aux.grid.width} else {gpu.grid.width}
+            let cost=if s.paused || s.dirty {0u64} else {gpu.measured_ns.unwrap_or(0)}
+            adapt_detail(mut s.playback,compact,actual,cost)
             s.dirty = false
         }
         if desktop {

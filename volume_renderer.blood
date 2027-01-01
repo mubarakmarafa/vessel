@@ -7,9 +7,28 @@ priv const WEATHER_TILE: Size3 = Size3 { width: 96,height: 96,depth: 96 }
 priv const MEDIUM_PIXELS: Size3 = Size3 { width: GRID.width/2,height: GRID.height/2 }
 priv const MEDIUM_GROUP: Size3 = Size3 { width: 8,height: 4,depth: 4 }
 
-priv struct MediumGPU {
+@derive(Copy)
+priv struct Atmosphere {
     build: Obj, light: Obj, march: Obj, resolve: Obj
-    pattern: Obj, curl: Obj, density: Obj, lit: Obj, rays: Obj, weights: Obj, occupied: Obj
+    pattern: Obj, curl: Obj
+}
+
+// One threadgroup per occupancy cell. Keep the texture used to seed fine
+// detail at its original resolution for every playback mode.
+priv fn medium_size(pixels:Size3) -> Size3 {
+    if pixels.width>=MEDIUM_PIXELS.width {return MEDIUM_GRID}
+    if pixels.width>=720 {return Size3 {width:152,height:96,depth:88}}
+    if pixels.width>=640 {return Size3 {width:136,height:84,depth:80}}
+    if pixels.width>=576 {return Size3 {width:128,height:80,depth:76}}
+    if pixels.width>=480 {return Size3 {width:120,height:76,depth:72}}
+    if pixels.width>=384 {return Size3 {width:112,height:68,depth:64}}
+    Size3 {width:96,height:60,depth:56}
+}
+
+@derive(Copy)
+priv struct MediumGPU {
+    grid:Size3
+    density: Obj, lit: Obj, rays: Obj, weights: Obj, occupied: Obj
 }
 priv fn grid_texture(device: Obj, size: Size3, format: u64) -> Option<Obj> needs { Metal } {
     let desc = Metal.descriptor(Metal.textureClass(),format,size.width,size.height,false)
@@ -19,7 +38,7 @@ priv fn grid_texture(device: Obj, size: Size3, format: u64) -> Option<Obj> needs
     Metal.storage(desc,2)
     Metal.texture(device,desc)
 }
-priv fn open_medium(device: Obj,lib: Obj,queue: Obj,pixels: Size3 = MEDIUM_PIXELS) -> Option<MediumGPU> needs { Metal } {
+priv fn open_weather(device: Obj,lib: Obj,queue: Obj) -> Option<Atmosphere> needs { Metal } {
     let .Some(seed) = compute_pipeline(device,lib,c"weatherTile") else { return .None }
     defer Metal.release(seed)
     let .Some(wind) = compute_pipeline(device,lib,c"weatherFlow") else { return .None }
@@ -36,17 +55,6 @@ priv fn open_medium(device: Obj,lib: Obj,queue: Obj,pixels: Size3 = MEDIUM_PIXEL
     defer Metal.release(pattern)
     let .Some(curl) = grid_texture(device,WEATHER_TILE,70) else { return .None }
     defer Metal.release(curl)
-    let .Some(density) = grid_texture(device,MEDIUM_GRID,25) else { return .None }
-    defer Metal.release(density)
-    let cells = Size3 { width: MEDIUM_GRID.width/MEDIUM_GROUP.width,height: MEDIUM_GRID.height/MEDIUM_GROUP.height,depth: MEDIUM_GRID.depth/MEDIUM_GROUP.depth }
-    let .Some(occupied) = grid_texture(device,cells,10) else { return .None }
-    defer Metal.release(occupied)
-    let .Some(weights) = grid_texture(device,MEDIUM_GRID,70) else { return .None }
-    defer Metal.release(weights)
-    let .Some(lit) = grid_texture(device,MEDIUM_GRID,RGBA16_FLOAT) else { return .None }
-    defer Metal.release(lit)
-    let .Some(rays) = sized_texture(device,SHADER_READ | SHADER_WRITE,pixels) else { return .None }
-    defer Metal.release(rays)
     let cb = Metal.buffer(queue)
     for i in 0..2 {
         let c = Metal.compute(cb)
@@ -62,18 +70,37 @@ priv fn open_medium(device: Obj,lib: Obj,queue: Obj,pixels: Size3 = MEDIUM_PIXEL
         if Metal.error(cb) is .Some(error) { Metal.report(error.raw) }
         return .None
     }
-    .Some(MediumGPU {
+    .Some(Atmosphere {
         build: Metal.retain(build),light: Metal.retain(light),march: Metal.retain(march),resolve: Metal.retain(resolve)
-        pattern: Metal.retain(pattern),curl: Metal.retain(curl),density: Metal.retain(density),lit: Metal.retain(lit),rays: Metal.retain(rays),weights: Metal.retain(weights),occupied: Metal.retain(occupied)
+        pattern: Metal.retain(pattern),curl: Metal.retain(curl)
     })
 }
-priv fn close_medium(m: MediumGPU) needs { Metal } {
+priv fn open_medium(device:Obj,pixels:Size3) -> Option<MediumGPU> needs {Metal} {
+    let grid=medium_size(pixels)
+    let .Some(density) = grid_texture(device,grid,25) else { return .None }
+    defer Metal.release(density)
+    let cells = Size3 { width: grid.width/MEDIUM_GROUP.width,height: grid.height/MEDIUM_GROUP.height,depth: grid.depth/MEDIUM_GROUP.depth }
+    let .Some(occupied) = grid_texture(device,cells,10) else { return .None }
+    defer Metal.release(occupied)
+    let .Some(weights) = grid_texture(device,grid,70) else { return .None }
+    defer Metal.release(weights)
+    let .Some(lit) = grid_texture(device,grid,RGBA16_FLOAT) else { return .None }
+    defer Metal.release(lit)
+    let .Some(rays) = sized_texture(device,SHADER_READ | SHADER_WRITE,pixels) else { return .None }
+    defer Metal.release(rays)
+    .Some(MediumGPU {
+        grid,density: Metal.retain(density),lit: Metal.retain(lit),rays: Metal.retain(rays),weights: Metal.retain(weights),occupied: Metal.retain(occupied)
+    })
+}
+priv fn close_weather(m: Atmosphere) needs { Metal } {
     Metal.release(m.build)
     Metal.release(m.light)
     Metal.release(m.march)
     Metal.release(m.resolve)
     Metal.release(m.pattern)
     Metal.release(m.curl)
+}
+priv fn close_medium(m: MediumGPU) needs { Metal } {
     Metal.release(m.density)
     Metal.release(m.weights)
     Metal.release(m.occupied)
@@ -91,7 +118,9 @@ priv fn prior_medium(images: Vec<LayerHistory>, path: u64, time: f32) -> Option<
 priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32>,ram: buf<f32>,
                       opaque: bool,dst: Obj,path: u64,reset: bool,mut next: Vec<LayerHistory>) -> bool needs { Metal } {
     let pixels = Size3 { width: gpu.grid.width/2,height: gpu.grid.height/2 }
-    if gpu.media.is_none() { gpu.media = open_medium(gpu.device,gpu.library,gpu.queue,pixels) }
+    if gpu.weather.is_none() {gpu.weather=open_weather(gpu.device,gpu.library,gpu.queue)}
+    let .Some(a)=gpu.weather else {return false}
+    if gpu.media.is_none() {gpu.media=open_medium(gpu.device,pixels)}
     let .Some(m) = gpu.media else { return false }
     let seconds = std.buf.get(program.data,0)
     let temporal = std.buf.get(program.data,27) != 0.0
@@ -107,11 +136,11 @@ priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32
     let frame_info: Vec<f32> = [number.to_f32(), if opaque { 1.0 } else { 0.0 }, if old.is_some() { 1.0 } else { 0.0 },0.0]
     for i in 0..4 {
         let c = Metal.compute(cb)
-        Metal.setCompute(c,match i { 0 => m.build, 1 => m.light, 2 => m.march, _ => m.resolve })
+        Metal.setCompute(c,match i { 0 => a.build, 1 => a.light, 2 => a.march, _ => a.resolve })
         Metal.computeValues(c,std.buf.slice<f32>(program.data,0,MEDIUM_FLOATS),MEDIUM_FLOATS*4,0)
         if i == 0 {
-            Metal.bind(c,m.pattern,0)
-            Metal.bind(c,m.curl,1)
+            Metal.bind(c,a.pattern,0)
+            Metal.bind(c,a.curl,1)
             Metal.bind(c,gpu.lattice,2)
             Metal.bind(c,m.density,3)
             Metal.bind(c,m.weights,4)
@@ -123,7 +152,7 @@ priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32
             Metal.bind(c,m.lit,1)
         } else if i == 2 {
             Metal.bind(c,m.lit,0)
-            Metal.bind(c,m.pattern,1)
+            Metal.bind(c,a.pattern,1)
             Metal.bind(c,gpu.depth,2)
             Metal.bind(c,m.rays,3)
             Metal.bind(c,m.weights,4)
@@ -134,10 +163,10 @@ priv fn encode_medium(mut gpu: Renderer,cb: Obj,program: Medium,history: buf<f32
             Metal.bind(c,gpu.field,2)
             Metal.bind(c,saved,3)
             Metal.bind(c,dst,4)
-            Metal.bind(c,m.pattern,5)
+            Metal.bind(c,a.pattern,5)
         }
         if i >= 2 { Metal.computeValues(c,frame_info.slice(0,4),16,1) }
-        Metal.dispatch(c,if i < 2 { MEDIUM_GRID } else if i == 2 { pixels } else { gpu.grid },
+        Metal.dispatch(c,if i < 2 { m.grid } else if i == 2 { pixels } else { gpu.grid },
             if i < 2 { MEDIUM_GROUP } else { Size3 { width: 16,height: 16 } })
         Metal.end(c)
     }

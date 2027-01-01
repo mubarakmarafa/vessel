@@ -150,7 +150,7 @@ Read `vessel_get_guide` with `topic="layout"`. Make the board readable at fit be
 
 ## Check performance before review
 
-For complex or interactive work, use `vessel_get_guide` with topic `performance`. Check `vessel_get_diagnostics.performance` after the editor has settled. Compare its recent GPU times and `editor_submissions_per_second` separately. Paused, blank or file-only boards can lack samples.
+For complex or interactive work, use `vessel_get_guide` with topic `performance`. Check `vessel_get_diagnostics.performance` after the editor has settled. On Preview 20 and later, record `preview_quality`, `power_saving` and the live `performance.gpu.width` and `height`. In Auto, working resolution can change. In Eco, and in Auto with Low Power Mode, the live target is 30 fps. Compare like sizes and keep the user's settings intact. The benchmark and Output stills run at full resolution. Compare its recent GPU times and `editor_submissions_per_second` separately. Paused, blank or file-only boards can lack samples.
 
 1. Measure the original with `vessel_render_frame`, then use `vessel_preview_patch` on a draft. Use the same Mac, time, `simulate` levels and `view:"output"` with `benchmark:true`. For a draft supply `base_revision` and `from_preview`. Skip review on that call. Run one at a time. Check for support in the installed schema.
 2. Read the PNG and `benchmark.gpu` on the text result. After 20 warmups the renderer samples an eight-second sweep at 180 points. Inputs stay fixed. Compare median and p95 milliseconds and `over_60hz` with the full 16.67 ms budget for 60 Hz. Leave the editor headroom. GPU times alone cannot establish display FPS.

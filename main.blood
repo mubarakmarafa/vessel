@@ -43,6 +43,7 @@ pub fn main() -> u8 {
         let app = State { gallery:Gallery { library:StudyLibrary { root:study_root(binary) } }, mcp_mode: 2,can_review: true,patch: move welcome, icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
         app.reduced_motion = Gestures.reduced(Gestures.workspace(Gestures.workspaceClass()))
         projects_start(mut app)
+        app.playback.mode=playback_start(app.projects.root)
         defer projects_finish(mut app)
         let updates = updates_start()
         defer { if updates is .Some(menu) && menu.controller is .Some(controller) { Metal.release(controller) } }
@@ -128,6 +129,10 @@ pub fn main() -> u8 {
                 } else if updates_tick(menu,mut app,now) { scene.invalidate() }
             }
             if projects_tick(mut app,now) { scene.invalidate() }
+            if !playback_tick(mut app.playback,now,app.projects.root) {
+                app.note="Using this quality until you quit. Couldn’t save the setting."
+                scene.invalidate()
+            }
             app.zoom_time += dt
             // Time asleep before a keypress should not consume its transition.
             let view_dt = if !navigating && (board_moving(app) || app.nav.scroll > 0.0) { clamp(dt,0.0,1.0/60.0) } else { dt }
@@ -158,7 +163,9 @@ pub fn main() -> u8 {
             // pass every tick would compete with an agent's live preview.
             let blank = app.patch.active == NONE && empty_patch(app.patch)
             let scene_ns: u64 = 0
-            if app.dirty || app.edit3d.tap.is_some() || (!app.paused && !blank) {
+            let urgent=app.dirty || app.edit3d.tap.is_some()
+            let due=playback_due(mut app.playback,now,urgent)
+            if urgent || (!app.paused && !blank && due) {
                 if app.dirty {
                     app.recent.last = 0
                     frames = 0
@@ -173,11 +180,16 @@ pub fn main() -> u8 {
                 let (media,_) = medium_counts(plan)
                 app.volume_layers = media
                 if app.warning != plan.warning { app.warning = plan.warning.clone() }
-                // A small Output still gets the full mesh and multisampling.
-                // Edit and picking always use the same full-size camera.
+                // Limit the picture only. The picker and overlays keep the
+                // graph's original mesh, camera and point coordinates.
                 let small = !app.full && !app.popped && !on_canvas(app) && !scene_enabled(app) &&
                     (has_surface(plan) || media>0 || plan.emitter || app.monitors.len()>0)
-                let tex = board_frame(mut monitors,mut gpu,plan,history,ram_history,app.dirty,display_width,small,app.patch.art)
+                let compact=small && display_width>0 && display_width<=BOARD_GRID.width*4/5
+                let target=preview_width(preview_level(app.playback,compact))
+                let tex = board_frame(mut monitors,mut gpu,plan,history,ram_history,app.dirty,display_width,small,app.patch.art,target)
+                let actual=if monitors.program is .Some(aux) {aux.grid.width} else {gpu.grid.width}
+                let cost=if app.paused || app.dirty {0u64} else {gpu.measured_ns.unwrap_or(0)}
+                adapt_detail(mut app.playback,compact,actual,cost)
                 if app.edit3d.tap.is_some() {pick_guide(mut app,gpu,mut picking,plan,history,ram_history)}
                 // The gallery and review can use the same queue later in this tick.
                 if count > 0 && !app.paused && !app.before.is_some() { scene_ns = gpu.measured_ns.unwrap_or(0) }
@@ -222,7 +234,10 @@ pub fn main() -> u8 {
                 let submitted = sh.present(mut scene, kind, !app.paused)
                 if submitted > 0 { frames += 1; presented = true }
             }
-            record_time(mut app.recent,app.revision,display_width,std.perf.now_ns(),scene_ns,presented,monitors.program.is_some())
+            if due || blank || app.paused {
+                record_time(mut app.recent,app.revision,display_width,std.perf.now_ns(),scene_ns,presented,
+                            monitors.program.is_some(),app.playback.width)
+            }
             if app.paused || blank {
                 frames = 0
                 start = now

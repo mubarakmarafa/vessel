@@ -45,15 +45,18 @@ priv struct TimingWindow {
     width: u64 = 0
     last: u64 = 0
     board: bool = false
+    working_width:u64 = 0
 }
 
-priv fn record_time(mut recent: TimingWindow,revision: u64,width: u64,now: u64,gpu: u64,submitted: bool,board: bool = false) {
-    if recent.last == 0 || recent.board!=board || recent.revision != revision || recent.width != width || now <= recent.last || gpu == 0 {
+priv fn record_time(mut recent: TimingWindow,revision: u64,width: u64,now: u64,gpu: u64,submitted: bool,board: bool = false,rendered:u64 = 0) {
+    let working=if rendered!=0 {rendered} else if board {BOARD_GRID.width} else {GRID.width}
+    if recent.last == 0 || recent.working_width!=working || recent.board!=board || recent.revision != revision || recent.width != width || now <= recent.last || gpu == 0 {
         recent.samples.clear()
         recent.cursor = 0
         recent.revision = revision
         recent.width = width
         recent.board = board
+        recent.working_width=working
     } else {
         let tick = FrameTick { ns: now-recent.last,gpu,submitted }
         if recent.samples.len() < SAMPLE_COUNT { recent.samples.push(tick) }
@@ -76,7 +79,8 @@ priv fn editor_timing(s: State) -> Option<EditorTiming> {
     }
     let seconds = ns.to_f32()*0.000000001
     let .Some(gpu) = timing(move durations) else { return .None }
-    let scene=if s.recent.board {MetalTiming {width:BOARD_GRID.width,height:BOARD_GRID.height,..gpu}} else {gpu}
+    let width=s.recent.working_width
+    let scene=MetalTiming {width,height:width*5/8,..gpu}
     .Some(EditorTiming { gpu:scene,editor_submissions_per_second: frames.to_f32()/seconds,
         window_seconds: seconds,sampled_width: s.recent.width })
 }

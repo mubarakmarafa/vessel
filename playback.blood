@@ -1,0 +1,134 @@
+namespace vessel
+
+// Playback is a local preference. It never enters a patch, undo record,
+// agent diff, exported player, benchmark or offscreen render.
+@derive(Copy,std.Eq)
+priv enum DetailMode { Auto, Full, Eco }
+
+priv struct Playback {
+    mode:DetailMode = .Auto
+    save:bool = false
+    low:bool = false
+    power_check:u64 = 0
+    // 0 is native. Each higher level reduces the working attachments.
+    level:u64 = 0
+    width:u64 = 0
+    average:u64 = 0
+    fast:u64 = 0
+    slow:u64 = 0
+    settled:u64 = 0
+    next:u64 = 0
+}
+
+priv fn detail_label(mode:DetailMode) -> str {
+    match mode { .Full => "Full", .Eco => "Eco", .Auto => "Auto" }
+}
+priv fn playback_start(root:str) -> DetailMode needs {std.sys.Fs} {
+    if root=="" {return .Auto}
+    match project_read("$root/Playback",16) {
+        .Some(v) => if v=="Full" {.Full} else if v=="Eco" {.Eco} else {.Auto}
+        .None => .Auto
+    }
+}
+
+priv fn playback_tick(mut play:Playback,now:u64,root:str) -> bool needs {std.sys.Fs,WallHost} {
+    if now>=play.power_check {
+        play.low=WallHost.low(WallHost.info(WallHost.infoClass()))
+        play.power_check=now+2000000000
+    }
+    if !play.save {return true}
+    play.save=false
+    project_directory(root) && project_write("$root/Playback",detail_label(play.mode))
+}
+priv fn power_saving(p:Playback) -> bool {
+    p.mode==.Eco || (p.mode==.Auto && p.low)
+}
+priv fn preview_width(level:u64) -> u64 {
+    match level {
+        0 => GRID.width
+        1 => 1440
+        2 => 1280
+        3 => 1152
+        4 => BOARD_GRID.width
+        _ => 768
+    }
+}
+// A small card can stay over-sampled even at the lowest level. Reserve
+// 960×600 or more for a larger picture. Full always gets the same frame
+// as a standalone benchmark. Never change the user's graph or 4× MSAA.
+priv fn preview_level(p:Playback,compact:bool) -> u64 {
+    if p.mode==.Full {return 0}
+    let first:u64=if compact {4} else if power_saving(p) {3} else {0}
+    if p.level<first {return first}
+    if !compact && p.level>4 {return 4}
+    p.level
+}
+priv fn new_series(mut p:Playback,width:u64) {
+    p.width=width
+    p.fast=0
+    p.slow=0
+    p.average=0
+    p.settled=0
+}
+// Keep the fast path free of allocation and sorting. Ignore the first
+// samples on new targets, then require sustained pressure to step down.
+// Recovery needs several seconds of extra room for the larger picture.
+priv fn adapt_detail(mut p:Playback,compact:bool,width:u64,ns:u64) {
+    if width!=p.width {new_series(mut p,width)}
+    if ns==0 || p.mode==.Full {return}
+    let level=preview_level(p,compact)
+    if width!=preview_width(level) {return}
+    if p.level>level {p.level=level}
+    if p.settled<3 {p.settled+=1;return}
+    let cost=if ns>50000000 {50000000u64} else {ns}
+    p.average=if p.average==0 {cost} else {(p.average*7+cost)/8}
+    let limit:u64=if power_saving(p) {26000000} else {12600000}
+    let last:u64=if compact {5} else {4}
+    if p.average>limit && level<last {
+        p.slow+=1
+        p.fast=0
+        if p.slow>=9 {
+            let down=if p.average>limit*3/2 && level+2<=last {2u64} else {1u64}
+            p.level=level+down
+            p.slow=0
+        }
+    } else {
+        if p.slow>0 {p.slow-=1}
+        // The largest adjacent pixel ratio is 1.56. Leave a margin
+        // for the next tier instead of oscillating on a steady scene.
+        if p.average*10<limit*6 && p.level>0 && p.slow==0 {
+            // A genuinely cheap new scene (e.g. switching from mist to
+            // a 2D gradient) can regain a level in a quarter second.
+            p.fast+=if p.average<3000000 {10} else {1}
+            if p.fast>=120 {p.level-=1; p.fast=0}
+        } else {p.fast=0}
+    }
+}
+
+// An absolute deadline avoids cumulative drift at a 60 Hz display link.
+// Keep sampling signals, application events and editing at the normal rate.
+priv fn playback_due(mut p:Playback,now:u64,redraw:bool) -> bool {
+    if !power_saving(p) {p.next=0;return true}
+    if !redraw && p.next>now+2000000 {return false}
+    let period:u64=33333333
+    p.next=if redraw || p.next==0 || now>p.next+period {now+period} else {p.next+period}
+    true
+}
+priv fn quality_row(s:State,mut v:ui.View<Msg>) {
+    let p=s.playback
+    v.row("detail",ui.Box { gap:4.0,align:.Center }) {v=>
+        button(mut v,"auto","Auto",62.0,.Quality(.Auto),p.mode==.Auto)
+        button(mut v,"full","Full",62.0,.Quality(.Full),p.mode==.Full)
+        button(mut v,"eco","Eco",62.0,.Quality(.Eco),p.mode==.Eco)
+        if p.width!=0 {
+            let size="${p.width} × ${p.width*5/8}"
+            label(mut v,"picture",size,muted(),12.0)
+        }
+    }
+    let hint=if s.paused {"Quality changes take effect on playback."}
+        else if p.mode==.Full {"Always render at 1728 × 1080."}
+        else if p.mode==.Eco {"Save power with a smaller picture at up to 30 fps."}
+        else if p.low {"Low Power Mode · up to 30 fps."}
+        else {"Adjust resolution to keep motion smooth."}
+    label(mut v,"detailHint",hint,muted(),12.5)
+}

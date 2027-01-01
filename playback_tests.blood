@@ -1,0 +1,128 @@
+namespace vessel
+
+test "playback response filters isolated spikes, follows sustained cost and restores detail" {
+    let p=Playback {}
+    assert preview_level(p,false)==0 && preview_level(p,true)==4
+    for i in 0..180 {
+        adapt_detail(mut p,false,GRID.width,if i%30==12 {35000000} else {8000000})
+        assert preview_level(p,false)==0
+    }
+    for _ in 0..105 {
+        let w=preview_width(preview_level(p,false))
+        adapt_detail(mut p,false,w,20000000)
+    }
+    assert p.level==4 && preview_width(p.level)==960
+    for _ in 0..75 {adapt_detail(mut p,true,preview_width(preview_level(p,true)),25000000)}
+    assert p.level==5 && preview_level(p,false)==4
+    // Normal headroom is insufficient for a larger working image.
+    for _ in 0..180 {adapt_detail(mut p,false,960,10700000)}
+    assert preview_level(p,false)==4
+    // Switching to a cheap graph restores all detail promptly.
+    for _ in 0..90 {adapt_detail(mut p,false,preview_width(preview_level(p,false)),1600000)}
+    assert p.level==0
+    let full=Playback {mode:.Full,low:true}
+    for _ in 0..32 {adapt_detail(mut full,true,GRID.width,1000000000)}
+    assert preview_level(full,true)==0 && !power_saving(full)
+}
+
+test "playback saves a local choice outside the project and falls back to Auto" {
+    provide {std.sys.Host,WallHost} {
+        let dir=std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let root=dir.join("Vessel")?
+        let s=State {projects:projects_at(root.clone(),0),patch:pulse(),menu:5}
+        let original=encode_patch(s.patch)
+        assert playback_start(root)==.Auto
+        let _=on(mut s,.Quality(.Full),ui.Cmds.new<Msg>())
+        assert s.menu==5 && s.playback.mode==.Full && s.playback.save
+        assert playback_tick(mut s.playback,1234,root)
+        assert !s.playback.save && playback_start(root)==.Full
+        let _=on(mut s,.Quality(.Eco),ui.Cmds.new<Msg>())
+        assert playback_tick(mut s.playback,2234,root) && playback_start(root)==.Eco
+        assert s.undo.is_empty() && s.revision==0 && encode_patch(s.patch)==original
+        assert project_write("$root/Playback","unknown") && playback_start(root)==.Auto
+    }
+}
+
+test "playback at 30 Hz allows direct edits, late wakes and system power changes" {
+    let p=Playback {mode:.Eco}
+    assert preview_level(p,false)==3 && preview_level(p,true)==4
+    for i in 0..240 { assert playback_due(mut p,1+i*16666667,false)==(i%2==0) }
+    assert playback_due(mut p,100000000000,false)
+    assert !playback_due(mut p,100004000000,false)
+    assert playback_due(mut p,100005000000,true)
+    p.mode=.Auto
+    assert playback_due(mut p,100006000000,false) && p.next==0
+    p.low=true
+    assert playback_due(mut p,100007000000,false) && !playback_due(mut p,100008000000,false)
+}
+
+test "playback menu is operable at minimum size and stays open for comparisons" {
+    let scene=ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let host=ui.Window.headless(.Dark)
+    let s=State {patch:spheres(),menu:5,playback:Playback {width:GRID.width}}
+    fit(mut s,960.0,540.0)
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let row=ui.key("root").child("menu").child("choices").child("detail")
+    for name in ["eco","full","auto"] {
+        let .Some(rect)=scene.rect_of(row.child(name)) else {assert false;return}
+        assert rect.w>=60.0 && rect.x+rect.w<=960.0 && rect.y+rect.h<=540.0
+        menu_test_click(mut scene,mut host,mut s,rect)
+        assert s.playback.mode==(if name=="eco" {.Eco} else if name=="full" {.Full} else {.Auto})
+        assert s.menu==5 && s.undo.is_empty()
+    }
+}
+
+test "playback GPU measurements reset at every tier and keep the actual render width" {
+    let s=State {patch:spheres(),dirty:false,mcp_mode:1}
+    for i in 0..6 {
+        let w=preview_width(i)
+        let grid=medium_size(Size3 {width:w/2,height:w*5/16})
+        assert grid.width%8==0 && grid.height%4==0 && grid.depth%4==0
+        let begin=100000000+i*30000000
+        record_time(mut s.recent,s.revision,1152,begin,8000000,true,true,w)
+        assert editor_timing(s).is_none()
+        record_time(mut s.recent,s.revision,1152,begin+15000000,9000000,true,true,w)
+        let .Some(t)=editor_timing(s) else {assert false;return}
+        assert t.gpu.frames==1 && t.gpu.width==w && t.gpu.height==w*5/8
+    }
+    assert mcp_diagnostics(s).text.contains("preview_quality")
+}
+
+@timeout(ms:60000)
+test "playback keeps feedback and temporal mist on the Output through changing quality" {
+    provide {std.sys.Host,Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Cartoon Viaduct.vessel")?) else {assert false;return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let m=Monitors {}
+        defer close_monitors(move m)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        let pattern:u64=0
+        for i in 0..8 {
+            let t=1.0+i.to_f32()*0.016
+            let plan=live_plan(p,t,gallery_sample("Viaduct",t))
+            let target=preview_width(i%6)
+            assert board_frame(mut m,mut gpu,plan,zero,zero,i==0,1360,false,p.art,target)!=0
+            assert gpu.routes==plan.routes && gpu.shown.is_some()==(target>1360)
+            let .Some(image)=gpu.previous else {assert false;return}
+            assert Metal.imageWidth(image)==target
+            let .Some(weather)=gpu.weather else {assert false;return}
+            if i==0 {pattern=weather.pattern.raw}
+            assert pattern==weather.pattern.raw
+            if m.program is .Some(aux) {
+                assert aux.coverage.is_some()==gpu.coverage.is_some() && aux.grid.width==target
+                assert aux.weather.is_none() && aux.art.tiles.is_empty() && aux.models.is_none()
+            } else {assert target==GRID.width}
+            let .Some(h)=prior_medium(gpu.trails,1,t+0.005) else {assert false;return}
+            assert Metal.imageWidth(h.texture)==target
+            assert refilter(mut gpu,420)!=0 && gpu.shown.is_some()
+            assert refilter(mut gpu,GRID.width)!=0 && gpu.shown.is_none()
+            assert gpu.previous is .Some(same) && same.raw==image.raw
+        }
+    }
+}

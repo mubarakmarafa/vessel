@@ -23,6 +23,7 @@ priv shareable extern service Metal {
     @objc("setClearColor:") fn clear(color: Obj, move rgba: ClearColor)
     @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn readback(tex: Obj, @ptr mut pixels: [u8], stride: u64, move area: Region, mip: u64)
     fn report(error: u64) = "CFShow"
+    @objc("width") fn imageWidth(tex:Obj) -> u64
     @objc("error") fn error(cb: Obj) -> Option<Obj>
     fn device() -> Obj = "MTLCreateSystemDefaultDevice"
     fn push() -> u64 = "objc_autoreleasePoolPush"
@@ -127,6 +128,7 @@ priv linear struct Renderer {
     art: Illustrator = Illustrator {}
     paint:PaintPipes = PaintPipes {}
     maps:Option<MapPipeline> = .None
+    weather: Option<Atmosphere> = .None
     media: Option<MediumGPU> = .None
     device: Obj
     queue: Obj
@@ -346,7 +348,7 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
     defer Metal.release(wake_pipe)
     let .Some(pong) = texture(device, SHADER_READ | SHADER_WRITE) else { return .None }
     defer Metal.release(pong)
-    let indices = bevel_indices()
+    let indices = primitive_indices()
     let .Some(bevel) = Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0) else { return .None }
     defer Metal.release(bevel)
     let .Some(focus) = open_focus(device,lib) else { return .None }
@@ -366,7 +368,7 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _,paint, library, follower, skinner, face_scan, spacing, models, caustics, art, maps, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _,paint, library, follower, skinner, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if paint.plain is .Some(pipe) {Metal.release(pipe)}
     if paint.placed is .Some(pipe) {Metal.release(pipe)}
     if skinner is .Some(pipe) {Metal.release(pipe)}
@@ -377,6 +379,7 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
     if maps is .Some(m) { close_maps(m) }
+    if weather is .Some(a) {close_weather(a)}
     if media is .Some(resources) { close_medium(resources) }
     Metal.release(library)
     if shown is .Some(tile) { Metal.release(tile) }
@@ -500,7 +503,13 @@ priv fn draw_sites(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj) needs {Meta
     } else if std.buf.get(mesh.data,0) == CUBE.to_f32() && std.buf.get(mesh.data,2) > 0.0 {
         let steps = std.buf.get(mesh.data,11).to_u64()
         Metal.indexed(r,3,mesh.vertices,0,gpu.bevel,2*bevel_offset(steps),count)
-    } else { Metal.draw(r,3,0,mesh.vertices,count) }
+    } else {
+        let kind=std.buf.get(mesh.data,0).to_u64()
+        let cone=kind==CONE
+        if (cone || kind==CYLINDER) && mesh.vertices<=LATHE_SECTORS*(if cone {6u64} else {12u64}) {
+            Metal.indexed(r,3,mesh.vertices,0,gpu.bevel,2*lathe_offset(cone),count)
+        } else {Metal.draw(r,3,0,mesh.vertices,count)}
+    }
 }
 
 priv fn render_scene(gpu: Renderer, cb: Obj, plan: Plan, history: buf<f32>, ram: buf<f32>, shadow: bool, keep_depth: bool, image: Obj,

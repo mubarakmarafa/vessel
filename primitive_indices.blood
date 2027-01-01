@@ -1,0 +1,38 @@
+namespace vessel
+
+// Reuse the first occurrence of a vertex with the same position AND
+// normal. Vertex IDs still address the original triangle list in the
+// procedural shaders and motion buffers. The circular seam stays split,
+// so even the last sector's floating-point evaluation is unchanged.
+priv const LATHE_SECTORS:u64 = 512
+priv fn lathe_index(v:u64,cone:bool) -> u16 {
+    if cone {
+        return (match v%6 {
+            0 => if v>=6 {v-4} else {v}
+            4 => if v>=6 {v-5} else {v}
+            3 => 3
+            _ => v
+        }).to_u16()
+    }
+    (match v%12 {
+        0 => if v>=12 {v-10} else {v}
+        1 => if v>=12 {v-8} else {v}
+        3 => v-1
+        4 => if v>=12 {v-11} else {v-3}
+        6 => 6
+        7 => if v>=12 {v-11} else {v}
+        9 => 9
+        11 => if v>=12 {v-13} else {v}
+        _ => v
+    }).to_u16()
+}
+
+priv fn primitive_indices() -> Vec<u16> {
+    let indices=bevel_indices()
+    for v in 0..(LATHE_SECTORS*12) {indices.push(lathe_index(v,false))}
+    for v in 0..(LATHE_SECTORS*6) {indices.push(lathe_index(v,true))}
+    move indices
+}
+priv fn lathe_offset(cone:bool) -> u64 {
+    bevel_offset(0)+if cone {LATHE_SECTORS*12} else {0}
+}

@@ -176,6 +176,8 @@ The PNG still shows the requested instant. The text result includes `benchmark.g
 
 Compare one change per run, on the same Mac and at the same input levels. Check the PNG with quiet and peak inputs. The entire frame has 16.67 ms at 60 Hz, including work outside the Metal scene. For the live graph, `vessel_get_diagnostics.performance` reports the last 180 scene times or fewer, including preview filtering, plus editor submissions per second. The window resets on edits, display resolution changes and pauses. A file or inactive board can return null. Neither metric measures physical display refresh.
 
+From Preview 20, read `preview_quality`, `power_saving` and `performance.gpu.width` and `height` alongside the live timing. The default Auto mode can reduce the resolution of the moving picture while keeping the geometry, materials and antialiasing. A change of working size starts a new sample. Full locks the working picture to 1728 × 1080. Eco and Auto in Low Power Mode target 30 fps. Compare the same size, mode and view. The independent benchmark, agent stills and saved graph are unaffected.
+
 For a [volume](volumes.md) scene, `benchmark.volumes` gives the number of active layers, the layers using temporal reconstruction and the ray grid dimensions. The shadow switch reports mesh shadows. Volume self-shadowing stays active. Inspect a moving preview as well as the independent stills.
 
 For local files use `vessel benchmark --json path.vessel`. Without a name the CLI prints one JSON object per built-in scene. `--no-msaa` and `--no-shadows` help isolate costs without writing the project.

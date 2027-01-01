@@ -11,8 +11,8 @@ priv fn monitor_slot(index:u64) -> ui.ExternalSlot {
 
 // At board scale a 260-point card on a Retina display does not need a
 // 1728-wide render. Keep at least 25% headroom over the physical width,
-// full geometry, MSAA and frame priority. Enlarge, detach or present to
-// use the original full-size targets. History follows the Output.
+// full geometry, MSAA and frame priority in normal conditions. The same
+// auxiliary renderer serves live quality changes. History follows the Output.
 priv const BOARD_GRID: Size3 = Size3 { width:960,height:600 }
 priv fn board_coverage(device:Obj,aa:Coverage,grid:Size3) -> Option<Coverage> needs { Metal } {
     let .Some(color)=sample_target(device,RGBA16_FLOAT,aa.count,grid) else {return .None}
@@ -23,6 +23,18 @@ priv fn board_coverage(device:Obj,aa:Coverage,grid:Size3) -> Option<Coverage> ne
         scatter:Metal.retain(aa.scatter),points:Metal.retain(aa.points) })
 }
 priv fn move_display(mut src:Renderer,mut dst:Renderer) {
+    // Both renderers have matching sample counts. Move lazy pipelines
+    // and immutable assets with the picture. Only render targets depend
+    // on its dimensions. No re-rasterizing SVGs or re-seeding 3D noise.
+    dst.weather=src.weather.take()
+    dst.models=src.models.take()
+    dst.maps=src.maps.take()
+    dst.follower=src.follower.take()
+    dst.skinner=src.skinner.take()
+    dst.face_scan=src.face_scan.take()
+    dst.spacing=src.spacing.take()
+    dst.art=std.mem.replace(mut src.art,Illustrator {})
+    dst.paint=std.mem.replace(mut src.paint,PaintPipes {})
     dst.previous=src.previous.take()
     dst.shown=src.shown.take()
     dst.shown_width=src.shown_width
@@ -30,13 +42,17 @@ priv fn move_display(mut src:Renderer,mut dst:Renderer) {
     dst.routes=std.mem.replace(mut src.routes,[])
     dst.trails=std.mem.replace(mut src.trails,[])
 }
-priv fn board_frame(mut m:Monitors,mut gpu:Renderer,plan:Plan,history:buf<f32>,ram:buf<f32>,reset:bool,width:u64,reduced:bool,art:Vec<Artwork>) -> u64 needs { Metal } {
-    if !reduced || width==0 || width>BOARD_GRID.width*4/5 {
+priv fn board_frame(mut m:Monitors,mut gpu:Renderer,plan:Plan,history:buf<f32>,ram:buf<f32>,reset:bool,width:u64,reduced:bool,art:Vec<Artwork>,target:u64=0) -> u64 needs { Metal } {
+    let span=if target!=0 {target} else if reduced && width>0 && width<=BOARD_GRID.width*4/5 {BOARD_GRID.width} else {GRID.width}
+    if span>=GRID.width {
         if m.program.take() is .Some(old) { close_gpu(move old) }
         return frame(mut gpu,plan,history,ram,reset,width,art)
     }
+    if m.program is .Some(current) && current.grid.width!=span {
+        if m.program.take() is .Some(old) {close_gpu(move old)}
+    }
     let aux=if m.program.take() is .Some(existing) {move existing} else {
-        monitor_gpu(gpu,true) ?? return frame(mut gpu,plan,history,ram,reset,width,art)
+        monitor_gpu(gpu,true,span) ?? return frame(mut gpu,plan,history,ram,reset,width,art)
     }
     move_display(mut gpu,mut aux)
     let tex=frame(mut aux,plan,history,ram,reset,width,art)
@@ -45,15 +61,15 @@ priv fn board_frame(mut m:Monitors,mut gpu:Renderer,plan:Plan,history:buf<f32>,r
     tex
 }
 
-priv fn monitor_gpu(src:Renderer,program:bool=false) -> Option<Renderer> needs { Metal } {
-    let grid = if program { BOARD_GRID } else { MONITOR_GRID }
+priv fn monitor_gpu(src:Renderer,program:bool=false,width:u64=960) -> Option<Renderer> needs { Metal } {
+    let grid = if program { Size3 {width,height:width*5/8} } else { MONITOR_GRID }
     let device = src.device
     let z = Metal.descriptor(Metal.textureClass(),252,grid.width,grid.height,false)
     Metal.storage(z,2)
     Metal.usage(z,RENDER_TARGET | SHADER_READ)
     let .Some(depth) = Metal.texture(device,z) else { return .None }
     defer Metal.release(depth)
-    let span:u64=if program {2048} else {768}
+    let span:u64=if !program {768} else if width>1280 {3072} else {2048}
     let map = Metal.descriptor(Metal.textureClass(),250,span,span,false)
     Metal.storage(map,2)
     Metal.usage(map,RENDER_TARGET | SHADER_READ)
