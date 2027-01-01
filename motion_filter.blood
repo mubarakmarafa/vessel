@@ -55,18 +55,22 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     }
     if gpu.follower.is_none() { gpu.follower = compute_pipeline(gpu.device,gpu.library,c"easeMotion") }
     let .Some(pipe) = gpu.follower else { return false }
+    let keys = placement_keys(mesh)
+    let reuse: u64 = 0
     let saved:Option<Obj> = .None
     let dt:f32 = -1.0
     for h in gpu.trails {
         if h.path != path || h.slot != slot || !same_motion(h.motion,m) { continue }
         saved = .Some(Metal.retain(h.texture))
+        if !reset { reuse = reusable_placements(keys,h.placements) }
         let elapsed = u.time-h.seconds
         if !reset && elapsed >= 0.0 && elapsed <= 1.0 { dt = elapsed }
         break
     }
     if saved.is_none() { saved = Metal.scratch(gpu.device,motion_bytes(m),32) }
     let .Some(storage) = saved else { return false }
-    next.push(LayerHistory { path,slot,motion:m.clone(),seconds:u.time,texture:storage })
+    next.push(LayerHistory { path,slot,motion:m.clone(),seconds:u.time,texture:storage,placements:move keys })
+    if reuse != 0 && reuse == (1u64<<mesh.instances.len())-1 { return true }
     let c = Metal.compute(cb)
     defer Metal.end(c)
     Metal.setCompute(c,pipe)
@@ -79,7 +83,7 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
         let .Some(data) = cage_storage(next,mesh.cage) else { return false }
         Metal.dataBuffer(c,data,0,7)
     } else { Metal.dataBuffer(c,gpu.bevel,0,7) }
-    if m.mode == MODEL_SITES { return prepare_model_sites(gpu,c,pipe,storage,mesh,dt,next) }
+    if m.mode == MODEL_SITES { return prepare_model_sites(gpu,c,pipe,storage,mesh,dt,next,reuse) }
     Metal.computeParams(c,u,48,0)
     let floats = if std.buf.len(mesh.data) == TRIM_END || std.buf.len(mesh.data) == INK_END {
         std.buf.len(mesh.data)

@@ -1,0 +1,61 @@
+namespace vessel
+
+// A static placement can be reused even while its prototype moves. Keep
+// each layer's evaluated inputs beside the existing private Metal buffer.
+// No sampled positions are read back and no second GPU copy is needed.
+priv struct PlacementStamp { words: Vec<f32> = [] }
+priv fn reads_live_samples(d: buf<f32>,start: u64,length: u64) -> bool {
+    let count = std.buf.get(d,length).to_u64()
+    for i in 0..count {
+        let tag = std.buf.get(d,start+i*3)
+        // Signals and spectrum bins are already in the encoded inputs.
+        // Time and the two history rings are bound separately by Metal.
+        if tag == CLOCK.to_f32() || tag == HISTORY.to_f32() || tag == RAM_HISTORY.to_f32() { return true }
+    }
+    false
+}
+priv fn placement_stamp(layer: InstanceLayer,offset: u64) -> PlacementStamp {
+    let d = layer.data
+    let tag = std.buf.get(d,4)
+    if layer.ms > 0.0 || (tag != DISTRIBUTE_FACES.to_f32()+1.0 && tag != MESH_POINTS.to_f32()+1.0) {
+        return PlacementStamp {}
+    }
+    // A swept surface can depend on extra path data and camera-facing
+    // ribbon frames. Only stamp shapes fully described by the draw prefix.
+    if layer.triangles > 0 && std.buf.get(d,302) != 0.0 { return PlacementStamp {} }
+    for i in 0..3 {
+        if reads_live_samples(d,12+96*i,8+i) { return PlacementStamp {} }
+    }
+    if reads_live_samples(d,RAMP_PROGRAM,356) { return PlacementStamp {} }
+    let last = if layer.triangles > 0 { 373u64 } else { 372u64 }
+    let steps = std.buf.get(d,last).to_u64()
+    for i in 0..steps {
+        let start = draw_size(i)
+        if reads_live_samples(d,start+4,start+3) { return PlacementStamp {} }
+    }
+    let end = draw_size(steps)
+    let words = std.Vec.with_capacity<f32>(end+layer.cage.key.len()+2)
+    words.push(offset.to_f32())
+    words.push(end.to_f32())
+    for i in 0..end { words.push(std.buf.get(d,i)) }
+    for value in layer.cage.key { words.push(value) }
+    PlacementStamp { words: move words }
+}
+priv fn placement_keys(mesh: Mesh) -> Vec<PlacementStamp> {
+    if mesh.motion.mode != MODEL_SITES || (mesh.motion.scratch == 0 && mesh.motion.items < 128) { return [] }
+    let offset: u64 = 0
+    let keys: Vec<PlacementStamp> = []
+    for layer in mesh.instances {
+        keys.push(placement_stamp(layer,offset))
+        offset += layer.count
+    }
+    move keys
+}
+priv fn reusable_placements(now: Vec<PlacementStamp>,last: Vec<PlacementStamp>) -> u64 {
+    if now.len() != last.len() { return 0 }
+    let bits: u64 = 0
+    for i in 0..now.len() {
+        if !now[i].words.is_empty() && now[i].words == last[i].words { bits |= 1u64<<i }
+    }
+    bits
+}
