@@ -1,0 +1,216 @@
+namespace vessel
+
+// Join Geometry inside an instancer is a collection of shared meshes. Pull
+// each leaf once with its enclosing Instance on Points branches. Render one
+// draw per leaf, regardless of the number of copies or nesting levels.
+priv const MAX_INSTANCE_DEPTH: u64 = 8
+priv const INSTANCE_STRIDE: u64 = 16
+priv const MODEL_END: u64 = INK_SHAPE+MAX_INSTANCE_DEPTH*INSTANCE_STRIDE
+priv const MODEL_SITES: u64 = 4
+priv struct SceneBranch { branch: Branch, parents: Vec<Branch> = [] }
+priv struct InstanceLayer {
+    cage: PackedMesh = PackedMesh {}
+    data: buf<f32>
+    uniforms: Uniforms
+    count: u64
+    triangles: u64 = 0
+    ms: f32 = 0.0
+}
+priv struct AssemblyDraw {
+    layers: Vec<InstanceLayer> = []
+    count: u64 = 1
+    items: u64 = 0
+    scratch: u64 = 0
+    sources: [u16;16] = [0;16]
+    steps: u64 = 0
+}
+
+// Unchanged one-level graphs can keep the original, inline vertex path.
+priv fn extended_scatter(p: Patch,n: Node,time: f32,live: Signals) -> bool {
+    let model = unwrap_geometry(p,Branch { id: n.field },time,live)
+    if model.id != NONE && (cage_node(p.nodes[model.id].kind) || p.nodes[model.id].kind == JOIN || p.nodes[model.id].kind == SCATTER) { return true }
+    let source = unwrap_geometry(p,Branch { id: n.src },time,live)
+    source.id != NONE && model_points(p.nodes[source.id].kind)
+}
+
+priv fn point_speed(p: Patch,id: u64,t: Tuning,live: Signals) -> f32 {
+    model_control(p,id,7,t,live)*0.01
+}
+priv fn path_length(data: buf<f32>,at: u64) -> f32 {
+    let kind = std.buf.get(data,at).to_u64()
+    let detail = std.buf.get(data,at+13)
+    if kind == ARC { return 0.76*detail*RAD }
+    if kind == HELIX {
+        let speed = 0.34*detail*0.62831853
+        return std.f32.sqrt(4.0+speed*speed)
+    }
+    std.buf.get(data,at+12)
+}
+
+priv fn curve_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: buf<f32>) -> Result<u64,str> {
+    let n = p.nodes[id]
+    let path = unwrap_geometry(p,Branch { id: n.src },live.seconds,live)
+    if path.steps != 0 || !pack_trim(p,path.id,live,clock,TRIM_SITES,mut data) {
+        return .Err("Connect a nonempty curve or Trim Curve to Curve to Points. Deform its points downstream.")
+    }
+    let window = std.buf.get(data,TRIM_SITES+2)
+    if window <= 0.0 { return .Ok(0) }
+    store_pose(mut data,320,path.pose)
+    let t = tuning(p,id)
+    let offset = t.values[1]*0.01
+    if n.field != NONE {
+        let src = p.nodes[n.field]
+        if src.kind == CLOCK {
+            offset += live.seconds*0.00125*driven(p,src,live)
+        } else {
+            let left: u64 = 32
+            let .Some(v) = trim_field(p,n.field,CurveSample { phase: offset,index: 0,live: live.clone() },mut left) else {
+                return .Err("Limit the offset field to 32 per-curve instructions.")
+            }
+            offset += v
+        }
+    }
+    let rate = point_speed(p,id,t,live)
+    let distance = if id < clock.paths.len() && clock.paths[id].source == n.src {
+        clock.paths[id].distance
+    } else { rate.to_f64()*live.seconds.to_f64() }
+    let advance = offset.to_f64()+distance
+    let phase = (advance-std.f64.floor(advance)).to_f32()
+    let span = model_control(p,id,4,t,live)*0.01
+    // An open static path includes both ends. A loop (or a circulating
+    // train) omits the repeated seam site, even on the frame at t = 0.
+    let looped = span >= 1.0 && (std.buf.get(data,TRIM_SITES+5)>0.0 || phase != 0.0 ||
+        rate != 0.0 || n.field != NONE || unpack(t.links[7]) != NONE)
+    let sites = driven(p,n,live).to_u64()
+    if t.values[9] > 0.0 {
+        let length = path_length(data,TRIM_SITES)*window*span*v_length(path.pose.right)
+        let intervals = std.f32.floor(length/t.values[9]+0.00001)
+        sites = clamp(intervals+if looped { 0.0 } else { 1.0 },1.0,4096.0).to_u64()
+    }
+    if sites == 0 { return .Ok(0) }
+    let stride = if sites == 1 { 0.0 } else { span/(if looped { sites } else { sites-1 }).to_f32() }
+    std.buf.set(mut data,300,phase)
+    std.buf.set(mut data,307,if looped { 1.0 } else { 0.0 })
+    std.buf.set(mut data,301,stride)
+    std.buf.set(mut data,344,t.values[10])
+    std.buf.set(mut data,303,model_control(p,id,6,t,live)*0.01)
+    std.buf.set(mut data,304,t.values[3]*RAD)
+    std.buf.set(mut data,305,model_control(p,id,8,t,live)*RAD)
+    if t.values[11] > 0.0 {
+        let length = path_length(data,TRIM_SITES)
+        let scale = v_length(path.pose.right)
+        if length*scale > 0.000001 {
+            let reach = 0.5*t.values[11]/(length*scale)
+            let looped_path = std.buf.get(data,TRIM_SITES+4) > 0.0 && window >= 1.0
+            std.buf.set(mut data,308,if looped_path && reach > 0.25 { 0.25 } else { reach })
+            std.buf.set(mut data,309,length)
+        }
+    }
+    if !field_program(p,unpack(t.links[3]),live,live.seconds,mut data,3,life_channel(p,id,3)) {
+        return .Err("Limit the roll field to 32 instructions.")
+    }
+    .Ok(sites)
+}
+
+// Every layer has its own field domains and source deformations. The
+// prototype never has to be realized into a buffer of repeated triangles.
+priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: CurveClock) -> Result<InstanceLayer,str> {
+    let n = p.nodes[b.id]
+    let preview = model_points(n.kind)
+    let source = if preview { Branch { id: b.id } } else { unwrap_geometry(p,Branch { id: n.src },base.time,live) }
+    let u = base
+    let id = point_modifiers(p,source.id,live,mut u)
+    if id == NONE { return .Err("Connect points to Instance on Points.") }
+    let k = p.nodes[id].kind
+    let length = if k == CURVE_POINTS || k == DISTRIBUTE_FACES || curve_path(k) || k == FLOW { TRIM_END } else { DRAW_FLOATS }
+    let data = std.buf.filled<f32>(length,0.0)
+    std.buf.set(mut data,1,1.0)
+    std.buf.set(mut data,3,if preview { 1.0 } else { n.value.to_f32()*0.01 })
+    if live.listening {
+        for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
+    }
+    store_pose(mut data,332,source.pose)
+    if !encode_modifiers(p,source,live,0,372,mut data) { return .Err("Limit point deformations to 16 stages with 32 instructions per weight.") }
+    let sites: u64 = 0
+    let triangles: u64 = 0
+    let cage = PackedMesh {}
+    if model_points(k) {
+        let samples = if k == CURVE_POINTS { curve_sites(p,id,live,clock,mut data) }
+        else if k == MESH_POINTS { mesh_sites(p,id,live,clock,mut data,mut cage) }
+        else { face_sites(p,id,live,clock,mut data,mut cage) }
+        if k == DISTRIBUTE_FACES { triangles = std.buf.get(data,5).to_u64() }
+        match move samples {
+            .Err(reason) => return .Err(move reason)
+            .Ok(total) => sites = total
+        }
+        std.buf.set(mut data,4,k.to_f32()+1.0)
+        std.buf.set(mut data,7,sites.to_f32())
+    } else {
+        match legacy_sites(p,id,live,clock,mut u,mut data) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(total) => sites = total
+        }
+    }
+    if !preview {
+        for slot in 0..3 {
+            if !field_program(p,link(n,slot+2),live,u.time,mut data,slot,life_channel(p,b.id,slot+2)) {
+                return .Err("Limit each field chain to 32 nodes.")
+            }
+        }
+    }
+    let smooth = if b.smooth != NONE { b.smooth } else { source.smooth }
+    let ms = if smooth == NONE { 0.0 } else { driven(p,p.nodes[smooth],live) }
+    .Ok(InstanceLayer { data: move data,uniforms: u,count: sites,ms,triangles,cage: move cage })
+}
+
+priv fn instance_draw(p: Patch,parents: Vec<Branch>,leaf: Branch,base: Uniforms,live: Signals,clock: CurveClock,mut data: buf<f32>) -> Result<AssemblyDraw,str> {
+    let out = AssemblyDraw {}
+    let depth = parents.len()
+    std.buf.set(mut data,375,depth.to_f32())
+    // Reuse the spare site half of a path record when the prototype is
+    // a curve. Ordinary meshes keep the compact inline modifier prefix.
+    let steps = leaf.steps
+    for branch in parents { steps += branch.steps }
+    if steps > MAX_WARPS { return .Err("Limit an assembly to 16 mesh deformations.") }
+    let shape = std.buf.get(data,302)
+    let start = if shape == TRIM.to_f32() { TRIM_SITES } else if shape == SVG_PATH.to_f32() { INK_SITES } else { draw_size(steps)+96 }
+    std.buf.set(mut data,377,start.to_f32())
+    // Mixed-radix addressing walks the innermost layer first. The total
+    // number of records is a sum, even when the instance count is a product.
+    for i in 0..depth {
+        let j = depth-1-i
+        let parent = parents[j]
+        let model = if i == 0 { leaf.clone() } else { parents[j+1].clone() }
+        let at = start+i*INSTANCE_STRIDE
+        match instance_layer(p,parent,base,live,clock) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(layer) => {
+                if layer.count == 0 { return .Ok(AssemblyDraw { count: 0 }) }
+                if layer.count > 12000000/out.count { return .Err("Reduce the number of nested instances.") }
+                std.buf.set(mut data,at,layer.count.to_f32())
+                std.buf.set(mut data,at+1,out.items.to_f32())
+                std.buf.set(mut data,at+2,out.steps.to_f32())
+                if !encode_modifiers(p,model,live,out.steps,at+3,mut data) { return .Err("Limit an assembly to 16 mesh deformations and 32 instructions per weight.") }
+                store_pose(mut data,at+4,model.pose)
+                out.count *= layer.count
+                out.items += layer.count
+                out.steps += model.steps
+                out.sources[2*i] = packed(parent.id)
+                out.sources[2*i+1] = packed(parent.smooth)
+                let bytes = placement_scratch(layer)
+                if bytes > out.scratch { out.scratch = bytes }
+                std.buf.set(mut data,4,std.buf.get(layer.data,4))
+                if std.buf.get(layer.data,4) == CURVE_POINTS.to_f32()+1.0 {
+                    std.buf.set(mut data,332,std.buf.get(layer.data,300))
+                    std.buf.set(mut data,333,std.buf.get(layer.data,301))
+                    std.buf.set(mut data,334,std.buf.get(layer.data,307))
+                    std.buf.set(mut data,335,(out.count/layer.count).to_f32())
+                }
+                out.layers.push(move layer)
+            }
+        }
+    }
+    std.buf.set(mut data,7,out.count.to_f32())
+    std.buf.set(mut data,373,out.steps.to_f32())
+    .Ok(move out)
+}

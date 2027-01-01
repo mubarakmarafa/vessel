@@ -1,0 +1,53 @@
+namespace vessel
+
+// Compile the more general vertex entry point only for a graph that needs
+// a placement buffer. Existing boards retain the simple one-level program.
+@derive(Copy)
+priv struct ModelPipelines {
+    solid: Obj
+    matte: Obj
+    textured: Obj
+    scatter: Obj
+    shadow: Obj
+}
+priv fn model_pass(gpu: Renderer,desc: Obj,name: std.ffi.CStr) -> Option<Obj> needs { Metal } {
+    let .Some(fragment) = Metal.function(gpu.library,Metal.string(Metal.stringClass(),name)) else { return .None }
+    defer Metal.release(fragment)
+    Metal.fragment(desc,fragment)
+    let error: u64 = 0
+    let pipe = Metal.renderPipeline(gpu.device,desc,mut error)
+    if pipe.is_none() && error != 0 { Metal.report(error) }
+    pipe
+}
+priv fn open_models(gpu: Renderer) -> Option<ModelPipelines> needs { Metal } {
+    let .Some(vertex) = Metal.function(gpu.library,Metal.string(Metal.stringClass(),c"placedSolid")) else { return .None }
+    defer Metal.release(vertex)
+    let desc = Metal.newObject(Metal.pipelineClass())
+    defer Metal.release(desc)
+    Metal.vertex(desc,vertex)
+    Metal.depthFormat(desc,250)
+    let error: u64 = 0
+    let .Some(shadow) = Metal.renderPipeline(gpu.device,desc,mut error) else {
+        if error != 0 { Metal.report(error) }
+        return .None
+    }
+    defer Metal.release(shadow)
+    Metal.depthFormat(desc,252)
+    Metal.format(Metal.item(Metal.colors(desc),0),RGBA16_FLOAT)
+    if gpu.coverage is .Some(aa) { Metal.rasterSamples(desc,aa.count) }
+    let .Some(solid) = model_pass(gpu,desc,c"surface") else { return .None }
+    defer Metal.release(solid)
+    let .Some(matte) = model_pass(gpu,desc,c"matteSurface") else { return .None }
+    defer Metal.release(matte)
+    let .Some(textured) = model_pass(gpu,desc,c"textured") else { return .None }
+    defer Metal.release(textured)
+    let .Some(scatter) = model_pass(gpu,desc,c"scattered") else { return .None }
+    .Some(ModelPipelines { solid: Metal.retain(solid),matte: Metal.retain(matte),textured: Metal.retain(textured),scatter,shadow: Metal.retain(shadow) })
+}
+priv fn close_models(m: ModelPipelines) needs { Metal } {
+    Metal.release(m.solid)
+    Metal.release(m.matte)
+    Metal.release(m.textured)
+    Metal.release(m.scatter)
+    Metal.release(m.shadow)
+}

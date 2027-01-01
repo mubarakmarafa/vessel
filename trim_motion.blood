@@ -9,7 +9,7 @@ priv fn trim_random(id: u32,seed: u32) -> f32 {
     ((v >> 8) ^ (v >> 24)).to_f32()/16777216.0
 }
 
-priv struct CurveSample { index: u64, phase: f32, live: Signals }
+priv struct CurveSample { index: u64, phase: f32, live: Signals, position: Option<V3> = .None }
 
 // Scalar fields operate at a single site on a unit circle, using the
 // unmodulated Phase as its angle. This also gives an explicit frequency
@@ -21,11 +21,13 @@ priv fn trim_field(p: Patch,id: u64,ctx: CurveSample,mut left: u64) -> Option<f3
     let n = p.nodes[id]
     let live = ctx.live
     if source_kind(n.kind) { return .Some(source_value(p,n,live,id)) }
-    if !trim_input(n.kind) { return .None }
+    if !trim_input(n.kind) && (ctx.position.is_none() || !mesh_field(n.kind)) { return .None }
     let amount = driven(p,n,live)
     let x = amount*0.01
     let angle = 6.2831853*ctx.phase
+    if ctx.position is .Some(point) && n.kind == VECTOR { return .Some(x*vector_field(point,n.detail)) }
     if n.kind == CLOCK { return .Some(live.seconds*0.78539816*x) }
+    if n.kind == SPLINE_PARAMETER { return .Some(ctx.phase*x) }
     if n.kind == INDEX { return .Some(ctx.index.to_f32()*x) }
     if n.kind == SPECTRUM {
         if !live.listening { return .Some(0.0) }
@@ -35,6 +37,14 @@ priv fn trim_field(p: Patch,id: u64,ctx: CurveSample,mut left: u64) -> Option<f3
             3 => (ctx.index%12).to_f32()/11.0
             _ => ctx.phase
         }
+        if ctx.position is .Some(point) {
+            t = match n.detail {
+                0 => 0.5+std.f32.atan2(point.y,point.x+1.0e-8)/TAU_PATH
+                1 => 0.5+0.5*point.x
+                2 => 0.5+0.5*point.y
+                _ => t
+            }
+        }
         let bin = clamp(t,0.0,1.0)*11.0
         let a = bin.to_u64()
         let b = if a < 11 { a+1 } else { a }
@@ -42,6 +52,7 @@ priv fn trim_field(p: Patch,id: u64,ctx: CurveSample,mut left: u64) -> Option<f3
         return .Some(x*(u+(spectrum_bin(live,b)-u)*(bin-a.to_f32())))
     }
     let .Some(v) = trim_field(p,n.src,ctx,mut left) else { return .None }
+    if ctx.position is .Some(point) && (n.kind == NOISE_TEXTURE || n.kind == FRACTAL) { return .Some(mesh_noise(n,point,amount,v)) }
     if n.kind == SINE {
         let .Some(offset) = trim_field(p,n.field,ctx,mut left) else { return .None }
         return .Some(std.f32.sin(v+offset)*x)
@@ -61,6 +72,7 @@ priv fn trim_field(p: Patch,id: u64,ctx: CurveSample,mut left: u64) -> Option<f3
             0 => angle, 1 => 3.14159265*std.f32.cos(angle), 2 => 3.14159265*std.f32.sin(angle)
             4 => 6.2831853, 5 => ctx.index.to_f32()*0.06283185, _ => 0.0
         }
+        if ctx.position is .Some(point) { coordinate = spatial_wave(point,n.detail,ctx.index) }
         return .Some(std.f32.sin(coordinate*amount-v))
     }
     if n.kind == MATH {
@@ -118,6 +130,7 @@ priv struct Travel {
 }
 
 priv struct CurveClock {
+    cages: Vec<PackedMesh> = []
     events: EventClock = EventClock {}
     takes: Vec<Take> = []
     paths: Vec<Travel> = []
@@ -139,26 +152,38 @@ priv fn propel(travel: Travel,target: f32,seconds: f32,smooth: bool) -> Travel {
 }
 
 priv fn advance_curves(mut clock: CurveClock,p: Patch,ns: u64,live: Signals,revision: u64 = NONE) {
-    if clock.revision != revision { clock.maps.clear(); clock.revision = revision }
+    if clock.revision != revision { clock.maps.clear(); clock.cages.clear(); clock.revision = revision }
     let reset = ns < clock.last
     let delta = (if reset { 0 } else { ns-clock.last }).to_f32()*0.000000001
     let index: u64 = 0
     for id in 0..p.nodes.len() {
         let n = p.nodes[id]
+        if sampled_path(n.kind) { cache_curve(mut clock,p,id,live) }
         if n.kind==SWITCHER { advance_switch(mut clock,p,id,ns,live,reset) }
         else if id<clock.takes.len() { clock.takes[id]=Take {} }
         if n.kind == CAMERA {
             advance_camera(mut clock,p,id,live,ns,delta,reset)
             continue
         }
-        if n.kind != TRIM || n.src == NONE {
+        if (n.kind != TRIM && n.kind != CURVE_POINTS) || n.src == NONE {
             if id < clock.paths.len() { clock.paths[id].source = NONE }
             continue
         }
-        cache_curve(mut clock,p,n.src)
+        cache_curve(mut clock,p,n.src,live)
         if clock.paths.len() <= id {
             clock.paths.reserve(id+1-clock.paths.len())
             while clock.paths.len() <= id { clock.paths.push(Travel {}) }
+        }
+        if n.kind == CURVE_POINTS {
+            let t = tuning(p,id)
+            let rate = point_speed(p,id,t,live)
+            let old = clock.paths[id]
+            let smooth = unpack(t.links[7]) != NONE
+            clock.paths[id] = if reset || old.source != n.src {
+                let distance = if smooth { 0.0 } else { ns.to_f64()*0.000000001*rate.to_f64() }
+                Travel { source: n.src,distance,rate }
+            } else { propel(old,rate,delta,smooth) }
+            continue
         }
         let t = trim_at(p,id)
         let sample = CurveSample { index,phase: t.phase*0.01,live: live.clone() }

@@ -1,0 +1,398 @@
+namespace vessel
+
+// Keep file names, palette search, the editor, and the MCP catalogue on the
+// same definitions. Slots 1, 3, 4, 6, 7 and 8 can be wired. Lane 5 is the
+// public group outlet and lane 2 is the node's ordinary pinnable control.
+priv const BEZIER_SEGMENT: u64 = 125
+priv const CURVE_POINTS: u64 = 126
+priv const DISTRIBUTE_FACES: u64 = 127
+priv const OFFSET_CURVE: u64 = 128
+priv const CURVE_RADIUS: u64 = 129
+priv const SPLINE_PARAMETER: u64 = 130
+priv const SUBDIVISION_SURFACE: u64 = 131
+priv const MESH_BEVEL: u64 = 132
+priv const EXTRUDE_FACES: u64 = 133
+priv const BEND: u64 = 134
+priv const MESH_POINTS: u64 = 135
+
+priv fn cage_node(k: u64) -> bool { k == SUBDIVISION_SURFACE || k == MESH_BEVEL || k == EXTRUDE_FACES }
+priv fn cage_input(k: u64) -> bool {
+    k == MESH_GRID || k == SUBDIVIDE || k == CUBE || k == ICO || k == CONE || k == CYLINDER ||
+        k == TORUS || k == TRANSFORM || k == JOIN || deformation(k) || cage_node(k)
+}
+priv fn mesh_field(k: u64) -> bool { trim_input(k) || k == VECTOR || k == NOISE_TEXTURE || k == FRACTAL }
+
+
+priv fn curve_profile(k: u64) -> bool { k == OFFSET_CURVE || k == CURVE_RADIUS }
+priv fn sampled_path(k: u64) -> bool { curve_profile(k) || k == BEZIER_SEGMENT }
+
+priv fn model_points(k: u64) -> bool { k == CURVE_POINTS || k == DISTRIBUTE_FACES || k == MESH_POINTS }
+
+priv fn model_kind(k: u64) -> bool { k >= BEZIER_SEGMENT && k <= MESH_POINTS }
+priv fn model_title(k: u64) -> str {
+    match k {
+        125 => "Bézier Segment"
+        126 => "Curve to Points"
+        127 => "Distribute Points on Faces"
+        128 => "Offset Curve"
+        129 => "Set Curve Radius"
+        130 => "Spline Parameter"
+        131 => "Subdivision Surface"
+        132 => "Mesh Bevel"
+        133 => "Extrude Faces"
+        134 => "Bend"
+        135 => "Mesh to Points"
+        _ => ""
+    }
+}
+priv fn model_summary(k: u64) -> str {
+    match k {
+        128 => "Run a parallel path or wind a strand around a curve."
+        129 => "Shape a sweep or an instance train with a taper and twist."
+        130 => "Read the normalized distance along a curve as a scalar field."
+        131 => "Refine a mesh with shared Catmull-Clark points or simple quad splits."
+        132 => "Cut back hard edges and bridge them with rounded strips and corner patches."
+        133 => "Raise selected faces individually or as a connected region."
+        134 => "Curve a mesh around its origin with a field-driven bend."
+        135 => "Place one oriented point per vertex, edge midpoint or polygon center."
+        127 => "Scatter seeded points over mesh surfaces or place one at each face center."
+        126 => "Space objects by arc length and turn them to follow the path."
+        125 => "Draw a cubic 3D path with two endpoints and two movable handles."
+        _ => ""
+    }
+}
+priv fn model_keywords(k: u64) -> str {
+    match k {
+        128 => "parallel path rails rope helix cable twist coil braid strand"
+        129 => "taper profile width thickness tip radius roll tilt twist"
+        130 => "factor length normalized progress time distance along path"
+        131 => "subdivide smooth surface catmull clark subsurf quads limit"
+        132 => "bevel mesh chamfer fillet round edges radius segments"
+        133 => "extrusion individual region face offset inset buildings towers terrain steps"
+        134 => "wind curve arc warp bend root tilt flex stems leaves grass"
+        135 => "mesh points vertices faces edges center midpoint normals domain corners windows"
+        127 => "scatter surface grass density random mesh faces normals seed foliage terrain windows spacing distance slope"
+        126 => "follow path tangent spacing instances rails train resample chain chord guide frame"
+        125 => "bezier segment cubic path handles spline"
+        _ => ""
+    }
+}
+priv fn model_usage(k: u64) -> str {
+    let summary = model_summary(k)
+    if k == MESH_POINTS { return "$summary Use a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus or edited mesh. Vertices average neighboring normals. Edges and faces keep the edge direction as local X in Z normal mode. Selection is a field above 0.5. Size is percent, roll is degrees and lift is in mesh units. Filter by the angle from +Y and enable Min distance to cull nearby points. Use Instance on Points downstream. Maximum 65,536 points." }
+    if k == BEND { return "$summary Curvature is degrees per local unit along the first axis, toward the second axis. Points at the origin stay fixed. Negative Weight reverses the bend. On an instanced prototype the field can be sampled once at its placement or at each local vertex. Use a subdivided shape. Keep width below the bend radius to avoid folding." }
+    if cage_node(k) {
+        let inputs = "Input can be a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus, another mesh operation or a Join of these. Apply materials after modeling. A cage supports up to 131,072 points and 262,144 corners."
+        return match k {
+            131 => "$summary Levels split each polygon into quads. Roundness blends from simple subdivision to full smoothing. Limit moves refined vertices to the limiting surface. Shading blends flat and smooth normals. $inputs"
+            132 => "$summary Width in hundredths of a mesh unit is the inset along each face. A Weight field multiplies it at each shared edge midpoint. Angle skips shallow bends. Segments controls roundness, Shading blends flat and smooth normals. Open boundaries stay open. $inputs"
+            _ => "$summary Height in hundredths of a mesh unit is multiplied by Offset and the optional signed face field. Selection above 0.5 keeps a face active. Individual shrinks each top by Inset. Region shares the mean vertex offset and builds perimeter walls. Axis chooses local direction. The original face moves, leaving no bottom. $inputs"
+        }
+    }
+    match k {
+        125 => "$summary All XYZ coordinates are absolute, in local units. Signals multiply the signed handle coordinates. Resolution sets the sweep segments. Feed Curve to Points, Trim Curve, Curve Tube, Ribbon or Flow on Curve."
+        128 => "$summary Distance is hundredths of one path unit. Phase is degrees around the tangent. A Phase signal adds one revolution per unit, Scene Time adds one per cycle. Turns winds around the path. Tip is the end distance in percent. A Profile field multiplies distance. Trim after profiling."
+        129 => "$summary Radius multiplies tube radius, ribbon width and Curve to Points size in percent. Start, Tip and Power shape the taper. Roll in degrees and Twist in turns rotate the frame. Profile multiplies radius by an optional per-sample field such as Spline Parameter through Float Curve. Trim after profiling."
+        130 => "$summary Zero at the first end and one at the last, multiplied by Factor/100. Use on a curve Profile or a field evaluated on Curve to Points. Closed loops omit the repeated endpoint. Other point domains use normalized site index."
+        127 => "$summary Feed one mesh, optionally transformed or deformed, with up to 65,536 triangles. Area samples the visible surface. Attached weights the undeformed triangles and keeps barycentric coordinates as they move. Centers places one per Grid cell or triangle, up to Count. Density multiplies a 0–1 probability field. Align follows the face normal with local Z, X or Y, or uses fixed world axes. Size and its variation are percent. Roll and spin variation are degrees. Lift offsets along the normal. The slope range is the angle between the normal and +Y. Min distance in local units rejects close sites in stable index order, so Count is an upper bound. Send the output to Instance on Points."
+        126 => "$summary Wire Points to Instance on Points. Count includes both ends of an open path. Positive Spacing overrides Count using floor(length/spacing) intervals in local path units, capped at 4096 points. A complete loop omits the repeated seam point. Align 0/1/2 follows the tangent with local Z/X/Y, 3 keeps world axes. Size scales the prototype in percent. Offset adds a fraction from a signal, or one turn per cycle of Scene Time. Roll adds one turn per field unit. Step roll in degrees can alternate links. Frame span samples that much arc length between two contacts, centering the copy between them and pointing along the chord. Zero uses the tangent. Closed loops wrap, open ends extend along the last tangent. Span and speed use percent and percent per second."
+        _ => summary.clone()
+    }
+}
+priv fn model_parameter(k: u64) -> str {
+    match k {
+        125 => "Resolution"
+        126 | 127 => "Count"
+        128 => "Distance"
+        129 => "Radius"
+        130 => "Factor"
+        131 => "Levels"
+        132 => "Width"
+        133 => "Height"
+        134 => "Curvature"
+        135 => "Size"
+        _ => ""
+    }
+}
+priv fn model_value(k: u64) -> u32 {
+    match k {
+        125 => 128
+        126 => 16
+        127 => 200
+        128 => 8
+        131 => 2
+        132 => 6
+        133 => 20
+        134 => 45
+        135 => 8
+        _ => 100
+    }
+}
+priv fn model_bounds(k: u64) -> (f32,f32) {
+    match k {
+        125 => (4.0,512.0)
+        126 => (1.0,4096.0)
+        127 => (1.0,65536.0)
+        128 => (0.0,300.0)
+        129 | 130 | 133 => (0.0,500.0)
+        131 => (0.0,5.0)
+        132 => (0.0,100.0)
+        134 => (0.0,720.0)
+        135 => (0.0,500.0)
+        _ => (0.0,100.0)
+    }
+}
+priv fn model_rows(k: u64) -> u64 {
+    match k {
+        125 => 12
+        126 => 9
+        127 => 12
+        128 => 4
+        129 | 133 => 6
+        131 | 134 => 3
+        135 => 11
+        132 => 4
+        _ => 0
+    }
+}
+priv const HANDLE_ROWS: [u64;12] = [9,10,11,1,3,4,6,7,8,12,13,14]
+priv const CURVE_POINT_ROWS: [u64;9] = [10,6,1,4,7,3,8,9,11]
+priv const FACE_SITE_ROWS: [u64;12] = [9,10,1,6,8,3,7,4,11,12,13,14]
+priv const MESH_SITE_ROWS: [u64;11] = [9,10,1,8,3,7,4,11,12,13,14]
+priv const PROFILE_ROWS: [u64;6] = [1,3,4,6,7,8]
+priv const SURFACE_ROWS: [u64;3] = [1,9,3]
+priv const BEVEL_ROWS: [u64;4] = [1,6,3,4]
+priv const EXTRUDE_ROWS: [u64;6] = [9,10,1,3,4,6]
+priv fn model_slot(k: u64,index: u64) -> u64 {
+    if k == BEND { return if index == 0 { 9 } else if index == 1 { 10 } else { 1 } }
+    if k == SUBDIVISION_SURFACE { return SURFACE_ROWS[index] }
+    if k == MESH_BEVEL { return BEVEL_ROWS[index] }
+    if k == EXTRUDE_FACES { return EXTRUDE_ROWS[index] }
+    if curve_profile(k) { return PROFILE_ROWS[index] }
+    if k == MESH_POINTS { return MESH_SITE_ROWS[index] }
+    if k == DISTRIBUTE_FACES { return FACE_SITE_ROWS[index] }
+    if k == CURVE_POINTS { return CURVE_POINT_ROWS[index] }
+    if k == BEZIER_SEGMENT { return HANDLE_ROWS[index] }
+    NONE
+}
+
+priv struct ModelDial {
+    key: str
+    label: str
+    lo: f32 = -5.0
+    hi: f32 = 5.0
+    initial: f32 = 0.0
+    integer: bool = false
+}
+priv fn model_dial(k: u64,slot: u64) -> ModelDial {
+    if k == BEND {
+        return match slot {
+            9 => ModelDial { key: "plane",label: "Plane",lo: 0.0,hi: 5.0,integer: true }
+            10 => ModelDial { key: "domain",label: "Sample",lo: 0.0,hi: 1.0,integer: true }
+            _ => ModelDial { key: "weight",label: "Weight",lo: -200.0,hi: 200.0,initial: 100.0 }
+        }
+    }
+    if k == SUBDIVISION_SURFACE {
+        return match slot {
+            1 => ModelDial { key: "roundness",label: "Roundness",lo: 0.0,hi: 100.0,initial: 100.0 }
+            9 => ModelDial { key: "limit_surface",label: "Limit",lo: 0.0,hi: 1.0,initial: 1.0,integer: true }
+            _ => ModelDial { key: "shading",label: "Shading",lo: 0.0,hi: 100.0,initial: 100.0 }
+        }
+    }
+    if k == MESH_BEVEL {
+        return match slot {
+            1 => ModelDial { key: "weight",label: "Weight",lo: 0.0,hi: 300.0,initial: 100.0 }
+            6 => ModelDial { key: "segments",label: "Segments",lo: 1.0,hi: 8.0,initial: 3.0,integer: true }
+            3 => ModelDial { key: "angle",label: "Angle",lo: 0.0,hi: 180.0,initial: 30.0 }
+            _ => ModelDial { key: "shading",label: "Shading",lo: 0.0,hi: 100.0,initial: 100.0 }
+        }
+    }
+    if k == EXTRUDE_FACES {
+        return match slot {
+            9 => ModelDial { key: "mode",label: "Mode",lo: 0.0,hi: 1.0,integer: true }
+            10 => ModelDial { key: "axis",label: "Axis",lo: 0.0,hi: 3.0,integer: true }
+            1 => ModelDial { key: "offset",label: "Offset",lo: -300.0,hi: 300.0,initial: 100.0 }
+            3 => ModelDial { key: "selection",label: "Selection",lo: 0.0,hi: 100.0,initial: 100.0 }
+            4 => ModelDial { key: "inset",label: "Inset",lo: 0.0,hi: 99.0 }
+            _ => ModelDial { key: "shading",label: "Shading",lo: 0.0,hi: 100.0 }
+        }
+    }
+    if k == BEZIER_SEGMENT {
+        return match slot {
+            9 => ModelDial { key: "start_x",label: "Start X",initial: -1.0 }
+            10 => ModelDial { key: "start_y",label: "Start Y",initial: -0.35 }
+            11 => ModelDial { key: "start_z",label: "Start Z" }
+            1 => ModelDial { key: "handle1_x",label: "Handle 1 X",initial: -0.4 }
+            3 => ModelDial { key: "handle1_y",label: "Handle 1 Y",initial: 0.95 }
+            4 => ModelDial { key: "handle1_z",label: "Handle 1 Z",initial: 0.7 }
+            6 => ModelDial { key: "handle2_x",label: "Handle 2 X",initial: 0.4 }
+            7 => ModelDial { key: "handle2_y",label: "Handle 2 Y",initial: -0.95 }
+            8 => ModelDial { key: "handle2_z",label: "Handle 2 Z",initial: -0.7 }
+            12 => ModelDial { key: "end_x",label: "End X",initial: 1.0 }
+            13 => ModelDial { key: "end_y",label: "End Y",initial: 0.35 }
+            _ => ModelDial { key: "end_z",label: "End Z" }
+        }
+    }
+    if k == CURVE_POINTS {
+        return match slot {
+            10 => ModelDial { key: "align",label: "Align",lo: 0.0,hi: 3.0,integer: true }
+            6 => ModelDial { key: "size",label: "Size",lo: 0.0,hi: 500.0,initial: 8.0 }
+            1 => ModelDial { key: "offset",label: "Offset",lo: -100.0,hi: 100.0 }
+            4 => ModelDial { key: "span",label: "Span",lo: 0.0,hi: 100.0,initial: 100.0 }
+            7 => ModelDial { key: "speed",label: "Speed",lo: -100.0,hi: 100.0 }
+            3 => ModelDial { key: "roll",label: "Roll",lo: -360.0,hi: 360.0 }
+            8 => ModelDial { key: "step_roll",label: "Step roll",lo: -360.0,hi: 360.0 }
+            11 => ModelDial { key: "frame_span",label: "Frame span",lo: 0.0,hi: 5.0 }
+            _ => ModelDial { key: "spacing",label: "Spacing",lo: 0.0,hi: 5.0 }
+        }
+    }
+    if k == MESH_POINTS {
+        return match slot {
+            9 => ModelDial { key: "domain",label: "Domain",lo: 0.0,hi: 2.0,integer: true }
+            10 => ModelDial { key: "align",label: "Align",lo: 0.0,hi: 3.0,integer: true }
+            1 => ModelDial { key: "selection",label: "Selection",lo: 0.0,hi: 100.0,initial: 100.0 }
+            7 => ModelDial { key: "roll_jitter",label: "Vary roll",lo: 0.0,hi: 360.0 }
+            8 => ModelDial { key: "size_jitter",label: "Vary size",lo: 0.0,hi: 100.0 }
+            _ => model_dial(DISTRIBUTE_FACES,slot)
+        }
+    }
+    if k == DISTRIBUTE_FACES {
+        return match slot {
+            9 => ModelDial { key: "mode",label: "Placement",lo: 0.0,hi: 2.0,integer: true }
+            10 => ModelDial { key: "align",label: "Align",lo: 0.0,hi: 3.0,initial: 2.0,integer: true }
+            1 => ModelDial { key: "density",label: "Density",lo: 0.0,hi: 100.0,initial: 100.0 }
+            6 => ModelDial { key: "size",label: "Size",lo: 0.0,hi: 500.0,initial: 5.0 }
+            8 => ModelDial { key: "size_jitter",label: "Vary size",lo: 0.0,hi: 100.0,initial: 20.0 }
+            3 => ModelDial { key: "roll",label: "Roll",lo: -360.0,hi: 360.0 }
+            7 => ModelDial { key: "roll_jitter",label: "Vary roll",lo: 0.0,hi: 360.0,initial: 360.0 }
+            4 => ModelDial { key: "lift",label: "Lift",lo: -2.0,hi: 2.0 }
+            12 => ModelDial { key: "min_distance",label: "Min distance",lo: 0.0,hi: 5.0 }
+            13 => ModelDial { key: "min_slope",label: "Min slope",lo: 0.0,hi: 180.0 }
+            14 => ModelDial { key: "max_slope",label: "Max slope",lo: 0.0,hi: 180.0,initial: 180.0 }
+            _ => ModelDial { key: "seed",label: "Seed",lo: 0.0,hi: 9999.0,integer: true,initial: 1.0 }
+        }
+    }
+    if curve_profile(k) {
+        if slot == 1 { return ModelDial { key: "profile",label: "Profile",lo: 0.0,hi: 200.0,initial: 100.0 } }
+        if k == OFFSET_CURVE {
+            return match slot {
+                3 => ModelDial { key: "turns",label: "Turns",lo: -24.0,hi: 24.0 }
+                4 => ModelDial { key: "phase",label: "Phase",lo: -360.0,hi: 360.0 }
+                _ => ModelDial { key: "tip",label: "Tip",lo: 0.0,hi: 500.0,initial: 100.0 }
+            }
+        }
+        return match slot {
+            3 => ModelDial { key: "start",label: "Start",lo: 0.0,hi: 500.0,initial: 100.0 }
+            4 => ModelDial { key: "tip",label: "Tip",lo: 0.0,hi: 500.0,initial: 100.0 }
+            6 => ModelDial { key: "power",label: "Power",lo: 0.1,hi: 6.0,initial: 1.0 }
+            7 => ModelDial { key: "roll",label: "Roll",lo: -360.0,hi: 360.0 }
+            _ => ModelDial { key: "twist",label: "Twist",lo: -24.0,hi: 24.0 }
+        }
+    }
+    ModelDial { key: "",label: "" }
+}
+priv fn model_tuning(k: u64) -> Tuning {
+    let t = Tuning {}
+    for j in 0..model_rows(k) {
+        let slot = model_slot(k,j)
+        t.values[slot] = model_dial(k,slot).initial
+    }
+    t
+}
+priv fn model_inlet(k: u64,lane: u64) -> bool {
+    if k == MESH_POINTS { return lane <= 4 || lane == 7 || lane == 8 }
+    if k == BEND { return lane <= 2 }
+    if k == SUBDIVISION_SURFACE { return lane <= 3 }
+    if k == MESH_BEVEL || k == EXTRUDE_FACES { return lane <= 4 || lane == 6 }
+    if k == SPLINE_PARAMETER { return lane == 2 }
+    if k == OFFSET_CURVE { return lane <= 4 || lane == 6 }
+    if k == CURVE_RADIUS || model_points(k) { return lane <= 8 && lane != OUTLET }
+    if k == BEZIER_SEGMENT { return lane > 0 && lane <= 8 && lane != OUTLET }
+    false
+}
+priv fn model_port(k: u64,lane: u64) -> str {
+    if k == BEND && (lane == 0 || lane == OUTLET) { return "Geometry" }
+    if cage_node(k) && (lane == 0 || lane == OUTLET) { return "Mesh" }
+    if lane == OUTLET && k == SPLINE_PARAMETER { return "Factor" }
+    if lane == OUTLET { return if model_points(k) { "Points" } else { "Curve" } }
+    if lane == 2 { return model_parameter(k) }
+    if lane == 0 && (k == CURVE_POINTS || curve_profile(k)) { return "Curve" }
+    if lane == 0 && (k == DISTRIBUTE_FACES || k == MESH_POINTS) { return "Mesh" }
+    model_dial(k,lane).label
+}
+priv fn tuned_link(k: u64,lane: u64) -> bool {
+    lane >= 3 && lane <= 8 && lane != OUTLET && (k == BURST || model_inlet(k,lane))
+}
+priv fn model_choice(k: u64,slot: u64) -> bool {
+    (model_points(k) && slot == 10) || ((k == DISTRIBUTE_FACES || k == MESH_POINTS) && slot == 9) ||
+        (k == SUBDIVISION_SURFACE && slot == 9) || ((k == EXTRUDE_FACES || k == BEND) && (slot == 9 || slot == 10))
+}
+priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
+    if k == BEND {
+        if slot == 9 { return match value.to_u64() { 0 => "Y to X",1 => "Y to Z",2 => "X to Y",3 => "X to Z",4 => "Z to X",_ => "Z to Y" } }
+        if slot == 10 { return if value == 0.0 { "Site" } else { "Vertex" } }
+        return "$amount%"
+    }
+    if cage_node(k) {
+        if k == MESH_BEVEL && slot == 6 { return amount.clone() }
+        if k == MESH_BEVEL && slot == 3 { return "$amount°" }
+        if k == SUBDIVISION_SURFACE && slot == 9 { return if value == 0.0 { "Off" } else { "On" } }
+        if k == EXTRUDE_FACES && slot == 9 { return if value == 0.0 { "Individual" } else { "Region" } }
+        if k == EXTRUDE_FACES && slot == 10 { return match value.to_u64() { 0 => "Normal",1 => "X",2 => "Y",_ => "Z" } }
+        return "$amount%"
+    }
+    if k == OFFSET_CURVE {
+        if slot == 4 { return "$amount°" }
+        if slot == 3 { return amount.clone() }
+        return "$amount%"
+    }
+    if k == CURVE_RADIUS {
+        if slot == 7 { return "$amount°" }
+        if slot == 6 || slot == 8 { return amount.clone() }
+        return "$amount%"
+    }
+    if k == MESH_POINTS && slot == 9 { return match value.to_u64() { 0 => "Vertices",1 => "Edges",_ => "Faces" } }
+    if k == DISTRIBUTE_FACES || k == MESH_POINTS {
+        if slot == 9 { return match value.to_u64() { 0 => "Area",1 => "Attached",_ => "Centers" } }
+        if slot == 10 { return match value.to_u64() { 0 => "Z normal",1 => "X normal",2 => "Y normal",_ => "Fixed" } }
+        if slot == 3 || slot == 7 || slot == 13 || slot == 14 { return "$amount°" }
+        if slot == 4 || slot == 11 { return amount.clone() }
+        if slot == 12 { return if value == 0.0 { "Off" } else { amount.clone() } }
+        return "$amount%"
+    }
+    if k == CURVE_POINTS {
+        if slot == 10 {
+            return match value.to_u64() { 0 => "Z tangent",1 => "X tangent",2 => "Y tangent",_ => "Fixed" }
+        }
+        if slot == 9 { return if value == 0.0 { "By count" } else { amount.clone() } }
+        if slot == 11 { return if value == 0.0 { "Tangent" } else { amount.clone() } }
+        if slot == 7 { return "$amount%/s" }
+        if slot == 3 || slot == 8 { return "$amount°" }
+        return "$amount%"
+    }
+    amount.clone()
+}
+priv fn model_options(k: u64,slot: u64) -> str {
+    let label = tuning_label(k,slot)
+    let text = label.clone()
+    for i in 0..(model_dial(k,slot).hi.to_u64()+1) {
+        let choice = tuning_text(k,slot,i.to_f32())
+        text = "$text  $i $choice"
+    }
+    move text
+}
+priv fn model_caption(k: u64) -> str {
+    match k {
+        125 => "Bézier"
+        126 => "Curve Points"
+        127 => "Face Points"
+        128 => "Offset"
+        129 => "Radius"
+        130 => "Spline Factor"
+        131 => "Subdivide"
+        132 => "Bevel"
+        133 => "Extrude"
+        135 => "Mesh Points"
+        _ => model_title(k)
+    }
+}

@@ -15,6 +15,9 @@ priv struct ArcMap {
     spans: u64 = 0
     distance: Vec<f32> = []
     points: Vec<Point> = []
+    controls: [V3;4] = [V3 {};4]
+    frames: Vec<FramePoint> = []
+    stamp: Vec<f32> = []
 }
 
 // Match the five uniform cubic spans in pathFrame. Arc and Helix already
@@ -33,9 +36,11 @@ priv fn spline_sample(i: u64,u: f32,detail: u16) -> V3 {
         z: scale*(a*z[i]+b*z[i+1]+c*z[i+2]+d*z[i+3]) }
 }
 
-priv fn arc_map(p: Patch,src: u64) -> ArcMap {
+priv fn arc_map(p: Patch,src: u64,live: Signals = Signals {}) -> ArcMap {
     if src >= p.nodes.len() { return ArcMap {} }
     let n = p.nodes[src]
+    if curve_profile(n.kind) { return profile_map(p,src,live) }
+    if n.kind == BEZIER_SEGMENT { return bezier_map(bezier_controls(p,src,live)) }
     let detail = primitive_detail(n)
     let map = ArcMap { kind: n.kind,detail,closed: n.kind == ARC && detail == 360 }
     if n.kind == SVG_PATH {
@@ -77,14 +82,31 @@ priv fn arc_map(p: Patch,src: u64) -> ArcMap {
 
 // Cache the stationary map, including while audio changes the clock. The
 // same table is reused for every consumer of the curve on this board.
-priv fn cache_curve(mut clock: CurveClock,p: Patch,src: u64) {
+priv fn cache_curve(mut clock: CurveClock,p: Patch,src: u64,live: Signals = Signals {}) {
     if src >= p.nodes.len() || !original_path(p.nodes[src].kind) { return }
     if clock.maps.len() <= src {
         clock.maps.reserve(src+1-clock.maps.len())
         while clock.maps.len() <= src { clock.maps.push(ArcMap {}) }
     }
     let n = p.nodes[src]
-    if clock.maps[src].kind != n.kind || clock.maps[src].detail != primitive_detail(n) {
+    if curve_profile(n.kind) {
+        let stamp = profile_stamp(p,src,live)
+        if clock.maps[src].kind != n.kind || clock.maps[src].stamp != stamp {
+            if profile_segments(p,src,live) == 0 || n.src >= p.nodes.len() || !original_path(p.nodes[n.src].kind) {
+                clock.maps[src] = ArcMap {}
+                return
+            }
+            cache_curve(mut clock,p,n.src,live)
+            let next = profiled_path(p,src,clock.maps[n.src],live)
+            next.stamp = move stamp
+            clock.maps[src] = move next
+        }
+    } else if n.kind == BEZIER_SEGMENT {
+        let controls = bezier_controls(p,src,live)
+        if clock.maps[src].kind != n.kind || clock.maps[src].controls != controls {
+            clock.maps[src] = bezier_map(controls)
+        }
+    } else if clock.maps[src].kind != n.kind || clock.maps[src].detail != primitive_detail(n) {
         clock.maps[src] = arc_map(p,src)
     }
 }
@@ -108,6 +130,7 @@ priv fn pack_arc(map: ArcMap,cut: Cut,segments: u64,at: u64,mut data: buf<f32>) 
         if map.distance.len()>0 { map.distance[map.distance.len()-1] } else { 0.0 },map.detail.to_f32()]
     for i in 0..header.len() { std.buf.set(mut data,at+i,header[i]) }
     for i in 0..map.distance.len() { std.buf.set(mut data,at+16+i,map.distance[i]) }
+    if !map.frames.is_empty() { return store_frames(map,at,mut data) }
     for i in 0..map.points.len() {
         std.buf.set(mut data,at+TRIM_POINTS+2*i,map.points[i].x)
         std.buf.set(mut data,at+TRIM_POINTS+2*i+1,map.points[i].y)
@@ -116,17 +139,21 @@ priv fn pack_arc(map: ArcMap,cut: Cut,segments: u64,at: u64,mut data: buf<f32>) 
 }
 
 priv fn pack_trim(p: Patch,id: u64,live: Signals,clock: CurveClock,at: u64,mut data: buf<f32>) -> bool {
-    if id >= p.nodes.len() || p.nodes[id].kind != TRIM { return false }
-    let src = p.nodes[id].src
+    if id >= p.nodes.len() { return false }
+    let trimmed = p.nodes[id].kind == TRIM
+    let src = if trimmed { p.nodes[id].src } else { id }
     if src >= p.nodes.len() || !original_path(p.nodes[src].kind) { return false }
     let path = p.nodes[src]
-    let segments = if path.kind == SVG_PATH && at == TRIM_SHAPE { 512 } else { driven(p,path,live).to_u64() }
+    let segments = if curve_profile(path.kind) { profile_segments(p,src,live) } else if path.kind == SVG_PATH && at == TRIM_SHAPE { 512 } else { driven(p,path,live).to_u64() }
     if segments < 2 || segments > 512 { return false }
-    let .Some(cut) = trim_cut(p,id,live,clock) else { return false }
-    if src < clock.maps.len() && clock.maps[src].kind == path.kind {
+    let cut = Cut { span: 1.0 }
+    if trimmed { cut = trim_cut(p,id,live,clock) ?? return false }
+    if src < clock.maps.len() && clock.maps[src].kind == path.kind &&
+       (!curve_profile(path.kind) || clock.maps[src].stamp == profile_stamp(p,src,live)) &&
+       (path.kind != BEZIER_SEGMENT || clock.maps[src].controls == bezier_controls(p,src,live)) {
         return pack_arc(clock.maps[src],cut,segments,at,mut data)
     }
-    pack_arc(arc_map(p,src),cut,segments,at,mut data)
+    pack_arc(arc_map(p,src,live),cut,segments,at,mut data)
 }
 
 // Wrapped open paths have two independent ranges in one draw. Each range
@@ -151,7 +178,7 @@ priv fn trim_topology(mut data: buf<f32>,solid: bool) -> u64 {
 
 priv fn trimmed_mesh(p: Patch,id: u64,proto: Node,live: Signals,clock: CurveClock,mut data: buf<f32>,flat: bool = false) -> u64 {
     if !pack_trim(p,id,live,clock,TRIM_SHAPE,mut data) { return 0 }
-    let src = p.nodes[id].src
+    let src = if p.nodes[id].kind == TRIM { p.nodes[id].src } else { id }
     let native = if curve_sweep(proto.kind) { Node { src,..proto } } else { p.nodes[src] }
     if curve_mesh(p,native,live,mut data) == 0 { return 0 }
     std.buf.set(mut data,302,TRIM.to_f32())

@@ -1,0 +1,45 @@
+namespace vessel
+
+// Retain mesh buffers for exactly the same lifetime as the other per-frame
+// resources. The command buffer owns its reads after a board is replaced.
+// Material, camera and instance changes do not invalidate the baked mesh.
+priv const CAGE_BUFFER: u64 = 5
+priv fn cage_storage(entries: Vec<LayerHistory>,m: PackedMesh) -> Option<Obj> {
+    for h in entries {
+        if h.motion.mode == CAGE_BUFFER && h.cage_key == m.key { return .Some(h.texture) }
+    }
+    .None
+}
+priv fn upload_cage(gpu: Renderer,m: PackedMesh,mut next: Vec<LayerHistory>) -> bool needs { Metal } {
+    if m.data.is_empty() || cage_storage(next,m).is_some() { return true }
+    let buffer = if cage_storage(gpu.trails,m) is .Some(old) { Metal.retain(old) }
+    else {
+        let .Some(storage) = Metal.drawBuffer(gpu.device,m.data[0..m.data.len()],m.data.len()*4,0) else { return false }
+        storage
+    }
+    next.push(LayerHistory { path: 0,texture: buffer,motion: Motion { mode: CAGE_BUFFER },cage_key: m.key.clone() })
+    true
+}
+priv fn packed_draw(mesh: Mesh) -> bool { mesh.cage.points > 0 || mesh.motion.mode == MODEL_SITES }
+
+priv fn cage_shader() -> str {
+    """
+bool modeledMesh(constant float *d) {
+    return d[0]==$SUBDIVISION_SURFACE || d[0]==$MESH_BEVEL || d[0]==$EXTRUDE_FACES;
+}
+float3 modelVertex(uint v,constant float *d,thread float3 &normal,constant float *shot,device const float4 *mesh) {
+    if(!modeledMesh(d)) return unitMesh(v,d,normal,shot);
+    normal=mesh[2*v+1].xyz;
+    return mesh[2*v].xyz;
+}
+float3 directMeshTarget(uint v,constant Params &u,constant float *d,constant float *samples,
+                         constant float *ram,texture3d<half> lattice,device const float4 *mesh,
+                         thread float3 &normal,thread float3 &pattern,thread float3 &objectNormal) {
+    pattern=mesh[2*v].xyz;
+    objectNormal=mesh[2*v+1].xyz;
+    float3 p=transformPosition(d+308,pattern*d[300]);
+    normal=transformVector(d+308,objectNormal);
+    return deform(p,normal,p,false,uint(d[373]),uint(d[374]),0,u.time,d,samples,ram,lattice);
+}
+"""
+}

@@ -59,7 +59,7 @@ priv fn scrub_tip(s: State) -> str {
         if n.kind==FLOAT_CURVE && y>=BODY_START && y<BODY_START+CURVE_CHART {
             return "Drag the end points and the two Bézier handles"
         }
-        if event_node(n.kind) && tune_hit(n,y)!=NONE {
+        if (event_node(n.kind) || model_kind(n.kind)) && tune_hit(n,y)!=NONE {
             let slot=tune_hit(n,y)
             if slot==TUNE_FOLD {return "Show or hide motion, lifetime, variation and launch controls"}
             if slot==17 {return "Zero gives each node its own random stream"}
@@ -159,7 +159,7 @@ priv fn typed_value(k: u64,detail: bool,input: str) -> Option<u64> {
         }
     } else if k == EXPOSURE { x*100.0+400.0 }
     else if point_kind(k) { x/500.0 }
-    else if k == SMOOTH_UNION || curve_sweep(k) || k == SOLIDIFY || k == PROXIMITY || k == MATH || k == VECTOR || k == TRAIL || k == LFO { x*100.0 }
+    else if k == EXTRUDE_FACES || k == MESH_BEVEL || k == OFFSET_CURVE || k == SMOOTH_UNION || curve_sweep(k) || k == SOLIDIFY || k == PROXIMITY || k == MATH || k == VECTOR || k == TRAIL || k == LFO { x*100.0 }
     else if k == VOLUME_NOISE || k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI { x*10.0 }
     else { x }
     let (lo,hi) = value_limits(k,detail)
@@ -232,13 +232,14 @@ priv fn value_window(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     let n = s.patch.nodes[edit.id]
     let k = n.kind
     let tuned=edit.tune!=NONE
+    let choice=tuned && model_choice(k,edit.tune)
     let tempo=tuned && k==TRIGGER_DELAY && edit.tune==4
     let camera = edit.camera_lane != NONE
     let trim = edit.trim_lane != NONE
     let loop_mode = edit.trim_lane == 9
-    let (lo,hi) = if tempo {(0u64,6u64)} else if loop_mode { (0u64,2u64) } else { value_limits(k,edit.detail) }
-    let choices = tempo || loop_mode || edit_choices(k,edit.detail)
-    let value = if tempo {tuning(s.patch,edit.id).values[4].to_u64()} else if loop_mode { trim_at(s.patch,edit.id).loop_mode.to_u64() } else if edit.detail { n.detail.to_u64() } else { n.value.to_u64() }
+    let (lo,hi) = if choice { (0u64,model_dial(k,edit.tune).hi.to_u64()) } else if tempo {(0u64,6u64)} else if loop_mode { (0u64,2u64) } else { value_limits(k,edit.detail) }
+    let choices = choice || tempo || loop_mode || edit_choices(k,edit.detail)
+    let value = if choice || tempo {tuning(s.patch,edit.id).values[edit.tune].to_u64()} else if loop_mode { trim_at(s.patch,edit.id).loop_mode.to_u64() } else if edit.detail { n.detail.to_u64() } else { n.value.to_u64() }
     let current = if tuned {tuning_text(k,edit.tune,tuning(s.patch,edit.id).values[edit.tune])} else if camera { camera_text(edit.camera_lane,camera_read(camera_at(s.patch,edit.id),edit.camera_lane)) } else if trim { trim_text(edit.trim_lane,trim_read(n,trim_at(s.patch,edit.id),edit.trim_lane)) } else { value_caption(k,edit.detail,value) }
     let name = if tuned {tuning_label(k,edit.tune)} else if camera { camera_name(edit.camera_lane) } else if trim { trim_name(edit.trim_lane) } else if edit.detail { detail_name(k) } else if k == CONTROL { control_name(s.patch,edit.id) } else { parameter(k) }
     let width: f32 = if choices { 198.0 } else { 284.0 }
@@ -260,7 +261,7 @@ priv fn value_window(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
                 }
                 if choices {
                     for j in lo..(hi+1) {
-                        button(mut v,"pick$j",if tempo {sync_label(j)} else if loop_mode { trim_text(9,j.to_f32()) } else { value_caption(k,edit.detail,j) },width-24.0,.Amount(.Choose(j)),j==value)
+                        button(mut v,"pick$j",if choice {tuning_text(k,edit.tune,j.to_f32())} else if tempo {sync_label(j)} else if loop_mode { trim_text(9,j.to_f32()) } else { value_caption(k,edit.detail,j) },width-24.0,.Amount(.Choose(j)),j==value)
                     }
                 } else {
                     let valid = edit.text.trim().is_empty() || (if tuned {typed_tune(k,edit.tune,edit.text).is_some()} else if camera { typed_camera(edit.camera_lane,edit.text).is_some() } else if trim { typed_trim(edit.trim_lane,edit.text).is_some() } else { typed_value(k,edit.detail,edit.text).is_some() })

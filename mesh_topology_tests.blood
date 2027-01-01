@@ -1,0 +1,116 @@
+namespace vessel
+
+priv fn check_mesh(m: Cage,v: u64,e: u64,f: u64,t: u64,closed: bool) {
+    let .Ok(links) = cage_links(m) else { assert false; return }
+    assert m.points.len() == v && links.edges.len() == e && m.faces.len() == f
+    assert m.corners.len()-2*m.faces.len() == t
+    for ring in m.faces {
+        assert v_length(poly_area(m,ring)) > 0.00000001
+    }
+    if closed { for edge in links.edges { assert edge.right != NONE } }
+}
+
+test "mesh cages share edges and orient all sides of each primitive" {
+    let cube = cube_cage(1.0)
+    check_mesh(cube,8,12,6,12,true)
+    let .Ok(grid) = grid_cage(4,3) else { assert false; return }
+    check_mesh(grid,12,17,6,12,false)
+    let a = lathe_cage(12,1.0,false)
+    check_mesh(a,24,36,14,44,true)
+    let b = lathe_cage(9,1.2,true)
+    check_mesh(b,10,18,10,16,true)
+    let .Ok(ring) = torus_cage(12,8,0.2) else { assert false; return }
+    check_mesh(ring,96,192,96,192,true)
+    let .Ok(sphere) = ico_cage(0.7,3) else { assert false; return }
+    check_mesh(sphere,162,480,320,320,true)
+    for m in [cube,a,b,sphere] {
+        for f in m.faces { assert v_dot(poly_normal(m,f),poly_center(m,f)) > 0.0 }
+    }
+}
+test "Catmull-Clark matches non-limit Blender unit cube stencils at two levels" {
+    let .Ok(one) = subdivide_cage(cube_cage(1.0),1,1.0,false) else { assert false; return }
+    check_mesh(one,26,48,24,48,true)
+    assert near_cut(one.points[0].x,-0.277778)
+    assert near_cut(one.points[20].z,-0.5)
+    let .Ok(two) = subdivide_cage(cube_cage(1.0),2,1.0,false) else { assert false; return }
+    check_mesh(two,98,192,96,192,true)
+    assert near_cut(two.points[0].y,-0.254630)
+    assert near_cut(two.points[20].z,-0.439236)
+    let .Ok(limit) = subdivide_cage(cube_cage(1.0),1,1.0,true) else { assert false; return }
+    assert near_cut(limit.points[0].x,-0.25)
+    assert near_cut(limit.points[20].z,-0.419753)
+}
+test "Catmull-Clark respects open boundaries, simple interpolation and limits" {
+    let .Ok(grid) = grid_cage(4,3) else { assert false; return }
+    let .Ok(simple) = refine_cage(grid,0.0) else { assert false; return }
+    check_mesh(simple,35,58,24,48,false)
+    assert simple.points[0] == grid.points[0]
+    let .Ok(smooth) = refine_cage(grid,1.0) else { assert false; return }
+    assert near_cut(smooth.points[0].x,-0.5+1.0/24.0) && near_cut(smooth.points[0].y,-0.4375)
+    assert near_cut(smooth.points[5].x,grid.points[5].x)
+    assert grid_cage(513,513) is .Err(_)
+    let .Ok(dense) = grid_cage(130,130) else { assert false; return }
+    assert refine_cage(dense,1.0) is .Err(_)
+}
+
+test "face extrusion reproduces Blender individual and region counts on a 4 by 3 grid and unit cube" {
+    let .Ok(grid) = grid_cage(4,3) else { assert false; return }
+    let edits = face_offsets(grid,0.2)
+    let .Ok(one) = extrude_singles(grid,edits) else { assert false; return }
+    check_mesh(one,36,65,30,60,false)
+    let .Ok(united) = extrude_region(grid,edits) else { assert false; return }
+    check_mesh(united,22,37,16,32,false)
+    for f in 0..6 {
+        assert near_cut(poly_center(one,one.faces[f]).z,0.2)
+        assert near_cut(poly_center(united,united.faces[f]).z,0.2)
+    }
+    let cube = cube_cage(1.0)
+    let faces = face_offsets(cube,0.2)
+    let .Ok(each) = extrude_singles(cube,faces) else { assert false; return }
+    check_mesh(each,32,60,30,60,true)
+    let .Ok(all) = extrude_region(cube,faces) else { assert false; return }
+    check_mesh(all,8,12,6,12,true)
+    assert near_cut(all.points[0].x,-0.566667)
+    faces[0].selected = false
+    let .Ok(open) = extrude_region(cube,faces) else { assert false; return }
+    check_mesh(open,12,20,10,20,true)
+}
+
+test "mesh bevel bridges hard edges with shared quarter circles and blends each corner" {
+    let cube = cube_cage(1.0)
+    let .Ok(links) = cage_links(cube) else { assert false; return }
+    let width = std.Vec.filled<f32>(12,0.1)
+    for steps in [1u64,2,3,4,8] {
+        let .Ok(m) = bevel_cage(cube,links,width,steps,0.52) else { assert false; return }
+        match steps {
+            1 => check_mesh(m,24,48,26,44,true)
+            2 => check_mesh(m,56,108,54,108,true)
+            3 => check_mesh(m,96,192,98,188,true)
+            4 => check_mesh(m,152,300,150,300,true)
+            _ => check_mesh(m,488,972,486,972,true)
+        }
+        for p in m.points {
+            let x = std.f32.max(0.0,std.f32.abs(p.x)-0.4)
+            let y = std.f32.max(0.0,std.f32.abs(p.y)-0.4)
+            let z = std.f32.max(0.0,std.f32.abs(p.z)-0.4)
+            assert near_cut(std.f32.sqrt(x*x+y*y+z*z),0.1)
+        }
+        for f in m.faces { assert v_dot(poly_normal(m,f),poly_center(m,f)) > 0.0 }
+    }
+}
+
+test "bevel welds cylinder rims and keeps caps, boundaries and a second subdivision connected" {
+    let m = lathe_cage(24,0.1,false)
+    let .Ok(links) = cage_links(m) else { assert false; return }
+    let width = std.Vec.filled<f32>(links.edges.len(),0.2)
+    let .Ok(result) = bevel_cage(m,links,width,3,0.52) else { assert false; return }
+    check_mesh(result,192,360,170,380,true)
+    let .Ok(smoothed) = refine_cage(result,1.0) else { assert false; return }
+    let .Ok(final_links) = cage_links(smoothed) else { assert false; return }
+    for e in final_links.edges { assert e.right != NONE }
+    let .Ok(grid) = grid_cage(5,6) else { assert false; return }
+    let .Ok(flat) = cage_links(grid) else { assert false; return }
+    let w = std.Vec.filled<f32>(flat.edges.len(),0.1)
+    let .Ok(still) = bevel_cage(grid,flat,w,4,0.0) else { assert false; return }
+    assert still.points == grid.points && still.corners == grid.corners
+}

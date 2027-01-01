@@ -1,0 +1,40 @@
+namespace vessel
+
+priv fn frame_shader() -> str {
+    """
+float3 readFrame3(constant float *p) { return float3(p[0],p[1],p[2]); }
+
+// Interpolate position and its derivatives from Hermite data. Storing
+// velocities in path units also preserves the cubic at low draw resolution.
+bool sampledPath(int k) { return k==$BEZIER_SEGMENT || k==$OFFSET_CURVE || k==$CURVE_RADIUS; }
+PathFrame sampledFrame(constant float *h,float t,thread float& radius,thread float& slope) {
+    float x=saturate(t)*$PATH_STEPS;
+    uint i=min(uint(x),uint($PATH_STEPS-1));
+    constant float *a=h+$PATH_FRAME_BASE+i*$PATH_STRIDE;
+    constant float *b=a+$PATH_STRIDE;
+    float u=x-float(i);
+    float3 p=readFrame3(a), q=readFrame3(b)-p;
+    float3 m=readFrame3(a+3)/float($PATH_STEPS), n=readFrame3(b+3)/float($PATH_STEPS);
+    float3 s=3.*q-2.*m-n, r=m+n-2.*q;
+    float3 pos=p+u*(m+u*(s+u*r));
+    float3 v=float($PATH_STEPS)*(m+u*(2.*s+3.*u*r));
+    float3 accel=float($PATH_STEPS*$PATH_STEPS)*(2.*s+6.*u*r);
+    // Coincident handles are valid, including a line parameterized by t³.
+    if(dot(v,v)<1.e-10) {
+        v=q*float($PATH_STEPS);
+        if(dot(v,v)<1.e-18) v=float3(.0001,0.,0.);
+        accel=0.;
+    }
+    float3 f=normalize(v);
+    float3 side=mix(readFrame3(a+6),readFrame3(b+6),u);
+    side-=f*dot(f,side);
+    if(dot(side,side)<1.e-10) side=cross(abs(f.z)>.95 ? float3(0,1,0) : float3(0,0,1),f);
+    side=normalize(side);
+    radius=mix(a[9],b[9],u);
+    slope=(b[9]-a[9])*float($PATH_STEPS);
+    float3 up=cross(f,side);
+    float spin=dot(up,readFrame3(b+6)-readFrame3(a+6))*float($PATH_STEPS);
+    return {pos,v,accel,side,-dot(side,unitSlope(v,accel))*f+spin*up};
+}
+"""
+}

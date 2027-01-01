@@ -1,0 +1,123 @@
+namespace vessel
+
+// One contiguous upload. Each point and its smooth normal occupy two
+// float4s. Triangle indices follow as raw UInt32 words. The surface draw,
+// shadow draw, motion filter and face scan all read this one allocation.
+priv struct PackedMesh {
+    key: Vec<f32> = []
+    data: Vec<f32> = []
+    points: u64 = 0
+    fit: f32 = 1.15
+    shading: f32 = 0.0
+}
+priv fn mesh_key(p: Patch,id: u64,live: Signals,mut key: Vec<f32>,mut left: u64) -> bool {
+    if left == 0 || id >= p.nodes.len() { return false }
+    left -= 1
+    let n = p.nodes[id]
+    let k = n.kind
+    if !cage_input(k) { return false }
+    key.push(id.to_f32())
+    key.push(k.to_f32())
+    key.push(control_value(p,id,live))
+    key.push(n.detail.to_f32())
+    if k == TORUS { key.push(extra(p,id).tube) }
+    if k == TRANSFORM {
+        let x = extra(p,id)
+        for v in [x.x,x.y,x.z,x.rx,x.ry,x.rz,x.spin*live.seconds] { key.push(v) }
+    }
+    if k == BEND {
+        let t = tuning(p,id)
+        key.push(t.values[9]); key.push(t.values[1])
+    }
+    if cage_node(k) {
+        let t = tuning(p,id)
+        for j in 0..model_rows(k) {
+            let slot = model_slot(k,j)
+            if slot == 1 && k != SUBDIVISION_SURFACE || slot == 3 && k == EXTRUDE_FACES {
+                key.push(t.values[slot])
+            } else { key.push(model_control(p,id,slot,t,live)) }
+        }
+    }
+    if cage_node(k) || deformation(k) {
+        for slot in 0..(if k == EXTRUDE_FACES { 2u64 } else { 1u64 }) {
+            let f = if slot == 0 { n.field } else { wire_source(p,id,3) }
+            let budget: u64 = 32
+            key.push(packed(f).to_f32())
+            if f < p.nodes.len() && source_kind(p.nodes[f].kind) {
+                key.push(if source_active(p,p.nodes[f],live) { 1.0 } else { 0.0 })
+            }
+            field_stamp(p,f,live,mut key,mut budget)
+        }
+    }
+    if k == JOIN && !mesh_key(p,n.field,live,mut key,mut left) { return false }
+    if k == JOIN || cage_node(k) || k == TRANSFORM || deformation(k) || k == SUBDIVIDE {
+        return mesh_key(p,n.src,live,mut key,mut left)
+    }
+    true
+}
+priv fn pack_cage(model: MeshModel,move key: Vec<f32>) -> Result<PackedMesh,str> {
+    let m = model.cage
+    let count = m.points.len()
+    let normals = point_normals(m,model.weighted)
+    let data: Vec<f32> = []
+    data.reserve(count*8+3*(m.corners.len()-2*m.faces.len()))
+    for i in 0..count {
+        let q = m.points[i]
+        let n = normals[i]
+        if !(v_dot(q,q) < 1.0e12 && v_dot(n,n) < 2.0) { return .Err("Mesh coordinates are out of range. Reduce the upstream transform.") }
+        data.push(q.x)
+        data.push(q.y)
+        data.push(q.z)
+        data.push(1.0)
+        data.push(n.x)
+        data.push(n.y)
+        data.push(n.z)
+        data.push(0.0)
+    }
+    for f in m.faces {
+        for j in 2..f.size {
+            for k in [0u64,j-1,j] {
+                data.push(std.f32.from_bits(m.corners[f.start+k].to_u32()))
+            }
+        }
+    }
+    .Ok(PackedMesh { key: move key,data: move data,points: count,fit: model.fit,shading: model.shading })
+}
+priv fn prepared_cage(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Result<PackedMesh,str> {
+    let key: Vec<f32> = []
+    let left: u64 = 64
+    if !mesh_key(p,id,live,mut key,mut left) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
+    for old in clock.cages { if old.key == key { return .Ok(old.clone()) } }
+    left = 64
+    match cage_at(p,id,live,mut left) {
+        .Err(reason) => .Err(move reason)
+        .Ok(model) => pack_cage(model,move key)
+    }
+}
+
+// Populate only from the active plan. Hidden boards and disconnected
+// subgraphs incur no modeling work. An edit resets this small CPU cache.
+priv const CAGE_CACHE_BYTES: u64 = 33554432
+priv fn retain_cage(mut clock: CurveClock,m: PackedMesh) {
+    if m.data.is_empty() { return }
+    let size = m.data.len()*4
+    let old: u64 = NONE
+    for i in 0..clock.cages.len() {
+        let c = clock.cages[i]
+        if c.key == m.key { return }
+        if c.key[0] == m.key[0] { old = i }
+        else { size += c.data.len()*4 }
+    }
+    if size > CAGE_CACHE_BYTES { return }
+    if old == NONE { clock.cages.push(m.clone()) }
+    else { clock.cages[old] = m.clone() }
+}
+priv fn retain_meshes(mut clock: CurveClock,mesh: Mesh) {
+    retain_cage(mut clock,mesh.cage)
+    for layer in mesh.instances { retain_cage(mut clock,layer.cage) }
+}
+priv fn cache_meshes(mut clock: CurveClock,plan: Plan) {
+    retain_meshes(mut clock,plan.mesh)
+    for draw in plan.layers { retain_meshes(mut clock,draw.mesh) }
+    for child in plan.branches { cache_meshes(mut clock,child) }
+}

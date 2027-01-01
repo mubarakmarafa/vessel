@@ -126,8 +126,8 @@ priv const TRIGGER_DELAY: u64 = 121
 priv const LIFETIME: u64 = 122
 priv const FLOAT_CURVE: u64 = 123
 priv const FIELD_MASK:u64 = 124
-priv const PBR_TEXTURE: u64 = 125
-priv const KINDS: u64 = 126
+priv const PBR_TEXTURE: u64 = 136
+priv const KINDS: u64 = 137
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -148,7 +148,7 @@ priv fn source_kind(k: u64) -> bool { trigger_node(k) || k == SMOOTH || k == GPU
 priv fn effect(k: u64) -> bool { k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { k == PBR_TEXTURE || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { k == PBR_TEXTURE || cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -232,6 +232,7 @@ priv struct Patch {
 
 priv fn node(kind: u64, x: f32, y: f32) -> Node {
     let value: u32 = match kind {
+        k if model_kind(k) => model_value(k)
         1 | 33 | 87 => 30
         9 => 52
         10 => 60
@@ -332,7 +333,7 @@ priv fn starter() -> Patch {
 // Follow every input when checking an edge, including branches that rejoin.
 priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
     if src == dst { return true }
-    if !has_input(p.nodes[src].kind) { return false }
+    if !has_input(p.nodes[src].kind) && !model_kind(p.nodes[src].kind) { return false }
     let stack: Vec<u64> = [src]
     let seen = std.Vec.filled<bool>(p.nodes.len(),false)
     while stack.try_pop() is .Some(i) {
@@ -348,13 +349,28 @@ priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
     false
 }
 
-priv fn deformation(k: u64) -> bool { k == DISPLACE || k == TWIST || k == STRETCH || k == ROTATE }
+priv fn deformation(k: u64) -> bool { k == BEND || k == DISPLACE || k == TWIST || k == STRETCH || k == ROTATE }
 priv fn wrapper(k: u64) -> bool { k == MATERIAL || k == TRANSFORM || k == EMISSION || k == BUMP }
 priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let from = p.nodes[src].kind
     let to = p.nodes[dst].kind
-    if from == OUTPUT || from == NOTE || from == NONE || !has_input(to) || depends_on(p,src,dst) { return false }
+    if from == OUTPUT || from == NOTE || from == NONE || depends_on(p,src,dst) { return false }
+    if to == MESH_POINTS { return if field { scalar(from) || source_kind(from) } else { cage_input(from) } }
+    if cage_node(to) {
+        if field { return if to == SUBDIVISION_SURFACE { source_kind(from) } else { mesh_field(from) } }
+        return cage_input(from)
+    }
+    if cage_node(from) {
+        return to == JOIN || (to == SCATTER && field) ||
+            (!field && (to == DISTRIBUTE_FACES || to == RENDER || to == SMOOTH_MOTION || wrapper(to) || deformation(to)))
+    }
+    if to == BEZIER_SEGMENT { return field && source_kind(from) }
+    if curve_profile(to) { return if field { trim_input(from) } else { original_path(from) } }
+    if to == DISTRIBUTE_FACES { return if field { scalar(from) || source_kind(from) } else { face_input(from) || wrapper(from) || deformation(from) } }
+    if to == CURVE_POINTS { return if field { trim_input(from) } else { curve_path(from) || from == TRANSFORM } }
+    if model_points(from) { return !field && (to == SCATTER || to == RENDER || wrapper(to) || deformation(to) || to == SMOOTH_MOTION) || to == JOIN }
+    if !has_input(to) { return false }
     if to == PBR_TEXTURE { return from == PNG_IMAGE || source_kind(from) || scalar(from) || (!field && from == RAMP) }
     if to == BURST || trigger_node(to) { return source_kind(from) && (!field || to == BURST) }
     if to == INSTANCE && field { return scalar(from) || source_kind(from) }
@@ -388,7 +404,7 @@ priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
         if to == JOIN { return output_type(from) == .Geometry }
         if to == MATERIAL { return from == RAMP || from == SURFACE_TEXTURE || from == PBR_TEXTURE }
         if to == PROXIMITY { return from == TRANSFORM }
-        if to == SCATTER { return from == SOLIDIFY || from == SUBDIVIDE || primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
+        if to == SCATTER { return from == JOIN || from == SCATTER || from == SOLIDIFY || from == SUBDIVIDE || primitive(from) || curve_sweep(from) || wrapper(from) || deformation(from) }
         if deformation(to) || to == EMISSION || to == BUMP || to == MIX_FIELDS { return scalar(from) || source_kind(from) }
         if to == SINE { return from == CLOCK || source_kind(from) }
         return to == POSITION && from == NOISE

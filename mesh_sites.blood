@@ -1,0 +1,112 @@
+namespace vessel
+
+// Work on the original polygons, before fan triangulation. A cube has
+// six face frames and twelve edge frames regardless of draw resolution.
+priv fn site_axes(mut data: Vec<f32>,point: V3,normal: V3,tangent: V3) {
+    let n = v_unit(normal,V3 { z: 1.0 })
+    let x = v_unit(v_sub(tangent,v_mul(n,v_dot(tangent,n))),perpendicular(n))
+    for v in [point,x,n] {
+        data.push(v.x)
+        data.push(v.y)
+        data.push(v.z)
+        data.push(0.0)
+    }
+}
+priv fn domain_sites(m: Cage,domain: u64,move key: Vec<f32>) -> Result<PackedMesh,str> {
+    let issue = "Reduce the selected mesh domain to 65,536 points."
+    for point in m.points {
+        if !(v_dot(point,point) < 1.0e12) { return .Err("Mesh coordinates are out of range. Reduce the upstream transform.") }
+    }
+    let data: Vec<f32> = []
+    if domain == 0 {
+        if m.points.len() > FACE_LIMIT { return .Err(issue) }
+        data.reserve(m.points.len()*12)
+        let normals = point_normals(m,false)
+        for i in 0..m.points.len() {
+            let n = normals[i]
+            site_axes(mut data,m.points[i],n,v_cross(V3 { y: 1.0 },n))
+        }
+    } else if domain == 1 {
+        let links = match cage_links(m) { .Err(reason) => return .Err(move reason),.Ok(x) => x }
+        if links.edges.len() > FACE_LIMIT { return .Err(issue) }
+        data.reserve(links.edges.len()*12)
+        for e in links.edges {
+            let n = poly_normal(m,m.faces[e.left])
+            if e.right != NONE { n = v_add(n,poly_normal(m,m.faces[e.right])) }
+            let a = m.points[e.a]
+            let b = m.points[e.b]
+            site_axes(mut data,v_mix(a,b,0.5),n,v_sub(b,a))
+        }
+    } else {
+        if m.faces.len() > FACE_LIMIT { return .Err(issue) }
+        data.reserve(m.faces.len()*12)
+        for f in m.faces {
+            let a = m.points[m.corners[f.start]]
+            let b = m.points[m.corners[f.start+1]]
+            site_axes(mut data,poly_center(m,f),poly_normal(m,f),v_sub(b,a))
+        }
+    }
+    let points = data.len()/12
+    .Ok(PackedMesh { key: move key,data: move data,points })
+}
+
+priv fn mesh_point_data(p: Patch,id: u64,live: Signals,clock: CurveClock,domain: u64) -> Result<PackedMesh,str> {
+    let key: Vec<f32> = [id.to_f32(),MESH_POINTS.to_f32(),domain.to_f32()]
+    let left: u64 = 64
+    let src = p.nodes[id].src
+    if !mesh_key(p,src,live,mut key,mut left) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
+    for old in clock.cages { if old.key == key { return .Ok(old.clone()) } }
+    let surface = unwrap_geometry(p,Branch { id: src },live.seconds,live)
+    if surface.steps > MAX_WARPS { return .Err("Limit a source mesh to 16 deformations.") }
+    left = 64
+    let m = match cage_at(p,surface.id,live,mut left) { .Err(reason) => return .Err(move reason),.Ok(x) => x }
+    // The direct mesh draw applies fit before the outer transforms. Do
+    // this in exactly that order, then compute each domain's normal.
+    for i in 0..m.cage.points.len() {
+        m.cage.points[i] = projected(surface.pose,v_mul(m.cage.points[i],m.fit),surface.pose.origin)
+    }
+    for j in 0..surface.steps {
+        let i = surface.steps-1-j
+        if !modify_cage(p,unpack(surface.warps[i]),live,mut m.cage) { return .Err(CAGE_FIELD) }
+        let pose = surface.after[i]
+        for k in 0..m.cage.points.len() { m.cage.points[k] = projected(pose,m.cage.points[k],pose.origin) }
+    }
+    domain_sites(m.cage,domain,move key)
+}
+
+priv fn mesh_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: buf<f32>,mut cage: PackedMesh) -> Result<u64,str> {
+    let n = p.nodes[id]
+    let t = tuning(p,id)
+    cage = match mesh_point_data(p,id,live,clock,t.values[9].to_u64()) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(x) => x
+    }
+    std.buf.set(mut data,6,t.values[11])
+    std.buf.set(mut data,344,t.values[10])
+    std.buf.set(mut data,346,t.values[1]*0.01)
+    std.buf.set(mut data,347,driven(p,n,live)*0.01)
+    std.buf.set(mut data,348,model_control(p,id,8,t,live)*0.01)
+    std.buf.set(mut data,349,model_control(p,id,3,t,live)*RAD)
+    std.buf.set(mut data,350,model_control(p,id,7,t,live)*RAD)
+    std.buf.set(mut data,351,model_control(p,id,4,t,live))
+    surface_filter(t,mut data)
+    if !field_program(p,n.field,live,live.seconds,mut data,3,life_channel(p,id,1)) {
+        return .Err("Limit the selection field to 32 instructions.")
+    }
+    .Ok(cage.points)
+}
+
+priv fn mesh_site_shader() -> str {
+    """
+SiteFrame meshPoint(uint id,constant Params &u,constant float *d,constant float *samples,
+                    constant float *ram,texture3d<half> lattice,device const float4 *sites) {
+    uint seed=uint(d[6]);
+    float3 p=sites[3*id].xyz, right=sites[3*id+1].xyz, normal=sites[3*id+2].xyz;
+    float mask=d[346];
+    if(d[356]>0.) mask*=fieldValueAt($RAMP_PROGRAM,uint(d[356]),id,u.time,p,d,samples,ram,lattice);
+    float size=mask>.5 && surfaceSlope(normal,d) ? d[347]*(1.+d[348]*(2.*fieldRandom(id,seed+3089)-1.)) : 0.;
+    float roll=d[349]+d[350]*(fieldRandom(id,seed+2389)-.5);
+    return {p+d[351]*normal,right,normal,size,roll};
+}
+"""
+}

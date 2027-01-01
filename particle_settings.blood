@@ -5,7 +5,7 @@ namespace vessel
 // The primary row (2) always lives on Node, including when it is pinned.
 priv fn trigger_node(k:u64) -> bool { k==SAMPLE_HOLD || k==TRIGGER_DELAY }
 priv fn event_node(k:u64) -> bool { k==BURST || trigger_node(k) }
-priv fn tuned_node(k:u64) -> bool { event_node(k) || k==FLOAT_CURVE }
+priv fn tuned_node(k:u64) -> bool { event_node(k) || k==FLOAT_CURVE || model_rows(k)>0 }
 
 @derive(Eq)
 priv struct Tuning {
@@ -22,6 +22,7 @@ priv struct TunedValue {
 }
 
 priv fn tuning_default(k:u64) -> Tuning {
+    if model_kind(k) { return model_tuning(k) }
     let t=Tuning {}
     if k==BURST {
         t.values[0]=-0.86
@@ -58,6 +59,11 @@ priv fn store_tuning(mut p:Patch,id:u64,t:Tuning) {
 }
 
 priv fn tuning_slots(k:u64) -> Vec<u64> {
+    if model_kind(k) {
+        let rows: Vec<u64> = []
+        for j in 0..model_rows(k) { rows.push(model_slot(k,j)) }
+        return move rows
+    }
     if k==BURST { return [1,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,0] }
     if k==SAMPLE_HOLD { return [1,3,17] }
     if k==TRIGGER_DELAY { return [1,3,4,6,17] }
@@ -67,6 +73,7 @@ priv fn tuning_slots(k:u64) -> Vec<u64> {
 
 priv fn tuning_key(k:u64,slot:u64) -> str {
     if slot==2 { return "value" }
+    if model_kind(k) { return model_dial(k,slot).key }
     if slot==17 { return "seed" }
     if k==TRIGGER_DELAY {
         return match slot { 1=>"probability",3=>"cooldown",4=>"sync",_=>"bpm" }
@@ -85,6 +92,7 @@ priv fn tuning_key(k:u64,slot:u64) -> str {
 
 priv fn tuning_label(k:u64,slot:u64) -> str {
     if slot==2 { return parameter(k) }
+    if model_kind(k) { return model_dial(k,slot).label }
     if slot==17 { return "Seed" }
     if k==TRIGGER_DELAY {
         return match slot { 1=>"Probability",3=>"Cooldown",4=>"Sync",_=>"BPM" }
@@ -103,6 +111,7 @@ priv fn tuning_label(k:u64,slot:u64) -> str {
 
 priv fn tuning_limits(k:u64,slot:u64) -> (f32,f32) {
     if slot==2 { return bounds(k) }
+    if model_kind(k) { let d=model_dial(k,slot); return (d.lo,d.hi) }
     if slot==17 { return (0.0,9999.0) }
     if k==SAMPLE_HOLD { return if slot==1 { (0.0,100.0) } else { (0.0,3000.0) } }
     if k==TRIGGER_DELAY {
@@ -116,6 +125,7 @@ priv fn tuning_limits(k:u64,slot:u64) -> (f32,f32) {
     }
 }
 priv fn tune_integer(k:u64,slot:u64) -> bool {
+    if model_kind(k) { return slot==2 || model_dial(k,slot).integer }
     slot==2 || slot==17 || slot==18 || k==TRIGGER_DELAY || (k==SAMPLE_HOLD && slot==3)
 }
 priv fn tuning_valid(k:u64,slot:u64,value:f32) -> bool {
@@ -135,7 +145,7 @@ priv fn saved_tuning(p:Patch,id:u64) -> Option<Vec<TunedValue>> {
     let t=tuning(p,id)
     let rows:Vec<TunedValue>=[]
     for slot in tuning_slots(k) {
-        let src:Option<u64>=if k==BURST && slot>=3 && slot<=8 { optional_id(unpack(t.links[slot])) } else { .None }
+        let src:Option<u64>=if tuned_link(k,slot) { optional_id(unpack(t.links[slot])) } else { .None }
         rows.push(TunedValue { name:tuning_key(k,slot),value:t.values[slot],source:src })
     }
     .Some(move rows)
@@ -151,7 +161,7 @@ priv fn restore_tuning(mut p:Patch,id:u64,rows:Vec<TunedValue>) -> bool {
         used[slot]=true
         t.values[slot]=r.value
         if r.source is .Some(src) {
-            if k!=BURST || slot<3 || slot>8 || !compatible(p,src,id,slot) {return false}
+            if !tuned_link(k,slot) || !compatible(p,src,id,slot) {return false}
             t.links[slot]=packed(src)
         }
     }

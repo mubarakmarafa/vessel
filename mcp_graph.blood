@@ -87,6 +87,7 @@ priv struct McpDiagnostics {
 }
 
 priv fn mcp_kind(name: str) -> u64 {
+    if name == "Bezier Segment" { return BEZIER_SEGMENT }
     for k in 0..KINDS {
         if title(k) == name { return k }
     }
@@ -111,6 +112,12 @@ priv fn mcp_output(k: u64) -> Option<str> {
 
 priv fn mcp_unit(k: u64) -> str {
     if k == PBR_TEXTURE { return "hundredths of a repeat per object unit" }
+    if k == BEND { return "degrees per mesh unit" }
+    if k == SUBDIVISION_SURFACE { return "levels" }
+    if k == MESH_BEVEL || k == EXTRUDE_FACES { return "hundredths of a mesh unit" }
+    if k == OFFSET_CURVE { return "hundredths of a path unit" }
+    if k == CURVE_RADIUS || k == MESH_POINTS { return "percent" }
+    if model_points(k) { return "count" }
     if k==BURST { return "particles per event" }
     if k==TRIGGER_DELAY { return "milliseconds in free timing" }
     if k==SAMPLE_HOLD { return "percent of full signal" }
@@ -140,6 +147,7 @@ priv fn node_usage(k: u64) -> str {
     if k == PBR_TEXTURE {
         return "Project a material across mesh surfaces without UVs. Connect to Set Material lane 1. Lane 0 takes an sRGB Image (PNG), ramp or scalar. Roughness (1) and Metallic (3) take linear PNG red, a field or a signal. Lane 2 scales the pattern. Normal (4) takes tangent-space PNG. Detail 0 separate, 1 packed ORM (lane 1 RGB = occlusion, roughness, metallic), 2 separate DX, 3 ORM DX. DX reverses green. A metallic input overrides blue. Unwired properties inherit Set Material. Use set_artwork on Image nodes. Their Opacity mixes a map over the original value and Pixel selects nearest sampling."
     }
+    if model_kind(k) { return model_usage(k) }
     if k==BURST { return "A rising trigger launches value particles. An unconnected or silent trigger draws nothing. Position X/Y/Z add a bipolar offset (0.5 centres each). Velocity and Spread scale by the input. Hue adds a full turn per unit of signal. All six values are captured at launch. Velocity and gravity use scene units, life uses seconds, direction is degrees from up, flight is the rise in ms before bursting, fade is percent of life. Feed Point Sprites, Particle Trails, Set Material or Emission." }
     if k==SAMPLE_HOLD { return "Each trigger draws a new signal between Minimum and Maximum (value), in percent. Seed 0 picks a stream per node. Smoothing eases to the held sample over milliseconds. Connect to position, hue or another signal socket." }
     if k==TRIGGER_DELAY { return "Queue a pulse per rising edge, even when several are waiting. Probability is percent, cooldown and delay are ms. Sync overrides delay with a beat fraction. BPM 0 follows detected tempo or 120. Use seed for reproducible chance." }
@@ -167,7 +175,7 @@ priv fn node_usage(k: u64) -> str {
         16 => "One site per grid intersection. In the point domain adjacent sites are one unit apart. Index runs along Y first."
         17 => "Size 100 is one world unit. Detail sets the bevel radius as a percentage of the side length, 0–25. Zero keeps sharp edges. As a point source the cube keeps its eight corners."
         18 => "Radius 100 is one world unit. Use Subdivisions 1–2 for facets or dense arrays, 3 for smooth shading, 4 (default) or 5 for round close-ups. Each step quadruples triangles."
-        19 => "Place one mesh per site. Points and Instance are required. Scale fields multiply value/100. Rotation is radians about local Z. Selection takes a comparison."
+        19 => "Place a mesh, Join Geometry or another instanced assembly at every site. Curve to Points carries its orientation. Points and Instance are required. Scale fields multiply value/100. Rotation is radians about local Z. Selection takes a comparison."
         20 => "Return the zero-based site index times value/100. Feed this to Sine with Scene Time on Phase for a traveling wave."
         21 => "Phase in radians. Speed 100 advances one turn in 8 seconds."
         22 => "Amplitude times sin(Value + Phase). Phase accepts Scene Time or a signal."

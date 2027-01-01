@@ -1,0 +1,214 @@
+namespace vessel
+
+priv fn mesh_board(k: u64) -> Patch {
+    Patch { active: 3,nodes: [
+        Node { value: 100,..node(CUBE,0.0,0.0) },
+        Node { src: 0,..node(k,300.0,0.0) },
+        Node { src: 1,..node(RENDER,600.0,0.0) },
+        Node { src: 2,..node(OUTPUT,900.0,0.0) }
+    ] }
+}
+
+test "model controls select weighted faces and preserve the material and group socket contracts" {
+    let p = mesh_board(EXTRUDE_FACES)
+    p.nodes.push(Node { value: 100,detail: 0,..node(VECTOR,0.0,180.0) })
+    p.nodes.push(Node { value: 0,src: 4,..node(LESS,0.0,460.0) })
+    p.nodes.push(Node { value: 55,..node(CONTROL,0.0,640.0) })
+    let t = tuning(p,1)
+    t.links[3] = packed(5)
+    t.links[4] = packed(6)
+    t.values[4] = 40.0
+    store_tuning(mut p,1,t)
+    assert compatible(p,4,1,1) && compatible(p,5,1,3)
+    assert compatible(p,6,1,4) && !compatible(p,4,1,4)
+    let left: u64 = 64
+    let .Ok(a) = cage_at(p,1,Signals {},mut left) else { assert false; return }
+    check_mesh(a.cage,12,20,10,20,true)
+    assert near_cut(a.cage.points[8].x,-0.7)
+    assert near_cut(a.cage.points[8].y,-0.39)
+    let .Some(saved) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert wire_source(saved,1,3) == 5 && wire_source(saved,1,4) == 6
+    assert typed_value(MESH_BEVEL,false,"0.17") == .Some(17)
+    assert display(EXTRUDE_FACES,20) == "0.2" || display(EXTRUDE_FACES,20) == "0.20"
+}
+test "mesh geometry operators compose with joins, source deformation and nested face modifiers" {
+    let p = mesh_board(SUBDIVISION_SURFACE)
+    p.nodes.push(Node { value: 57,src: 0,detail: 1,..node(STRETCH,0.0,0.0) })
+    p.nodes.push(Node { value: 100,src: 4,..node(TRANSFORM,0.0,0.0) })
+    set_extra(mut p,5,Settings { x: 1.5 })
+    p.nodes.push(Node { src: 0,field: 5,..node(JOIN,0.0,0.0) })
+    p.nodes.push(Node { src: 6,..node(MESH_BEVEL,0.0,0.0) })
+    p.nodes[1].src = 7
+    p.nodes[1].value = 1
+    let left: u64 = 64
+    let .Ok(joined) = cage_at(p,1,Signals {},mut left) else { assert false; return }
+    assert joined.cage.faces.len() == 768
+    let .Ok(links) = cage_links(joined.cage) else { assert false; return }
+    for e in links.edges { assert e.right != NONE }
+    assert compatible(p,6,7,0)
+    assert !compatible(p,1,6,0)
+}
+
+test "mesh cache keys follow the connected shape, choice, field and signal inputs only" {
+    let p = mesh_board(MESH_BEVEL)
+    p.nodes.push(Node { value: 40,..node(CONTROL,0.0,0.0) })
+    p.nodes.push(Node { value: 100,detail: 0,..node(VECTOR,0.0,0.0) })
+    p.nodes.push(Node { value: 110,detail: 50,src: 5,..node(MAP_RANGE,0.0,0.0) })
+    p.nodes[1].field = 6
+    let t = tuning(p,1)
+    t.links[6] = packed(4)
+    t.values[6] = 5.0
+    store_tuning(mut p,1,t)
+    let clock = CurveClock {}
+    let a = evaluate(p,0.0)
+    assert a.warning.is_empty() && a.mesh.cage.points == 56 && a.mesh.vertices == 3*108
+    cache_meshes(mut clock,a)
+    let b = live_plan(p,3.0,Signals {},clock)
+    assert clock.cages.len() == 1
+    assert b.mesh.cage.key == a.mesh.cage.key && b.mesh.cage.data == a.mesh.cage.data
+    p.nodes[4].value = 60
+    let c = live_plan(p,3.0,Signals {},clock)
+    assert c.mesh.cage.key != a.mesh.cage.key && c.mesh.cage.points == 96
+    cache_meshes(mut clock,c)
+    p.nodes[6].detail = 25
+    let d = live_plan(p,3.0,Signals {},clock)
+    assert d.mesh.cage.key != c.mesh.cage.key && d.mesh.cage.data != c.mesh.cage.data
+    assert clock.cages.len() == 1
+    p.nodes[1] = Node { src: 0, value: 2,..node(SUBDIVISION_SURFACE,0.0,0.0) }
+    let new_shape = evaluate(p,0.0)
+    assert new_shape.warning.is_empty() && new_shape.mesh.cage.points == 98
+    p.nodes[0] = Node { value: 249,detail: 220,..node(MESH_GRID,0.0,0.0) }
+    let big = evaluate(p,0.0)
+    assert big.warning == CAGE_LIMIT && big.count == 0
+}
+
+test "MCP exposes mesh sliders, modes and grouped sockets and supports a single reversible edit" {
+    let s = State { patch: mesh_board(EXTRUDE_FACES),mcp_mode: 2 }
+    let original = encode_patch(s.patch)
+    let edit = r#"{"base_revision":0,"ops":[
+        {"op":"add_node","kind":"Mesh Bevel","id":4,"value":4},
+        {"op":"add_node","kind":"Subdivision Surface","id":5,"value":1},
+        {"op":"add_node","kind":"Control","id":6,"label":"Lift","value":50},
+        {"op":"set_param","id":1,"parameter":"inset","value":15},
+        {"op":"set_param","id":4,"parameter":"segments","value":2},
+        {"op":"set_param","id":5,"parameter":"limit_surface","value":0},
+        {"op":"connect","source":1,"id":4,"lane":0},
+        {"op":"connect","source":4,"id":5,"lane":0},
+        {"op":"connect","source":5,"id":2,"lane":0},
+        {"op":"connect","source":6,"id":1,"lane":1},
+        {"op":"set_group","group":{"id":1,"members":[1,4,5],"name":"Profile","collapsed":true,
+          "ports":[{"node":1,"lane":0,"label":"Cage"},{"node":1,"lane":1,"label":"Lift"},{"node":4,"lane":2,"label":"Width"},{"node":5,"lane":5,"label":"Mesh"}]}}
+    ]}"#
+    assert !mcp_apply(mut s,edit).failed
+    assert valid_groups(s.patch) && s.patch.nodes[1].field == 6
+    assert model_options(EXTRUDE_FACES,9).contains("1 Region")
+    assert model_options(SUBDIVISION_SURFACE,9).contains("0 Off")
+    let saved = encode_patch(s.patch)
+    let .Some(loaded) = decode_patch(saved) else { assert false; return }
+    assert tuning(loaded,4).values[6] == 2.0 && tuning(loaded,5).values[9] == 0.0
+    assert evaluate(loaded,0.0).warning.is_empty()
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == original
+    let _ = on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch) == saved
+}
+
+@timeout(ms: 60000)
+test "Metal samples and instances indexed meshes and reuses the static buffer across frames and shadows" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = surface_sites_board()
+        p.nodes.push(Node { src: 0,value: 20,..node(EXTRUDE_FACES,0.0,0.0) })
+        let t = tuning(p,10)
+        t.values[9] = 1.0
+        store_tuning(mut p,10,t)
+        p.nodes[1].src = 10
+        p.nodes.push(Node { src: 2,value: 5,..node(MESH_BEVEL,0.0,0.0) })
+        p.nodes[3].field = 11
+        set_extra(mut p,4,Settings { shadow: 0.6,softness: 0.8 })
+        let first = evaluate(p,0.0)
+        assert first.warning.is_empty() && first.shadows && first.mesh.cage.points == 96
+        let sites = read_model_sites(mut gpu,p,0.0)
+        assert sites.len() == 1024*16
+        let count: u64 = 0
+        for i in 0..1024 {
+            let q = model_xyz(sites,i*16)
+            assert q.z >= -0.00001 && q.z <= 0.23001
+            if std.f32.abs(q.z-0.23) < 0.00001 { count += 1 }
+        }
+        assert count > 470 && count < 660
+        let .Some(held) = cage_storage(gpu.trails,first.mesh.cage) else { assert false; return }
+        assert read_model_sites(mut gpu,p,1.0) == sites
+        let .Some(still) = cage_storage(gpu.trails,first.mesh.cage) else { assert false; return }
+        assert held.raw == still.raw
+        p.nodes[10].value = 40
+        assert read_model_sites(mut gpu,p,1.0) != sites
+        assert cage_storage(gpu.trails,first.mesh.instances[0].cage).is_none()
+        let direct = mesh_board(SUBDIVISION_SURFACE)
+        direct.nodes.push(Node { value: 400,src: 1,..node(SMOOTH_MOTION,0.0,0.0) })
+        direct.nodes[2].src = 4
+        let plan = evaluate(direct,0.0)
+        assert plan.mesh.motion.mode == SURFACE && plan.mesh.motion.items == 98
+        let zero = std.buf.filled<f32>(1024,0.0)
+        assert frame(mut gpu,plan,zero,zero,true) != 0
+    }
+}
+
+test "Bend keeps the root plane fixed and maps a neutral unit to a quarter circle in all six planes" {
+    let angles = [0u64,1,2,3,4,5]
+    let axes = [2u64,2,1,1,3,3]
+    let targets = [1u64,3,2,3,1,2]
+    for mode in angles {
+        let axis = mesh_direction(axes[mode])
+        let toward = mesh_direction(targets[mode])
+        assert bend_point(toward,mode,1.0) == toward
+        let q = bend_point(axis,mode,90.0*RAD)
+        let r = 2.0/3.14159265f32
+        assert v_length(v_sub(q,v_mul(v_add(axis,toward),r))) < 0.00001
+        let back = bend_point(axis,mode,-90.0*RAD)
+        assert v_length(v_sub(back,v_mul(v_sub(axis,toward),r))) < 0.00001
+    }
+    let p = mesh_board(BEND)
+    assert accepts(p,0,1,false)
+    assert typed_value(BEND,false,"57°") == .Some(57)
+    let t = tuning(p,1)
+    t.values[1] = -75.0
+    t.values[9] = 3.0
+    t.values[10] = 1.0
+    store_tuning(mut p,1,t)
+    let .Some(loaded) = decode_patch(encode_patch(p)) else { assert false; return }
+    let plan = evaluate(loaded,0.0)
+    assert plan.warning.is_empty() && std.buf.get(plan.mesh.data,MODIFIERS+1) == 9.0
+    assert near_cut(std.buf.get(plan.mesh.data,MODIFIERS+2),-0.75*45.0*RAD)
+}
+
+@timeout(ms: 60000)
+test "Metal bends placement positions along the same circular arc as the CPU cage" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = path_train()
+        p.nodes.push(Node { value: 90,src: 1,..node(BEND,0.0,0.0) })
+        let before = read_model_sites(mut gpu,p,0.0)
+        assert before.len() == 9*16
+        p.nodes[3].src = 6
+        for mode in 0..6 {
+            let t = tuning(p,6)
+            t.values[9] = mode.to_f32()
+            store_tuning(mut p,6,t)
+            let after = read_model_sites(mut gpu,p,0.0)
+            assert after.len() == before.len()
+            for i in 0..9 {
+                let expected = bend_point(model_xyz(before,16*i),mode,90.0*RAD)
+                assert v_length(v_sub(expected,model_xyz(after,16*i))) < 0.00001
+            }
+        }
+    }
+}

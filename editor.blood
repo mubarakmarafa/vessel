@@ -34,6 +34,7 @@ priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
 
 priv fn title(id: u64) -> str {
     if id == PBR_TEXTURE { return "PBR Texture" }
+    if model_kind(id) { return model_title(id) }
     if id == BURST { return "Particle Burst" }
     if id == SAMPLE_HOLD { return "Sample and Hold" }
     if id == TRIGGER_DELAY { return "Trigger Delay" }
@@ -166,6 +167,7 @@ priv fn title(id: u64) -> str {
 
 priv fn parameter(id: u64) -> str {
     if id == PBR_TEXTURE { return "Scale" }
+    if model_kind(id) { return model_parameter(id) }
     if id == BURST { return "Particles" }
     if id == SAMPLE_HOLD { return "Maximum" }
     if id == TRIGGER_DELAY { return "Delay" }
@@ -263,6 +265,7 @@ priv fn parameter(id: u64) -> str {
 
 priv fn bounds(id: u64) -> (f32, f32) {
     if id == PBR_TEXTURE { return (1.0,1000.0) }
+    if model_kind(id) { return model_bounds(id) }
     if id == BURST { return (1.0,4096.0) }
     if id == SAMPLE_HOLD || id == FLOAT_CURVE { return (0.0,100.0) }
     if id == TRIGGER_DELAY { return (0.0,8000.0) }
@@ -335,7 +338,11 @@ priv fn bounds(id: u64) -> (f32, f32) {
 }
 
 priv fn display(id: u64, value: u64) -> str {
-    if id == BURST { return "$value" }
+    if id == BEND { return "$value°" }
+    if id == SUBDIVISION_SURFACE { return "$value" }
+    if id == MESH_BEVEL || id == EXTRUDE_FACES || id == OFFSET_CURVE { return hundredths(value.to_f32()*0.01) }
+    if id == CURVE_RADIUS || id == MESH_POINTS { return "$value%" }
+    if model_points(id) || id == BURST { return "$value" }
     if id == TRIGGER_DELAY { return "$value ms" }
     if id == APPEARANCE { return match value { 1 => "Light", 2 => "Dark", _ => "Follow Mac" } }
     if id == ASPECT { return format_name(value) }
@@ -390,7 +397,7 @@ priv fn node_body(n: Node) -> Body {
 priv fn tall(n: Node) -> f32 {
     if n.kind==LIFETIME { return BODY_START+SOCKET_ROW*4.0+GUTTER }
     if n.kind==FLOAT_CURVE {return MAIN_H+CURVE_CHART+ROW_SPACE}
-    if event_node(n.kind) { return MAIN_H+tune_rows(n).to_f32()*STRIDE }
+    if tuned_node(n.kind) { return MAIN_H+tune_rows(n).to_f32()*STRIDE }
     if n.kind == NOTE { return NOTE_H }
     if n.kind==SWITCHER { return switch_modes_y(n)+STRIDE+ROW_H+GUTTER }
     if n.kind == CAMERA { return camera_row(2)+ROW_H+GUTTER }
@@ -420,7 +427,7 @@ priv fn tall(n: Node) -> f32 {
 }
 
 priv fn port_y(n: Node, lane: u64) -> f32 {
-    if n.kind==BURST && lane>0 && lane!=2 && lane!=OUTLET { return tune_top(n,lane)+ROW_H*0.5 }
+    if (n.kind==BURST || model_kind(n.kind)) && lane>0 && lane!=2 && lane!=OUTLET { return tune_top(n,lane)+ROW_H*0.5 }
     if n.kind==SWITCHER && scene_index(lane)!=NONE { return switch_y(scene_index(lane)) }
     if n.kind == CAMERA && lane != OUTLET { return camera_row(lane)+ROW_H*0.5 }
     if n.kind == TRIM && lane > 0 && lane != OUTLET { return trim_row(lane)+ROW_H*0.5 }
@@ -712,7 +719,7 @@ priv fn edit_selection(mut s: State, duplicate: bool,compact_assets:bool = true)
         if n.kind==SWITCHER && n.selected { store_bank(mut s.patch,i,SceneBank {}) }
         if n.selected { let _=s.patch.channels.remove(i); let _=s.patch.tuning.remove(i); store_trim(mut s.patch,i,Trim {}); store_camera(mut s.patch,i,Camera {}); clear_ink(mut s.patch,i); if editable_text(n.kind) { store_note(mut s.patch,i,Note {}) }; s.patch.nodes[i] = node(NONE, 0.0, 0.0); set_extra(mut s.patch,i,Settings {}); continue }
         if n.kind == OUTPUT && s.patch.active == NONE { s.patch.active = i }
-        if n.kind==BURST {
+        if n.kind==BURST || model_kind(n.kind) {
             let t=tuning(s.patch,i)
             for slot in TRIM_EXTRA { t.links[slot]=surviving(t.links[slot],old) }
             store_tuning(mut s.patch,i,t)
@@ -1078,7 +1085,7 @@ priv fn attach(mut s: State, src: u64, dst: u64, lane: u64,out:u64=0) {
 priv fn plug(mut p: Patch,src: u64,dst: u64,lane: u64,copy_view:bool=true,out:u64=0) {
     let n=p.nodes[dst]
     choose_channel(mut p,dst,lane,if src<p.nodes.len() && p.nodes[src].kind==LIFETIME { out } else { 0 })
-    if n.kind==BURST && lane>=3 && lane<9 {
+    if tuned_link(n.kind,lane) {
         let t=tuning(p,dst)
         t.links[lane]=packed(src)
         store_tuning(mut p,dst,t)

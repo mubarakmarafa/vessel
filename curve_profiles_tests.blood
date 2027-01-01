@@ -1,0 +1,145 @@
+namespace vessel
+
+test "Offset Curve measures its own arc and closes a wound path without a frame discontinuity" {
+    let p = cubic_board()
+    p.nodes[0] = Node { detail: 360,value: 64,..node(ARC,0.0,0.0) }
+    p.nodes.push(Node { src: 0,value: 10,..node(OFFSET_CURVE,0.0,0.0) })
+    p.nodes[1].src = 4
+    let circle = arc_map(p,4)
+    assert circle.closed && circle.frames.len() == PATH_STEPS+1
+    assert near_cut(circle.frames[0].at.x,0.86)
+    assert std.f32.abs(circle.distance[LENGTH_STEPS]-0.86*TAU_PATH)<0.0001
+    let plain = evaluate(p,0.0)
+    assert plain.mesh.vertices == 64*8*6 && std.buf.get(plain.mesh.data,TRIM_SHAPE+5) == 1.0
+    let t = tuning(p,4)
+    t.values[3] = 8.0
+    store_tuning(mut p,4,t)
+    let wound = arc_map(p,4)
+    assert wound.closed && wound.distance[LENGTH_STEPS] > 6.8
+    assert wound.frames[0].at == wound.frames[PATH_STEPS].at
+    assert wound.frames[0].side == wound.frames[PATH_STEPS].side
+    let prior = wound.frames[0].side
+    for sample in wound.frames {
+        assert std.f32.abs(v_dot(sample.side,sample.velocity)) < 0.00001
+        assert v_dot(sample.side,prior) > 0.9
+        prior = sample.side
+    }
+    assert evaluate(p,0.0).mesh.vertices == 192*8*6
+    t.values[3] = -5.5
+    store_tuning(mut p,4,t)
+    assert !arc_map(p,4).closed && evaluate(p,0.0).mesh.vertices == 133*8*6
+    p.nodes.push(Node { src: 4,value: 75,detail: 25,..node(TRIM,0.0,0.0) })
+    p.nodes[1].src = 5
+    assert evaluate(p,0.0).mesh.vertices == 67*8*6
+    assert accepts(p,4,5,false) && !accepts(p,5,4,false)
+}
+
+test "Spline Parameter measures distance and a radius profile passes through all sweep consumers" {
+    let p = cubic_board()
+    let base = tuning(p,0)
+    for slot in HANDLE_ROWS { base.values[slot] = 0.0 }
+    base.values[12] = 1.0
+    store_tuning(mut p,0,base)
+    p.nodes.push(node(SPLINE_PARAMETER,0.0,0.0))
+    p.nodes.push(Node { src: 0,field: 4,..node(CURVE_RADIUS,0.0,0.0) })
+    p.nodes[1].src = 5
+    let needle = arc_map(p,5)
+    // A straight cubic with x=t^3. Mid-parameter is only 1/8 of the length.
+    assert near_cut(needle.frames[PATH_STEPS/2].radius,0.125)
+    assert near_cut(needle.frames[0].radius,0.0) && near_cut(needle.frames[PATH_STEPS].radius,1.0)
+    assert typed_value(OFFSET_CURVE,false,"0.23") == .Some(23)
+    let t = tuning(p,5)
+    t.values[3] = 50.0
+    t.values[4] = 0.0
+    t.values[6] = 2.0
+    t.values[7] = 45.0
+    store_tuning(mut p,5,t)
+    let final = arc_map(p,5)
+    assert near_cut(final.frames[128].radius,0.125*0.5*(1.0-0.125*0.125))
+    p.nodes[1] = Node { src: 5,detail: 180,..node(RIBBON,0.0,0.0) }
+    let strip = evaluate(p,0.0)
+    assert std.buf.get(strip.mesh.data,TRIM_SHAPE) == CURVE_RADIUS.to_f32()
+    assert strip.mesh.vertices == 128*4*6
+    p.nodes.push(Node { src: 5,..node(FLOW,0.0,0.0) })
+    p.nodes[2].src = 6
+    let stream = evaluate(p,0.0)
+    assert stream.count > 0 && near_cut(std.buf.get(stream.mesh.data,TRIM_SITES),CURVE_RADIUS.to_f32())
+    p.nodes[2].src = 5
+    assert evaluate(p,0.0).mesh.vertices == 128*6
+    p.nodes[2].src = 1
+    for i in 0..8 { p.nodes.push(Node { src: if i == 0 { 5 } else { 6+i },..node(OFFSET_CURVE,0.0,0.0) }) }
+    p.nodes[1].src = 14
+    let excessive = evaluate(p,0.0)
+    assert excessive.count == 0 && !excessive.warning.is_empty()
+}
+
+test "profile caching follows time, signal, curve and field inputs through a saved group" {
+    let s = State { patch: cubic_board(),mcp_mode: 2 }
+    let edit = r#"{"base_revision":0,"ops":[
+        {"op":"add_node","id":4,"kind":"Offset Curve","value":12},
+        {"op":"add_node","id":5,"kind":"Scene Time","value":100},
+        {"op":"add_node","id":6,"kind":"Spline Parameter"},
+        {"op":"add_node","id":7,"kind":"Float Curve"},
+        {"op":"add_node","id":8,"kind":"Set Curve Radius"},
+        {"op":"set_param","id":4,"parameter":"turns","value":5.25},
+        {"op":"set_param","id":8,"parameter":"tip","value":40},
+        {"op":"connect","source":0,"id":4,"lane":0},
+        {"op":"connect","source":5,"id":4,"lane":4},
+        {"op":"connect","source":6,"id":7,"lane":0},
+        {"op":"connect","source":7,"id":8,"lane":1},
+        {"op":"connect","source":4,"id":8,"lane":0},
+        {"op":"connect","source":8,"id":1,"lane":0},
+        {"op":"set_group","group":{"id":1,"members":[4,7,8],"name":"Filament","collapsed":true,
+         "ports":[{"node":4,"lane":0,"label":"Guide"},{"node":4,"lane":4,"label":"Clock"},{"node":7,"lane":0,"label":"Profile"},{"node":8,"lane":5,"label":"Strand"}]}}
+    ]}"#
+    assert !mcp_apply(mut s,edit).failed
+    let encoded = encode_patch(s.patch)
+    let .Some(p) = decode_patch(encoded) else { assert false; return }
+    assert encode_patch(p) == encoded
+    let clock = CurveClock {}
+    advance_curves(mut clock,p,0,Signals {})
+    let start = clock.maps[8].frames[0].at
+    assert near_cut(clock.maps[8].frames[PATH_STEPS].radius,0.4)
+    advance_curves(mut clock,p,2000000000,Signals { seconds: 2.0 })
+    assert v_length(v_sub(clock.maps[8].frames[0].at,start))>0.15
+    let phase = clock.maps[8].stamp.clone()
+    let t = tuning(p,7)
+    t.values[8] = 0.5
+    store_tuning(mut p,7,t)
+    advance_curves(mut clock,p,2000000000,Signals { seconds: 2.0 })
+    assert clock.maps[8].stamp != phase
+    assert near_cut(clock.maps[8].frames[PATH_STEPS].radius,0.2)
+    let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert s.patch.nodes.len() == 4
+}
+
+@timeout(ms: 60000)
+test "Metal composes path radius, travel and Spline Parameter at each instance" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = path_train()
+        p.nodes.push(node(SPLINE_PARAMETER,0.0,0.0))
+        p.nodes.push(Node { src: 0,field: 6,..node(CURVE_RADIUS,0.0,0.0) })
+        p.nodes[1].src = 7
+        p.nodes[3].signal = 6
+        let sites = read_model_sites(mut gpu,p,0.0)
+        assert sites.len() == 9*16
+        for i in 0..9 {
+            let fraction = i.to_f32()/8.0
+            assert std.f32.abs(sites[i*16+3]-0.08*fraction*fraction)<0.00002
+        }
+        let t = tuning(p,1)
+        t.values[1] = 25.0
+        t.values[4] = 50.0
+        store_tuning(mut p,1,t)
+        let part = read_model_sites(mut gpu,p,1.0)
+        for i in 0..9 {
+            let fraction = 0.25+i.to_f32()/16.0
+            assert std.f32.abs(part[i*16+3]-0.08*fraction*fraction)<0.00002
+        }
+    }
+}

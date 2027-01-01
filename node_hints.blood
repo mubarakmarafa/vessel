@@ -8,6 +8,7 @@ priv fn hint(move summary: str, move keywords: str = "") -> NodeHint {
 }
 
 priv fn node_hint(k: u64) -> NodeHint {
+    if model_kind(k) { return hint(model_summary(k),model_keywords(k).replace(" ","|")) }
     if k == PBR_TEXTURE { return hint("Wrap material maps around a mesh. Connect Surface to Set Material’s Colour.","pbr|triplanar|normal map|metalness|albedo|roughness|orm|metallic") }
     // Meshes and curves
     if k == MESH_GRID { return hint("Build a flat mesh in rows and columns. Displace it to make terrain.","plane|surface|landscape|terrain") }
@@ -171,6 +172,7 @@ priv fn node_explanation(s: State, option: u64) -> str {
 // When one cable can serve several purposes on the same node, explain what
 // this particular connection will do. Keep the general hint for a lone role.
 priv fn node_input_hint(k: u64, lane: u64) -> str {
+    if model_kind(k) { return modelling_hint(k,lane) }
     if k == PBR_TEXTURE {
         return match lane {
             0 => "Use a colour Image, Colour Ramp or scalar field for the surface."
@@ -261,4 +263,84 @@ priv fn node_input_hint(k: u64, lane: u64) -> str {
         return "Vary ${parameter(k)} with this signal. ${node_hint(k).summary}"
     }
     node_hint(k).summary
+}
+
+// These sockets often accept the very same source. Describe the visible
+// result of each choice while a cable is still attached to the pointer.
+priv fn modelling_hint(k:u64,lane:u64) -> str {
+    if lane==0 { return model_summary(k) }
+    if k==BEZIER_SEGMENT {
+        if lane==2 { return "Adjust the number of segments used to draw the curve." }
+        let axis=if lane==1 || lane==6 { "X" } else if lane==3 || lane==7 { "Y" } else { "Z" }
+        let side=if lane<6 { "start" } else { "end" }
+        return "Scale the $axis coordinate of the $side handle without moving its anchor."
+    }
+    if k==CURVE_POINTS {
+        return match lane {
+            1 => "Slide the whole row along its path. Scene Time adds a turn each cycle."
+            2 => "Change how many copies follow the path when Spacing is zero."
+            3 => "Roll copies around the path. One field unit makes a full turn."
+            4 => "Stretch the row over more or less of the path."
+            6 => "Scale the copies without changing their spacing."
+            7 => "Change how fast copies travel. Negative speeds reverse direction."
+            _ => "Turn each copy a little further than the last. Try 90° for chain links."
+        }
+    }
+    if k==MESH_POINTS || k==DISTRIBUTE_FACES {
+        return match lane {
+            1 => if k==MESH_POINTS { "Keep sites where this field is above one half." } else { "Control how likely a sample is to survive. Black leaves the surface bare." }
+            2 => if k==MESH_POINTS { "Scale each copy attached to the mesh." } else { "Limit how many candidate points to scatter before filtering." }
+            3 => "Rotate copies around the surface normal."
+            4 => "Move the sites away from the surface along its normals."
+            6 => "Set the size of the copies scattered over this mesh."
+            7 => "Vary the angle of each copy independently."
+            _ => "Vary the size of each copy independently."
+        }
+    }
+    if k==OFFSET_CURVE {
+        return match lane {
+            1 => "Shape the sideways offset along the path. Try Spline Parameter."
+            2 => "Adjust the distance between the new strand and its guide."
+            3 => "Vary how many turns the strand winds around the guide."
+            4 => "Rotate the starting angle around the guide. Scene Time spins the strand."
+            _ => "Vary how far the strand ends from the guide."
+        }
+    }
+    if k==CURVE_RADIUS {
+        return match lane {
+            1 => "Vary the width along the path. Try Spline Parameter through Float Curve."
+            2 => "Scale the width of a tube, ribbon or row of copies on this curve."
+            3 => "Set the thickness at the beginning of the curve."
+            4 => "Set the thickness at the end of the curve."
+            6 => "Shift where the taper gets narrow between the two ends."
+            7 => "Rotate the cross section uniformly about the path."
+            _ => "Wind the cross section along the length of the curve."
+        }
+    }
+    if k==SPLINE_PARAMETER { return "Scale the value read along the curve from start to end." }
+    if k==BEND {
+        if lane==1 { return "Control where the mesh bends. Negative weights reverse the bend." }
+        return "Vary the angle of the bend per unit of mesh length."
+    }
+    if k==SUBDIVISION_SURFACE {
+        if lane==1 { return "Blend from a simple split to a rounded subdivision surface." }
+        if lane==2 { return "Change the number of refinement steps. Each roughly quadruples the faces." }
+        return "Smooth the lighting on the refined mesh without changing its silhouette."
+    }
+    if k==MESH_BEVEL {
+        return match lane {
+            1 => "Vary the bevel width at each edge midpoint."
+            2 => "Adjust the distance cut back along both sides of each edge."
+            3 => "Keep shallow edges sharp by raising the minimum corner angle."
+            4 => "Soften the transition in lighting across the bevel."
+            _ => "Change the number of strips rounding off each bevel."
+        }
+    }
+    return match lane {
+        1 => "Scale the height at each face. Negative offsets push faces inward."
+        2 => "Raise the selected faces by a common height."
+        3 => "Extrude only faces where this field is above one half."
+        4 => "Inset the top of each extrusion."
+        _ => "Smooth the lighting on the new sides and top faces."
+    }
 }
