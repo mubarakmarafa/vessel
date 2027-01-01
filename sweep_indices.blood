@@ -15,17 +15,41 @@ priv fn sweep_index(tube: bool,i: u64,columns: u64) -> u64 {
     let first = if tube { [0u64,2,1,5] } else { [0u64,1,5,2] }
     6*(t*columns+col)+first[corner]
 }
-priv fn sweep_indices(id: u64,clock: CurveClock,data: buf<f32>,vertices: u64) -> PackedMesh {
-    let tube = std.buf.get(data,0) == CURVE_TUBE.to_f32()
-    let columns = std.buf.get(data,if tube { 304 } else { 305 }).to_u64()
-    let segments = std.buf.get(data,11).to_u64()
-    let second = if std.buf.get(data,302) == TRIM.to_f32() { std.buf.get(data,TRIM_SHAPE+8).to_u64() } else { 0 }
+
+// A negative kind tags a topology-only key. All mesh keys for edited
+// polygons begin with a nonnegative node id. Equivalent prototypes can
+// share a single index buffer even across different draws or materials.
+priv fn index_plan(data: buf<f32>,sites: u64,vertices: u64) -> PackedMesh {
+    let kind = std.buf.get(data,0).to_u64()
+    let key: Vec<f32> = []
+    if sites > 1 && curve_sweep(kind) {
+        let columns = std.buf.get(data,if kind == CURVE_TUBE { 304 } else { 305 })
+        let second = if std.buf.get(data,302) == TRIM.to_f32() { std.buf.get(data,TRIM_SHAPE+8) } else { 0.0 }
+        key = [-kind.to_f32(),vertices.to_f32(),columns,std.buf.get(data,11),second]
+    } else if kind == ICO && sites >= 16 && sites*vertices >= 65536 {
+        key = [-kind.to_f32(),vertices.to_f32(),std.buf.get(data,2)]
+    } else if kind == MESH_GRID && vertices >= 65536 {
+        key = [-kind.to_f32(),vertices.to_f32(),std.buf.get(data,11)-1.0]
+    }
+    PackedMesh { key: move key }
+}
+
+priv fn indexed_mesh(m: PackedMesh) -> bool {
+    !m.data.is_empty() || (!m.key.is_empty() && m.key[0] < 0.0)
+}
+
+// Produce the actual UInt32 words only on a cache miss at upload time.
+// A 513 × 513 animated grid needs no 6 MiB index copy on subsequent frames.
+priv fn index_data(key: Vec<f32>) -> Vec<f32> {
+    let kind = (-key[0]).to_u64()
+    let vertices = key[1].to_u64()
+    let columns = key[2].to_u64()
+    if kind == MESH_GRID { return grid_indices(columns,vertices) }
+    if kind == ICO { return sphere_indices(columns,vertices) }
+    let tube = kind == CURVE_TUBE
+    let segments = key[3].to_u64()
+    let second = key[4].to_u64()
     let caps = tube && vertices > segments*columns*6
-    // Negative IDs separate these index-only buffers from polygon meshes.
-    let key = [-1.0-id.to_f32(),std.buf.get(data,0),columns.to_f32(),segments.to_f32(),second.to_f32(),vertices.to_f32()]
-    let stamp: Vec<f32> = []
-    for v in key { stamp.push(v) }
-    for old in clock.cages { if old.key == stamp { return old.clone() } }
     let words = std.Vec.with_capacity<f32>(vertices)
     for rows in [segments-second,second] {
         if rows == 0 { continue }
@@ -38,18 +62,15 @@ priv fn sweep_indices(id: u64,clock: CurveClock,data: buf<f32>,vertices: u64) ->
             for _ in 0..(columns*6) { let v = words.len(); words.push(std.f32.from_bits(v.to_u32())) }
         }
     }
-    if words.len() != vertices { return PackedMesh {} }
-    PackedMesh { key: move stamp,data: move words }
+    move words
 }
 
 // ico_cage subdivides faces in the same order as the procedural ico()
 // vertex function. Only the connectivity is needed. Metal still evaluates
 // the original local vertex and normal, once per shared representative.
-priv fn sphere_indices(id: u64,clock: CurveClock,level: u64,vertices: u64) -> PackedMesh {
-    let key: Vec<f32> = [-1.0-id.to_f32(),ICO.to_f32(),level.to_f32()]
-    for old in clock.cages { if old.key == key { return old.clone() } }
-    let .Ok(m) = ico_cage(1.0,level) else { return PackedMesh {} }
-    if m.corners.len() != vertices { return PackedMesh {} }
+priv fn sphere_indices(level: u64,vertices: u64) -> Vec<f32> {
+    let .Ok(m) = ico_cage(1.0,level) else { return [] }
+    if m.corners.len() != vertices { return [] }
     let first = std.Vec.filled<u64>(m.points.len(),NONE)
     let words = std.Vec.with_capacity<f32>(vertices)
     for i in 0..vertices {
@@ -57,5 +78,34 @@ priv fn sphere_indices(id: u64,clock: CurveClock,level: u64,vertices: u64) -> Pa
         if first[k] == NONE { first[k] = i }
         words.push(std.f32.from_bits(first[k].to_u32()))
     }
-    PackedMesh { key: move key,data: move words }
+    move words
+}
+
+// Grid indexes cells in rows, with the same diagonal on each cell.
+// Each lower-right corner is the first use of that lattice point.
+// Use the preceding cell and row for all other shared corners.
+// Traverse narrow strips to keep both rows in the vertex cache.
+priv fn grid_indices(columns: u64,vertices: u64) -> Vec<f32> {
+    let words = std.Vec.with_capacity<f32>(vertices)
+    let stride = columns*6
+    let rows = vertices/stride
+    let tile: u64 = 8
+    for tile_x in 0..((columns+tile-1)/tile) {
+        let x = tile_x*tile
+        let last = if columns < x+tile { columns } else { x+tile }
+        for row in 0..rows {
+            let item = row*stride+x*6
+            let d = if x == 0 { item+5 } else { item-4 }
+            let a = if row > 0 { d-stride } else if x == 0 { 0u64 } else { item-5 }
+            for col in x..last {
+                let i = row*stride+col*6
+                let b = if row == 0 { i+1 } else { i-stride+2 }
+                let c = i+2
+                for v in [a,b,c,a,c,d] { words.push(std.f32.from_bits(v.to_u32())) }
+                a = b
+                d = c
+            }
+        }
+    }
+    move words
 }
