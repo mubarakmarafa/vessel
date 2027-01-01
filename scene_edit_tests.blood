@@ -7,7 +7,7 @@ priv fn handle_fixture(k:u64=BEZIER_SEGMENT) -> State {
     State {patch:move p,viewport:point(1120.0,700.0),full:true,paused:true}
 }
 
-test "scene edit fits the Viaduct guide, keeps the rail level and restores the saved camera" {
+test "scene edit fits the inclined Viaduct guide, keeps its depth and restores the saved camera" {
     provide {std.sys.Host} {
         let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
         let s=State {patch:move p,viewport:point(1120.0,700.0),full:true,paused:true}
@@ -32,7 +32,8 @@ test "scene edit fits the Viaduct guide, keeps the rail level and restores the s
         let end=point(q.x+45.0,q.y+62.0)
         drag_scene(mut s,end,false)
         let after=bezier_controls(s.patch,0,s.live)
-        assert after[1].y==path[1].y && after[1]!=path[1] && after[0]==path[0] && after[2]==path[2]
+        assert after[1]!=path[1] && after[0]==path[0] && after[2]==path[2] && after[3]==path[3]
+        assert std.f32.abs(guide_space(list[index],after[1]).z-guide_space(list[index],path[1]).z)<0.0001
         let .Some(actual)=guide_project(b,list[index],after[1]) else {assert false;return}
         assert scene_dist(actual,end)<0.01 && s.undo.len()==0
         drag_scene(mut s,end,true)
@@ -46,6 +47,22 @@ test "scene edit fits the Viaduct guide, keeps the rail level and restores the s
         project_history(mut s,move undo,false)
         assert encode_patch(s.patch)==original
     }
+}
+
+test "scene edit keeps a level railway on its bed" {
+    let s=handle_fixture()
+    let t=tuning(s.patch,0)
+    for i in 0..4 {t.values[HANDLE_ROWS[i*3+1]]=0.2}
+    store_tuning(mut s.patch,0,t)
+    toggle_scene_edit(mut s)
+    let list=scene_choices(s)
+    let item=list[current_guide(s,list)]
+    let path=bezier_controls(s.patch,0,s.live)
+    let .Some(q)=guide_project(editor_box(s),item,path[1]) else {assert false;return}
+    assert guide_down(mut s,q,false,false) && s.edit3d.grip==1
+    drag_scene(mut s,point(q.x+29.0,q.y+23.0),true)
+    let after=bezier_controls(s.patch,0,s.live)
+    assert after[1].y==path[1].y && after[1]!=path[1] && after[0]==path[0] && after[2]==path[2]
 }
 
 test "scene edit follows transformed control points and leaves signal-driven components intact" {
@@ -195,6 +212,32 @@ priv fn carriage_area(img:image.Image,third:u64=NONE) -> u64 {
     count
 }
 
+test "Viaduct dusk keeps the embedded sky, mist, track lights and bass-responsive grove" {
+    provide {std.sys.Host,Metal} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let quiet=Signals {listening:true}
+        let dark=live_plan(p,1.5,quiet)
+        assert dark.warning.is_empty() && dark.medium.is_some()
+        assert dark.lights.sun && dark.lights.hdr==1 && std.buf.get(dark.lights.data,1)==4.0
+        let music=Signals {listening:true,audio:0.62}
+        update_smoothing(p,mut music)
+        let lit=live_plan(p,1.5,music)
+        for lamp in 0..3 {
+            let red=28+lamp*8
+            assert std.buf.get(lit.lights.data,red)>std.buf.get(dark.lights.data,red)
+        }
+        if !surface_test_device() {return}
+        let .Some(before)=snapshot_pixels(p,1.5,quiet) else {assert false;return}
+        let .Some(light)=snapshot_pixels(p,1.5,music) else {assert false;return}
+        let .Some(bass)=snapshot_pixels(p,1.5,Signals {listening:true,bass:0.4}) else {assert false;return}
+        let mist=for id in pinned_ids(p) {if p.nodes[id].kind==VOLUME {break id}} else {NONE}
+        assert mist<p.nodes.len()
+        p.nodes[mist].value=0
+        let .Some(clear)=snapshot_pixels(p,1.5,quiet) else {assert false;return}
+        assert light.pixels!=before.pixels && bass.pixels!=before.pixels && clear.pixels!=before.pixels
+    }
+}
+
 test "Viaduct music lifts the train in place and silence restores its normal height" {
     provide {std.sys.Host,Metal} {
         let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
@@ -219,7 +262,9 @@ test "Viaduct separates low and high notes along the track and releases after si
         if !surface_test_device() {return}
         let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
         let .Some(quiet)=snapshot_pixels(p,1.5,Signals {}) else {assert false;return}
-        for band in [1u64,9] {
+        // The lanterns also respond to loudness. Use the measured spectrum
+        // alone here to isolate displacement from the colour of the light.
+        for band in [3u64,10] {
             let tap=Tap {cell:meter_cell(48000.0)}
             assert tap.cell!=0
             defer stop_audio(mut tap)
@@ -227,8 +272,8 @@ test "Viaduct separates low and high notes along the track and releases after si
             let hz=std.f32.sqrt(band_edge(band)*band_edge(band+1))
             let _=probe_pcm(mut tap,mut s,48000,128,hz,0,12000)
             assert s.live.listening
-            let .Some(loud)=snapshot_pixels(p,1.5,s.live) else {assert false;return}
-            let side:u64=if band==1 {0} else {2}
+            let .Some(loud)=snapshot_pixels(p,1.5,Signals {spectrum:s.live.spectrum,listening:true}) else {assert false;return}
+            let side:u64=if band==3 {0} else {2}
             assert carriage_area(loud,side)>carriage_area(quiet,side)*2
             assert carriage_area(loud,2-side)<carriage_area(quiet,2-side)*5/4
             let _=probe_pcm(mut tap,mut s,48000,128,0.0,0,96000)

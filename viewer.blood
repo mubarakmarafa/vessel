@@ -2,6 +2,8 @@ namespace vessel
 
 priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
 
+priv const OUTPUT_WINDOW:u64=2
+
 priv const LIGHT: ui.ExternalSlot = ui.ExternalSlot { raw: 2 }
 
 // The second window borrows the renderer's completed Metal texture. It has
@@ -13,6 +15,7 @@ priv struct ViewerState {
     lens: Vec<CameraInput> = []
     fill: bool = true
     ratio: f32 = 1.6
+    edit: bool = false
     close: bool = false
     pause: bool = false
     above: bool = false
@@ -22,6 +25,7 @@ priv struct ViewerState {
 priv struct Viewer {
     window: ui.Window
     scene: ui.Scene<ViewerMsg>
+    editor: Option<ui.Scene<Msg>> = .None
     state: ViewerState = ViewerState {}
     number: i64 = 0
     magnifier: Option<Obj> = .None
@@ -47,6 +51,7 @@ priv fn show_viewer(s: ViewerState,mut v: ui.View<ViewerMsg>) {
             v.key(.Escape,ui.Mods {},.Escape)
             if s.panel.player { v.key(.Char { ch:100 },ui.Mods { cmd:true,shift:true },.Wallpaper) }
             v.key(.Char { ch: 48 },ui.Mods {},.Lens(.Reset))
+            v.key(.Char { ch: 101 },ui.Mods {},.Panel)
             v.key(.Char { ch: 105 },ui.Mods { cmd: true },.Panel)
             v.key(.Char { ch: 122 },ui.Mods { cmd: true },.History(1))
             v.key(.Char { ch: 122 },ui.Mods { cmd: true,shift: true },.History(2))
@@ -82,7 +87,11 @@ priv fn viewer_on(mut s: ViewerState,move msg: ViewerMsg,move cmds: ui.Cmds<View
         .Close => s.close = true
         .Lens(input) => s.lens.push(input)
         .Hover(over) => s.panel.hover = over
-        .Panel => { s.panel.locked = !s.panel.locked; s.panel.hover = false }
+        .Panel => {
+            if s.panel.player || s.panel.locked {s.panel.locked=!s.panel.locked}
+            else {s.edit=true}
+            s.panel.hover=false
+        }
         .Page(n) => s.panel.page = n
         .Sources => { s.panel.inputs = !s.panel.inputs; s.panel.page = 0 }
         .Switch(input) => if s.panel.player { s.panel.request = .Some(input) }
@@ -105,6 +114,7 @@ priv fn release_viewer(move out:Viewer) needs {ui.WindowHost,Gestures,Metal} {
         }
         Metal.release(g)
     }
+    if out.editor.take() is .Some(edit) {edit.close()}
     out.scene.close()
     out.window.close()
 }
@@ -126,6 +136,7 @@ priv fn viewer_camera(mut v:ViewerState,mut app:State,w:f32,h:f32) -> bool {
 priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut events: [ui.engine.HostEvent],name: str = "") -> bool needs { ui.WindowHost,ui.MacUnsafeHost,Gestures,Metal } {
     if !app.popped || app.patch.active == NONE {
         let restore = app.popped || host.is_some()
+        stop_window_edit(mut app)
         app.popped = false
         if host is .Some(window) { remote_end(window.state.panel,mut app) }
         if restore { close_viewer(mut host) }
@@ -150,7 +161,7 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
             state.panel.sources = player_sources(app.patch)
             state.panel.inputs = pinned_ids(app.patch).is_empty() && !state.panel.sources.is_empty()
         }
-        Viewer { window:move window,scene:ui.Scene.open<ViewerMsg>(32,w,h),state:move state }
+        Viewer { window:move window,scene:ui.Scene.open_in<ViewerMsg>(OUTPUT_WINDOW,32,w,h),state:move state }
     }
     let first = out.image == 0
     let ratio = picture_ratio(app.patch)
@@ -160,12 +171,17 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
     let open = remote_visible(out.state.panel)
     let page = out.state.panel.page
     let inputs = out.state.panel.inputs
-    let alive = out.window.poll_inputs_with(if player { 30 } else { 0 },mut events,mut out.scene,mut out.state,ui.OutlineText {},show_viewer,viewer_on)
-    if alive && !out.state.close && !out.state.panel.locked && out.number > 0 {
+    sync_window_edit(mut out,mut app)
+    let active=out.editor.is_some()
+    let alive=if active {poll_window_edit(mut out,mut app,mut events)} else {
+        out.window.poll_inputs_with(if player { 30 } else { 0 },mut events,mut out.scene,mut out.state,ui.OutlineText {},show_viewer,viewer_on)
+    }
+    if alive && !active && !out.state.edit && !out.state.close && !out.state.panel.locked && out.number > 0 {
         let vp = out.scene.vp()
         out.state.panel.hover = viewer_hover(out.number,out.state.panel,vp.w,vp.h)
     }
-    let frame_size=out.scene.vp()
+    let frame_size=if out.editor is .Some(edit) {edit.vp()} else {out.scene.vp()}
+    resize_output(mut app,frame_size.w,frame_size.h,out.state.fill)
     if out.magnifier is .Some(g) {
         let delta=Gestures.delta(g)
         if delta!=0.0 {
@@ -173,7 +189,7 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
             let w=frame_size.w
             let h=frame_size.h
             let p=pinch_position(out.number,h,point(w*0.5,h*0.5))
-            if !remote_visible(out.state.panel) || !remote_hot(remote_box(out.state.panel,w,h),w,p.x,p.y,true) {
+            if active || !remote_visible(out.state.panel) || !remote_hot(remote_box(out.state.panel,w,h),w,p.x,p.y,true) {
                 out.state.lens.push(.Zoom(p,delta.to_f32()*1.44))
             }
         }
@@ -182,7 +198,15 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
     let moved=viewer_camera(mut out.state,mut app,frame_size.w,frame_size.h)
     let edited = remote_apply(mut out.state.panel,mut app) || moved
     let dirty = remote_refresh(mut out.state.panel,app)
-    let changed = first || edited || out.state.pause || out.state.above != previous || out.state.fill != filling
+    let requested=out.state.edit
+    if requested {
+        out.state.edit=false
+        if app.action==.Idle && (board_ready(app) || (app.full && app.menu==0)) && edit_available(app) {
+            toggle_scene_edit(mut app,true)
+        } else {out.state.panel.locked=true}
+    }
+    let changed = first || edited || requested || app.detached.changed || out.state.pause || out.state.above != previous || out.state.fill != filling
+    app.detached.changed=false
     if dirty || inputs != out.state.panel.inputs || open != remote_visible(out.state.panel) || out.state.panel.page != page || edited || out.state.fill != filling { out.refresh = 3 }
     if out.state.pause { app.paused = !app.paused; out.state.pause = false }
     if out.state.above != previous { app.above = out.state.above }
@@ -191,7 +215,8 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
             out.state.above = app.above
         } else { app.above = previous; out.state.above = previous; app.note = "Could not change window level" }
     }
-    if !alive || out.state.close {
+    if !alive || out.state.close || !app.popped {
+        stop_window_edit(mut app)
         remote_end(out.state.panel,mut app)
         release_viewer(move out)
         app.popped = false
@@ -199,6 +224,7 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
     }
     if displayed_image(gpu) is .Some(tex) && out.image != tex.raw {
         if !out.window.bind_external(SLOT,.MetalTexture,tex.raw,true) {
+            stop_window_edit(mut app)
             remote_end(out.state.panel,mut app)
             release_viewer(move out)
             app.popped = false
@@ -210,23 +236,35 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
         // previous frame can stay visible until AppKit wakes the window.
         if app.paused { out.refresh = 3 }
         out.scene.invalidate()
+        if out.editor.take() is .Some(edit) {edit.invalidate();out.editor=.Some(move edit)}
     }
+    sync_window_edit(mut out,mut app)
     if out.image != 0 {
         // AppKit can reshape the layer one turn after its resize event.
         // Keep submitting the same texture until the drawable catches up,
         // then allow a paused window to go completely idle again.
-        let vp = out.scene.vp()
+        let vp=if out.editor is .Some(edit) {edit.vp()} else {out.scene.vp()}
         if vp.w != out.viewport.x || vp.h != out.viewport.y {
             out.viewport = point(vp.w,vp.h)
             out.refresh = 3
         }
-        if out.refresh > 0 { out.scene.invalidate() }
-        let frame = out.scene.step_host_with(out.state,mut out.window,show_viewer)
-        // macOS can drop the first drawable after a resize. The host
-        // retains its submission for retry even if the graph is paused.
-        if !(frame is .Idle) || out.window.has_pending_submit() {
-            let sent = out.window.present(mut out.scene,frame,!app.paused || out.refresh > 1)
-            if sent > 0 && out.refresh > 0 { out.refresh -= 1 }
+        // Keep the host drawable alive across a mode switch, including
+        // when paused and a resize has left a pending submission.
+        if out.editor.take() is .Some(edit) {
+            if out.refresh>0 || changed || dirty {edit.invalidate()}
+            let frame=edit.step_host_with(app,mut out.window,draw_output_window)
+            if !(frame is .Idle) || out.window.has_pending_submit() {
+                let sent=out.window.present(mut edit,frame,!app.paused || out.refresh>1)
+                if sent>0 && out.refresh>0 {out.refresh-=1}
+            }
+            out.editor=.Some(move edit)
+        } else {
+            if out.refresh>0 {out.scene.invalidate()}
+            let frame=out.scene.step_host_with(out.state,mut out.window,show_viewer)
+            if !(frame is .Idle) || out.window.has_pending_submit() {
+                let sent=out.window.present(mut out.scene,frame,!app.paused || out.refresh>1)
+                if sent>0 && out.refresh>0 {out.refresh-=1}
+            }
         }
         if first {
             out.window.set_visible(true)
@@ -244,8 +282,12 @@ priv fn sync_viewer(mut host: Option<Viewer>,mut app: State,gpu: Renderer,mut ev
 priv fn pop_output(mut s: State) {
     if s.full { return }
     if s.patch.active == NONE { s.note = "Add an Output to open a viewer"; return }
-    close_scene_edit(mut s)
+    let editing=scene_enabled(s)
     s.popped = !s.popped
+    if editing {
+        if !s.popped && expand_to_edit(s) {close_scene_edit(mut s)}
+        else {move_scene_edit(mut s,s.popped)}
+    }
     s.zoom_id = NONE
 }
 priv fn popped_tile(width: f32,h: f32,mut v: ui.View<Msg>) {

@@ -116,9 +116,15 @@ priv fn switch_down(mut s:State,id:u64,x:f32,y:f32) -> bool {
     if y<BODY_START || y>=BODY_START+scene_rows(n).to_f32()*SOCKET_ROW { return false }
     let slot=((y-BODY_START)/SOCKET_ROW).to_u64()
     if slot>=CHANNELS || bank_at(s.patch,id).bank[slot]==0 { return false }
+    take_scene(mut s,id,slot)
+    true
+}
+
+priv fn take_scene(mut s:State,id:u64,slot:u64) {
+    let n=s.patch.nodes[id]
     if switch_input(s.patch,n,s.live).is_some() {
         s.note="Scene driven by ${title(s.patch.nodes[n.signal].kind)} · Unplug signal for manual control"
-        return true
+        return
     }
     let value=scene_number(bank_at(s.patch,id),slot).to_u32()
     if n.value!=value || n.detail!=0 {
@@ -126,7 +132,34 @@ priv fn switch_down(mut s:State,id:u64,x:f32,y:f32) -> bool {
         s.patch.nodes[id]=Node {value,detail:0,..n}
         trace(mut s,id,scene_lane(slot))
     }
-    true
+}
+
+// A manual Switcher is also a performance control. A click takes one step
+// through connected slots. A signal or a running sequence keeps priority.
+priv fn next_pinned_scene(mut s:State,id:u64) {
+    if id>=s.patch.nodes.len() || s.action!=.Idle || watching(s) {return}
+    let n=s.patch.nodes[id]
+    if n.kind!=SWITCHER || !n.pinned || n.detail!=0 {return}
+    let bank=bank_at(s.patch,id)
+    let count=scene_count(bank)
+    if count<2 {return}
+    let slot=scene_by_number(bank,1+knob_value(s,id).to_u64()%count)
+    if slot!=NONE {take_scene(mut s,id,slot)}
+}
+
+priv fn scene_readout(p:Patch,id:u64,value:u32) -> str {
+    let bank=bank_at(p,id)
+    let slot=scene_by_number(bank,value.to_u64())
+    if slot==NONE || bank.bank[slot]==0 {return "—"}
+    let owner=p.nodes[id].group
+    let label=scene_caption(p,unpack(bank.bank[slot]),owner,0.68)
+    // Preserve the scene number when multiple branches have the same title.
+    for i in 0..CHANNELS {
+        if i!=slot && bank.bank[i]!=0 && scene_caption(p,unpack(bank.bank[i]),owner,0.68)==label {
+            return "$value · $label"
+        }
+    }
+    label
 }
 
 priv fn switch_rows(s:State,id:u64,z:f32,mut v:ui.View<Msg>) {

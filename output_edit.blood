@@ -1,0 +1,183 @@
+namespace vessel
+
+// Present and a popped-out Output share the same input map, hardware texture
+// and editor state. Only the viewport size, crop and pointer are per window.
+priv fn edit_shortcuts(s:State,mut v:ui.View<Msg>) {
+    v.key(.Char {ch:101},ui.Mods {},.SceneEditMode)
+    v.key(.Char {ch:105},ui.Mods {cmd:true},.SceneEditMode)
+    if !scene_enabled(s) {return}
+    v.key(.Char {ch:91},ui.Mods {},.GuideStep(false))
+    v.key(.Char {ch:93},ui.Mods {},.GuideStep(true))
+    v.key(.Char {ch:103},ui.Mods {},.GuideTool(0))
+    v.key(.Char {ch:114},ui.Mods {},.GuideTool(1))
+    v.key(.Char {ch:115},ui.Mods {},.GuideTool(2))
+}
+
+priv fn stage_view(s:State,w:f32,h:f32,away:bool,mut v:ui.View<Msg>) {
+    v.key(.Tab,ui.Mods {},.SceneEditMode)
+    v.key(.Char {ch:48},ui.Mods {},.Home(s.patch.active))
+    v.key(.Char {ch:122},ui.Mods {cmd:true},.Undo)
+    v.key(.Char {ch:122},ui.Mods {cmd:true,shift:true},.Redo)
+    v.key(.Char {ch:102},ui.Mods {shift:true},.FrameFit)
+    let ratio=picture_ratio(s.patch)
+    let fill=if away {s.detached.fill} else {!s.stage_fit}
+    let size=viewer_size(w,h,fill,ratio)
+    v.stack("stage",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center,style:v.style(ui.Style {clip_children:true})}) {v =>
+        // A stack overlays children at its origin. Centre the visible crop
+        // and the controls independently so Fit and Fill share one sensor.
+        v.col("sensor",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {v =>
+            picture(mut v,size.w,ratio,if s.proof {STUDY} else {SLOT})
+        }
+        if scene_enabled(s) && detached_edit(s)==away {
+            v.col("guide",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {v =>
+                guide_overlay(s,editor_box(s),mut v)
+            }
+        }
+        // Reveal a way into editing only when the pointer visits the
+        // viewer's upper right. Keep Done reachable on very narrow crops.
+        let editing=scene_enabled(s) && detached_edit(s)==away
+        if (editing && !has_pins(s.patch) && !guide_bar_visible(editor_box(s),true)) ||
+           (!away && !editing && s.stage_hint && !s.controls && s.action==.Idle && edit_available(s)) {
+            v.col("corner",ui.Box {w:.Fill,h:.Fill,pad:ui.Insets {left:w-102.0,top:36.0}}) {v =>
+                button(mut v,"edit",if editing {"Done"} else {"Edit    E"},86.0,.SceneEditMode,false)
+            }
+        }
+    }
+    v.on_input_masked(ui.InputMask.pointer().with(.Wheel).with(.Leave),|move ev| {
+        if ev.kind is .Down {clicks,..} && clicks>1 {return .Send(if away {.FrameFit} else {.Screen})}
+        .Send(.Pointer(move ev,w,h))
+    })
+}
+
+// The card and Present use the main viewport. A second window changes
+// only its own viewport, even while the board is being resized.
+priv fn resize_output(mut s:State,w:f32,h:f32,fill:bool) {
+    if w<=0.0 || h<=0.0 || (s.detached.size.x==w && s.detached.size.y==h && s.detached.fill==fill) {return}
+    s.detached.size=point(w,h)
+    s.detached.fill=fill
+    if detached_edit(s) && guide_camera_active(s) && s.action==.Idle {frame_guide(mut s,true)}
+}
+
+priv fn stage_pointer(mut s:State,ev:ui.InputEvent,w:f32,h:f32,away:bool) {
+    if ev.kind is .Leave {
+        if !away {s.stage_hint=false}
+        return
+    }
+    let pt=point(ev.x,ev.y)
+    if !away && ev.kind is .Move {
+        s.stage_hint=(!scene_enabled(s) || detached_edit(s)) && pt.x>=w-128.0 && pt.y<=86.0 && pt.y>=0.0
+    }
+    if away {s.detached.pointer=pt;resize_output(mut s,w,h,s.detached.fill)}
+    else {s.pointer=pt;let _=resize_board(mut s,w,h)}
+    if scene_enabled(s) && detached_edit(s)!=away {return}
+    if scene_enabled(s) {
+        if ev.kind is .Down || ev.kind is .Wheel {
+            if has_pins(s.patch) && point_in_deck(s,pt,w,h) {return}
+            if ev.kind is .Down && guide_down(mut s,pt,ev.mods.shift,ev.mods.opt) {return}
+        }
+        if ev.kind is .Move || ev.kind is .Up {
+            if s.action==.Manipulate {drag_scene(mut s,pt,ev.kind is .Up);return}
+            if s.action==.Look {move_look(mut s,pt,ev.kind is .Up);return}
+        }
+        if ev.kind is .Cancel {cancel(mut s);return}
+    }
+    if camera_event(ev) is .Some(input) {
+        if away {let _=frame_input(mut s,input,w,h,s.detached.fill,DETACHED)}
+        else {let _=frame_input(mut s,input,w,h,!s.stage_fit,PRESENT)}
+    }
+}
+
+priv fn remote_value(s:State) -> bool {s.menu==VALUE_MENU && s.amount.remote}
+priv fn draw_output_window(s:State,mut v:ui.View<Msg>) {
+    let w=v.width()
+    let h=v.height()
+    if remote_value(s) {value_window(s,w,h,mut v);return}
+    let bg=v.style(ui.Style {bg:.Some(rgb(0,0,0)),clip_children:true})
+    v.stack("root",ui.Box {w:.Fill,h:.Fill,style:bg,align:.Center,justify:.Center}) {v =>
+        v.key(.Escape,ui.Mods {},.Escape)
+        v.key(.Char {ch:112},ui.Mods {cmd:true},.Toggle)
+        v.key(.Char {ch:112},ui.Mods {cmd:true,opt:true},.FloatViewer)
+        v.key(.Char {ch:112},ui.Mods {cmd:true,shift:true},.PopOut)
+        v.key(.Char {ch:119},ui.Mods {cmd:true},.PopOut)
+        v.key(.Char {ch:102},ui.Mods {},.FrameFit)
+        edit_shortcuts(s,mut v)
+        stage_view(s,w,h,true,mut v)
+        if has_pins(s.patch) {performance(s,mut v)}
+    }
+}
+
+// An outstanding drag belongs to the window in which it started. A hover
+// from the other window must never move a handle or finish its undo step.
+priv fn output_drag(s:State) -> bool {
+    s.framing.surface==DETACHED || (detached_edit(s) && (s.action==.Look || s.action==.Manipulate ||
+        (s.action==.Slider && s.detached.sliding)))
+}
+priv fn output_on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !detached_edit(s) || (s.action!=.Idle && !output_drag(s)) {return move cmds}
+    if remote_value(s) {
+        value_input(mut s,move msg)
+        s.detached.changed=true
+        return move cmds
+    }
+    if s.menu!=0 || s.palette || s.nav.find.open || s.picker!=NONE || s.studio!=NONE {return move cmds}
+    if msg is .Pointer(ev,w,h) {
+        stage_pointer(mut s,ev,w,h,true)
+        return move cmds
+    }
+    if msg is .FrameFit {
+        resize_output(mut s,s.detached.size.x,s.detached.size.y,!s.detached.fill)
+        return move cmds
+    }
+    if msg is .SceneEditMode {close_scene_edit(mut s);s.detached.changed=true;return move cmds}
+    if msg is .Slider(id,ev) {
+        if ev.kind is .Start {
+            if id>=s.patch.nodes.len() || !s.patch.nodes[id].pinned {return move cmds}
+            s.detached.sliding=true
+        }
+        if ev.kind is .End || ev.kind is .Cancel {s.detached.sliding=false}
+    }
+    s.detached.changed=true
+    on(mut s,move msg,move cmds)
+}
+
+// The lightweight player has its own input vocabulary. Only attach the
+// editor scene when Vessel itself is editing in this window.
+priv fn sync_window_edit(mut out:Viewer,mut s:State) needs {ui.WindowHost} {
+    if detached_edit(s) && !out.state.panel.player {
+        if out.editor.is_some() {return}
+        let vp=out.scene.vp()
+        resize_output(mut s,vp.w,vp.h,out.state.fill)
+        s.detached.sliding=false
+        if s.detached.icons.is_empty() {s.detached.icons=load_icons(mut out.window)}
+        out.editor=.Some(ui.Scene.open_in<Msg>(OUTPUT_WINDOW,64,vp.w,vp.h))
+        out.state.panel.hover=false
+        out.state.panel.locked=false
+        out.refresh=3
+    } else if out.editor.take() is .Some(editor) {
+        let vp=editor.vp()
+        editor.close()
+        // A resize is delivered only to the scene owning the input queue.
+        // Recreate the small player view if its old dimensions are stale.
+        let previous=out.scene.vp()
+        if vp.w!=previous.w || vp.h!=previous.h {
+            out.scene.close()
+            out.scene=ui.Scene.open_in<ViewerMsg>(OUTPUT_WINDOW,32,vp.w,vp.h)
+        }
+        out.refresh=3
+        s.detached.sliding=false
+    }
+}
+priv fn poll_window_edit(mut out:Viewer,mut s:State,mut events:[ui.engine.HostEvent]) -> bool needs {ui.WindowHost,ui.MacUnsafeHost} {
+    let .Some(editor)=out.editor.take() else {return false}
+    let before=s.revision
+    let alive=out.window.poll_inputs_with(0,mut events,mut editor,mut s,ui.OutlineText {},draw_output_window,output_on)
+    out.state.fill=s.detached.fill
+    out.editor=.Some(move editor)
+    if s.revision!=before {s.detached.changed=true}
+    alive
+}
+priv fn stop_window_edit(mut s:State) {
+    if remote_value(s) {value_input(mut s,.Escape)}
+    if s.edit3d.away {close_scene_edit(mut s)}
+    s.detached=OutputWindow {}
+}

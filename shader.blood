@@ -532,6 +532,7 @@ float meshSmoothness(float kind, float detail) {
 float noiseCorner(uint3 cell,uint seed) {
     return fieldRandom(cell.x*73856093u ^ cell.y*19349663u ^ cell.z*83492791u,seed);
 }
+${brush_shader()}
 // Evaluate each particle analytically in the moving frame of its path.
 // Samples are stable per ID, including when the trail shader revisits a
 // previous instant. Open paths taper the particles before they wrap.
@@ -719,6 +720,7 @@ float fieldValueAt(uint offset,uint instructionCount,uint id,float time,float3 s
                 else v=cellular(site.xy,d[ptr+1]*.1,v,mode);
                 break;
             }
+            case $BRUSH_STROKES: v=brushStrokes(site,d[ptr+1]*.1,v,d[ptr+2]*.0174532925); break;
             case 87: v=fractalNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2]),lattice); break;
             case 33: v=volumeNoise(site,d[ptr+1]*.1,v,uint(d[ptr+2])); break;
             case 41: v=2*saturate(ram[id%1024]*x)-1; break;
@@ -1001,6 +1003,7 @@ struct Surface {
     float2 siteTime [[flat]];
     float3 centroid [[centroid_perspective]];
     float3 objectNormal;
+    float3 paintCoord [[centroid_perspective]];
 };
 struct Site { float3 center; float fit, scale, spin, radius; bool visible; };
 Site placement(uint id,constant Params &u,constant float *d,constant float *samples,
@@ -1061,6 +1064,7 @@ Site placement(uint id,constant Params &u,constant float *d,constant float *samp
     return {center,fit,scale,spin,d[1],visible};
 }
 
+${cel_shader()}
 // Keep object coordinates and their normals together for object-space
 // material sampling, even after deforming and nesting the prototype.
 float3 prototypeNormal(float3 normal,uint v,constant float *d) {
@@ -1073,6 +1077,7 @@ float3 surfaceTarget(uint v,uint id,Site site,constant Params &u,constant float 
                      thread float3 &normal,thread float3 &localPoint,thread float3 &pattern,thread float3 &objectNormal) {
     float3 center=site.center;
     localPoint=unitMesh(v,d,normal,shot);
+    if(u.operation==$HULL_OUTLINE) normal=hullNormal(localPoint,normal,d);
     // Object space is the prototype before the instance and its modifiers.
     // Perspective-correct interpolation keeps the ink glued to the shape.
     pattern=localPoint;
@@ -1138,10 +1143,15 @@ Surface finishSurface(uint id,constant Params &u,constant float *d,constant floa
     }
     if (u.tint < 0) color = customColor(u.tint);
     float2 clip=4.5*p.xy*float2(.625,1)*d[346]*(shot[12]>0. ? shot[12] : 1.)+w*float2(d[344],d[345]);
+    if(u.operation==$HULL_OUTLINE) {
+        clip+=hullOffset(p,normal,w,u);
+        // Positive depth bias prevents equal-depth fragments on flat faces.
+        return {float4(clip,1.01*w-.1+.000065*w,w),p,normal,0,0,key,0,0,float2(0),0,0};
+    }
     if(d[$PAINT]==0) color=materialRamp(color,id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice,float2(0.),distance);
     return {float4(clip,1.01*w-.1,w),p,normal,color,meshSmoothness(d[0],d[2]),key,
             float4(d[354],d[355],d[349],d[350]),float4(shadow,softness),
-            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice,float2(0.),distance),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal,objectNormal};
+            float2(emissionAt(id,u.time,source<0 ? localPoint : center,d,samples,ram,lattice,float2(0.),distance),d[379]),pattern,float2(float(id),u.time),d[379]==4.0 && d[$PAINT]>0 ? pattern : normal,objectNormal,pattern};
 }
 
 fragment float4 hitSubject(constant float4 &code [[buffer(0)]]) { return code; }
@@ -1151,6 +1161,7 @@ vertex Surface solid(uint v [[vertex_id]],uint id [[instance_id]],
     constant float* samples [[buffer(2)]],constant float* ram [[buffer(3)]],
     constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
     constant float &mode [[buffer(6)]],texture3d<half> lattice [[texture(1)]]) {
+    if(u.operation==$HULL_OUTLINE) v=hullVertex(v,d);
     float3 offset=0;
     Site site;
     if(mode==$PLACEMENTS) {
@@ -1173,6 +1184,7 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
     constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
     constant float &mode [[buffer(6)]],device const float4 *mesh [[buffer(7)]],
     device const float4 *original [[buffer(8)]],texture3d<half> lattice [[texture(1)]]) {
+    if(u.operation==$HULL_OUTLINE) v=hullVertex(v,d);
     float3 center=0,normal,pattern,objectNormal;
     bool visible=true;
     float3 p;
@@ -1273,7 +1285,8 @@ float3 studio(float3 r,float rough) {
 }
 ${light_shader()}
 float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height,
-                  constant Lighting &lights,texture2d<float> environment) {
+                  constant Lighting &lights,texture2d<float> environment,float4 cel) {
+    if(cel.w>0.) return float4(customColor(cel.z),1.);
     float3 n=normalize(cross(dfdx(s.view),dfdy(s.view)));
     float3 eye=normalize(float3(0,0,4.5)-s.view);
     if(dot(n,eye)<0) n=-n;
@@ -1314,6 +1327,7 @@ float4 litSurface(Surface s,depth2d<float> shadowMap,bool relief,float height,
     float3 result=mode>=3 ? float3(0) : lights.config.x>0.
         ? illuminate(s.view,n,eye,s.albedo,rough,metal,1.,shade,lights,environment)
         : mix(matte,polished,metal);
+    if(mode<3) result=celLight(result,s.albedo,n,eye,key,shade,rough,cel);
     return float4(result+s.albedo*s.emission.x*profile,1);
 }
 
@@ -1359,15 +1373,15 @@ float3 contourLight(float3 low,float time,float3 site,uint id,constant float* d,
 // Keep the ordinary material pipeline free of per-pixel field evaluation.
 fragment float4 surface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
                          constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]]) {
-    return litSurface(s,shadowMap,false,0,lights,environment);
+    return litSurface(s,shadowMap,false,0,lights,environment,float4(0.));
 }
 // Diffuse materials with very broad highlights can share shading across
 // covered samples of one primitive. Evaluate the normal inside its coverage,
 // retaining full MSAA on silhouettes, narrow walls and intersections.
 fragment float4 matteSurface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
-                         constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]]) {
+                         constant float4 &cel [[buffer(6)]],constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]]) {
     s.normal=s.centroid;
-    return litSurface(s,shadowMap,false,0,lights,environment);
+    return litSurface(s,shadowMap,false,0,lights,environment,cel);
 }
 // Scatter integrates its thin emissive edge with screen-space derivatives.
 // Evaluate it once per covered pixel. Keep subpixel normals for lit surfaces.
@@ -1376,11 +1390,9 @@ fragment float4 scattered(Surface s [[stage_in]],constant float* d [[buffer(1)]]
     texture3d<half> lattice [[texture(1)]]) {
     return float4(contourLight(s.albedo,s.siteTime.y,s.centroid,uint(s.siteTime.x),d,samples,ram,lattice),1);
 }
-fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
-                         constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
-                         constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
-                         constant float* ram [[buffer(3)]],
-    texture3d<half> lattice [[texture(1)]]) {
+float4 lightTexture(Surface s,depth2d<float> shadowMap,float4 cel,constant Lighting &lights,
+                    texture2d<float> environment,constant float *d,constant float *samples,
+                    constant float *ram,texture3d<half> lattice) {
     uint id=uint(s.siteTime.x);
     float time=s.siteTime.y;
     if(d[$PAINT]>0) s.albedo=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
@@ -1390,7 +1402,23 @@ fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[textu
         uint start=$MODIFIERS+uint(d[374])*$WARP_FLOATS;
         h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
     }
-    return litSurface(s,shadowMap,count>0,h,lights,environment);
+    return litSurface(s,shadowMap,count>0,h,lights,environment,cel);
+}
+fragment float4 textured(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant float4 &cel [[buffer(6)]],constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
+                         constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
+                         constant float* ram [[buffer(3)]],
+    texture3d<half> lattice [[texture(1)]]) {
+    return lightTexture(s,shadowMap,cel,lights,environment,d,samples,ram,lattice);
+}
+fragment float4 paintedSurface(Surface s [[stage_in]],depth2d<float> shadowMap [[texture(0)]],
+                         constant float4 &cel [[buffer(6)]],constant Lighting &lights [[buffer(5)]],texture2d<float> environment [[texture(10)]],
+                         constant float* d [[buffer(1)]],constant float* samples [[buffer(2)]],
+                         constant float* ram [[buffer(3)]],
+    texture3d<half> lattice [[texture(1)]]) {
+    s.normal=s.centroid;
+    s.pattern=s.paintCoord;
+    return lightTexture(s,shadowMap,cel,lights,environment,d,samples,ram,lattice);
 }
 
 ${pbr_shader()}
@@ -1585,6 +1613,7 @@ float4 flutedGlass(texture2d<float> src,float2 p,float amount,float count) {
 }
 
 ${storm_shader()}
+${print_shader()}
 
 float profileMask(float2 uv,float pixelHeight,float amount,float baseline,constant float* profile) {
     float col=saturate(uv.x)*11.;
@@ -1722,11 +1751,14 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
         case 11:
             light += .032 * amount * (fract(52.982 * fract(dot(p+params.time, float2(.06711,.00584))))-.5);
             break;
-        case 12:
-            sample=mix(sample,history.sample(s,p-q*.001),amount);
+        case 12: {
+            // A card can enter or leave the compact renderer between frames.
+            float2 ratio=float2(history.get_width(),history.get_height())/(2.*extent);
+            sample=mix(sample,history.sample(s,(p-q*.001)*ratio),amount);
             light=sample.rgb;
             coverage=sample.a;
             break;
+        }
         case 44:
         case 144: {
             // A linear sample at the weighted centre of two adjacent texels

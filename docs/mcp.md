@@ -88,8 +88,8 @@ The server rereads the file on each graph request and rechecks the contents unde
 | `vessel_list_nodes` | Discover the 112 kinds, outputs and numeric controls. Supply `section` from the guide to include usage tips. |
 | `vessel_describe_node` | Pass `{"kind":"Instance on Points"}` to get input lanes, accepted sources and supported settings with bounds. |
 | `vessel_get_diagnostics` | Inspect disconnected inputs, render warnings, candidate sites before Selection, compositing pass count and recent live timing. |
-| `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. |
-| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and seven modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
+| `vessel_get_controls` | Read pinned nodes, their manual values and the current driven values. The artist can press **E** in [Output](scene.md#one-editing-view) to adjust them live. |
+| `vessel_list_presets` | Read the installed gallery names under `presets`. The packaged editor includes 16 visualizers and eight modelling studies. Each entry under `examples` includes the scene idea, source and named controls. |
 | `vessel_preview_patch` | Stage edits on a copy and return a PNG plus `preview_id`. Use `from_preview` to adjust it and `review` for an in-app proposal. |
 | `vessel_apply_patch` | Validate or apply an ordered batch as one change. |
 | `vessel_render_frame` | Render the committed graph at an optional `time` in seconds. Takes the same `view`, `benchmark` and `simulate` options as a preview. |
@@ -134,6 +134,12 @@ On a fresh copy of Overtime the following operations reuse the robot's GLB as a 
 ```
 
 Use `set_world` on **World** for the HDR sky. Both operations accept an `asset` ID or an `artwork` object with `name` and either `glb_base64` or `hdr_base64`. Use bare filenames. Import larger files in the app and reuse IDs to stay inside the 8 MiB message limit. Never send a private download link or a filesystem path. [Examples, lanes and file limits](scene.md)
+
+## Paint a spinning planet
+
+Call `vessel_get_guide` with `{"topic":"stylization"}`. Its operations build [Sorbet](reference/Sorbet.vessel) on an empty board with `arrange:true`. At 1.5 seconds, compare bass at 0 and 0.92 to see the gold moon grow. Change the time to see the painted planet turn. [Brush Strokes and the print nodes](stylization.md) cover the surface and image effects.
+
+On [Cartoon Viaduct](../examples/modeling/Cartoon%20Viaduct.vessel), change the manual Switcher in **Look** to 1–6. Check the slot order on a copy before editing. To let the user perform it, leave the selector input open and keep that Switcher pinned. Press **E** and click the heading to cycle.
 
 ## Travel, lighting and local signals
 

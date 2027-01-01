@@ -9,12 +9,18 @@ priv struct GuideLayout {
     cell:f32
     exit:f32
 }
+priv fn guide_margin(b:SceneBox,full:bool) -> f32 {
+    if !full || b.h<350.0 {7.0} else {22.0}
+}
+priv fn guide_bar_visible(b:SceneBox,full:bool) -> bool {
+    b.w>=(if full {202.0} else {170.0}) && b.h>=110.0 && b.h-b.shelf-b.title>=91.0
+}
 priv fn guide_layout(b:SceneBox,path:bool,full:bool) -> GuideLayout {
     let cell=if b.w>=442.0 {56.0f32} else if b.w>=340.0 {42.0f32} else {27.0f32}
     let exit=if full {52.0f32} else {0.0f32}
     let select=clamp(b.w-exit-cell*3.0-16.0,60.0,if b.w>=640.0 {212.0} else {166.0})
     let w=select+3.0*cell+exit
-    GuideLayout {x:std.f32.floor((b.w-w)*0.5),y:b.h-if full {54.0} else {39.0},w,select,cell,exit}
+    GuideLayout {x:std.f32.floor((b.w-w)*0.5),y:b.h-b.shelf-32.0-guide_margin(b,full),w,select,cell,exit}
 }
 priv fn guide_mode(key:SceneKey,state:SceneEdit) -> SceneTool {
     if key.kind==.Path || key!=state.chosen {.Move} else {state.tool}
@@ -28,15 +34,39 @@ priv fn guide_tool_label(mode:SceneTool,short:bool) -> str {
 priv fn guide_color(axis:SceneAxis) -> ui.Color {
     match axis {.X=>rgb(255,95,102),.Y=>rgb(101,233,167),.Z=>rgb(104,178,255),.Free=>ink()}
 }
-priv fn guide_radius(b:SceneBox) -> f32 {clamp(b.h*0.14,28.0,74.0)}
+priv fn guide_radius(b:SceneBox) -> f32 {
+    let room=clamp((b.h-b.shelf-b.title-42.0)*0.32,19.0,74.0)
+    clamp(b.h*0.14,if room<28.0 {room} else {28.0},room)
+}
+priv fn tool_bottom(b:SceneBox) -> f32 {
+    if guide_bar_visible(b,b.stage) {guide_layout(b,false,b.stage).y} else {b.h-b.shelf}
+}
+
+// Shorten a stem along its projected axis before it runs under a control
+// or the draggable window title. Use the other end of the same axis if
+// the dot would otherwise merge with the centre. Drawing and picking
+// share this calculation. Axis drags still use the true 3D direction.
+priv fn stem_room(b:SceneBox,p:Point,d:Point,r:f32) -> f32 {
+    let limit=r
+    if d.x>0.0001 {limit=std.f32.min(limit,(b.w-8.0-p.x)/d.x)}
+    if d.x< -0.0001 {limit=std.f32.min(limit,(8.0-p.x)/d.x)}
+    if d.y>0.0001 {limit=std.f32.min(limit,(tool_bottom(b)-8.0-p.y)/d.y)}
+    if d.y< -0.0001 {limit=std.f32.min(limit,(b.title+8.0-p.y)/d.y)}
+    std.f32.max(limit,0.0)
+}
 priv fn guide_tip(b:SceneBox,item:SceneItem,pivot:V3,center:Point,a:SceneAxis) -> Point {
     let dir=tangent_axis(item,pivot,a)
-    let length=guide_radius(b)
+    let radius=guide_radius(b)
+    let length=stem_room(b,center,dir,radius)
+    if length<17.0 {
+        let reverse=stem_room(b,center,point(-dir.x,-dir.y),radius)
+        if reverse>length {length= -reverse}
+    }
     point(center.x+length*dir.x,center.y+length*dir.y)
 }
 priv fn ring_radius(b:SceneBox,i:u64) -> f32 {guide_radius(b)+12.0*(i.to_f32()-1.0)}
 priv fn size_tip(b:SceneBox,center:Point) -> Point {
-    let r=guide_radius(b)*0.78
+    let r=stem_room(b,center,point(1.0,-1.0),guide_radius(b)*0.78)
     point(center.x+r,center.y-r)
 }
 priv fn grip_name(i:u64) -> str {
@@ -46,7 +76,7 @@ priv fn guide_step(mut s:State,next:bool) {
     if !scene_enabled(s) {return}
     let list=scene_choices(s)
     let i=current_guide(s,list)
-    if i==NONE {close_scene_edit(mut s);return}
+    if i==NONE {return}
     let j=(i+if next {1} else {list.len()-1})%list.len()
     choose_scene(mut s,list[j].key)
     frame_guide(mut s,true)
@@ -55,7 +85,7 @@ priv fn guide_command(mut s:State,button:u64) {
     if !scene_enabled(s) {return}
     let list=scene_choices(s)
     let i=current_guide(s,list)
-    if i==NONE {close_scene_edit(mut s);return}
+    if i==NONE {return}
     let key=list[i].key
     if s.edit3d.chosen!=key {choose_scene(mut s,key)}
     if button==3 {frame_guide(mut s,false);return}
@@ -72,9 +102,9 @@ priv fn guide_command(mut s:State,button:u64) {
     }
 }
 priv fn guide_toolbar_down(mut s:State,b:SceneBox,path:bool,p:Point) -> bool {
-    let panel=guide_layout(b,path,s.full)
+    let panel=guide_layout(b,path,stage_edit(s))
     let x=p.x-panel.x
-    if b.w<170.0 || b.h<110.0 || p.y<panel.y || p.y>=panel.y+32.0 || x<0.0 || x>=panel.w {return false}
+    if !guide_bar_visible(b,stage_edit(s)) || p.y<panel.y || p.y>=panel.y+32.0 || x<0.0 || x>=panel.w {return false}
     if x<panel.select {
         if x<28.0 {guide_step(mut s,false)}
         else if x>panel.select-28.0 {guide_step(mut s,true)}
@@ -91,25 +121,18 @@ priv fn guide_down(mut s:State,p:Point,pan:bool,option:bool) -> bool {
     if at.x<0.0 || at.x>b.w || at.y<0.0 || at.y>b.h {return false}
     let list=scene_choices(s)
     let i=current_guide(s,list)
-    if i==NONE {close_scene_edit(mut s);return true}
+    if i==NONE {return false}
     let item=list[i]
     let path=item.key.kind==.Path
     if s.edit3d.chosen!=item.key {choose_scene(mut s,item.key)}
     s.edit3d.tap=.None
     if guide_toolbar_down(mut s,b,path,at) {return true}
     if pan {guide_look(mut s,p,true);return true}
-    // A light can be outside the crop. Click its edge marker to
-    // include the lamp and the subject in the temporary edit view.
-    for j in 0..list.len() {
-        if list[j].key.kind!=.Lamp {continue}
-        let anchor=guide_anchor(s,list[j])
-        let .Some(q)=guide_project(b,list[j],anchor) else {continue}
+    // The current handle is drawn over the light markers. Pick it first,
+    // even when a second light sits behind the selected axis or curve.
+    if item.key.kind==.Lamp && guide_project(b,item,guide_anchor(s,item)) is .Some(q) {
         let mark=lamp_marker(b,q)
-        if scene_dist(at,mark)>13.0 {continue}
-        if j!=i {choose_scene(mut s,list[j].key)}
-        if scene_dist(mark,q)>0.01 {frame_guide(mut s,false);return true}
-        begin_scene_drag(mut s,b,list[j],at,NONE,.Free,option)
-        return true
+        if scene_dist(mark,q)>0.01 && scene_dist(at,mark)<=13.0 {frame_guide(mut s,false);return true}
     }
     if path {
         let pts=bezier_controls(s.patch,item.key.id,s.live)
@@ -151,6 +174,19 @@ priv fn guide_down(mut s:State,p:Point,pan:bool,option:bool) -> bool {
             begin_scene_drag(mut s,b,item,at,NONE,.Free,false)
             return true
         }
+    }
+    // A light can be outside the crop. Click its edge marker to
+    // include the lamp and the subject in the temporary edit view.
+    for j in 0..list.len() {
+        if i==j || list[j].key.kind!=.Lamp {continue}
+        let anchor=guide_anchor(s,list[j])
+        let .Some(q)=guide_project(b,list[j],anchor) else {continue}
+        let mark=lamp_marker(b,q)
+        if scene_dist(at,mark)>13.0 {continue}
+        choose_scene(mut s,list[j].key)
+        if scene_dist(mark,q)>0.01 {frame_guide(mut s,false);return true}
+        begin_scene_drag(mut s,b,list[j],at,NONE,.Free,option)
+        return true
     }
     // Small assemblies have selectable pivots too. Large scenes use
     // depth-tested picking so they never become a cloud of control points.

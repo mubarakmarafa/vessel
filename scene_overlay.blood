@@ -11,7 +11,7 @@ priv fn guide_circle(mut c:ui.canvas.Ctx,p:Point,r:f32,width:f32,ink:ui.Color) {
 priv fn guide_path_art(s:State,b:SceneBox,item:SceneItem,mut c:ui.canvas.Ctx) {
     let path=bezier_controls(s.patch,item.key.id,s.live)
     let dark=ui.Color.srgb(5,7,11,0.72)
-    let mouse=edit_point(s,b,s.pointer)
+    let mouse=edit_point(s,b,scene_pointer(s))
     // Sample the cubic in space before projecting. A screen-space cubic
     // would slide off the rendered rail as soon as its depth changed.
     let steps=if b.w>720.0 {96u64} else {48u64}
@@ -47,13 +47,7 @@ priv fn guide_drawing(s:State,b:SceneBox,items:Vec<SceneItem>,idx:u64,mut c:ui.c
     let item=items[idx]
     let path=item.key.kind==.Path
     let dark=ui.Color.srgb(5,7,11,0.76)
-    let mouse=edit_point(s,b,s.pointer)
-    for i in 0..items.len() {
-        if i==idx || items[i].key.kind!=.Lamp {continue}
-        let .Some(q)=guide_project(b,items[i],guide_anchor(s,items[i])) else {continue}
-        let mark=lamp_marker(b,q)
-        lamp_mark(mut c,s,b,items[i],mark,false,scene_dist(mark,mouse)<13.0)
-    }
+    let mouse=edit_point(s,b,scene_pointer(s))
     if items.len()<=8 {
         for i in 0..items.len() {
             if i==idx || items[i].key.kind==.Lamp {continue}
@@ -81,6 +75,12 @@ priv fn guide_drawing(s:State,b:SceneBox,items:Vec<SceneItem>,idx:u64,mut c:ui.c
             if !writable_axis(s.patch,item.key,s.edit3d.grip,i) {continue}
             let axis=scene_axis(i)
             let tip=guide_tip(b,item,anchor,center,axis)
+            // Fit at rest. During a drag keep the grab offset, even when
+            // the automatic fit would flip the stem to the opposite end.
+            if s.edit3d.drag is .Some(d) && d.axis==axis && guide_project(d.box,d.item,d.pivot) is .Some(start) {
+                let seed=guide_tip(d.box,d.item,d.pivot,start,axis)
+                tip=point(center.x+seed.x-start.x,center.y+seed.y-start.y)
+            }
             if scene_dist(tip,center)<9.0 {continue}
             let hot=scene_dist(tip,mouse)<10.0 || (s.edit3d.drag is .Some(d) && d.axis==axis)
             let color=guide_color(axis)
@@ -148,11 +148,25 @@ priv fn guide_button(mut v:ui.View<Msg>,key:str,text:str,width:f32,active:bool,h
         label(mut v,"text",text,color,if key=="prev" || key=="next" {19.0} else {12.0})
     }
 }
+// Never lay explanatory copy across a control. In particular, the tangent
+// at either end of a curve can be far from its currently selected point.
+priv fn hint_clear(s:State,b:SceneBox,item:SceneItem,top:f32,w:f32) -> bool {
+    let path=item.key.kind==.Path
+    let vertices=if path {bezier_controls(s.patch,item.key.id,s.live)} else {[guide_anchor(s,item);4]}
+    let count:u64=if path {4} else {1}
+    for i in 0..count {
+        let .Some(p)=guide_project(b,item,vertices[i]) else {continue}
+        let q=if item.key.kind==.Lamp {lamp_marker(b,p)} else {p}
+        let reach=if path && s.edit3d.grip!=i {14.0f32} else {guide_radius(b)+12.0}
+        if q.y>=top-reach && q.y<=top+28.0+reach && std.f32.abs(q.x-b.w*0.5)<w*0.5+reach {return false}
+    }
+    true
+}
 priv fn guide_palette(s:State,b:SceneBox,item:SceneItem,idx:u64,total:u64,mut v:ui.View<Msg>) {
     let path=item.key.kind==.Path
-    let panel=guide_layout(b,path,s.full)
+    let panel=guide_layout(b,path,stage_edit(s))
     let style=v.style(ui.Style {bg:.Some(ui.Color.srgb(20,21,24,0.97)),border:.Some(rgb(83,83,88)),border_w:1.0})
-    let at=edit_point(s,b,s.pointer)
+    let at=edit_point(s,b,scene_pointer(s))
     let x=if at.y>=panel.y && at.y<panel.y+32.0 {at.x-panel.x} else {-1.0f32}
     v.col("tools",ui.Box {w:.Fixed(b.w),h:.Fixed(b.h),pad:ui.Insets {left:panel.x,top:panel.y}}) {v =>
         v.row("strip",ui.Box {h:.Fixed(32.0),w:.Fixed(panel.w),align:.Center,style}) {v =>
@@ -179,17 +193,17 @@ priv fn guide_palette(s:State,b:SceneBox,item:SceneItem,idx:u64,total:u64,mut v:
                     else if path {s.edit3d.grip<4 && i==s.edit3d.grip/2} else {guide_mode(item.key,s.edit3d)==guide_tool(i)}
                 guide_button(mut v,"mode$i",text,panel.cell,selected,x>=start && x<start+panel.cell)
             }
-            if s.full {guide_button(mut v,"done","Done",panel.exit,false,x>=panel.w-panel.exit && x<panel.w)}
+            if stage_edit(s) {guide_button(mut v,"done","Done",panel.exit,false,x>=panel.w-panel.exit && x<panel.w)}
         }
     }
-    if b.w>=425.0 && b.h>245.0 && (s.full || s.action==.Manipulate || b.w>=680.0) {
+    if b.w>=425.0 && b.h-b.shelf>245.0 && (stage_edit(s) || s.action==.Manipulate || b.w>=680.0) {
         let copy=guide_caption(s,item)
         let w=v.measure_text(copy,ui.Font {size_pt:12.0})+24.0
         if w>b.w-16.0 {return}
-        let top=if s.full {22.0f32} else {8.0f32}
-        if guide_project(b,item,guide_anchor(s,item)) is .Some(q) {
-            let reach=guide_radius(b)+12.0
-            if q.y<top+28.0+reach && std.f32.abs(q.x-b.w*0.5)<w*0.5+reach {top=panel.y-40.0}
+        let top=if stage_edit(s) {22.0f32} else {8.0f32}
+        if !hint_clear(s,b,item,top,w) {
+            top=panel.y-40.0
+            if !hint_clear(s,b,item,top,w) {return}
         }
         v.col("hint",ui.Box {w:.Fixed(b.w),h:.Fixed(b.h),pad:ui.Insets {top},align:.Center}) {v =>
             v.row("info",ui.Box {w:.Fixed(w),h:.Fixed(28.0),justify:.Center,align:.Center,style}) {v =>
@@ -205,7 +219,25 @@ priv fn guide_overlay(s:State,b:SceneBox,mut v:ui.View<Msg>) {
     if i==NONE {return}
     let style=v.style(ui.Style {clip_children:true})
     v.stack("edit3d",ui.Box {w:.Fixed(b.w),h:.Fixed(b.h),style}) {v =>
+        // pkg/ui limits each canvas to 256 strokes. A long Bézier needs
+        // 192 before handles, so light markers get their own batches.
+        let lamps:Vec<u64>=[]
+        for j in 0..list.len() {
+            if j!=i && list[j].key.kind==.Lamp {lamps.push(j)}
+        }
+        for batch in 0..((lamps.len()+7)/8) {
+            v.canvas("lamps$batch",ui.Size {w:b.w,h:b.h}) {mut c,_=>
+                let mouse=edit_point(s,b,scene_pointer(s))
+                for j in (batch*8)..((batch+1)*8) {
+                    if j>=lamps.len() {break}
+                    let lamp=list[lamps[j]]
+                    let .Some(q)=guide_project(b,lamp,guide_anchor(s,lamp)) else {continue}
+                    let mark=lamp_marker(b,q)
+                    lamp_mark(mut c,s,b,lamp,mark,false,scene_dist(mark,mouse)<13.0)
+                }
+            }
+        }
         v.canvas("handles",ui.Size {w:b.w,h:b.h}) {mut c,_=>guide_drawing(s,b,list,i,mut c)}
-        if b.w>=170.0 && b.h>=110.0 {guide_palette(s,b,list[i],i,list.len(),mut v)}
+        if guide_bar_visible(b,stage_edit(s)) {guide_palette(s,b,list[i],i,list.len(),mut v)}
     }
 }

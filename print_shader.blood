@@ -1,0 +1,170 @@
+namespace vessel
+
+// All colour operations work on linear premultiplied layers. Pixel controls
+// are authored at 1080p, with a minimum resolvable pitch for small previews.
+priv fn print_shader() -> str {
+    """
+float paperValue(float3 rgb) {
+    float y=dot(max(rgb,0.),float3(.2126,.7152,.0722));
+    return sqrt(y/(1.+y));
+}
+
+// The midpoint moves in perceived tone. Square-root interpolation keeps
+// the value of mid-tones when the two inks are far apart in brightness.
+float3 colourPrint(constant Params &u,float tone) {
+    float mid=clamp(u.strength,.01,.99);
+    float t=tone<mid ? .5*tone/mid : .5+.5*(tone-mid)/(1.-mid);
+    float3 dark=sqrt(customColor(u.tint));
+    float3 light=sqrt(customColor(u.size));
+    float3 ink=mix(dark,light,t);
+    if(u.shape<0.) {
+        float3 centre=sqrt(customColor(u.shape));
+        ink=t<.5 ? mix(dark,centre,t*2.) : mix(centre,light,2.*t-1.);
+    }
+    // The display transform is exponential. Restore the colour chosen
+    // in the swatch at the ends with bounded headroom for highlights.
+    return -log(max(.008,1.-ink*ink));
+}
+
+float4 inkContour(texture2d<float> src,depth2d<float,access::read> depth,
+                  float2 p,float4 original,float radius,bool hasZ,float3 ink,float opacity) {
+    constexpr sampler s(coord::pixel,filter::linear,address::clamp_to_edge);
+    float2 limit=float2(src.get_width(),src.get_height())-1.;
+    float z=hasZ ? (1.01-depth.read(uint2(p))) : 0.;
+    float y=paperValue(original.rgb);
+    float3 key=sqrt(saturate(original.rgb/(1.+max(original.rgb,0.))));
+    float coverage=0.,contrast=0.,occlusion=0.;
+    // Compare relative camera distances rather than raw depth so the
+    // background receives the same pen width as objects close to camera.
+    for(uint i=0;i<8;i++) {
+        float2 d=float2((i&1u)?1.:0.,(i&2u)?1.:0.);
+        if(i<4) d=(2.*d-1.)*.707107;
+        else d=float2(d.x-d.y,d.x+d.y-1.);
+        float2 q=clamp(p+radius*d,float2(.5),limit+.5);
+        float4 c=src.sample(s,q);
+        coverage=max(coverage,abs(c.a-original.a));
+        float3 delta=abs(sqrt(saturate(c.rgb/(1.+max(c.rgb,0.))))-key);
+        contrast=max(contrast,max(abs(paperValue(c.rgb)-y),.79*max(delta.r,max(delta.g,delta.b))));
+        if(hasZ) {
+            float other=1.01-depth.read(uint2(q));
+            occlusion=max(occlusion,abs(z-other)/max(z,other));
+        }
+    }
+    float weight=max(coverage,max(smoothstep(.016,.072,occlusion),
+                     .96*smoothstep(.073,.26,contrast)));
+    return float4(mix(original.rgb,ink*original.a,opacity*weight),original.a);
+}
+
+float etchedLine(float u,float size) {
+    float distance=abs(fract(u)-.5);
+    return 1.-smoothstep(.084-.55/size,.084+.55/size,distance);
+}
+
+// A set of four overlapping, elliptical brush footprints. Share all
+// 25 bilinear samples between sectors. The soft inverse-variance weights
+// avoid the frame-to-frame flips of a hard minimum-variance choice.
+float4 dryBrush(texture2d<float> src,float2 p,float4 original,float radius,float amount) {
+    constexpr sampler s(coord::pixel,filter::linear,address::clamp_to_edge);
+    // Centre the brush at a fixed paper coordinate. A dab may cross the
+    // edge of a shape, but the paper never flickers when the scene is still.
+    float2 paper=p*1080./float(src.get_height());
+    float zoom=clamp(radius*1080./float(src.get_height()),1.,18.);
+    float3 grain=float3(paper,7.+3.*sin(paper.y*.039)+2.*cos(paper.x*.042));
+    float bristle=brushStrokes(grain,.86/(zoom+4.),0.,.48);
+    float fleck=brushStrokes(grain,.92/(zoom*.4+2.),1.,-.18);
+    float tooth=fract(52.982*fract(dot(p,float2(.06711056,.00583715))))-.5;
+    float2 dx=float2(1.,0.);
+    float2 dy=dx.yx;
+    float2 g=float2(paperValue(src.sample(s,p+dx).rgb)-paperValue(src.sample(s,p-dx).rgb),
+                    paperValue(src.sample(s,p+dy).rgb)-paperValue(src.sample(s,p-dy).rgb));
+    float a=.42+.27*sin(.023*paper.x-.017*paper.y);
+    float relief=(bristle-.31)+.34*(fleck-.31);
+    p+=radius*.45*float2(fleck-.31,relief)+tooth*.42;
+    radius*=.69+.52*bristle;
+    float2 along=float2(cos(a),sin(a));
+    float2 tangent=float2(g.y,-g.x);
+    tangent*=rsqrt(dot(g,g)+1.e-8);
+    if(dot(tangent,along)<0.) tangent=-tangent;
+    along=normalize(mix(along,tangent,smoothstep(.025,.20,length(g))));
+    float2 across=float2(-along.y,along.x);
+    float4 sum[4]={float4(0.),float4(0.),float4(0.),float4(0.)};
+    float4 values=0.,squares=0.,totals=0.;
+    for(int j=-2;j<=2;j++) for(int i=-2;i<=2;i++) {
+        float2 d=float2(i,j)*.5;
+        float2 at=p+radius*(d.x*along+.68*d.y*across);
+        float4 c=src.sample(s,at);
+        float v=paperValue(c.rgb);
+        float4 w=max(float4(0.),.82+float4(d.x,d.y,-d.x,-d.y));
+        w*=w*exp2(-1.1*dot(d,d));
+        values+=w*v;
+        squares+=w*v*v;
+        totals+=w;
+        for(uint k=0;k<4;k++) sum[k]+=w[k]*c;
+    }
+    values/=totals;
+    float4 variance=max(squares/totals-values*values,0.);
+    float4 weight=1./(1.+variance*480.);
+    weight*=weight;
+    float4 result=0.;
+    for(uint k=0;k<4;k++) result+=sum[k]*(weight[k]/totals[k]);
+    result/=max(.000001,dot(weight,float4(1.)));
+    // Retain the original silhouette even when this is the top layer.
+    if(result.a>1.e-4) result.rgb*=original.a/result.a;
+    float3 pigment=mix(result.rgb,original.rgb,.16);
+    pigment*=1.+.21*relief+.055*tooth;
+    pigment+=float3(.027,.020,.016)*max(0.,relief)*original.a;
+    return float4(mix(original.rgb,pigment,amount),original.a);
+}
+
+kernel void drawPrint(texture2d<float> src,depth2d<float,access::read> depth,
+                      texture2d<float,access::write> dst,constant Params &u [[buffer(0)]],
+                      uint2 pixel [[thread_position_in_grid]]) {
+    constexpr sampler s(coord::pixel,filter::linear,address::clamp_to_edge);
+    float2 p=float2(pixel)+.5;
+    float4 c=src.sample(s,p);
+    float scale=float(src.get_height())/1080.;
+    float pitch=max(3.5,u.frequency*scale);
+    float y=paperValue(c.rgb/max(.0001,c.a));
+    if(u.strength<=0. || c.a<.00001) {dst.write(c,pixel); return;}
+    switch(uint(u.operation)) {
+        case $GRADIENT_MAP:
+            c.rgb=colourPrint(u,y)*c.a;
+            break;
+        case $INK_OUTLINE:
+            c=inkContour(src,depth,p,c,max(.55,u.frequency*scale*.55),u.instanced>0.,
+                         customColor(u.tint),u.strength);
+            break;
+        case $CROSSHATCH: {
+            float hatch=etchedLine(dot(p,float2(.563,.826))/pitch,pitch);
+            float crossLine=etchedLine(dot(p,float2(-.845,.535))/(1.06*pitch),pitch);
+            float line=hatch*(1.-smoothstep(.18,.46,y));
+            line=max(line,crossLine*(1.-smoothstep(.08,.24,y)));
+            c.rgb=mix(c.rgb,customColor(u.tint)*c.a,line*u.strength);
+            break;
+        }
+        case $HALFTONE: {
+            float2 q=float2(.866*p.x+.5*p.y,.866*p.y-.5*p.x)/pitch;
+            float value=smoothstep(.48,.92,y);
+            float r=length(fract(q)-.5);
+            float dots=1.-smoothstep(-.58/pitch,.58/pitch,r-.31*sqrt(value));
+            c.rgb=mix(c.rgb,3.35*customColor(u.tint)*c.a,dots*u.strength*saturate(4.*value));
+            break;
+        }
+        case $CHROMATIC_FOCUS: {
+            if(u.instanced<=0.) break;
+            float shift=circleOfConfusion(depth.read(pixel),u)*scale;
+            float4 left=src.sample(s,p+float2(shift,0.));
+            float4 right=src.sample(s,p-float2(shift,0.));
+            // Do not borrow colour from transparent texels on a cutout.
+            c.r=mix(c.r,left.r*c.a/max(left.a,.0001),saturate(left.a*2.));
+            c.b=mix(c.b,right.b*c.a/max(right.a,.0001),saturate(right.a*2.));
+            break;
+        }
+        case $PAINTERLY:
+            c=dryBrush(src,p,c,max(.7,u.frequency*scale),u.strength);
+            break;
+    }
+    dst.write(c,pixel);
+}
+"""
+}

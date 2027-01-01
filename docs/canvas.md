@@ -19,6 +19,12 @@ At small scales, point at a value to see its full name and amount. The smallest 
 
 Below 32%, double-click a tile to focus it before editing. If two sockets would touch, the overview shows the short red connection between them. Zoom in to see each socket separately.
 
+## Edit the picture
+
+Choose the Output you want to work on, then press **E**. Try dragging a slider and a curve handle on [Viaduct](scene.md#redirect-the-train). Press **E** again to put the tools away. If Vessel made room for you by enlarging a small Output, it puts the graph back where you left it.
+
+Select a node with a value and click **Pin control** on the bottom toolbar. Its slider joins the [Output controls](scene.md#one-editing-view). Click a slider label to enter a value. Press Return to apply it or Esc to cancel.
+
 ## Add a node
 
 ![The Add node browser with Geometry expanded and the help for Cube visible](node-browser.png)

@@ -1,6 +1,6 @@
 # Moving models
 
-Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and click to edit a copy. Press **⌘I** for the live controls. You can also download an individual board below and open it with **⌘O**. Each file contains its geometry, groups, notes and any source artwork.
+Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and click to edit a copy. Press **E** to show live controls and edit the scene directly in Output. You can also download an individual board below and open it with **⌘O**. Each file contains its geometry, groups, notes and any source artwork.
 
 [Watch Viaduct and Overtime](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Follow the construction notes](../../docs/procedural-modeling.md) · [Remix with an agent](../../docs/mcp.md)
 
@@ -14,6 +14,12 @@ Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and
 | **[Headland](Headland.vessel)** | **[Armillary](Armillary.vessel)** |
 | [![A red and white lighthouse by the sea](../../docs/studies/Headland.png)](Headland.vessel) | [![A copper astronomical instrument with blue-green patina](../../docs/armillary.png)](Armillary.vessel) |
 | Raise **Tower**. Watch the lantern and windows move together. Try **Tide** and **Flight** separately, then find the wing inside the flying flock. | Slide **Patina** in Verdigris to uncover the copper. Use **Audio → Test bands** to move the hoop. Open Verdigris to inspect the three embedded [material maps](../../docs/materials.md). |
+
+## [Cartoon Viaduct](Cartoon%20Viaduct.vessel)
+
+[![Cel, Comic, Gouache, Pencil, Poster and Dusk on the same track.](../../docs/studies/viaduct-looks.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Cartoon-Viaduct.mp4)
+
+Press **E** and click **Look**. Drag its slider to select a finish directly. Move a white handle, then switch back to Dusk. The track stays where you put it. [Explore the graph and the smaller Sorbet example.](../../docs/stylization.md)
 
 ## [Overtime](Overtime.vessel)
 

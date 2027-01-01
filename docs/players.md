@@ -18,7 +18,7 @@ A direct save uses the Output for its icon and signs the app ad hoc for this Mac
 
 ## Play in a window
 
-Move the pointer to the upper right or press **⌘I** for the pinned controls. Select **Inputs** to enable a source that the patch uses. Try **Test bands** before enabling audio. macOS may ask for permission on the player's first use of a device. Optional inputs start off on each launch.
+Move the pointer to the upper right or press **E** for the pinned controls. In a standalone player, **E** keeps the panel open. Use Vessel itself to edit geometry. Select **Inputs** to enable a source that the patch uses. Try **Test bands** before enabling audio. macOS may ask for permission on the player's first use of a device. Optional inputs start off on each launch.
 
 | Gesture | Action |
 | --- | --- |

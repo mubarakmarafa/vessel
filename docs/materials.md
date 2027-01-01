@@ -1,5 +1,7 @@
 # Materials that follow the mesh
 
+For a painted material try [Brush Strokes, Cel Shade and Hull Outline](stylization.md). Use the same field for both pigment and raised paint.
+
 To change what a material reflects, connect a **World** to **Render → Lights**. Load a Radiance HDR panorama on World, then turn Rotation. Both the model and the light can move independently. [Try a lighting setup](scene.md#light-a-scene).
 
 ![Armillary, a patinated copper globe suspended inside brass rings over a star field](armillary.png)

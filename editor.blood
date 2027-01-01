@@ -32,6 +32,13 @@ priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
 }
 
 priv fn title(id: u64) -> str {
+    if illustrative(id) {
+        return match id {
+            152=>"Hull Outline",153=>"Brush Strokes",154=>"Gradient Map"
+            146=>"Cel Shade",147=>"Ink Outline",148=>"Crosshatch"
+            149=>"Halftone",150=>"Chromatic Focus",_=>"Painterly"
+        }
+    }
     if id == PBR_TEXTURE { return "PBR Texture" }
     if model_kind(id) { return model_title(id) }
     if id == BURST { return "Particle Burst" }
@@ -165,6 +172,7 @@ priv fn title(id: u64) -> str {
 }
 
 priv fn parameter(id: u64) -> str {
+    if illustrative(id) {return match id {146|151=>"Mix",154=>"Midpoint",150=>"Shift",152=>"Width",153=>"Scale",_=>"Opacity"}}
     if id == PBR_TEXTURE { return "Scale" }
     if model_kind(id) { return model_parameter(id) }
     if id == BURST { return "Particles" }
@@ -269,7 +277,11 @@ priv fn bounds(id: u64) -> (f32, f32) {
     if id == SAMPLE_HOLD || id == FLOAT_CURVE { return (0.0,100.0) }
     if id == TRIGGER_DELAY { return (0.0,8000.0) }
     if id == SMOOTH || id == SMOOTH_MOTION { return (0.0,3000.0) }
-    if id == FIELD_MASK || id == STORM { return (0.0,100.0) }
+    if id==GRADIENT_MAP {return (1.0,99.0)}
+    if id == HULL_OUTLINE {return (0.0,120.0)}
+    if id == BRUSH_STROKES {return (1.0,600.0)}
+    if id == CHROMATIC_FOCUS {return (0.0,24.0)}
+    if illustrative(id) || id == FIELD_MASK || id == STORM { return (0.0,100.0) }
     if id == SWITCHER { return (1.0,CHANNELS.to_f32()) }
     if artwork_source(id) || id == LAYER_TRANSFORM { return (0.0,100.0) }
     if id == TRIM { return (0.0,100.0) }
@@ -355,10 +367,11 @@ priv fn display(id: u64, value: u64) -> str {
     if id == LFO { return "${hundredths(value.to_f32()*0.01)} Hz" }
     if id == SMOOTH || id == SMOOTH_MOTION || id == ENVELOPE { return "$value ms" }
     if id == BAND { return "$value Hz" }
-    if id == BLUR || id == FOCUS || id == CHROMATIC { return "$value px" }
+    if id==HULL_OUTLINE {return "${value/10}.${value%10} px"}
+    if id == BLUR || focal_effect(id) || id == CHROMATIC { return "$value px" }
     if point_kind(id) { return "${value * 500}" }
     if id == MESH_GRID || id == LESS || (id >= MESH_LINE && id <= TORUS) { return "$value" }
-    if id == VOLUME_NOISE || id == NOISE || id == NOISE_TEXTURE || id == FRACTAL || id == VORONOI { return "${value / 10}.${value % 10}" }
+    if id == VOLUME_NOISE || id == NOISE || id == NOISE_TEXTURE || id == FRACTAL || id==BRUSH_STROKES || id == VORONOI { return "${value / 10}.${value % 10}" }
     "${value}%"
 }
 
@@ -367,6 +380,8 @@ priv fn wide(n: Node) -> f32 { if n.kind == OUTPUT && n.preview == 0 { 370.0 } e
 @derive(Copy, Eq)
 priv enum Body { Deform, Join, Transform, Surface, Ramp, Feed, Plain, Meter, Detail, Secondary, Instances, Colour, Viewer }
 priv fn body(k: u64) -> Body {
+    if k==GRADIENT_MAP {return .Ramp}
+    if illustrative(k) {return .Detail}
     if k==BLEND_ANIMATIONS || k==APPLY_ANIMATION {return .Secondary}
     if k == PBR_TEXTURE { return .Instances }
     match k {
@@ -409,7 +424,7 @@ priv fn tall(n: Node) -> f32 {
         .Plain | .Colour => MAIN_H+if artwork_source(n.kind) || n.kind == SVG_PATH {STRIDE*2.0} else {0.0}
         .Meter => MAIN_H+STRIP+if n.kind == GPU_LOAD { STRIDE } else { 0.0 }
         .Feed => MAIN_H+STRIP+SOURCE_H+ROW_SPACE
-        .Detail => MAIN_H+if n.kind == TORUS || n.kind == FLOW || n.kind == VOLUME_NOISE { STRIDE*2.0 } else { STRIDE }
+        .Detail => MAIN_H+if ink_swatch(n.kind) || n.kind == TORUS || n.kind == FLOW || n.kind == VOLUME_NOISE { STRIDE*2.0 } else { STRIDE }
         .Ramp => MAIN_H+STRIDE
         .Transform => MAIN_H+STRIDE*3.0
         .Join => BODY_START+SOCKET_ROW+10.0
@@ -444,6 +459,7 @@ priv fn port_y(n: Node, lane: u64) -> f32 {
 
 priv fn row_hit(y: f32, top: f32) -> bool { y >= top && y < top+ROW_H }
 priv fn chip_y(k: u64) -> f32 {
+    if ink_swatch(k) {return BODY_START+STRIDE+ROW_H*0.5}
     if light_node(k) {BODY_START+ROW_H*0.5+if k==WORLD {STRIDE} else {0.0}}
     else if body(k) == .Colour { JACK }
     else if medium_rows(k) > 0 || k == PATH_LIGHTS { SECOND_START+STRIDE+ROW_H*0.5 }
@@ -541,11 +557,12 @@ priv struct State {
     looping: bool = false
     seek_base: u64 = 0
     period: u64 = 8
+    detached: OutputWindow = OutputWindow {}
     controls: bool = false
     deck: Option<Point> = .None
     full_deck: Option<Point> = .None
     drag_anchor: Point = Point { x: 0.0, y: 0.0 }
-    page: u64 = 0
+    panel_pin: u64 = NONE
     recent: TimingWindow = TimingWindow {}
     rate: str = "Warming up"
     note: str = ""
@@ -559,6 +576,7 @@ priv struct State {
     full: bool = false
     board_controls: bool = false
     stage_fit: bool = false
+    stage_hint: bool = false
     framing: FrameDrag = FrameDrag {}
     canvas_output: bool = false
     popped: bool = false
@@ -570,8 +588,8 @@ priv enum Msg {
     Find(BoardFind),
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
-    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Collection(bool), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, SceneEditMode, GuideStep(bool), GuideTool(u64), FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Project(ProjectAction), Pin(u64), Controls, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
+    CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Collection(bool), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), CycleScene(u64), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, SceneEditMode, GuideStep(bool), GuideTool(u64), FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
+    Project(ProjectAction), Pin(u64), DismissPins, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), CopySocket, AgentMode(u8), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -596,6 +614,7 @@ priv fn resize_board(mut s: State, w: f32, h: f32) -> bool {
     if s.nav.flight is .Some(f) { apply_view(mut s,f.goal) }
     s.viewport = point(w,h)
     if s.fitted && !s.full && s.action == .Idle { fit(mut s,w,h) }
+    if guide_camera_active(s) && s.full && !detached_edit(s) && s.action==.Idle {frame_guide(mut s,true)}
     if s.menu == 1 { reveal_example(mut s.gallery,gallery_box(w,h,gallery_count(s.gallery)),s.gallery.cursor) }
     if s.palette { reveal_node(mut s,s.cursor) }
     true
@@ -998,7 +1017,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         }
         let chip = chip_y(n.kind)
         if (n.kind != MATERIAL || n.field == NONE) && colour_control(n.kind) && y >= chip-16.0 && y < chip+16.0 && x >= GUTTER && x < CARD-GUTTER {
-            if n.kind == RAMP && x >= RAMP_X && x < RAMP_X+RAMP_W {
+            if ramp_stops(n.kind) && x >= RAMP_X && x < RAMP_X+RAMP_W {
                 let center = RAMP_X+ramp_marker(driven(s.patch,n,s.live))*RAMP_W/100.0
                 s.middle_stop = !(open_picker == id && open_middle) &&
                     x >= center-8.0 && x <= center+8.0 && y >= chip-9.0 && y <= chip+9.0
@@ -1007,7 +1026,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 s.before = .Some(s.patch.clone())
                 return false
             }
-            let second = n.kind == RAMP && x >= RAMP_X+RAMP_W
+            let second = ramp_stops(n.kind) && x >= RAMP_X+RAMP_W
             if open_picker == id && !open_middle && second == s.endpoint { return false }
             open_swatch(mut s,id,chip,second)
             return false
@@ -1225,7 +1244,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         } else if s.action == .Scrub {
             let n = old.nodes[s.pin]
             let (lo, hi) = panel_bounds(old,s.pin)
-            let ramp_bar = !folded(s,s.pin) && n.kind == RAMP && row_hit(world(s,s.origin).y-n.y,BODY_START)
+            let ramp_bar = !folded(s,s.pin) && ramp_stops(n.kind) && row_hit(world(s,s.origin).y-n.y,BODY_START)
             let step = if ramp_bar { 100.0/(s.scale*RAMP_W) } else { clamp((hi-lo)/300.0,0.04,100.0) }
             let val = if n.kind == BAND { frequency_scrub(n.value.to_f32(),s.travel*0.67) }
                 else if n.kind == TIME_OF_DAY && s.travel != 0.0 {
@@ -1254,6 +1273,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
 
 priv fn cancel(mut s: State) {
     cancel_guide(mut s)
+    s.detached.sliding=false
     s.framing = FrameDrag {}
     s.splice = .None
     if s.action == .Move || s.action == .Pan || s.action == .Box || s.action == .FromInput || s.action == .FromOutput {
@@ -1280,7 +1300,7 @@ priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if s.menu == VALUE_MENU {
-        value_input(mut s,move msg)
+        if !s.amount.remote || msg is .Escape {value_input(mut s,move msg)}
         return move cmds
     }
     if s.menu==ART_MENU {
@@ -1375,24 +1395,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     }
     if msg is .Pointer(ev,w,h) {
         // A second window can still produce hover events during a drag.
-        if s.framing.surface == DETACHED { return move cmds }
-        if s.full {
-            let _ = resize_board(mut s,w,h)
-            if scene_enabled(s) {
-                let pt=point(ev.x,ev.y)
-                s.pointer=pt
-                if ev.kind is .Down && !over_deck(s,pt,w,h) && guide_down(mut s,pt,ev.mods.shift,ev.mods.opt) {return move cmds}
-                if ev.kind is .Move || ev.kind is .Up {
-                    if s.action==.Manipulate {drag_scene(mut s,pt,ev.kind is .Up);return move cmds}
-                    if s.action==.Look {move_look(mut s,pt,ev.kind is .Up);return move cmds}
-                }
-                if ev.kind is .Cancel {cancel(mut s);return move cmds}
-            }
-            if camera_event(ev) is .Some(input) {
-                let _ = frame_input(mut s,input,w,h,!s.stage_fit,PRESENT)
-            }
-            return move cmds
-        }
+        if output_drag(s) {return move cmds}
+        if s.full {stage_pointer(mut s,ev,w,h,false);return move cmds}
     }
     let revision = s.revision
     let moving = s.action == .Move
@@ -1422,7 +1426,10 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Navigate(.ApplyZoom) => apply_zoom_entry(mut s)
         .Navigate(.Actual) => actual_size(mut s)
         .Navigate(.Arrow(key,shift,select)) => board_arrow(mut s,key,shift,select)
-        .Amount(.Open(id)) => open_value(mut s,id,false,s.pointer)
+        .Amount(.Open(id,at)) => {
+            open_value(mut s,id,false,at)
+            if s.menu==VALUE_MENU {s.amount.pinned=true;s.amount.remote=detached_edit(s);s.panel_pin=id}
+        }
         .Amount(_) | .Project(_) | .Art(_) => ()
         .OpenArt(id) => if id!=NONE && selected_art(s)==id {show_art(mut s,id)}
         .Lasso => s.lasso_on = !s.lasso_on
@@ -1458,20 +1465,22 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 checkpoint(mut s)
                 s.patch.nodes[id] = Node { pinned: !n.pinned, ..n }
                 if !n.pinned {
-                    s.controls = true
-                    let before: u64 = 0
-                    for i in 0..id { if s.patch.nodes[i].pinned { before += 1 } }
-                    s.page = before/4
+                    if !scene_enabled(s) {
+                        s.controls=s.patch.active==NONE
+                        if !s.controls {s.note="Pinned to Output    ·    E to edit"}
+                    }
+                    s.panel_pin=id
                 }
             }
         }
-        .Controls => { s.controls = !s.controls; s.page = 0 }
+        .DismissPins => if scene_enabled(s) {close_scene_edit(mut s)} else {s.controls=false}
         .MovePins(at,ev) => {
             if ev.kind is .Start { s.drag_anchor = at }
             let pos = if ev.kind is .Cancel { s.drag_anchor } else { point(s.drag_anchor.x+ev.x-ev.start_x,s.drag_anchor.y+ev.y-ev.start_y) }
-            if s.full { s.full_deck = .Some(pos) } else { s.deck = .Some(pos) }
+            if detached_edit(s) {s.detached.deck=.Some(pos)}
+            else if s.full { s.full_deck = .Some(pos) } else { s.deck = .Some(pos) }
         }
-        .Page(page) => s.page = page
+        .Page(id) => s.panel_pin=id
         .Seek(ev) => {
             if !(ev.kind is .Cancel) {
                 if ev.kind is .Start { s.seek_base = timeline_base(s) }
@@ -1488,12 +1497,14 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             s.period = if s.period == 32 { 4 } else { s.period*2 }
             if s.looping { advance(mut s,0) }
         }
+        .CycleScene(id) => next_pinned_scene(mut s,id)
         .Slider(id,ev) => {
             if ev.kind is .Cancel { cancel(mut s) }
             else if id < s.patch.nodes.len() {
                 if ev.kind is .Start {
                     s.before = .Some(s.patch.clone())
                     s.action = .Slider
+                    if s.patch.nodes[id].pinned {s.panel_pin=id}
                     s.pin = id
                 }
                 if s.action == .Slider && s.pin == id {
@@ -1506,6 +1517,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                         if s.before is .Some(old) && old.nodes[id].value != value {
                             let prior = old.clone()
                             save(mut s,move prior)
+                            if n.kind==ASPECT && guide_camera_active(s) {frame_guide(mut s,true)}
                             trace(mut s,id,NONE)
                         }
                         s.before = .None
@@ -1524,6 +1536,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                     s.precision = drag_gain(ev.mods)
                     s.pointer = p
                     if s.palette { s.palette = false; s.pending = NONE }
+                    else if over_deck(s,p,w,h) {return move cmds}
                     else if button != .Left || s.nav.hand {
                         if board_ready(s) && s.action == .Idle && !over_deck(s,p,w,h) {
                             begin_board_drag(mut s,p)
@@ -1558,6 +1571,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             else if s.picker != NONE { s.picker = NONE }
             else if !was_idle && scene_enabled(s) { return move cmds }
             else if scene_enabled(s) && !s.palette { close_scene_edit(mut s) }
+            else if s.controls && !s.palette {s.controls=false}
             else if s.full { toggle_stage(mut s) }
             else if s.palette { s.palette = false; s.pending = NONE }
             else if lassoing { s.lasso_on = false }
@@ -1574,7 +1588,10 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .SceneEditMode => toggle_scene_edit(mut s)
         .GuideStep(next) => guide_step(mut s,next)
         .GuideTool(mode) => guide_command(mut s,mode)
-        .FrameFit => s.stage_fit = !s.stage_fit
+        .FrameFit => {
+            s.stage_fit = !s.stage_fit
+            if guide_camera_active(s) && !detached_edit(s) {frame_guide(mut s,true)}
+        }
         .Fit(w,h) => frame_board(mut s,w,h,false)
         .Focus(w,h) => frame_board(mut s,w,h,true)
         .Scale(f) => {

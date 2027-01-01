@@ -3,8 +3,10 @@ namespace vessel
 // These controls use screen points. Only handles on a drawing (a ramp stop,
 // the Output frame, a node) travel in the coordinate system of the board.
 priv const VALUE_MENU: u8 = 15
-priv enum ValueAction { Open(u64), Text(str), Choose(u64), Apply, Move(ui.KeyIn), Hover(u64), Scroll(f32) }
+priv enum ValueAction { Open(u64,Point), Text(str), Choose(u64), Apply, Move(ui.KeyIn), Hover(u64), Scroll(f32) }
 priv struct ValueEdit {
+    pinned:bool=false
+    remote:bool=false
     matches:Vec<u64>=[]
     cursor:u64=0
     scroll:f32=0.0
@@ -159,13 +161,13 @@ priv fn typed_value(k: u64,detail: bool,input: str) -> Option<u64> {
     if !std.f32.is_finite(x) { return .None }
     let raw = if detail {
         match k {
-            45 | 71 => x*100.0, 48 => x*10.0, 96 => x*100.0+90.0
+            45 | 71 | 150 => x*100.0, 48 => x*10.0, 96 => x*100.0+90.0
             _ => x
         }
     } else if k == EXPOSURE { x*100.0+400.0 }
     else if point_kind(k) { x/500.0 }
     else if k == EXTRUDE_FACES || k == MESH_BEVEL || k == OFFSET_CURVE || k == SMOOTH_UNION || curve_sweep(k) || k == SOLIDIFY || k == PROXIMITY || k == MATH || k == VECTOR || k == TRAIL || k == LFO { x*100.0 }
-    else if k == VOLUME_NOISE || k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI { x*10.0 }
+    else if k == VOLUME_NOISE || k == NOISE || k == NOISE_TEXTURE || k == FRACTAL || k == VORONOI || k==BRUSH_STROKES || k==HULL_OUTLINE { x*10.0 }
     else { x }
     let (lo,hi) = value_limits(k,detail)
     let rounded = std.f32.round(raw)
@@ -199,6 +201,7 @@ priv fn finish_value(mut s: State,value: u64) {
     else { s.patch.nodes[id].value = value.to_u32() }
     s.dirty = true
     sync_faces(mut s)
+    if n.kind==ASPECT && guide_camera_active(s) {frame_guide(mut s,true)}
     trace(mut s,id,NONE)
     s.review = Review {}
     s.draft = AgentDraft {}
@@ -248,25 +251,51 @@ priv fn value_window(s: State,w: f32,h: f32,mut v: ui.View<Msg>) {
     let choices = choice || tempo || loop_mode || edit_choices(k,edit.detail)
     let value = if choice || tempo {tuning(s.patch,edit.id).values[edit.tune].to_u64()} else if loop_mode { trim_at(s.patch,edit.id).loop_mode.to_u64() } else if edit.detail { n.detail.to_u64() } else { n.value.to_u64() }
     let current = if tuned {tuning_text(k,edit.tune,tuning(s.patch,edit.id).values[edit.tune])} else if camera { camera_text(edit.camera_lane,camera_read(camera_at(s.patch,edit.id),edit.camera_lane)) } else if trim { trim_text(edit.trim_lane,trim_read(n,trim_at(s.patch,edit.id),edit.trim_lane)) } else { value_caption(k,edit.detail,value) }
-    let name = if tuned {tuning_label(k,edit.tune)} else if camera { camera_name(edit.camera_lane) } else if trim { trim_name(edit.trim_lane) } else if edit.detail { detail_name(k) } else if k == CONTROL { control_name(s.patch,edit.id) } else { parameter(k) }
-    let width: f32 = if choices { 198.0 } else { 284.0 }
-    let height: f32 = if choices { 51.0+32.0*(hi-lo+1).to_f32() } else { 127.0 }
+    let name = if edit.pinned {panel_name(s.patch,edit.id,1.0)} else if tuned {tuning_label(k,edit.tune)} else if camera { camera_name(edit.camera_lane) } else if trim { trim_name(edit.trim_lane) } else if edit.detail { detail_name(k) } else if k == CONTROL { control_name(s.patch,edit.id) } else { parameter(k) }
+    let width: f32 = if choices { 198.0 } else { clamp(w-16.0,208.0,284.0) }
+    let list_height=51.0+32.0*(hi-lo+1).to_f32()
+    let compact=edit.pinned && choices && list_height+44.0>h
+    let height:f32=if compact {126.0} else if choices {list_height} else {127.0}
     let x = clamp(edit.at.x-width*0.5,8.0,w-width-8.0)
-    let y = clamp(edit.at.y-54.0,8.0,h-height-8.0)
+    let y = clamp(edit.at.y-if edit.pinned {height+4.0} else {54.0},if edit.pinned && h>176.0 {36.0} else {8.0},h-height-8.0)
     let frame = v.style(ui.Style { bg: .Some(rgb(32,32,34)),border: .Some(rgb(90,90,93)),border_w: 1.0 })
     v.stack("amount",ui.Box { w: .Fill,h: .Fill }) { v =>
         v.key(.Escape,ui.Mods {},.Escape)
         v.key(.Enter,ui.Mods {},.Amount(.Apply))
-        canvas(s,w,h,mut v)
+        if edit.remote || s.full {
+            let ratio=picture_ratio(s.patch)
+            let size=viewer_size(w,h,if edit.remote {s.detached.fill} else {!s.stage_fit},ratio)
+            v.col("preview",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center,style:v.style(ui.Style {bg:.Some(rgb(0,0,0)),clip_children:true})}) {v =>
+                picture(mut v,size.w,ratio,SLOT)
+            }
+        } else {canvas(s,w,h,mut v)}
         v.rect("shade",ui.Box { w: .Fill,h: .Fill,style: v.style(ui.Style { bg: .Some(rgb(0,0,0).with_alpha(0.35)) }) })
         v.on_click(.Escape)
         v.col("place",ui.Box { w: .Fill,h: .Fill,pad: ui.Insets { left: x,top: y } }) { v =>
             v.col("panel",ui.Box { w: .Fixed(width),h: .Hug,pad: ui.Insets.all(12.0),gap: 2.0,style: frame }) { v =>
                 v.row("top",ui.Box { h: .Fixed(23.0),align: .Center,justify: .SpaceBetween }) { v =>
-                    heading(mut v,"title",name,13.0)
+                    let room=width-32.0-if choices {0.0} else {v.measure_text(current,ui.Font {size_pt:12.0})}
+                    let title=if edit.pinned {fitted_caption(mut v,name,room,ui.Font {size_pt:13.0,face:ui.FACE_SEMIBOLD})} else {name.clone()}
+                    heading(mut v,"title",title,13.0)
                     if !choices { label(mut v,"now",current,muted(),12.0) }
                 }
-                if choices {
+                if compact {
+                    // Seven frame ratios fit in three short rows. The three
+                    // appearance names can use the full width of one row.
+                    let cols:u64=if k==ASPECT {3} else {1}
+                    let cell=(width-22.0)/cols.to_f32()-2.0
+                    for i in 0..((hi-lo+cols)/cols) {
+                        v.row("row$i",ui.Box {h:.Fixed(23.0),gap:2.0}) {v =>
+                            for j in (lo+i*cols)..(lo+(i+1)*cols) {
+                                if j>hi {break}
+                                let bg=if j==value {rgb(69,69,71)} else {rgb(42,42,45)}
+                                let style=v.style(ui.Style {bg:.Some(bg),font:ui.Font {size_pt:12.0,align:.Center},
+                                    hover_bg:.Some(rgb(57,57,60)),color:.Some(ink())})
+                                v.button_box("pick$j",value_caption(k,false,j),.Fixed(cell),.Fixed(23.0),style,.Amount(.Choose(j)))
+                            }
+                        }
+                    }
+                } else if choices {
                     for j in lo..(hi+1) {
                         button(mut v,"pick$j",if choice {tuning_text(k,edit.tune,j.to_f32())} else if tempo {sync_label(j)} else if loop_mode { trim_text(9,j.to_f32()) } else { value_caption(k,edit.detail,j) },width-24.0,.Amount(.Choose(j)),j==value)
                     }

@@ -16,10 +16,10 @@ Make your own version of a classic music visualizer. Pick an input, decide what 
 
 ## Leave it running
 
-Click **Pop out** on Output or press **⇧⌘P**. Drag the new window to another display, resize it, or use **⌥⌘P** to keep it above other windows. The image keeps its 16∶10 aspect ratio. The board stays editable and the **Popped out** tile marks the active Output. Both windows share one clock, one render and one feedback history.
+Click **Pop out** on Output or press **⇧⌘P**. Drag the new window to another display, resize it, or use **⌥⌘P** to keep it above other windows. The picture fills the window by default. Use Fit to see the entire frame. The board stays editable and the **Popped out** tile marks the active Output. Both windows share one clock, one render and one feedback history.
 
-In the viewer, **⌘P** pauses or resumes. Double-click or press **⌃⌘F** for fullscreen. **Esc** leaves fullscreen and a second **Esc** closes the viewer. Click **Bring back** on the board or use **⌘W** in the viewer to return the picture to its node.
+In the viewer, **⌘P** pauses or resumes. Double-click or press **F** to switch between Fill and Fit. Press **E** to edit the picture. **Esc** cancels a drag first, then exits editing, then closes the viewer. Click **Bring back** on the board or use **⌘W** in the viewer to return the picture to its node.
 
-For a performance with controls, present from the board with **⌃⌘F**. Use **⌘I** to see pinned controls on the canvas and **Tab** while presenting. To see which signals are arriving, enable [Signal flow](reactivity.md#follow-a-signal) in the editor.
+Press **F** on the board to present inside the editor window. Press **E** for [pinned controls and scene handles](scene.md#one-editing-view). To see which signals are arriving, enable [Signal flow](reactivity.md#follow-a-signal) in the editor.
 
 [Live signals](reactivity.md) · [Agent activity](agent-activity.md) · [Reusable groups](groups.md) · [How the example studies work](benchmarks.md)

@@ -1,0 +1,62 @@
+namespace vessel
+
+priv fn cel_shader() -> str {
+    """
+// Quantise light, not the object's colour. This keeps black window frames
+// and bright paint distinct even on one textured draw. The analytical
+// transition under a pixel keeps boundaries steady as the camera turns.
+float3 celLight(float3 lit,float3 base,float3 N,float3 V,float3 L,float shade,float rough,float4 style) {
+    if(style.x<=0.) return lit;
+    float3 luma=float3(.2126,.7152,.0722);
+    float albedo=dot(luma,base);
+    float irradiance=dot(luma,lit)/max(.025,albedo);
+    float key=saturate(dot(N,L)*.7+.3)*shade;
+    float level=saturate(.51*key+.49*irradiance/(.58+irradiance));
+    float bands=clamp(style.y,2.,8.)-1.;
+    float x=level*bands;
+    float w=clamp(.55*fwidth(x),.004,.22);
+    float value=(floor(x)+smoothstep(.5-w,.5+w,fract(x)))/bands;
+    float3 pigment=customColor(style.z);
+    float3 shadow=base*(.28+.49*pigment)+pigment*(.13+.24*albedo);
+    float3 sun=base*float3(1.93,1.80,1.72)+.038;
+    float3 paint=mix(shadow,sun,value);
+    float3 spill=lit-min(lit,base*irradiance);
+    paint+=min(spill,float3(.7))*.52;
+    // One sharp enamel accent, clipped to the lit face. Keep emission
+    // independent so bright windows can still bloom.
+    float spec=dot(N,normalize(V+L));
+    float edge=clamp(.65*fwidth(spec),.0005,.022);
+    float cutoff=.959+.034*rough;
+    float glint=smoothstep(cutoff-edge,cutoff+edge,spec)*key;
+    float rim=smoothstep(.86,.935,1.-saturate(dot(N,V)))*key;
+    paint+=(glint*(2.15-1.88*rough)+rim*.42)*float3(1.,.95,.89);
+    return mix(lit,paint,style.x);
+}
+
+// The flat box emits the same index order on opposite sides. Reverse
+// its three negative faces in the shell only, including nested instances.
+uint hullVertex(uint v,constant float *d) {
+    if(d[0]==$CUBE && d[2]==0. && (v/6)%2==0) v=(v/3)*3+2-(v%3);
+    return v;
+}
+// Duplicated vertices at sharp seams need a common extrusion direction.
+// Lighting continues to use the separate face normals on the actual mesh.
+float3 hullNormal(float3 p,float3 n,constant float *d) {
+    if(d[0]==$CUBE && d[2]==0.) return normalize(p);
+    if(d[0]==$CYLINDER || d[0]==$CONE) {
+        if(dot(p.xz,p.xz)<1.e-6) return float3(0.,sign(p.y),0.);
+        return normalize(float3(p.x,.52*sign(p.y),p.z));
+    }
+    return n;
+}
+
+// Project the view-space normal after skinning, instancing, deformation
+// and the camera. Outline width is independent of distance and zoom.
+float2 hullOffset(float3 p,float3 n,float w,constant Params &u) {
+    float2 d=n.xy+n.z*p.xy/max(.1,w);
+    d*=rsqrt(max(1.e-5,dot(d,d)));
+    float width=u.strength*(1.-u.exposure*(.52+.44*dot(d,float2(-.6,.8))));
+    return d*float2(.625,1.)*(width/540.)*w;
+}
+"""
+}

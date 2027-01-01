@@ -20,6 +20,8 @@ priv struct Branch {
     spinning: bool = false
     smooth: u64 = NONE
     material: u64 = NONE
+    cel:u64=NONE
+    hull:u64=NONE
     emission: u64 = NONE
     bump: u64 = NONE
     warps: [u16; 16] = [0; 16]
@@ -85,6 +87,10 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
             b.after[b.steps] = b.pose
             b.steps += 1
             b.pose = Pose {}
+        } else if n.kind==CEL_SHADE {
+            if b.cel==NONE {b.cel=b.id}
+        } else if n.kind==HULL_OUTLINE {
+            if b.hull==NONE {b.hull=b.id}
         } else if n.kind == BUMP {
             if b.bump == NONE { b.bump = b.id }
         } else if n.kind == EMISSION {
@@ -396,11 +402,15 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let sites: u64 = 1
         let material = b.material
         let emission = b.emission
+        let cel=b.cel
+        let hull=b.hull
         let bump = b.bump
         for parent in parents {
             if material == NONE { material = parent.material }
             if emission == NONE { emission = parent.emission }
             if bump == NONE { bump = parent.bump }
+            if cel==NONE {cel=parent.cel}
+            if hull==NONE {hull=parent.hull}
         }
         if nested || rig_kind(n.kind) || cage_node(n.kind) || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = !nested && n.kind != SCATTER
@@ -409,6 +419,8 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             if material == NONE { material = model.material }
             if emission == NONE { emission = model.emission }
             if bump == NONE { bump = model.bump }
+            if cel==NONE {cel=model.cel}
+            if hull==NONE {hull=model.hull}
             let shape = match prepare_surface(p,model.id,live,clock,b.steps == 0 && model.steps == 0,compact,!direct,mut data) {
                 .Err(reason) => { warning = move reason; continue }
                 .Ok(prepared) => prepared
@@ -500,7 +512,10 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             let samples=std.buf.get(data,377).to_u64()
             if samples>1 { sites*=samples }
         }
-        submitted += sites*(if vertices == 0 { 1 } else { vertices })
+        let style=surface_style(p,cel,hull,live)
+        if vertices==0 {style.thickness=0.0}
+        let draws:u64=if style.thickness>0.0 {2} else {1}
+        submitted += sites*draws*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
         if lamps!=NONE && vertices!=0 {
             if !placed_lights {lighting_view(mut lights,data,shot,view);placed_lights=true}
@@ -532,7 +547,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             }
         }
         count += sites
-        layers.push(Draw { mesh: Mesh { edit_edge:b.edit_edge,coat:move coat, vertices, motion, cage: move cage, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
+        layers.push(Draw { mesh: Mesh { style,edit_edge:b.edit_edge,coat:move coat, vertices, motion, cage: move cage, data: move data,shot, instances: move assembly.layers }, count: sites, uniforms: u })
     }
     if layers.len() == 1 && layers.try_pop() is .Some(single) {
         let Draw { mesh, uniforms, count: _ } = move single

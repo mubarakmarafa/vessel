@@ -1,0 +1,372 @@
+namespace vessel
+
+priv fn controls_fixture() -> State {
+    let s=handle_fixture(CUBE)
+    s.patch.nodes.push(Node {pinned:true,value:53,..node(CONTROL,15.0,220.0)})
+    s
+}
+
+priv fn edit_test_input(mut scene:ui.Scene<Msg>,mut host:ui.Window,mut s:State,ev:ui.Input,away:bool) {
+    if away {
+        scene.input_with(mut s,ev,draw_output_window,output_on)
+        let _=scene.step_with(s,mut host,ui.OutlineText {},draw_output_window)
+    } else {menu_test_input(mut scene,mut host,mut s,ev)}
+}
+
+test "edit output combines the same slider, precise entry, handles and history across all three views" {
+    for i in 0..3 {
+        let s=controls_fixture()
+        let away=i==2
+        s.full=i==1
+        s.popped=away
+        let w:f32=if away {672.0} else {1120.0}
+        let h:f32=if away {420.0} else {700.0}
+        let host=ui.Window.headless(.Dark)
+        let scene=ui.Scene.open<Msg>(128,w,h)
+        defer scene.close()
+        let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+        menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:101}})
+        assert scene_enabled(s) && guide_camera_active(s) && s.full==(i==1)
+        assert detached_edit(s)==away && deck_on_board(s)!=away
+        if away {scene.invalidate();let _=scene.step_with(s,mut host,ui.OutlineText {},draw_output_window)}
+        let key=ui.key("root").child("controls").child("panel").child("pin3")
+        let .Some(track)=scene.rect_of(key.child("slider")) else {assert false;return}
+        let x=track.x+10.0
+        let y=track.y+15.0
+        let end=track.x+track.w*0.78
+        edit_test_input(mut scene,mut host,mut s,.Down {x,y},away)
+        edit_test_input(mut scene,mut host,mut s,.Move {x:end,y},away)
+        assert s.action==.Slider && s.patch.nodes[3].value!=53 && s.framing.surface==0
+        edit_test_input(mut scene,mut host,mut s,.Up {x:end,y},away)
+        assert s.action==.Idle && s.undo.len()==1 && guide_camera_active(s)
+        let value=s.patch.nodes[3].value
+        let .Some(number)=scene.rect_of(key.child("heading").child("amount")) else {assert false;return}
+        let p=point(number.x+number.w*0.5,number.y+number.h*0.5)
+        edit_test_input(mut scene,mut host,mut s,.Down {x:p.x,y:p.y},away)
+        edit_test_input(mut scene,mut host,mut s,.Up {x:p.x,y:p.y},away)
+        assert s.menu==VALUE_MENU && s.amount.remote==away && s.amount.pinned
+        edit_test_input(mut scene,mut host,mut s,.Commit {text:"77"},away)
+        edit_test_input(mut scene,mut host,mut s,.Key {key:.Enter},away)
+        assert s.menu==0 && s.patch.nodes[3].value==77 && s.undo.len()==2
+        assert scene_enabled(s) && s.viewport.x==1120.0 && s.viewport.y==700.0
+        let b=editor_box(s)
+        let origin=scene_origin(s,b)
+        let a=point(origin.x+b.w*0.5,origin.y+b.h*0.5)
+        edit_test_input(mut scene,mut host,mut s,.Down {x:a.x,y:a.y},away)
+        assert s.action==.Manipulate
+        edit_test_input(mut scene,mut host,mut s,.Move {x:a.x+32.0,y:a.y+5.0},away)
+        edit_test_input(mut scene,mut host,mut s,.Up {x:a.x+32.0,y:a.y+5.0},away)
+        assert s.action==.Idle && s.undo.len()==3 && s.patch.nodes.len()==5
+        edit_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:122},mods:ui.Mods {cmd:true}},away)
+        assert s.patch.nodes.len()==4 && s.patch.nodes[3].value==77
+        let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert scene_enabled(s) && s.patch.nodes[3].value==value
+        edit_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:105},mods:ui.Mods {cmd:true}},away)
+        assert !scene_enabled(s) && !deck_on_board(s) && s.popped==away
+    }
+}
+
+test "edit output works on a board with only controls and restores the exact fitted canvas" {
+    let .Some(p)=preset("Cumulus") else {assert false;return}
+    let s=State {patch:move p}
+    fit(mut s,960.0,540.0)
+    let before=s.pan
+    let zoom=s.scale
+    let host=ui.Window.headless(.Dark)
+    let scene=ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    assert has_pins(s.patch) && scene_choices(s).is_empty()
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:101}})
+    assert scene_enabled(s) && !guide_camera_active(s) && deck_on_board(s)
+    assert s.full && s.edit3d.from_card
+    let id=pinned_ids(s.patch)[0]
+    let panel=ui.key("root").child("controls").child("panel")
+    let .Some(slider)=scene.rect_of(panel.child("pin$id").child("slider")) else {assert false;return}
+    let y=slider.y+slider.h*0.5
+    menu_test_input(mut scene,mut host,mut s,.Down {x:slider.x+8.0,y})
+    menu_test_input(mut scene,mut host,mut s,.Up {x:slider.x+slider.w*0.75,y})
+    assert s.undo.len()==1
+    let .Some(exit)=scene.rect_of(panel.child("hide")) else {assert false;return}
+    menu_test_input(mut scene,mut host,mut s,.Down {x:exit.x+10.0,y:exit.y+12.0})
+    menu_test_input(mut scene,mut host,mut s,.Up {x:exit.x+10.0,y:exit.y+12.0})
+    assert !scene_enabled(s) && !s.full && !deck_on_board(s)
+    assert s.pan.x==before.x && s.pan.y==before.y && s.scale==zoom && s.undo.len()==1
+}
+
+test "edit output carries selection between the card, Present and a second window without committing" {
+    let s=controls_fixture()
+    s.full=false
+    let saved=encode_patch(s.patch)
+    let _=on(mut s,.SceneEditMode,ui.Cmds.new<Msg>())
+    let _=on(mut s,.GuideTool(1),ui.Cmds.new<Msg>())
+    let key=s.edit3d.chosen
+    assert key.id==0 && s.edit3d.tool==.Rotate && !s.full
+    let _=on(mut s,.PopOut,ui.Cmds.new<Msg>())
+    assert s.popped && detached_edit(s) && !deck_on_board(s)
+    let _=on(mut s,.Screen,ui.Cmds.new<Msg>())
+    assert s.popped && s.full && scene_enabled(s) && !detached_edit(s) && deck_on_board(s)
+    assert s.edit3d.chosen==key && s.edit3d.tool==.Rotate
+    let _=on(mut s,.Screen,ui.Cmds.new<Msg>())
+    assert detached_edit(s) && !s.full && !deck_on_board(s)
+    let _=output_on(mut s,.PopOut,ui.Cmds.new<Msg>())
+    stop_window_edit(mut s)
+    assert !s.popped && !s.full && deck_on_board(s)
+    assert s.edit3d.chosen==key && s.edit3d.tool==.Rotate && !s.edit3d.away
+    let _=on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !scene_enabled(s) && !deck_on_board(s) && s.undo.is_empty()
+    assert encode_patch(s.patch)==saved
+}
+
+test "edit output reframes Viaduct into a changing viewport above the sliders and below the title bar" {
+    provide {std.sys.Host} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let s=State {patch:move p,popped:true,viewport:point(1120.0,700.0)}
+        let saved=encode_patch(s.patch)
+        toggle_scene_edit(mut s)
+        assert detached_edit(s) && s.edit3d.chosen.kind==.Path
+        let labels=pinned_ids(s.patch)
+        assert labels.len()==8
+        assert panel_name(s.patch,labels[3],1.0)=="Sensitivity"
+        assert panel_name(s.patch,labels[4],1.0)=="Height"
+        assert panel_name(s.patch,labels[5],1.0)=="Lanterns"
+        assert panel_name(s.patch,labels[6],1.0)=="Mist"
+        assert panel_name(s.patch,labels[7],1.0)=="Bass"
+        let initial=s.edit3d.view.clone()
+        for size in [point(672.0,420.0),point(420.0,700.0),point(240.0,150.0),point(480.0,270.0),point(1440.0,460.0)] {
+            for fill in [true,false] {
+                resize_output(mut s,size.x,size.y,fill)
+                let b=editor_box(s)
+                let top=scene_origin(s,b)
+                let list=scene_choices(s)
+                let item=list[current_guide(s,list)]
+                let bottom=if guide_bar_visible(b,true) {guide_layout(b,true,true).y} else {b.h-b.shelf}
+                for p in bezier_controls(s.patch,item.key.id,s.live) {
+                    let .Some(q)=guide_project(b,item,p) else {assert false;return}
+                    assert q.x>6.0 && q.x<b.w-6.0 && q.y>6.0 && q.y<bottom-6.0
+                    assert top.y+q.y>=40.0 && !point_in_deck(s,point(top.x+q.x,top.y+q.y),size.x,size.y)
+                }
+            }
+        }
+        resize_output(mut s,672.0,420.0,true)
+        assert s.edit3d.view==initial
+        // A deliberate zoom out becomes the next baseline. A round trip
+        // through a temporary crop cannot undo the user's zoom either.
+        let _=zoom_output(mut s,s.patch.active,0.0,0.0,-0.4)
+        let manual=s.edit3d.view.clone()
+        resize_output(mut s,370.0,754.0,true)
+        resize_output(mut s,672.0,420.0,true)
+        assert s.edit3d.view==manual && manual!=initial
+        stop_window_edit(mut s)
+        assert s.viewport.x==1120.0 && s.viewport.y==700.0
+        assert !scene_enabled(s) && encode_patch(s.patch)==saved && s.revision==0
+    }
+}
+
+test "edit output cancels a window gesture or pending number on close without touching the board" {
+    let s=controls_fixture()
+    s.full=false
+    s.popped=true
+    toggle_scene_edit(mut s)
+    let host=ui.Window.headless(.Dark)
+    let scene=ui.Scene.open<Msg>(128,672.0,420.0)
+    defer scene.close()
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw_output_window)
+    let cell=ui.key("root").child("controls").child("panel").child("pin3")
+    let .Some(r)=scene.rect_of(cell.child("slider")) else {assert false;return}
+    let x=r.x+12.0
+    let y=r.y+12.0
+    edit_test_input(mut scene,mut host,mut s,.Down {x,y},true)
+    edit_test_input(mut scene,mut host,mut s,.Move {x:r.x+r.w-14.0,y},true)
+    assert output_drag(s) && s.patch.nodes[3].value!=53
+    let board=ui.Scene.open<Msg>(128,1120.0,700.0)
+    defer board.close()
+    let _=board.step_with(s,mut host,ui.OutlineText {},draw)
+    let v=s.patch.nodes[3].value
+    menu_test_input(mut board,mut host,mut s,.Move {x:60.0,y:89.0})
+    assert output_drag(s) && s.patch.nodes[3].value==v
+    edit_test_input(mut scene,mut host,mut s,.Key {key:.Escape},true)
+    assert !output_drag(s) && s.action==.Idle && scene_enabled(s)
+    assert s.undo.is_empty() && s.patch.nodes[3].value==53
+    edit_test_input(mut scene,mut host,mut s,.Up {x,y},true)
+    let .Some(a)=scene.rect_of(cell.child("heading")) else {assert false;return}
+    edit_test_input(mut scene,mut host,mut s,.Down {x:a.x+6.0,y:a.y+6.0},true)
+    edit_test_input(mut scene,mut host,mut s,.Up {x:a.x+6.0,y:a.y+6.0},true)
+    assert remote_value(s)
+    menu_test_input(mut board,mut host,mut s,.Commit {text:"95"})
+    menu_test_input(mut board,mut host,mut s,.Key {key:.Enter})
+    assert remote_value(s) && s.patch.nodes[3].value==53
+    edit_test_input(mut scene,mut host,mut s,.Commit {text:"72"},true)
+    stop_window_edit(mut s)
+    assert !remote_value(s) && s.menu==0 && !scene_enabled(s) && s.patch.nodes[3].value==53
+    assert s.undo.is_empty()
+}
+
+test "edit output reveals the Present affordance on demand and keeps Tab and E equivalent" {
+    let s=controls_fixture()
+    let saved=encode_patch(s.patch)
+    let scene=ui.Scene.open<Msg>(128,1120.0,700.0)
+    defer scene.close()
+    let host=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let button=ui.key("root").child("stage").child("corner").child("edit")
+    assert scene.rect_of(button).is_none()
+    menu_test_input(mut scene,mut host,mut s,.Move {x:1104.0,y:21.0})
+    let .Some(r)=scene.rect_of(button) else {assert false;return}
+    let x=r.x+r.w*0.5
+    let y=r.y+12.0
+    menu_test_input(mut scene,mut host,mut s,.Move {x,y})
+    assert s.stage_hint
+    assert scene.rect_of(button).is_some()
+    menu_test_input(mut scene,mut host,mut s,.Down {x,y})
+    assert s.action==.Idle
+    menu_test_input(mut scene,mut host,mut s,.Up {x,y})
+    assert scene_enabled(s)
+    assert deck_on_board(s) && s.full && scene.rect_of(button).is_none()
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    assert !scene_enabled(s) && s.full && !s.controls && scene.rect_of(button).is_none()
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    assert scene_enabled(s) && deck_on_board(s)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:101}})
+    assert !scene_enabled(s) && s.full && encode_patch(s.patch)==saved && s.undo.is_empty()
+}
+
+test "edit output keeps the pages inside the card and pins on a blank board stay accessible" {
+    let s=controls_fixture()
+    s.full=false
+    for i in 0..9 {s.patch.nodes.push(Node {pinned:true,value:42,..node(CONTROL,5.0,i.to_f32()*190.0)})}
+    toggle_scene_edit(mut s)
+    let scene=ui.Scene.open<Msg>(128,1120.0,700.0)
+    defer scene.close()
+    let host=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let panel=ui.key("root").child("controls").child("panel")
+    let cap=deck_capacity(s,s.viewport.x)
+    assert cap>1 && cap<6
+    let .Some(next)=scene.rect_of(panel.child("next")) else {assert false;return}
+    let .Some(body)=scene.rect_of(panel) else {assert false;return}
+    assert body.w<=wide(s.patch.nodes[2])*s.scale && body.y+body.h<s.viewport.y
+    let count=(10+cap-1)/cap
+    for i in 0..count {
+        let first=3+i*cap
+        assert scene.rect_of(panel.child("pin$first").child("slider")).is_some()
+        menu_test_input(mut scene,mut host,mut s,.Down {x:next.x+12.0,y:next.y+12.0})
+        menu_test_input(mut scene,mut host,mut s,.Up {x:next.x+12.0,y:next.y+12.0})
+        assert s.panel_pin==3+((i+1)%count)*cap && s.action==.Idle
+    }
+    let _=on(mut s,.Page(11),ui.Cmds.new<Msg>())
+    toggle_stage(mut s)
+    scene.invalidate()
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    assert scene.rect_of(panel.child("pin11").child("slider")).is_some()
+    toggle_stage(mut s)
+    assert s.revision==0 && s.undo.is_empty()
+    let _=on(mut s,.New,ui.Cmds.new<Msg>())
+    assert s.panel_pin==NONE
+    assert !scene_enabled(s) && s.edit3d.output==NONE
+    toggle_scene_edit(mut s)
+    assert deck_on_board(s) && !scene_enabled(s)
+    let _=on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !deck_on_board(s)
+}
+
+test "edit output fits every pinned menu choice inside the smallest popped-out window" {
+    for kind in [ASPECT,APPEARANCE] {
+        let s=handle_fixture(CUBE)
+        s.popped=true
+        s.full=false
+        s.patch.nodes.push(Node {pinned:true,value:0,..node(kind,0.0,200.0)})
+        if kind==ASPECT {plug(mut s.patch,1,3,0);plug(mut s.patch,3,2,0);sync_faces(mut s)}
+        resize_output(mut s,240.0,150.0,true)
+        toggle_scene_edit(mut s)
+        let host=ui.Window.headless(.Dark)
+        let scene=ui.Scene.open<Msg>(128,240.0,150.0)
+        defer scene.close()
+        let _=scene.step_with(s,mut host,ui.OutlineText {},draw_output_window)
+        let .Some(a)=scene.rect_of(ui.key("root").child("controls").child("panel").child("pin3").child("heading")) else {assert false;return}
+        edit_test_input(mut scene,mut host,mut s,.Down {x:a.x+12.0,y:a.y+8.0},true)
+        edit_test_input(mut scene,mut host,mut s,.Up {x:a.x+12.0,y:a.y+8.0},true)
+        assert remote_value(s)
+        let max=if kind==ASPECT {6u64} else {2u64}
+        let columns=if kind==ASPECT {3u64} else {1u64}
+        for j in 0..(max+1) {
+            let row=j/columns
+            let key=ui.key("amount").child("place").child("panel").child("row$row").child("pick$j")
+            let .Some(r)=scene.rect_of(key) else {assert false;return}
+            assert r.y>32.0 && r.y+r.h<=150.0 && r.x>=0.0 && r.x+r.w<=240.0
+            if j==max {
+                edit_test_input(mut scene,mut host,mut s,.Down {x:r.x+10.0,y:r.y+10.0},true)
+                edit_test_input(mut scene,mut host,mut s,.Up {x:r.x+10.0,y:r.y+10.0},true)
+            }
+        }
+        assert !remote_value(s) && s.undo.len()==1 && s.patch.nodes[3].value.to_u64()==max
+        assert detached_edit(s) && !s.full
+    }
+}
+
+test "edit output keeps the elevation grip in reach after undo near either edge of the pop-out" {
+    provide {std.sys.Host} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let s=State {patch:move p,popped:true,viewport:point(1120.0,700.0)}
+        toggle_scene_edit(mut s)
+        let path=bezier_controls(s.patch,0,s.live)
+        for size in [point(672.0,420.0),point(240.0,150.0),point(480.0,270.0)] {
+            resize_output(mut s,size.x,size.y,true)
+            let b=editor_box(s)
+            let list=scene_choices(s)
+            let item=list[current_guide(s,list)]
+            for i in [1u64,2] {
+                let .Some(q)=guide_project(b,item,path[i]) else {assert false;return}
+                assert guide_down(mut s,q,false,false) && s.edit3d.grip==i
+                drag_scene(mut s,q,true)
+                let tip=guide_tip(b,item,path[i],q,.Y)
+                assert tip.y>=b.title+7.9 && tip.y<tool_bottom(b)-7.9
+                assert tip.x>=7.9 && tip.x<b.w-7.9 && scene_dist(tip,q)>12.0
+                assert guide_down(mut s,tip,false,false)
+                assert s.edit3d.drag is .Some(d) && d.axis==.Y
+                drag_scene(mut s,point(tip.x,tip.y+16.0),true)
+                let changed=bezier_controls(s.patch,0,s.live)
+                assert changed[i].y!=path[i].y && changed[i].x==path[i].x && changed[i].z==path[i].z
+                let _=output_on(mut s,.Undo,ui.Cmds.new<Msg>())
+                assert s.undo.is_empty() && bezier_controls(s.patch,0,s.live)[i]==path[i]
+            }
+        }
+    }
+}
+
+priv fn proof_guides(s:State,mut v:ui.View<Msg>) {
+    guide_overlay(s,editor_box(s),mut v)
+}
+
+test "edit output draws both Bézier handles and both endpoints when lamps share a wide viewport" {
+    provide {std.sys.Host,Metal,ui.WindowHost,ui.MacUnsafeHost} {
+        if !surface_test_device() {return}
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let s=State {patch:move p,full:true,viewport:point(960.0,600.0)}
+        toggle_scene_edit(mut s)
+        let b=editor_box(s)
+        let list=scene_choices(s)
+        let path=list[current_guide(s,list)]
+        assert path.key.kind==.Path
+        let sh=ui.Window.open(b.w,b.h,"Vessel",.Dark,.Headless {scale:.Retina2x})
+        defer sh.close()
+        assert sh.is_open()
+        let scene=ui.Scene.open<Msg>(128,b.w,b.h)
+        defer scene.close()
+        let kind=scene.step_host_with(s,mut sh,proof_guides)
+        assert sh.present_offscreen(mut scene,kind,true)!=0
+        let size=sh.pixel_size()
+        let count=size.w.to_u64()*size.h.to_u64()*4
+        let rgba=std.Vec.filled<u8>(count,0)
+        assert sh.read_pixels(mut rgba.slice_mut(0,count))==count
+        // Test the drawn grip, not just its hit target. Too many strokes
+        // on a single canvas can silently drop the end of the path.
+        for v in bezier_controls(s.patch,path.key.id,s.live) {
+            let .Some(q)=guide_project(b,path,v) else {assert false;return}
+            let at=4*((2.0*q.y).to_u64()*size.w.to_u64()+(2.0*q.x).to_u64())
+            assert rgba[at]>190 && rgba[at+1]>190 && rgba[at+2]>190
+        }
+    }
+}

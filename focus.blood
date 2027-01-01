@@ -1,11 +1,11 @@
 namespace vessel
 
-// Keep Metal's real depth attachment only when a live aperture consumes it.
+// Only preserve scene depth for live passes that read it.
 // Analytic additive sprites do not write depth. Instanced meshes do.
 priv fn focus_active(plan: Plan) -> bool {
     for op in plan.passes {
-        if op.kind == FOCUS && op.value > 0.0 {
-            return has_surface(plan)
+        if (focal_effect(op.kind) || op.kind==INK_OUTLINE) && op.value > 0.0 {
+            return plan.branches.is_empty() && has_surface(plan)
         }
     }
     false
@@ -13,16 +13,19 @@ priv fn focus_active(plan: Plan) -> bool {
 
 @derive(Copy)
 priv struct FocusLayers { front: Obj, back: Obj }
-priv linear struct Focus { gather: Obj, resolve: Obj, layers: Option<FocusLayers> = .None }
+priv linear struct Focus { gather: Obj, resolve: Obj, illustrate: Obj, layers: Option<FocusLayers> = .None }
 
 priv fn open_focus(device: Obj, lib: Obj) -> Option<Focus> needs { Metal } {
     let .Some(gather) = compute_pipeline(device,lib,c"focusGather") else { return .None }
     defer Metal.release(gather)
     let .Some(resolve) = compute_pipeline(device,lib,c"focusResolve") else { return .None }
-    .Some(Focus { gather: Metal.retain(gather),resolve })
+    defer Metal.release(resolve)
+    let .Some(illustrate)=compute_pipeline(device,lib,c"drawPrint") else {return .None}
+    .Some(Focus { gather:Metal.retain(gather),resolve:Metal.retain(resolve),illustrate })
 }
 priv fn close_focus(move focus: Focus) needs { Metal } {
-    let Focus {gather,resolve,layers} = focus
+    let Focus {gather,resolve,illustrate,layers} = focus
+    Metal.release(illustrate)
     if layers is .Some(pair) {
         Metal.release(pair.front)
         Metal.release(pair.back)

@@ -136,7 +136,16 @@ priv const APPLY_ANIMATION:u64 = 142
 priv const WORLD:u64=143
 priv const POINT_LIGHT:u64=144
 priv const SUN_LIGHT:u64=145
-priv const KINDS: u64 = 146
+priv const CEL_SHADE:u64=146
+priv const INK_OUTLINE:u64=147
+priv const CROSSHATCH:u64=148
+priv const HALFTONE:u64=149
+priv const CHROMATIC_FOCUS:u64=150
+priv const PAINTERLY:u64=151
+priv const HULL_OUTLINE:u64=152
+priv const BRUSH_STROKES:u64=153
+priv const GRADIENT_MAP:u64=154
+priv const KINDS: u64 = 155
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -156,10 +165,10 @@ priv fn output_type(id: u64) -> Port {
 priv fn point_kind(k: u64) -> bool { k == SPIRAL || k == STARS || k == STAR_CLOUD || k == FLOW || (k >= GRID_POINTS && k <= RANDOM) }
 priv fn agent_source(k: u64) -> bool { k >= AGENT_WORK && k <= AGENT_ATTENTION }
 priv fn source_kind(k: u64) -> bool { trigger_node(k) || k == SMOOTH || k == GPU_LOAD || k == APPEARANCE || k == WEBSOCKET || cursor_source(k) || k == MICROPHONE || k == TIME_OF_DAY || k == CONTROL || (k >= CPU && k <= AUDIO) || (k >= BASS && k <= TREBLE) || k == DATA || k == GITHUB || (k >= LFO && k <= BAND) || k == TYPING || agent_source(k) }
-priv fn effect(k: u64) -> bool { k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
+priv fn effect(k: u64) -> bool { (k>=INK_OUTLINE && k<=PAINTERLY) || k==GRADIENT_MAP || k == FIELD_MASK || k == STORM || k == SWITCHER || k == LAYER_TRANSFORM || (k >= GLARE && k <= FEEDBACK) || k == COLOUR || (k >= BLUR && k <= CHROMATIC) || k == BACKDROP || k == FOCUS || k == FLUTED || k == KALEIDOSCOPE || k == COMPOSITE || k == ASPECT }
 priv fn volume_shape(k: u64) -> bool { k == VOLUME || k == SMOOTH_UNION }
 priv fn volume_finish(k: u64) -> bool { k == VOLUME_MATERIAL || k == VOLUME_LIGHT || k == MULTIPLE_SCATTER }
-priv fn has_input(k: u64) -> bool { light_node(k) || rig_kind(k) || k == PBR_TEXTURE || cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
+priv fn has_input(k: u64) -> bool { k==HULL_OUTLINE || k==BRUSH_STROKES || k==CEL_SHADE || light_node(k) || rig_kind(k) || k == PBR_TEXTURE || cage_node(k) || curve_profile(k) || model_points(k) || k == BURST || trigger_node(k) || k == FLOAT_CURVE || k == SMOOTH || k == SMOOTH_MOTION || k == CAMERA || k == TRIM || k == CAUSTICS || k == PATH_LIGHTS || (k >= VOLUME && k <= MULTIPLE_SCATTER) || (k >= POSITION && k <= OUTPUT) || effect(k) || k == CONTROL || k == SCATTER || k == SINE || k == MAP_RANGE || k == LESS || (k >= RANDOM_VALUE && k <= RAMP) || curve_sweep(k) || deformation(k) || k == WAVE || k == TRAIL || k == MATH || k == ENVELOPE || k == PROXIMITY || k == EMISSION || k == FLOW || k == VORONOI || k == FRACTAL || k == SOLIDIFY || k == SUBDIVIDE || k == MIX_FIELDS || k == SURFACE_TEXTURE || k == BUMP }
 
 // ABI shared with the vertex and compute stages. Twelve 32-bit floats.
 @derive(Copy)
@@ -309,6 +318,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         _ => 100
     }
     let n = Node { kind, x, y, value,pinned: kind == CONTROL || kind == SWITCHER }
+    if illustrative(kind) {return illustration_node(n)}
     if kind == CAUSTICS { return painted(Node { detail: 42,..n },HSV { hue: 0.52,saturation: 0.18,brightness: 1.0 }) }
     if kind == PATH_LIGHTS { return painted(n,HSV { hue: 0.093,saturation: 0.76,brightness: 1.0 }) }
     if kind == BACKDROP { return painted(n,HSV { hue: 0.646, saturation: 0.55, brightness: 0.16 }) }
@@ -363,7 +373,7 @@ priv fn depends_on(p: Patch, src: u64, dst: u64) -> bool {
 }
 
 priv fn deformation(k: u64) -> bool { k == BEND || k == DISPLACE || k == TWIST || k == STRETCH || k == ROTATE }
-priv fn wrapper(k: u64) -> bool { k == MATERIAL || k == TRANSFORM || k == EMISSION || k == BUMP }
+priv fn wrapper(k: u64) -> bool { k==HULL_OUTLINE || k==CEL_SHADE || k == MATERIAL || k == TRANSFORM || k == EMISSION || k == BUMP }
 priv fn accepts(p: Patch, src: u64, dst: u64, field: bool) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let from = p.nodes[src].kind
@@ -498,7 +508,7 @@ priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
         let (lo,hi) = bounds(n.kind)
         return clamp(base*f,lo,hi)
     }
-    if n.kind == FIELD_MASK || n.kind == STORM { return base*clamp(source_value(p,src,live,n.signal),0.0,1.0) }
+    if (illustrative(n.kind) && n.kind!=BRUSH_STROKES) || n.kind == FIELD_MASK || n.kind == STORM { return base*clamp(source_value(p,src,live,n.signal),0.0,1.0) }
     if !source_active(p,src,live) { return if n.kind == STRETCH { 100.0 } else if deformation(n.kind) || n.kind == SOLIDIFY || n.kind == COMPOSITE || n.kind == MIX_FIELDS || n.kind == BUMP { 0.0 } else { base } }
     let level = source_value(p,src,live,n.signal)
     // A deformer sets its peak travel in world units. Sensitivity decides
@@ -628,11 +638,8 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
         }
         let value = driven(p,n,live)
         if n.kind == CAUSTICS {
-            for op in passes {
-                if op.kind == FOCUS && op.value > 0.0 {
-                    return Plan { count: 0,uniforms: u,warning: "Depth of Field needs a geometry Render branch." }
-                }
-            }
+            let warning=focus_conflict(passes,false)
+            if !warning.is_empty() {return Plan {count:0,uniforms:u,warning}}
             let .Some(light) = framed_caustic(p,cursor,live,view) else {
                 return Plan { count: 0,uniforms: u,warning: "Limit the caustic height field to 32 instructions." }
             }
@@ -643,9 +650,8 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
             if tiles.len()>0 {
                 budget.images+=tiles.len()
                 if budget.images>ART_LAYER_LIMIT {return Plan {count:0,uniforms:u,warning:"Limit artwork to 24 layers per Output."}}
-                for op in passes {
-                    if op.kind==FOCUS && op.value>0.0 {return Plan {count:0,uniforms:u,warning:"Depth of Field needs a geometry Render branch."}}
-                }
+                let warning=focus_conflict(passes,false)
+                if !warning.is_empty() {return Plan {count:0,uniforms:u,warning}}
                 // Sampling the mask at the final artwork pixel avoids an
                 // extra full-frame texture and pass on illustrated boards.
                 if !passes.is_empty() && passes[passes.len()-1].kind==FIELD_MASK {
@@ -657,6 +663,13 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
         }
         if artwork_source(n.kind) || n.kind==PATH_LIGHTS {
             return Plan {count:0,uniforms:u,warning:if n.kind==PATH_LIGHTS {"Connect SVG Path to Path Lights."} else {"Choose an illustration on the source card."}}
+        }
+        if bends_picture(n.kind) && value>0.0 {
+            for op in passes {
+                if op.kind==CHROMATIC_FOCUS && op.value>0.0 {
+                    return Plan {count:0,uniforms:u,warning:"Place Chromatic Focus before ${title(n.kind)} to keep depth aligned."}
+                }
+            }
         }
         if effect(n.kind) && n.kind != COLOUR && n.kind != ASPECT {
             budget.passes += 1
@@ -673,13 +686,9 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                     return Plan {count:0,uniforms:u,warning:"Material maps exceed 32 megapixels in this Output. Reduce their dimensions."}
                 }
                 if scene.layers.len() == 0 {
-                    budget.draws += 1
-                    budget.vertices += (scene.count-if scene.medium.is_some() { 1 } else { 0 })*(if scene.mesh.vertices == 0 { 1 } else { scene.mesh.vertices })
+                    charge_mesh(mut budget,scene.mesh,scene.count-if scene.medium.is_some() {1} else {0})
                 } else {
-                    for layer in scene.layers {
-                        budget.draws += 1
-                        budget.vertices += layer.count*(if layer.mesh.vertices == 0 { 1 } else { layer.mesh.vertices })
-                    }
+                    for layer in scene.layers {charge_mesh(mut budget,layer.mesh,layer.count)}
                 }
                 if budget.draws > 64 || budget.vertices > 12000000 {
                     return Plan { count: 0, uniforms: u, warning: "Reduce geometry across layers to 64 draws and 12 million vertices." }
@@ -694,11 +703,8 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                 }
                 budget.scenes += 1
                 if budget.scenes > 8 { return Plan { count: 0, uniforms: u, warning: "Limit Composite to eight rendered layers." } }
-                for op in passes {
-                    if op.kind == FOCUS && op.value > 0.0 {
-                        return Plan { count: 0, uniforms: u, warning: "Place Depth of Field on a Render branch before Composite." }
-                    }
-                }
+                let warning=focus_conflict(passes,true)
+                if !warning.is_empty() {return Plan {count:0,uniforms:u,warning}}
                 let palette: Option<f32> = if graded { .Some(u.tint) } else { .None }
                 let back = texture_plan(p,n.src,live,palette,mut budget,clock,view)
                 if !back.warning.is_empty() { return move back }
@@ -721,7 +727,9 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
                 u.gain = clamp(u.gain * value / 100.0,0.0,64.0)
             }
             k if effect(k) => {
-                if k==FIELD_MASK {
+                if illustrative(k) {
+                    passes.push(illustration_pass(n,value,extra(p,cursor)))
+                } else if k==FIELD_MASK {
                     let .Some(profile)=mask_profile(p,n.field,live) else {
                         return Plan {count:0,uniforms:u,warning:"Field Mask needs a scalar profile of up to 32 instructions."}
                     }

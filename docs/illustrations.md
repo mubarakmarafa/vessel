@@ -9,7 +9,7 @@ The record is spinning. Across the water, the last train slips past the towers. 
 ## Play the example
 
 1. Open **Examples → After Hours**. The whole scene works with the sound input off. An LFO carries the sky from sunset to midnight and back in 25 seconds.
-2. Choose **Audio → Test bands**. Bass moves the left needle. Treble moves the right one and lifts the lights. Press **⌘I** to adjust **Nightfall**, **Bass response** and **Lamp glow**. Try turning one down at a time.
+2. Choose **Audio → Test bands**. Bass moves the left needle. Treble moves the right one and lifts the lights. Press **E** to adjust **Nightfall**, **Bass response** and **Lamp glow**. Try turning one down at a time.
 3. Select **SVG Path** and press **Return**. Drag an anchor or a handle to reshape the string of lights. Press **I** to split a segment, **Delete** to remove an anchor, **Return** to apply or **Esc** to discard. One undo restores the old curve.
 4. Open the folded groups to explore **Night train**, **Window seat**, **Turntable** and **Film**. The board embeds the original drawing once. The sky, foliage, steam, vinyl and meter needles are separately addressable.
 
@@ -50,7 +50,7 @@ Use **Composite** with the background on the first socket and foreground on the 
 
 Drag to orbit, Shift-drag to pan, and pinch or use the mouse wheel to zoom at the pointer. These work inside Output, in **Present** and in the detached window, including when the window is fullscreen. In either large view, **0** resets the camera. On the board use **Reset** on Output. The camera is shared, saved and undoable. The original scene remains editable. A stack of flat layers tilts as one plane.
 
-**F** presents in the editor window. **⇧F** switches Fill and Fit there. In a popped-out window, **F** or double-click switches Fill and Fit. Hover at top right or press **⌘I** to show the controls.
+**F** presents in the editor window. **⇧F** switches Fill and Fit there. In a popped-out window, **F** or double-click switches Fill and Fit. Hover at top right or press **E** to show the controls.
 
 ## Format limits
 

@@ -4,7 +4,7 @@
 
 ![Low sunlight breaks through a blue-grey cloud, with peach light along its ragged edges.](reference/Cumulus.png)
 
-Open **Examples → Cumulus**. Press **⌘I** and move **Sun** slowly from 55% to 60%. Watch for the first gap where the light gets through. Lower **Density** to see the cool, shadowed core thin out. **Gusts** changes how much the surface rolls.
+Open **Examples → Cumulus**. Press **E** and move **Sun** slowly from 55% to 60%. Watch for the first gap where the light gets through. Lower **Density** to see the cool, shadowed core thin out. **Gusts** changes how much the surface rolls.
 
 The cloud drifts even in silence. For a voice response, enable **Microphone** and speak. The microphone feeds Gusts, so a louder sound disturbs the wisps. The [silent clip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Cumulus.mp4) uses three simulated gusts. You can replace Microphone with Bass or another live input.
 

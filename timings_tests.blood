@@ -53,3 +53,16 @@ test "benchmarking is opt-in for the output snapshot, never an edit, review or a
     assert guide_answer(r#"{"topic":"performance"}"#).text.contains("p95_ms")
     assert !mcp_diagnostics(s).text.contains("editor_submissions_per_second")
 }
+
+test "a small card reports its actual draw size and starts fresh when editing" {
+    let s=State {patch:spheres(),dirty:false,mcp_mode:1}
+    for i in 0..4 {record_time(mut s.recent,s.revision,440,1+17000000*i,11000000,true,true)}
+    let .Some(card)=editor_timing(s) else {assert false;return}
+    assert card.sampled_width==440 && card.gpu.width==960 && card.gpu.height==600
+    record_time(mut s.recent,s.revision,440,85000001,18700000,true,false)
+    assert editor_timing(s).is_none()
+    record_time(mut s.recent,s.revision,440,105000001,18800000,true,false)
+    let .Some(edit)=editor_timing(s) else {assert false;return}
+    assert edit.sampled_width==440 && edit.gpu.width==GRID.width && edit.gpu.height==GRID.height
+    assert edit.gpu.frames==1 && edit.gpu.over_60hz==1
+}

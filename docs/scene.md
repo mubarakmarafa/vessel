@@ -1,17 +1,31 @@
 # Working in the picture
 
-Try [Viaduct](../examples/modeling/Viaduct.vessel) to edit a path, [Overtime](../examples/modeling/Overtime.vessel) to blend clips, or [Kiln](reference/Kiln.vessel) to play a light with bass. Each file embeds everything it needs. The [17-second walkthrough](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) uses simulated inputs and is silent.
+Try [Viaduct](../examples/modeling/Viaduct.vessel) to edit a path, [Overtime](../examples/modeling/Overtime.vessel) to blend clips, or [Kiln](reference/Kiln.vessel) to play a light with bass. Each file embeds everything it needs. The [12-second walkthrough](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Edit-Output.mp4) uses simulated input and is silent.
 
 ## Redirect the train
 
-![A Bézier handle selected over the railway. Each carriage has a different height.](viaduct-edit.jpg)
+[![Viaduct in Edit with the track handles, tool strip and the first five pinned controls.](edit-output.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Edit-Output.mp4)
 
 1. Open **Examples → Modelling → Viaduct**. Start with **Audio → Test bands** for a silent test, or play a song and choose **System audio**. The gallery hover uses simulated sound. The open board follows your chosen input.
-2. Click **Edit** on Output, or press **E**. If Output is small, Vessel opens a larger view inside the same window. The temporary camera looks down a little so you can see the curve.
+2. Click **Edit** on Output, or press **E**. Drag **Forest** down to thin the trees. Click the label above **Height**, enter **400** and press Return. The temporary edit camera looks down a little so you can see the track.
 3. Drag a white circle to bend the track. The diamonds move the endpoints. Each endpoint brings its tangent along unless you hold **Option** as you start dragging. Grab a coloured axis to change one coordinate, such as green for elevation.
-4. Try **⌘Z** and **⇧⌘Z**. A drag counts as one edit. **Esc** during the drag cancels it. **Done** or **E** hides the handles and restores the original camera. If Vessel enlarged the picture for you, it returns to the same place on the board.
+4. Try **⌘Z** and **⇧⌘Z**. A drag counts as one edit. **Esc** during the drag cancels it. **Done** or **E** hides the controls and restores the original camera. If Vessel enlarged the picture for you, it returns to the same place on the board.
+
+**Lighting and mist.** Page through the strip to reach **Lanterns**, **Mist** and **Bass**. For a different finish on the same track, open [Cartoon Viaduct](../examples/modeling/Cartoon%20Viaduct.vessel) and click **Look** in Edit. Drag across the ticks for a specific finish. [See how each look is made.](stylization.md)
 
 **Why the cars dance.** Each carriage samples the spectrum at its current position on the route. Two transforms put the origin at the wheel line for Stretch and put it back afterwards. The wheels stay on the rails while the body rises. The train keeps travelling in silence. **Speed**, **Height** and **Sensitivity** live on Express. The original setting of 908% exaggerates the peaks. Try **Height at 400%** for loud tracks to keep the roofs in frame. Try pausing the train with Speed at zero so you can watch one car respond to a particular part of the music.
+
+## One editing view
+
+- **Output card** · Press **E** or click **Edit**. If the card is small, folded, partly offscreen or set as the canvas background, Vessel borrows the whole window and returns you to the board when you finish.
+- **Present** · Press **F** on the board, then **E**, or hover in the upper right and click **Edit**. Finishing an edit leaves you in Present. Press **F** again to return to the board.
+- **Pop out** · Press **⇧⌘P**, then **E**. Try this with the picture on a second display. Use **F** in that window to toggle Fit and Fill. The two windows share a board and undo history.
+
+To add a slider, select one node with a value on the board and click **Pin control** in the bottom toolbar. Pinning a **Control** node lets you name one slider and wire it to several inputs. Click the pin again to remove it.
+
+The strip shows the board’s pinned values, including labels from folded groups. Use the arrows for more controls or drag the dotted grip to move the strip. Press **E** again or click **Done** when finished. On narrow windows **×** closes the strip. **⌘I** still works, as does **Tab** in Present.
+
+On a controls-only board such as [Cumulus](../examples/Cumulus.vessel), **E** shows the sliders. The usual camera gestures still change the composition. With 3D handles visible, looking around is temporary. The original camera returns when you finish.
 
 ## Move a part
 
@@ -27,7 +41,7 @@ Output follows the cables back to the visible scene, including parts inside fold
 
 The first drag of a solid without a transform inserts **Transform Geometry** on that branch. Existing transforms are edited in place. Put a transform before Join Geometry to move one part or after it to move the assembly. Instances travel as a collection. The three coloured axes correspond to X, Y and Z. A connected coordinate remains under the control of its cable.
 
-Editing is local to the active Output on the board or in Present. Return a popped-out picture to the board or turn off the canvas backdrop first. The guide edits Bézier Segment controls and solid transforms. It does not edit mesh vertices, individual instances or a skeleton in the picture. A screen warp such as Lens Distortion, Kaleidoscope or Fluted Glass can make a handle's position ambiguous. Bypass the effect to edit that branch, then reconnect it.
+Handles follow the active Output. You can move Bézier Segment controls, solids and lights. Mesh vertices, individual instances and skeletons still use the graph. A screen warp such as Lens Distortion, Kaleidoscope or Fluted Glass can make a handle's position ambiguous. Bypass the effect to edit that branch, then reconnect it.
 
 ## Blend two animations
 

@@ -1,0 +1,288 @@
+namespace vessel
+
+priv fn print_fixture() -> Patch {
+    Patch {active:4,nodes:[
+        Node {detail:4,value:72,..node(ICO,0.0,0.0)},
+        Node {src:0,..node(CEL_SHADE,360.0,0.0)},
+        Node {src:1,..node(HULL_OUTLINE,720.0,0.0)},
+        Node {src:2,..node(RENDER,1080.0,0.0)},
+        Node {src:3,..node(OUTPUT,1800.0,0.0)}
+    ]}
+}
+
+test "illustration knobs accept their displayed numbers including focus and subpixel units" {
+    for k in [CEL_SHADE,HULL_OUTLINE,BRUSH_STROKES,INK_OUTLINE,CROSSHATCH,HALFTONE,CHROMATIC_FOCUS,PAINTERLY,GRADIENT_MAP] {
+        let n=node(k,0.0,0.0)
+        for detail in [false,true] {
+            if detail && k==GRADIENT_MAP {continue}
+            let start=if detail {n.detail.to_u64()} else {n.value.to_u64()}
+            let (lo,hi)=value_limits(k,detail)
+            for v in [lo,start,hi] {
+                assert typed_value(k,detail,value_caption(k,detail,v))==.Some(v)
+            }
+        }
+    }
+}
+
+test "illustration sockets distinguish mesh treatments, brush fields and post effects" {
+    let p=print_fixture()
+    for k in [CEL_SHADE,HULL_OUTLINE,BRUSH_STROKES,INK_OUTLINE,CROSSHATCH,HALFTONE,CHROMATIC_FOCUS,PAINTERLY,GRADIENT_MAP] {
+        let id=put(mut p,node(k,0.0,500.0))
+        let light=put(mut p,node(CONTROL,0.0,820.0))
+        let on_geometry=k==CEL_SHADE || k==HULL_OUTLINE
+        assert compatible(p,light,id,2)
+        assert compatible(p,0,id,0)==on_geometry
+        assert compatible(p,3,id,0)==effect(k)
+        assert compatible(p,light,id,0)==(k==BRUSH_STROKES)
+        assert output_type(k)==if on_geometry {.Geometry} else if effect(k) {.Texture} else {.Field}
+        assert mcp_settings(k).contains("colour")==colour_control(k)
+        assert mcp_settings(k).contains("detail")==(k!=GRADIENT_MAP)
+    }
+    let q=decode_patch(encode_patch(p)) ?? {assert false;return}
+    assert encode_patch(q)==encode_patch(p)
+}
+
+test "illustration stroke field is deterministic in three dimensions and supports angular control" {
+    let p=Patch {nodes:[node(BRUSH_STROKES,0.0,0.0)]}
+    let same:f32=0.0
+    let depth:f32=0.0
+    let swivel:f32=0.0
+    for i in 0..128 {
+        let point=V3 {x:-0.8+0.013*i.to_f32(),y:0.16,z:0.07}
+        let left:u64=32
+        let ctx=CurveSample {index:i,phase:0.0,live:Signals {},position:.Some(point)}
+        let result=trim_field(p,0,ctx,mut left) ?? {assert false;return}
+        assert result>=0.0 && result<=1.0
+        assert result==brush_strokes(point,4.5,0.0,25.0*0.0174532925)
+        same+=result
+        depth+=std.f32.abs(result-brush_strokes(V3 {z:0.8,..point},4.5,0.0,25.0*0.0174532925))
+        swivel+=std.f32.abs(result-brush_strokes(point,4.5,0.0,1.5))
+    }
+    assert same>8.0 && depth>6.0 && swivel>6.0
+}
+
+test "illustration ink and cel colours round trip through MCP, presets and the ramp editor" {
+    let s=State {patch:print_fixture(),mcp_mode:2}
+    let id=put(mut s.patch,Node {src:3,..node(GRADIENT_MAP,1440.0,0.0)})
+    s.patch.nodes[4].src=id
+    let before=encode_patch(s.patch)
+    let edit=r#"{"base_revision":0,"ops":[{"op":"set_param","id":1,"parameter":"colour","hex":"8562AB"},{"op":"set_param","id":2,"parameter":"detail","value":77},{"op":"set_param","id":5,"parameter":"middle_colour","hex":"00BBCC"},{"op":"set_param","id":5,"parameter":"end_colour","hex":"FCE4D7"}]}"#
+    assert !mcp_apply(mut s,edit).failed && s.undo.len()==1
+    assert mcp_graph(s).colours[0].colour=="#8562AB"
+    assert mcp_graph(s).colours[2].middle_colour==.Some("#00BBCC")
+    assert mcp_graph(s).colours[2].end_colour==.Some("#FCE4D7")
+    let plan=evaluate(s.patch,0.0)
+    assert plan.mesh.style.cel[0]==1.0 && plan.mesh.style.cel[1]==3.0
+    assert std.f32.abs(plan.mesh.style.pressure-0.77)<0.0001
+    assert plan.passes.len()==1 && plan.passes[0].kind==GRADIENT_MAP && plan.passes[0].profile[2]<0.0
+    let after=encode_patch(s.patch)
+    assert before!=after
+    let q=decode_patch(after) ?? {assert false;return}
+    assert encode_patch(q)==after
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==before
+}
+
+test "illustration needs aligned depth for a focus shift and still inks flat graphics" {
+    let p=print_fixture()
+    let lens=put(mut p,Node {src:3,value:31,..node(LENS,1330.0,0.0)})
+    let id=put(mut p,Node {src:lens,..node(CHROMATIC_FOCUS,1450.0,0.0)})
+    p.nodes[4].src=id
+    assert evaluate(p,0.0).warning.contains("before")
+    p.nodes[lens].value=0
+    assert focus_active(evaluate(p,0.0))
+    let source=put(mut p,node(CAUSTICS,730.0,510.0))
+    p.nodes[id].src=source
+    assert evaluate(p,0.0).warning.contains("geometry")
+    p.nodes[id]=Node {src:source,..node(INK_OUTLINE,1450.0,0.0)}
+    let flat=evaluate(p,0.0)
+    assert flat.count>0 && !focus_active(flat) && flat.warning.is_empty()
+}
+
+test "illustration Look control skips empty jacks and honours incoming signals and automatic modes" {
+    let s=State {patch:switch_fixture(3)}
+    plug(mut s.patch,NONE,0,scene_lane(1))
+    next_pinned_scene(mut s,0)
+    assert selected_scene(s.patch,0,s.live,s.curves)==2 && s.undo.len()==1
+    assert scene_readout(s.patch,0,2).starts_with("2")
+    next_pinned_scene(mut s,0)
+    assert selected_scene(s.patch,0,s.live,s.curves)==0
+    s.patch.nodes[0].signal=2
+    next_pinned_scene(mut s,0)
+    assert s.patch.nodes[0].value==1 && s.undo.len()==2
+    s.patch.nodes[0]=Node {detail:1,signal:NONE,..s.patch.nodes[0]}
+    next_pinned_scene(mut s,0)
+    assert s.patch.nodes[0].detail==1 && s.undo.len()==2
+}
+
+@timeout(ms:30000)
+test "illustration Look cycles through six named prints with a single train and editable path" {
+    provide {std.sys.Host} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Cartoon Viaduct.vessel")?) else {assert false;return}
+        let s=State {patch:move p,popped:true,viewport:point(1120.0,700.0)}
+        let original=encode_patch(s.patch)
+        toggle_scene_edit(mut s)
+        let pins=pinned_ids(s.patch)
+        assert pins[0]==0 && pins.len()==9 && panel_name(s.patch,0,1.0)=="Look"
+        let host=ui.Window.headless(.Dark)
+        let scene=ui.Scene.open<Msg>(128,672.0,420.0)
+        defer scene.close()
+        let _=scene.step_with(s,mut host,ui.OutlineText {},draw_output_window)
+        let cell=ui.key("root").child("controls").child("panel").child("pin0").child("heading")
+        let labels=["Cel","Comic","Gouache","Pencil","Poster","Dusk"]
+        for i in 0..labels.len() {
+            assert detached_edit(s) && s.edit3d.chosen.kind==.Path
+            assert s.edit3d.chosen.id==1
+            assert scene_readout(s.patch,0,knob_value(s,0))==labels[i]
+            let plan=evaluate(s.patch,1.56)
+            assert plan.count>0 && plan.warning.is_empty() && plan.branches.is_empty()
+            assert plan.medium.is_some() && plan.routes.len()==2
+            let .Some(r)=scene.rect_of(cell.child("amount")) else {assert false;return}
+            let x=r.x+r.w*0.5
+            let y=r.y+r.h*0.5
+            edit_test_input(mut scene,mut host,mut s,.Down {x,y},true)
+            edit_test_input(mut scene,mut host,mut s,.Up {x,y},true)
+            assert s.undo.len()==i+1
+        }
+        assert encode_patch(s.patch)==original
+        let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert scene_readout(s.patch,0,knob_value(s,0))=="Dusk"
+        let _=on(mut s,.Redo,ui.Cmds.new<Msg>())
+        assert encode_patch(s.patch)==original
+    }
+}
+
+@timeout(ms:60000)
+test "illustration shells expand every side of a closed mesh and never fill its front" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let device=Metal.device()
+        if device.raw==0 {return}
+        Metal.release(device)
+        let p=print_fixture()
+        // Difference over each quadrant must come from new silhouette pixels.
+        // A front-facing or open-sided shell would replace the centre or
+        // miss two sides of the flat-shaded box.
+        for kind in [ICO,CUBE,CYLINDER] {
+            p.nodes[0]=Node {value:75,..node(kind,0.0,0.0)}
+            p.nodes[2].value=0
+            let .Some(bare)=snapshot_pixels(p,0.0,Signals {}) else {assert false;return}
+            p.nodes[2].value=92
+            p.nodes[2]=painted(p.nodes[2],HSV {hue:0.0,saturation:1.0,brightness:0.99})
+            let .Some(ink)=snapshot_pixels(p,0.0,Signals {}) else {assert false;return}
+            let w=ink.w.to_u64()
+            let h=ink.h.to_u64()
+            let counts:[u64;4]=[0;4]
+            for i in 0..w*h {
+                if ink.pixels[i*4]<=180 || bare.pixels[i*4]>45 || ink.pixels[i*4+1]>40 {continue}
+                let x=i%w
+                let y=i/w
+                let k:u64=if x<w/2 {0} else {1}
+                if y>=h/2 {k+=2}
+                counts[k]+=1
+            }
+            for j in 0..4 {assert counts[j]>30}
+            let mid=(w*(h/2)+w/2)*4
+            for j in 0..3 {assert bare.pixels[mid+j]==ink.pixels[mid+j]}
+        }
+    }
+}
+
+@timeout(ms:60000)
+test "illustration zero strength bypasses all seven styles exactly and a brush redraw is deterministic" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let device=Metal.device()
+        if device.raw==0 {return}
+        Metal.release(device)
+        let p=print_fixture()
+        p.nodes[3].src=0
+        let .Some(clear)=mcp_image(p,1.2,Signals {}) else {assert false;return}
+        p.nodes[3].src=2
+        p.nodes[1].value=0
+        p.nodes[2].value=0
+        for k in [INK_OUTLINE,CROSSHATCH,HALFTONE,CHROMATIC_FOCUS,PAINTERLY] {
+            let src=p.nodes[4].src
+            let id=put(mut p,Node {src,value:0,..node(k,0.0,0.0)})
+            p.nodes[4].src=id
+        }
+        assert mcp_image(p,1.2,Signals {})==.Some(clear.clone())
+        let texture=put(mut p,node(BRUSH_STROKES,0.0,0.0))
+        let map=put(mut p,Node {src:texture,..node(SURFACE_TEXTURE,0.0,0.0)})
+        let painted_id=put(mut p,Node {src:0,field:map,..node(MATERIAL,0.0,0.0)})
+        p.nodes[1].src=painted_id
+        let .Some(still)=mcp_image(p,1.2,Signals {}) else {assert false;return}
+        assert still!=clear
+        p.nodes[texture].detail=120
+        let .Some(rotated)=mcp_image(p,1.2,Signals {}) else {assert false;return}
+        assert rotated!=still
+        p.nodes[texture].detail=25
+        assert mcp_image(p,3.0,Signals {})==.Some(still.clone())
+        for i in [1u64,2,5,6,7,8,9] {
+            let n=p.nodes[i]
+            p.nodes[i].value=node(n.kind,0.0,0.0).value
+            let .Some(look)=mcp_image(p,1.2,Signals {}) else {assert false;return}
+            assert look!=still
+            p.nodes[i].value=0
+        }
+    }
+}
+
+@timeout(ms:90000)
+test "illustration six finishes keep the same responsive train and reproduce the original Dusk image" {
+    provide {std.sys.Host,Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let device=Metal.device()
+        if device.raw==0 {return}
+        Metal.release(device)
+        let .Some(rail)=decode_patch(std.sys.Fs.read_text("examples/modeling/Viaduct.vessel")?) else {assert false;return}
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Cartoon Viaduct.vessel")?) else {assert false;return}
+        let seen:Vec<str>=[]
+        let sample=gallery_sample("Viaduct",1.5)
+        for slot in 1..7 {
+            p.nodes[0].value=slot.to_u32()
+            let .Some(look)=mcp_image(p,1.5,sample) else {assert false;return}
+            for prev in seen {assert prev!=look}
+            if slot==6 {
+                let .Some(reference)=mcp_image(rail,1.5,sample) else {assert false;return}
+                assert look==reference
+            }
+            seen.push(look)
+        }
+        let .Some(quiet)=mcp_image(p,1.5,Signals {}) else {assert false;return}
+        assert quiet!=seen[5]
+    }
+}
+
+@timeout(ms:70000)
+test "illustration wet paint, lighting and mist survive a change between card and Present" {
+    provide {std.sys.Host,Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let device=Metal.device()
+        if device.raw==0 {return}
+        Metal.release(device)
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Cartoon Viaduct.vessel")?) else {assert false;return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let m=Monitors {}
+        defer close_monitors(move m)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        p.nodes[0].value=3
+        for i in 0..6 {
+            let small=i<2 || i>3
+            let t=1.0+i.to_f32()/60.0
+            let plan=live_plan(p,t,gallery_sample("Viaduct",t))
+            let w:u64=if small {480} else {GRID.width}
+            assert board_frame(mut m,mut gpu,plan,zero,zero,i==0,w,small,p.art)!=0
+            assert m.program.is_some()==small && gpu.routes==plan.routes
+            assert prior_medium(gpu.trails,1,t+0.01).is_some()
+            if gpu.coverage.is_some() && !small {
+                assert gpu.paint.plain.is_some() || gpu.paint.placed.is_some()
+            }
+        }
+    }
+}

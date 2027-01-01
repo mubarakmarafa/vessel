@@ -19,7 +19,7 @@ The screenshots and Indigo Pass file use the [original sunset version of Alpengl
 > Keep the mountain silhouettes and CPU motion. Set Time of Day to midnight and keep the indigo sky. Make the moon swell when the bass hits and give me a Moon size slider. Show me a quiet frame and a bass hit at the same moment. Send the edit for review.
 
 4. Watch the board change. Choose **Revert agent edit** to restore the original. You can ask for a comparison first if you prefer.
-5. Try **Audio → Test bands**. Open **Controls** with **⌘I** and move **Moon size**. Switch to **System audio** when you want to use real music. Turn agent access off when you finish.
+5. Try **Audio → Test bands**. Press **E** and move **Moon size**. Switch to **System audio** when you want to use real music. Turn agent access off when you finish.
 
 ![The proposed board with a Bass node feeding the Moon group](reference/indigo-review.png)
 

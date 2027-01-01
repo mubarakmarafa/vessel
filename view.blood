@@ -293,7 +293,7 @@ priv fn heading(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
 
 priv fn scene_button(mut v:ui.View<Msg>,editing:bool,hover:bool,z:f32,size:f32) {
     let compact=z<0.65
-    let caption=if editing {"Done"} else if compact {"Edit"} else {"Edit scene   E"}
+    let caption=if editing {"Done"} else if compact {"Edit"} else {"Edit    E"}
     let bg=if editing {rgb(126,35,42)} else if hover {rgb(75,76,80)} else {rgb(52,53,57)}
     let height=if z<OVERVIEW_ZOOM {clamp(BODY_START*z-6.0,13.0,21.0)} else {clamp(PORTS*z-6.0,12.0,28.0*z+5.0)}
     let width=if compact {if z<OVERVIEW_ZOOM {42.0} else {clamp(89.0*z,36.0,52.0)}} else {106.0*z}
@@ -449,7 +449,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     if !editable { v.rect("foot",ui.Box { h: .Fixed(FOOT*z) }) }
                     else {
                         v.row("resize",ui.Box { h: .Fixed(FOOT*z),align: .Center,justify: .SpaceBetween }) { v =>
-                            label(mut v,"tip",if scene_enabled(s) && z>=0.7 {"Click to select    ⇧ pan    Esc done"} else if z >= 0.9 && !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
+                            label(mut v,"tip",if guide_camera_active(s) && !s.popped && z>=0.7 {"Click to select    ⇧ pan    Esc done"} else if z >= 0.9 && !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
                             v.canvas("grip",ui.Size { w: 16.0*z,h: 16.0*z }) { mut c,_ =>
                                 for j in 0..3 {
                                     let offset = (2.0+5.0*j.to_f32())*z
@@ -505,7 +505,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 if part == .Deform || part == .Secondary || part == .Surface { v.rect("fieldGap",ui.Box { h: .Fixed(6.0*z) }) }
                 if part == .Deform || k == GPU_LOAD { secondary_row(mut v,n,z) }
                 if k == LAYER_TRANSFORM {layer_rows(extra(s.patch,i),n.detail,z,n.selected,mut v)}
-                if medium_rows(k) > 0 || k == PATH_LIGHTS {
+                if ink_swatch(k) || medium_rows(k) > 0 || k == PATH_LIGHTS {
                     swatch_row(mut v,n,z,hovered == i || s.picker == i,ROW_H)
                     v.rect("chipGap",ui.Box { h: .Fixed(ROW_SPACE*z) })
                     for j in 0..medium_rows(k) {
@@ -674,7 +674,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let height = v.height()
     let h = height
-    if s.menu == VALUE_MENU { value_window(s,w,h,mut v); return }
+    if s.menu == VALUE_MENU && !remote_value(s) { value_window(s,w,h,mut v); return }
     if s.menu==ART_MENU {art_sheet(s,w,h,mut v);return}
     if s.menu == PROJECTS_MENU { projects_screen(s,w,h,mut v); return }
     if s.menu == NOTE_MENU { note_sheet(s,w,h,mut v); return }
@@ -686,32 +686,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 112 }, ui.Mods { cmd: true }, .Toggle)
         if !s.palette && s.menu == 0 && s.picker == NONE && s.studio == NONE && !s.nav.find.open { v.key(.Char { ch: 102 },ui.Mods {},.Screen) }
         if !s.palette && s.menu==0 && s.picker==NONE && s.studio==NONE && !s.nav.find.open && !s.nav.panel {
-            v.key(.Char {ch:101},ui.Mods {},.SceneEditMode)
-            if scene_enabled(s) {
-                v.key(.Char {ch:91},ui.Mods {},.GuideStep(false))
-                v.key(.Char {ch:93},ui.Mods {},.GuideStep(true))
-                v.key(.Char {ch:103},ui.Mods {},.GuideTool(0))
-                v.key(.Char {ch:114},ui.Mods {},.GuideTool(1))
-                v.key(.Char {ch:115},ui.Mods {},.GuideTool(2))
-            }
+            edit_shortcuts(s,mut v)
         }
-        if !s.palette && s.menu != 8 { v.key(.Char { ch: 105 },ui.Mods { cmd: true },.Controls) }
         if s.full {
-            v.key(.Tab,ui.Mods {},.Controls)
-            v.key(.Char { ch: 48 },ui.Mods {},.Home(s.patch.active))
-            v.key(.Char { ch: 122 },ui.Mods { cmd: true },.Undo)
-            v.key(.Char { ch: 122 },ui.Mods { cmd: true,shift: true },.Redo)
-            v.key(.Char { ch: 102 },ui.Mods { shift: true },.FrameFit)
-            v.stack("stage",ui.Box { w: .Fill,h: .Fill,align: .Center,justify: .Center,style: v.style(ui.Style { clip_children: true }) }) { v =>
-                let ratio = picture_ratio(s.patch)
-                let size = viewer_size(w,height,!s.stage_fit,ratio)
-                picture(mut v,size.w,ratio,if s.proof { STUDY } else { SLOT })
-                if scene_enabled(s) {guide_overlay(s,scene_box(w,height,!s.stage_fit,ratio),mut v)}
-                v.on_input_masked(ui.InputMask.pointer().with(.Wheel),|move ev| {
-                    if ev.kind is .Down { clicks,.. } && clicks > 1 { return .Send(.Screen) }
-                    .Send(.Pointer(move ev,w,height))
-                })
-            }
+            stage_view(s,w,h,false,mut v)
         } else {
             if !s.palette && s.picker == NONE && (s.menu == 0 || s.menu == 2 || s.menu == 4) {
                 v.key(.Char { ch: 107 },ui.Mods { cmd: true },.AskAgent)
@@ -781,6 +759,6 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             if s.menu != 0 { top_menu(s,w,h,mut v) }
             if s.palette { node_menu(s,w,h,mut v) }
         }
-        if s.controls && !s.palette && !s.nav.find.open && !s.nav.panel && s.picker == NONE && s.studio == NONE { performance(s,mut v) }
+        if deck_on_board(s) { performance(s,mut v) }
     }
 }

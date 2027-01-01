@@ -1,0 +1,154 @@
+namespace vessel
+
+// Cel shade and hulls ride on meshes. Brush Strokes supplies a field.
+// The five print passes process the image after Render.
+priv fn illustrative(k:u64) -> bool { k>=CEL_SHADE && k<=GRADIENT_MAP }
+priv fn ink_swatch(k:u64) -> bool { (k>=CEL_SHADE && k<=HALFTONE) || k==HULL_OUTLINE }
+priv fn ramp_stops(k:u64) -> bool { k==RAMP || k==GRADIENT_MAP }
+priv fn focal_effect(k:u64) -> bool { k==FOCUS || k==CHROMATIC_FOCUS }
+
+priv fn illustration_node(n:Node) -> Node {
+    match n.kind {
+        154 => painted(Node {value:46,..n},HSV {hue:0.695,saturation:0.71,brightness:0.19})
+        152 => painted(Node {detail:20,value:24,..n},HSV {hue:0.735,saturation:0.69,brightness:0.25})
+        153 => Node {detail:25,value:45,..n}
+        146 => painted(Node {detail:3,..n},HSV {hue:0.725,saturation:0.57,brightness:0.54})
+        147 => painted(Node {detail:2,value:90,..n},HSV {hue:0.72,saturation:0.64,brightness:0.22})
+        148 => painted(Node {detail:9,value:73,..n},HSV {hue:0.71,saturation:0.62,brightness:0.16})
+        149 => painted(Node {detail:10,value:82,..n},HSV {hue:0.0,saturation:0.0,brightness:1.0})
+        150 => Node {detail:450,value:5,..n}
+        _ => Node {detail:6,value:88,..n}
+    }
+}
+
+priv fn illustration_hint(k:u64) -> NodeHint {
+    match k {
+        154 => hint("Recolour an image by tone. Choose ink, an optional midtone and paper.","illustration|gradient map|tonal map|duotone|tritone|monochrome|print|texture ramp")
+        152 => hint("Trace a closed mesh with an expanded shell. Vary line width with pen pressure.","silhouette|rim|ink|toon|inverted hull|backface culling|contour")
+        153 => hint("Lay tapered brush marks and fine bristles across a surface. Rotate the grain with Angle.","gouache|painterly|paint|bristles|strokes|brush texture|impasto")
+        146 => hint("Simplify light on a 3D surface into distinct bands. Choose the shadow tint.","cel shading|cell shading|toon|cartoon|anime|flat light|shade|comic")
+        147 => hint("Draw coloured edges on a texture. On a 3D Render, depth picks out overlapping shapes.","ink|outline|edge|line art|cartoon|contour|stroke")
+        148 => hint("Darken shadows with diagonal lines that cross in deeper shade.","hatch|cross hatch|crosshatching|print|engrave|sketch|comic")
+        149 => hint("Lay a screen of coloured dots over highlights. Brighter areas get larger dots.","dots|white dots|comic|print|screen|half tone|halftone")
+        150 => hint("Separate colours with distance from the focus plane. Keep the subject sharp.","rgb|depth|focus|dof|fringe|registration|chromatic aberration|colour split")
+        _ => hint("Blend quiet areas into soft strokes while preserving strong edges.","painterly|paint|watercolour|watercolor|gouache|oil|kuwahara|brush")
+    }
+}
+
+priv fn illustration_usage(k:u64) -> str {
+    match k {
+        154 => "Turn luminance into a two- or three-ink print. Feed a Texture. Use colour for the shadows, optional middle_colour for midtones and end_colour for highlights. Move Midpoint to shift the tonal balance. Apply before Crosshatch for a pencil drawing."
+        152 => "Draw a second shell with front faces culled. Use on closed meshes with continuous normals, before Render. Width is in tenths of a pixel. Pressure adds line variation. Prefer Ink Outline for flat or open shapes."
+        153 => "A 3D scalar field of overlapping brush marks, 0 to 1. Scale uses tenths. Angle rotates strokes in degrees. Plug into Colour Ramp then Surface Texture and Set Material, or feed Bump. Use Object space to keep the paint on a moving surface. Optional Phase moves the strokes."
+        146 => "Band a lit mesh before Render. Value mixes from normal shading to cel, Detail selects 2–8 bands, colour tints shadows. Put after Set Material or Join Geometry to shade a whole assembly. The last Cel Shade on a mesh wins. Leaves volumes, sprites and emission alone."
+        147 => "Ink silhouettes and high-contrast edges. Set colour, opacity and Detail for line width in pixels. Immediately after a 3D Render, the depth buffer helps separate nearby surfaces. For a paper background, ink before Backdrop."
+        148 => "Print diagonal hatching in shadows. The darkest tones take a second crossing line. Value sets opacity, Detail sets pitch in pixels, colour selects ink. Try after Cel Shade and Render."
+        149 => "Add a regular screen of dots to bright areas. Value sets opacity, Detail sets pitch in pixels. Try white ink after Crosshatch. Apply before Grain."
+        150 => "Use actual mesh depth to split red and blue in opposite directions near and far from focus. Value is maximum shift in pixels. Detail 450 focuses at 4.5 scene units. Place on a geometry Render before compositing or warping. Zero bypasses."
+        _ => "Soften detail with an edge-preserving Kuwahara filter. Value mixes the brush effect, Detail sets stroke radius in pixels. Try before Ink Outline, followed by light Grain."
+    }
+}
+
+@derive(Copy)
+priv struct SurfaceStyle {
+    cel:[f32;4]=[0.0;4]
+    thickness:f32=0.0
+    pressure:f32=0.0
+    ink:f32=0.0
+}
+priv fn surface_style(p:Patch,cel:u64,hull:u64,live:Signals) -> SurfaceStyle {
+    let style=SurfaceStyle {}
+    if cel!=NONE {
+        let n=p.nodes[cel]
+        style.cel=[driven(p,n,live)*0.01,n.detail.to_f32(),render_colour(n),0.0]
+    }
+    if hull!=NONE {
+        let n=p.nodes[hull]
+        style.thickness=driven(p,n,live)*0.1
+        style.pressure=n.detail.to_f32()*0.01
+        style.ink=render_colour(n)
+    }
+    style
+}
+
+priv fn illustration_pass(n:Node,value:f32,settings:Settings) -> Pass {
+    let info:[f32;12]=[0.0;12]
+    if ink_swatch(n.kind) || n.kind==GRADIENT_MAP {info[0]=render_colour(n)}
+    if n.kind==GRADIENT_MAP {
+        info[1]=-1.0-settings.end_colour.to_f32()
+        if settings.middle_colour is .Some(mid) {info[2]=-1.0-mid.to_f32()}
+        return Pass {kind:n.kind,value:clamp(value,1.0,99.0)*0.01,profile:info}
+    }
+    if n.kind==CHROMATIC_FOCUS {return Pass {kind:n.kind,value,gamma:n.detail.to_f32()*0.01}}
+    Pass {kind:n.kind,value:value*0.01,gamma:n.detail.to_f32(),profile:info}
+}
+
+// A screen-space warp no longer has a one-to-one correspondence to Z.
+priv fn bends_picture(k:u64) -> bool {
+    k==LAYER_TRANSFORM || k==KALEIDOSCOPE || k==FLUTED || k==LENS
+}
+priv fn focus_conflict(passes:Vec<Pass>,composite:bool) -> str {
+    for op in passes {
+        if !focal_effect(op.kind) || op.value<=0.0 {continue}
+        let name=title(op.kind)
+        if composite {return "Place $name on a Render branch before Composite."}
+        return "$name needs a geometry Render branch."
+    }
+    ""
+}
+
+priv fn charge_mesh(mut budget:ImageBudget,mesh:Mesh,count:u64) {
+    let draws:u64=if mesh.style.thickness>0.0 {2} else {1}
+    // As with shadows, one auxiliary shell per mesh at most. The original
+    // 64 geometry layers still bound both passes. Charge every vertex.
+    budget.draws+=1
+    budget.vertices+=count*draws*(if mesh.vertices==0 {1} else {mesh.vertices})
+}
+
+// Compile a pattern pass only for the combination of cel shading and a
+// procedural map. A painted shape shares one lighting result per covered
+// pixel. Keep the usual per-sample reflections for photo materials.
+@derive(Copy)
+priv struct PaintPipes {
+    plain:Option<Obj> = .None
+    placed:Option<Obj> = .None
+}
+priv fn prepare_paint(mut gpu:Renderer,mesh:Mesh) -> bool needs {Metal} {
+    if mesh.style.cel[0]<=0.0 || mesh.vertices==0 || mesh.coat.is_some() || gpu.coverage.is_none() {return true}
+    if std.buf.get(mesh.data,PAINT+3)==0.0 && std.buf.get(mesh.data,PAINT)==0.0 {return true}
+    if packed_draw(mesh) {
+        if gpu.paint.placed.is_none() {gpu.paint.placed=map_pass(gpu,c"placedSolid",c"paintedSurface")}
+        return gpu.paint.placed.is_some()
+    }
+    if gpu.paint.plain.is_none() {gpu.paint.plain=map_pass(gpu,c"solid",c"paintedSurface")}
+    gpu.paint.plain.is_some()
+}
+
+// Reuse the actual mesh vertex pipeline and the same instance, skin,
+// deformation and motion buffers. Only the colour pass draws the shell.
+// The shadow map and editor picking IDs always belong to the original.
+priv fn draw_hull(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj,u:Uniforms) needs {Metal} {
+    if packed_draw(mesh) && gpu.models is .Some(m) { Metal.setRender(r,m.matte) }
+    else if gpu.coverage is .Some(aa) { Metal.setRender(r,aa.matte) }
+    else { Metal.setRender(r,gpu.solids) }
+    let style=mesh.style
+    let ink:[f32;4]=[0.0,0.0,style.ink,1.0]
+    Metal.fragmentValues(r,ink[0..4],16,6)
+    Metal.vertexParams(r,Uniforms {operation:HULL_OUTLINE.to_f32(),strength:style.thickness,exposure:style.pressure,..u},48,0)
+    Metal.winding(r,1)
+    Metal.cull(r,1)
+    draw_sites(r,gpu,mesh,count,shape)
+    Metal.cull(r,0)
+    Metal.winding(r,0)
+}
+
+priv fn illustrate_image(gpu:Renderer,cb:Obj,input:Obj,target:Obj,u:Uniforms) needs {Metal} {
+    let c=Metal.compute(cb)
+    Metal.setCompute(c,gpu.focus.illustrate)
+    Metal.bind(c,input,0)
+    Metal.bind(c,gpu.depth,1)
+    Metal.bind(c,target,2)
+    Metal.computeParams(c,u,48,0)
+    Metal.dispatch(c,gpu.grid,Size3 {width:16,height:16})
+    Metal.end(c)
+}

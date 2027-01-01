@@ -3,18 +3,29 @@ namespace vessel
 // Screen points live on the visible part of the picture. The projection
 // itself always uses the original 16:10 sensor, including in Fill mode.
 @derive(Copy)
-priv struct SceneBox {w:f32,h:f32,sensor:f32}
+priv struct SceneBox {w:f32,h:f32,sensor:f32,shelf:f32=0.0,title:f32=0.0,stage:bool=false}
 priv fn scene_box(w:f32,h:f32,fill:bool,ratio:f32) -> SceneBox {
     let size=viewer_size(w,h,fill,ratio)
     SceneBox {w:clamp(size.w,0.0,w),h:clamp(size.h,0.0,h),sensor:source_size(size.w,ratio).h}
 }
 priv fn editor_box(s:State) -> SceneBox {
     let ratio=picture_ratio(s.patch)
-    if s.full {return scene_box(s.viewport.x,s.viewport.y,!s.stage_fit,ratio)}
+    if stage_edit(s) {
+        let size=if detached_edit(s) {s.detached.size} else {s.viewport}
+        let fill=if detached_edit(s) {s.detached.fill} else {!s.stage_fit}
+        let b=scene_box(size.x,size.y,fill,ratio)
+        // Standard macOS windows drag from the top of their content.
+        // The letterbox margin may already give us that clearance.
+        b.stage=true
+        b.title=clamp(36.0-(size.y-b.h)*0.5,0.0,36.0)
+        b.shelf=deck_clearance(s,b,size)
+        return b
+    }
     let w=s.patch.nodes[s.patch.active].preview.to_f32()*s.scale
     scene_box(w,w/ratio,false,ratio)
 }
 priv fn scene_origin(s:State,b:SceneBox) -> Point {
+    if detached_edit(s) {return point((s.detached.size.x-b.w)*0.5,(s.detached.size.y-b.h)*0.5)}
     if s.full {return point((s.viewport.x-b.w)*0.5,(s.viewport.y-b.h)*0.5)}
     let n=s.patch.nodes[s.patch.active]
     screen(s,n.x+GUTTER,n.y+BODY_START)

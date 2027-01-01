@@ -28,8 +28,22 @@ priv struct SceneItem {
 @derive(Copy)
 priv struct PickPoint { uv:Point,output:u64,revision:u64 }
 priv struct SceneLook { start:Point,origin:Settings,pan:bool }
+// The editor and the popped-out window share one edit session. The second
+// window contributes only its local coordinates and view preferences.
+priv struct OutputWindow {
+    icons:Vec<ui.ImageId>=[]
+    changed:bool=false
+    sliding:bool=false
+    size:Point=point(672.0,420.0)
+    pointer:Point=point(-1.0,-1.0)
+    fill:bool=true
+    deck:Option<Point>=.None
+}
+priv struct GuideFit { source:Settings,adjusted:Settings }
 priv struct SceneEdit {
+    fitted:Option<GuideFit>=.None
     from_card:bool=false
+    away:bool=false
     view:Settings=Settings {}
     look:Option<SceneLook>=.None
     output:u64=NONE
@@ -42,8 +56,14 @@ priv struct SceneEdit {
 }
 priv fn scene_enabled(s:State) -> bool {
     s.edit3d.output!=NONE && s.edit3d.output==s.patch.active && !s.proof && !watching(s) &&
-        (s.full || (!s.popped && !on_canvas(s))) && s.patch.active<s.patch.nodes.len()
+        s.patch.active<s.patch.nodes.len() && s.patch.nodes[s.patch.active].kind==OUTPUT &&
+        (if s.edit3d.away {s.popped} else {s.full || (!s.popped && !on_canvas(s))})
 }
+priv fn detached_edit(s:State) -> bool {s.edit3d.away && scene_enabled(s)}
+priv fn stage_edit(s:State) -> bool {s.full || detached_edit(s)}
+priv fn scene_pointer(s:State) -> Point {if detached_edit(s) {s.detached.pointer} else {s.pointer}}
+// Controls-only sessions keep the normal Output camera and its undo path.
+priv fn guide_camera_active(s:State) -> bool {scene_enabled(s) && s.edit3d.chosen.id!=NONE}
 priv fn scene_axis(i:u64) -> SceneAxis {match i {0=>.X,1=>.Y,_=>.Z}}
 priv fn axis_dir(a:SceneAxis) -> V3 {
     match a {.X=>V3 {x:1.0},.Y=>V3 {y:1.0},.Z=>V3 {z:1.0},_=>V3 {}}
@@ -186,7 +206,7 @@ priv fn scene_choices(s:State,one:bool=false) -> Vec<SceneItem> {
     let p=s.patch
     let items:Vec<SceneItem>=[]
     if p.active>=p.nodes.len() || p.nodes[p.active].kind!=OUTPUT {return move items}
-    let view=if scene_enabled(s) {s.edit3d.view.clone()} else {extra(p,p.active)}
+    let view=if guide_camera_active(s) {s.edit3d.view.clone()} else {extra(p,p.active)}
     let stack:Vec<GuideLayer>=[GuideLayer {id:p.nodes[p.active].src,view:move view}]
     let visited:u64=0
     while stack.try_pop() is .Some(layer) {
@@ -203,7 +223,7 @@ priv fn scene_choices(s:State,one:bool=false) -> Vec<SceneItem> {
                 stack.push(GuideLayer {id:unpack(bank_at(p,layer.id).bank[next]),view:switch_view(p,layer.id,next,layer.view)})
             }
         } else if effect(n.kind) {
-            if (n.kind==KALEIDOSCOPE || n.kind==LENS || n.kind==FLUTED || n.kind==LAYER_TRANSFORM) && driven(p,n,s.live)>0.0 {continue}
+            if bends_picture(n.kind) && driven(p,n,s.live)>0.0 {continue}
             if n.kind==COMPOSITE {stack.push(GuideLayer {id:n.src,view:layer.view.clone()})}
             stack.push(GuideLayer {id:if n.kind==COMPOSITE {n.field} else {n.src},view:layer.view.clone()})
         }
@@ -218,23 +238,48 @@ priv fn current_guide(s:State,items:Vec<SceneItem>) -> u64 {
     0
 }
 priv fn choose_scene(mut s:State,key:SceneKey) {
+    s.edit3d.fitted=.None
     s.edit3d.chosen=key
     s.edit3d.grip=NONE
     s.edit3d.tool=.Move
     s.edit3d.tap=.None
 }
 priv fn edit_available(s:State) -> bool {
-    !s.proof && !watching(s) && (s.full || (!s.popped && !on_canvas(s))) && !scene_choices(s,true).is_empty()
+    !s.proof && !watching(s) && s.patch.active<s.patch.nodes.len() &&
+        (has_pins(s.patch) || !scene_choices(s,true).is_empty())
 }
-priv fn toggle_scene_edit(mut s:State) {
-    if scene_enabled(s) {close_scene_edit(mut s);return}
-    if !edit_available(s) {return}
-    let items=scene_choices(s)
-    let b=editor_box(s)
-    let from_card=!s.full && (b.w<340.0 || b.h<180.0)
+// Move a single edit session between surfaces. Keep tool choice and
+// temporary camera, re-framing only when the selected target would be lost.
+priv fn move_scene_edit(mut s:State,away:bool) {
+    if s.edit3d.output==NONE {return}
+    s.edit3d.away=away
+    s.edit3d.from_card=false
+    s.edit3d.down=.None
+    s.edit3d.tap=.None
+    if guide_camera_active(s) {frame_guide(mut s,true)}
+}
+priv fn toggle_scene_edit(mut s:State,window:bool=false) {
+    if s.proof || watching(s) {return}
+    s.stage_hint=false
+    let away=s.popped && (!s.full || window)
+    if scene_enabled(s) {
+        if s.edit3d.away!=away {move_scene_edit(mut s,away)}
+        else {close_scene_edit(mut s)}
+        return
+    }
+    if !edit_available(s) {
+        s.controls=!s.controls
+        return
+    }
+    s.controls=false
+    let from_card=!away && !s.full && expand_to_edit(s)
     if from_card {toggle_stage(mut s)}
-    s.edit3d=SceneEdit {from_card,output:s.patch.active,view:extra(s.patch,s.patch.active)}
-    let selected=items[current_guide(s,items)]
+    s.edit3d=SceneEdit {from_card,away,output:s.patch.active,view:extra(s.patch,s.patch.active)}
+    s.dirty=true
+    let items=scene_choices(s)
+    let index=current_guide(s,items)
+    if index==NONE {return}
+    let selected=items[index]
     choose_scene(mut s,selected.key)
     // A grazing view makes a flat rail almost impossible to drag along its
     // bed. Open it from slightly above, without changing the saved camera.
@@ -248,20 +293,34 @@ priv fn toggle_scene_edit(mut s:State) {
             s.edit3d.view.rx+=(0.52-std.f32.abs(angle))*direction*v_dot(selected.camera.up,normal)/RAD
         }
     }
-    s.controls=false
     frame_guide(mut s,true)
-    s.dirty=true
+}
+
+// A fitted gallery board can reduce Output to a postage stamp. Reuse
+// Present temporarily, preserving both the graph and the board transform.
+priv fn expand_to_edit(s:State) -> bool {
+    if on_canvas(s) || folded(s,s.patch.active) {return true}
+    let b=editor_box(s)
+    if b.w<340.0 || b.h<180.0 {return true}
+    let a=scene_origin(s,b)
+    if a.x<4.0 || a.y<42.0 || a.x+b.w>s.viewport.x-4.0 || a.y+b.h>s.viewport.y-60.0 {return true}
+    if !has_pins(s.patch) {return false}
+    let width=deck_width(s,s.viewport.x)
+    let o=screen(s,s.patch.nodes[s.patch.active].x,s.patch.nodes[s.patch.active].y)
+    let end=screen(s,s.patch.nodes[s.patch.active].x+wide(s.patch.nodes[s.patch.active]),
+        s.patch.nodes[s.patch.active].y+tall(s.patch.nodes[s.patch.active]))
+    end.y+9.0>s.viewport.y-138.0 && o.y<165.0 && o.x<=width+26.0 && end.x+width+26.0>=s.viewport.x
 }
 
 // Looking around to reach a control must not change the saved camera,
 // other outputs or the image returned to an agent.
 priv fn editor_plan(s:State) -> Plan {
-    if !scene_enabled(s) {return live_plan(s.patch,s.live.seconds,s.live,s.curves)}
+    if !guide_camera_active(s) {return live_plan(s.patch,s.live.seconds,s.live,s.curves)}
     output_plan(s.patch,s.patch.active,s.live,s.curves,false,.Some(s.edit3d.view.clone()))
 }
 priv fn close_scene_edit(mut s:State) {
     if s.edit3d.output==NONE {return}
-    if s.action==.Manipulate || s.action==.Look {cancel(mut s)}
+    if s.action==.Manipulate || s.action==.Look || s.action==.Slider {cancel(mut s)}
     let back=s.full && s.edit3d.from_card
     s.edit3d=SceneEdit {}
     if back {toggle_stage(mut s)}
@@ -269,6 +328,19 @@ priv fn close_scene_edit(mut s:State) {
 }
 priv fn frame_guide(mut s:State,only_if_clipped:bool) {
     if !scene_enabled(s) {return}
+    // A temporary crop must be reversible. Re-evaluate from the last
+    // deliberate camera, unless the user has moved it since the last fit.
+    if s.edit3d.fitted.take() is .Some(fit) && only_if_clipped && s.edit3d.view==fit.adjusted {
+        s.edit3d.view=fit.source.clone()
+        s.dirty=true
+    }
+    let source=s.edit3d.view.clone()
+    fit_guide_bounds(mut s,only_if_clipped)
+    if only_if_clipped && s.edit3d.view!=source {
+        s.edit3d.fitted=.Some(GuideFit {source,adjusted:s.edit3d.view.clone()})
+    }
+}
+priv fn fit_guide_bounds(mut s:State,only_if_clipped:bool) {
     let items=scene_choices(s)
     let index=current_guide(s,items)
     if index==NONE {return}
@@ -294,17 +366,23 @@ priv fn frame_guide(mut s:State,only_if_clipped:bool) {
         if q.x>hi.x {hi.x=q.x}
         if q.y>hi.y {hi.y=q.y}
     }
-    let room=if lamp {clamp((b.h-48.0)*0.21,15.0,118.0)} else if b.h<260.0 {18.0f32} else {36.0f32}
-    if only_if_clipped && lo.x>=room && hi.x<=b.w-room && lo.y>=room && hi.y<=b.h-40.0-room {return}
+    let visible=tool_bottom(b)
+    let foot=b.h-visible
+    let available=visible-b.title
+    if available<38.0 {return}
+    let room=if path {clamp(available*0.1,10.0,36.0)}
+        else if lamp {clamp(available*0.21,15.0,118.0)}
+        else {clamp(guide_radius(b)+12.0,14.0,available*0.4)}
+    if only_if_clipped && lo.x>=room && hi.x<=b.w-room && lo.y>=b.title+room && hi.y<=visible-room {return}
     let t=s.edit3d.view.clone()
     let span_x=(hi.x-lo.x)/(b.w-2.0*room)
-    let span_y=(hi.y-lo.y)/(b.h-2.0*room-40.0)
+    let span_y=(hi.y-lo.y)/(available-2.0*room)
     let span=if span_x>span_y {span_x} else {span_y}
     let z=if span>1.0 || ((path || lamp) && !only_if_clipped && span>0.01) {clamp(t.z-std.f32.log2(span),-4.0,4.0)} else {t.z}
     let ratio=std.f32.exp2(z-t.z)
     let x=(hi.x+lo.x-b.w)/(1.6*b.sensor)
     let y=(b.h-hi.y-lo.y)/b.sensor
-    s.edit3d.view=Settings {x:clamp((t.x-x)*ratio,-10.0,10.0),y:clamp((t.y-y)*ratio+40.0/b.sensor,-10.0,10.0),z,..t}
+    s.edit3d.view=Settings {x:clamp((t.x-x)*ratio,-10.0,10.0),y:clamp((t.y-y)*ratio+(foot-b.title)/b.sensor,-10.0,10.0),z,..t}
     s.dirty=true
 }
 priv fn guide_look(mut s:State,p:Point,pan:bool) {

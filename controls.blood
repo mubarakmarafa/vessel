@@ -17,24 +17,46 @@ priv fn pinned_ids(p: Patch) -> Vec<u64> {
     }
     move ids
 }
+priv fn has_pins(p:Patch) -> bool {
+    for n in p.nodes {if n.pinned && has_value(n.kind) {return true}}
+    false
+}
 priv fn panel_name(p: Patch,id: u64,z: f32) -> str {
-    let k = p.nodes[id].kind
+    let n=p.nodes[id]
+    let k=n.kind
+    // Keep the performance vocabulary of the board, including when a
+    // folded group renames a node's value (e.g. Stretch becomes Height).
+    if n.group!=0 {
+        let g=group_index(p,n.group)
+        if g!=NONE {
+            let group=p.groups[g]
+            let j=portal_index(group,id,2)
+            if j!=NONE && !group.ports[j].label.is_empty() {return group.ports[j].label.clone()}
+        }
+    }
     if k == PBR_TEXTURE { return "Map scale" }
     if k == SMOOTH_MOTION { return parameter(k) }
     if k == CONTROL { control_name(p,id) } else { card_title(k,z) }
 }
-priv fn control_track(s: State, id: u64, width: f32, mut v: ui.View<Msg>) {
+priv fn control_track(s: State, id: u64, width: f32, mut v: ui.View<Msg>, h:f32=30.0) {
     let n = s.patch.nodes[id]
     let (lo,hi) = panel_bounds(s.patch,id)
     let amount=knob_value(s,id)
-    v.canvas("slider",ui.Size { w: width,h: 30.0 }) { mut c,_ =>
+    let y=h*0.5
+    v.canvas("slider",ui.Size { w: width,h }) { mut c,_ =>
         let x = 7.0+(width-14.0)*value_ratio(n.kind,amount.to_f32(),lo,hi)
-        let a = ui.canvas.Pt.new(7.0,15.0)
-        let b = ui.canvas.Pt.new(x,15.0)
-        c.line(a,ui.canvas.Pt.new(width-7.0,15.0),ui.canvas.StrokeStyle { width: 2.0,ink: rgb(81,81,85) })
+        let a = ui.canvas.Pt.new(7.0,y)
+        let b = ui.canvas.Pt.new(x,y)
+        c.line(a,ui.canvas.Pt.new(width-7.0,y),ui.canvas.StrokeStyle { width: 2.0,ink: rgb(81,81,85) })
         c.line(a,b,ui.canvas.StrokeStyle { width: 2.0,ink: ink() })
+        if n.kind==SWITCHER && hi>1.0 && (width-14.0)/(hi-1.0)>=7.0 {
+            for i in 0..hi.to_u64() {
+                let t=7.0+(width-14.0)*i.to_f32()/(hi-1.0)
+                c.line(ui.canvas.Pt.new(t,y-3.5),ui.canvas.Pt.new(t,y+3.5),ui.canvas.StrokeStyle {width:2.0,ink:if t<=x {ink()} else {muted()}})
+            }
+        }
         let grab = s.action == .Slider && s.pin == id
-        c.line(ui.canvas.Pt.new(x,7.0),ui.canvas.Pt.new(x,23.0),ui.canvas.StrokeStyle { width: if grab { 6.0 } else { 4.0 },ink: ink() })
+        c.line(ui.canvas.Pt.new(x,y-8.0),ui.canvas.Pt.new(x,y+8.0),ui.canvas.StrokeStyle { width: if grab { 6.0 } else { 4.0 },ink: ink() })
     }
     v.on_drag(|ev| .Some(.Slider(id,ev)))
 }
@@ -47,88 +69,174 @@ priv fn control_slider(s: State, id: u64, width: f32, mut v: ui.View<Msg>) {
     }
 }
 
-// The deck stays in window coordinates while the graph pans and zooms.
-// Keep a separate position in presentation mode, which has no toolbars.
+// The same controls work on a fitted card, in Present and on the second
+// display. Keep only the placement local to each window. Panning and
+// zooming the graph never change slider sensitivity.
+priv fn deck_on_board(s:State) -> bool {
+    if s.proof || s.palette || s.nav.find.open || s.nav.panel || s.picker!=NONE || s.studio!=NONE ||
+       s.menu!=0 || watching(s) || detached_edit(s) {return false}
+    s.controls || (scene_enabled(s) && has_pins(s.patch))
+}
+
+// The inline strip belongs to its card. Page the pins instead of
+// covering neighbouring nodes. The last page keeps its arrows in place.
+priv fn deck_span(s:State,w:f32) -> f32 {
+    if s.patch.active<s.patch.nodes.len() && !stage_edit(s) && !s.controls {
+        return clamp(wide(s.patch.nodes[s.patch.active])*s.scale,240.0,w-24.0)
+    }
+    w-24.0
+}
+priv fn deck_capacity(s:State,w:f32) -> u64 {
+    let span=deck_span(s,w)
+    clamp((span-56.0)/if span<530.0 {135.0} else {151.0},1.0,6.0).to_u64()
+}
+// Keep the last touched control visible even when switching between
+// the card, a wide stage and a narrow second window.
+priv fn pin_page(ids:Vec<u64>,target:u64,cap:u64) -> u64 {
+    if target!=NONE {for i in 0..ids.len() {if ids[i]==target {return i/cap}}}
+    0
+}
+priv fn deck_width(s:State,w:f32) -> f32 {
+    let n=pinned_ids(s.patch).len()
+    if n==0 {return clamp(w-24.0,180.0,268.0)}
+    let cap=deck_capacity(s,w)
+    let count=if n<cap {n} else {cap}
+    let size=86.0+count.to_f32()*184.0+if n>cap {64.0} else {0.0}
+    clamp(size,180.0,deck_span(s,w))
+}
+
+priv fn deck_height(h:f32) -> f32 {if h<350.0 {46.0} else {66.0}}
 priv fn deck_position(s: State, w: f32, h: f32, width: f32) -> Point {
-    let top: f32 = if s.full { 12.0 } else { 90.0 }
-    let bottom = h - if s.full { 84.0 } else { 138.0 }
-    let right = w-width-18.0
-    let spot = if s.full { s.full_deck } else { s.deck }
+    let stage=stage_edit(s)
+    let top: f32 = if stage { 36.0 } else { 90.0 }
+    let bottom = h - if stage {deck_height(h)+if h<350.0 {7.0} else {18.0}} else {138.0}
+    let spot=if detached_edit(s) {s.detached.deck} else if s.full {s.full_deck} else {s.deck}
     if spot is .Some(p) { return point(clamp(p.x,12.0,w-width-12.0),clamp(p.y,top,bottom)) }
-    if !s.full && s.patch.active < s.patch.nodes.len() {
-        let n = s.patch.nodes[s.patch.active]
-        let a = screen(s,n.x,n.y)
-        let b = screen(s,n.x+wide(n),n.y+tall(n))
-        if b.x > right && b.y > bottom-8.0 && a.y < bottom+74.0 {
-            if a.x > width+26.0 { return point(18.0,bottom) }
-            if a.y > top+74.0 { return point(right,top) }
+    if stage {return point(std.f32.floor((w-width)*0.5),bottom)}
+    let right=w-width-18.0
+    if s.patch.active<s.patch.nodes.len() {
+        let n=s.patch.nodes[s.patch.active]
+        let a=screen(s,n.x,n.y)
+        let b=screen(s,n.x+wide(n),n.y+tall(n))
+        if scene_enabled(s) {
+            let x=clamp((a.x+b.x-width)*0.5,12.0,w-width-12.0)
+            if b.y+9.0<=bottom && b.y>=top {return point(x,b.y+9.0)}
+            if a.y-75.0>=top && a.y<h {return point(x,a.y-75.0)}
+            if a.x>width+26.0 {return point(a.x-width-10.0,bottom)}
+            if b.x+width+26.0<w {return point(b.x+10.0,bottom)}
+        }
+        if b.x>right && b.y>bottom-8.0 && a.y<bottom+74.0 {
+            if a.x>width+26.0 {return point(18.0,bottom)}
+            if a.y>top+74.0 {return point(right,top)}
         }
     }
     point(right,bottom)
 }
 
-priv fn deck_width(n:u64,page:u64,w:f32) -> f32 {
-    if n==0 {return 264.0}
-    let left=n-if page*4<n {page*4} else {0}
-    let count=if left>4 {4} else {left}
-    74.0+(if n>4 {72.0} else {0.0})+count.to_f32()*(clamp(w*0.15-36.0,108.0,176.0)+10.0)
+// Reserve space for the sliders only when they actually cover the bottom
+// edge of the picture. Fit mode can leave a useful margin below it.
+priv fn deck_clearance(s:State,b:SceneBox,size:Point) -> f32 {
+    if !scene_enabled(s) || !has_pins(s.patch) {return 0.0}
+    let p=deck_position(s,size.x,size.y,deck_width(s,size.x))
+    let lower=(size.y+b.h)*0.5
+    if p.y+deck_height(size.y)<lower-60.0 {return 0.0}
+    clamp(lower-p.y+7.0-guide_margin(b,true),0.0,116.0)
+}
+priv fn over_deck(s:State,at:Point,w:f32,h:f32) -> bool {
+    if !deck_on_board(s) {return false}
+    point_in_deck(s,at,w,h)
+}
+priv fn point_in_deck(s:State,at:Point,w:f32,h:f32) -> bool {
+    let width=deck_width(s,w)
+    let p=deck_position(s,w,h,width)
+    at.x>=p.x && at.x<=p.x+width && at.y>=p.y && at.y<=p.y+deck_height(h)
 }
 
-priv fn over_deck(s:State,at:Point,w:f32,h:f32) -> bool {
-    if !s.controls {return false}
-    let width=deck_width(pinned_ids(s.patch).len(),s.page,w)
-    let p=deck_position(s,w,h,width)
-    at.x>=p.x && at.x<=p.x+width && at.y>=p.y && at.y<=p.y+66.0
+priv fn performance_cell(s:State,id:u64,cell:f32,anchor:Point,mut v:ui.View<Msg>) {
+    let n=s.patch.nodes[id]
+    let knob=knob_value(s,id)
+    let low=deck_height(v.height())<60.0
+    let short=cell<138.0
+    let name=panel_name(s.patch,id,if short {0.4} else {0.7})
+    let size:f32=if short {11.0} else {12.0}
+    let font=ui.Font {size_pt:size}
+    let amount=if n.kind==SWITCHER {fitted_caption(mut v,scene_readout(s.patch,id,knob),cell*0.60,font)}
+        else {display(n.kind,knob.to_u64())}
+    let span=cell-v.measure_text(amount,font)-10.0
+    let icon=v.measure_text(name,font)<span-19.0 && cell>=142.0
+    let caption=fitted_caption(mut v,name,if icon {span-19.0} else {span},font)
+    let active=s.action==.Slider && s.pin==id
+    v.col("pin$id",ui.Box {w:.Fixed(cell)}) {v =>
+        v.row("heading",ui.Box {h:.Fixed(if low {17.0} else {20.0}),gap:4.0,align:.Center}) {v =>
+            if icon {
+                if detached_edit(s) {
+                    // Image IDs are local to the window that uploaded them.
+                    if n.kind<s.detached.icons.len() {
+                        v.image("symbol",ui.Size {w:13.6,h:13.6},s.detached.icons[n.kind])
+                    }
+                } else {node_icon(s,n.kind,0.85,mut v)}
+            }
+            label(mut v,"name",caption,ink(),size)
+            v.rect("space",ui.Box {h:.Fixed(1.0)})
+            label(mut v,"amount",amount,if active {ink()} else {rgb(187,189,195)},size)
+        }
+        if n.kind==SWITCHER {
+            if n.detail==0 {v.on_click(.CycleScene(id))}
+        } else if n.kind!=TIME_OF_DAY {v.on_click(.Amount(.Open(id,anchor)))}
+        control_track(s,id,cell,mut v,if low {23.0} else {30.0})
+    }
 }
 
 priv fn performance(s: State, mut v: ui.View<Msg>) {
-    let ids = pinned_ids(s.patch)
-    let page = if s.page*4 < ids.len() { s.page } else { 0 }
-    let pages = (ids.len()+3)/4
-    let page_size = if ids.len()-page*4 > 4 { 4 } else { ids.len()-page*4 }
-    let w = v.width()
-    let h = v.height()
-    let cell = clamp(w*0.15-36.0,108.0,176.0)
-    let width = deck_width(ids.len(),page,w)
-    let at = deck_position(s,w,h,width)
-    let panel = v.style(ui.Style { bg: .Some(rgb(32,32,33)),border: .Some(rgb(74,74,78)),border_w: 1.0 })
-    v.col("controls",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { v =>
-        v.row("panel",ui.Box { w: .Fixed(width),h: .Fixed(66.0),pad: ui.Insets.xy(10.0,6.0),gap: 10.0,align: .Center,style: panel }) { v =>
-            v.canvas("move",ui.Size { w: 16.0,h: 46.0 }) { mut c,_ =>
-                for i in 0..2 {
-                    let x = 5.0+5.0*i.to_f32()
-                    c.line(ui.canvas.Pt.new(x,14.0),ui.canvas.Pt.new(x,32.0),ui.canvas.StrokeStyle {width: 2.0,ink: rgb(122,122,126)})
-                }
-            }
-            v.on_drag(|ev| .Some(.MovePins(at,ev)))
-            if ids.len() == 0 { label(mut v,"empty","Add a Control or pin a value.",muted(),13.0) }
-            if ids.len() > 4 { button(mut v,"previous","‹",26.0,.Page((page+pages-1)%pages),false) }
-            for index in 0..page_size {
-                let id = ids[page*4+index]
-                let n = s.patch.nodes[id]
-                v.col("pin$id",ui.Box { w: .Fixed(cell) }) { v =>
-                    let short = cell < 150.0
-                    let name = panel_name(s.patch,id,if short { 0.4 } else { 0.55 })
-                    let amount = display(n.kind,knob_value(s,id).to_u64())
-                    let size: f32 = if short { 11.0 } else { 12.0 }
-                    let font = ui.Font { size_pt: size }
-                    let span = cell-v.measure_text(amount,font)-12.0
-                    let icon = v.measure_text(name,font) < span-19.0
-                    let caption = note_lines(mut v,name,font,if icon { span-19.0 } else { span },1)
-                    v.row("heading",ui.Box { h: .Fixed(20.0),gap: 5.0,align: .Center }) { v =>
-                        if icon { node_icon(s,n.kind,0.85,mut v) }
-                        if caption.len() > 0 { label(mut v,"name",caption[0],ink(),size) }
-                        v.rect("space",ui.Box { h: .Fixed(1.0) })
-                        label(mut v,"amount",amount,muted(),size)
-                        if !s.full && n.kind != TIME_OF_DAY { v.on_click(.Amount(.Open(id))) }
+    let ids=pinned_ids(s.patch)
+    let w=v.width()
+    let h=v.height()
+    let cap=deck_capacity(s,w)
+    let page=pin_page(ids,s.panel_pin,cap)
+    let pages=(ids.len()+cap-1)/cap
+    let left=ids.len()-page*cap
+    let count=if left>cap {cap} else {left}
+    let width=deck_width(s,w)
+    let at=deck_position(s,w,h,width)
+    let height=deck_height(h)
+    let low=height<60.0
+    let compact=width<420.0
+    let gap:f32=if compact {6.0} else {12.0}
+    let margin:f32=if compact {8.0} else {12.0}
+    let pager:f32=if compact {20.0} else {24.0}
+    let edit=scene_enabled(s)
+    let guide=edit && !scene_choices(s,true).is_empty()
+    let done=!edit || (stage_edit(s) && (!guide || !guide_bar_visible(editor_box(s),true)))
+    let exit:f32=if !edit || compact {26.0} else {52.0}
+    let room=width-2.0*margin-(if compact {0.0} else {14.0+gap})-
+        (if pages>1 {2.0*(pager+gap)} else {0.0})-(if done {exit+gap} else {0.0})
+    let cell=if count>0 {(room+gap)/count.to_f32()-gap} else {0.0f32}
+    let panel=v.style(ui.Style {bg:.Some(ui.Color.srgb(22,23,25,0.97)),border:.Some(rgb(77,78,83)),border_w:1.0,clip_children:true})
+    v.col("controls",ui.Box {w:.Fixed(w),h:.Fixed(h),pad:ui.Insets {left:at.x,top:at.y}}) {v =>
+        v.row("panel",ui.Box {w:.Fixed(width),h:.Fixed(height),pad:ui.Insets.xy(margin,if low {3.0} else {7.0}),gap,align:.Center,style:panel}) {v =>
+            if !compact {
+                v.canvas("move",ui.Size {w:14.0,h:if low {36.0} else {46.0}}) {mut c,_ =>
+                    for y in 0..3 {
+                        for x in 0..2 {
+                            let p=point(4.0+5.0*x.to_f32(),(if low {13.0} else {18.0})+5.0*y.to_f32())
+                            guide_circle(mut c,p,0.75,1.3,rgb(147,148,153))
+                        }
                     }
-                    control_track(s,id,cell,mut v)
                 }
+                v.on_drag(|ev| .Some(.MovePins(at,ev)))
             }
-            if ids.len() > 4 {
-                button(mut v,"next","›",26.0,.Page((page+1)%pages),false)
+            if ids.is_empty() {
+                label(mut v,"empty","Add a Control or pin a value.",muted(),12.0)
+                v.rect("fill",ui.Box {h:.Fixed(1.0)})
             }
-            button(mut v,"hide","×",28.0,.Controls,false)
+            if pages>1 {button(mut v,"previous","‹",pager,.Page(ids[((page+pages-1)%pages)*cap]),false)}
+            let offset=at.x+margin+(if compact {0.0} else {14.0+gap})+if pages>1 {pager+gap} else {0.0}
+            for i in 0..count {
+                let center=point(offset+cell*0.5+i.to_f32()*(cell+gap),at.y)
+                performance_cell(s,ids[page*cap+i],cell,center,mut v)
+            }
+            if pages>1 {button(mut v,"next","›",pager,.Page(ids[((page+1)%pages)*cap]),false)}
+            if done {button(mut v,"hide",if edit && !compact {"Done"} else {"×"},exit,.DismissPins,false)}
         }
     }
 }

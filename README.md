@@ -6,17 +6,23 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **[Download Vessel for Mac](https://github.com/mubarakmarafa/vessel/releases/latest/download/Vessel-macOS-arm64.zip)** · [Release notes and checksum](https://github.com/mubarakmarafa/vessel/releases/latest) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Browse the patches](examples/)
 
-**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 146 node types, 23 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Unzip the download, drag **Vessel.app** to Applications and open it. The app is Developer ID signed and notarized by Apple. The download includes 155 node types, 24 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 **Already have Vessel?** Choose **Vessel → Check for Updates…** in the Mac menu bar. If macOS says the app is still in Downloads even though you moved it, [repair the installation in Finder](docs/updates.md#finish-installing-vessel). Preview 12 and earlier need a [manual update](docs/updates.md#coming-from-an-earlier-build).
 
-## Edit the scene in Output
+## Press E to edit the picture
 
-[![Moving a Bézier handle over the valley while the carriages respond to the music.](docs/viaduct-edit.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4)
+[![Viaduct with four white curve handles over the railway and five pinned sliders below it.](docs/edit-output.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Edit-Output.mp4)
 
-[Watch 17 seconds of live editing](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Explore the boards](examples/modeling/) · [Preview 18 notes](docs/preview-18.md)
+[Watch 12 seconds of editing](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Edit-Output.mp4) · [Explore the boards](examples/modeling/) · [Preview 19 notes](docs/preview-19.md)
 
-Open **Examples → Modelling → Viaduct**. Choose **Audio → System audio** and put on a song. Each carriage stretches to a different band as it passes over the bridge. Set the range with **Height** on Express. Click **Edit** on Output and drag one of the white circles. The train follows the new bend while the music plays.
+Open **Examples → Modelling → Viaduct**. Choose **Audio → Test bands** or put on a song and choose **System audio**. Press **E**. Drag a white circle to bend the railway, thin the trees with **Forest**, then raise **Height** to make the carriages dance. Click the label above a slider to type an exact value.
+
+[![The railway as a cel, a comic, a gouache painting, a pencil drawing, a red poster and a dusk scene.](docs/studies/viaduct-looks.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Cartoon-Viaduct.mp4)
+
+In **Examples → Modelling → Cartoon Viaduct**, press **E** and click **Look** to cycle through six finishes. The same train keeps moving. [Watch the change](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.19/Cartoon-Viaduct.mp4) · [Build a painted surface](docs/stylization.md)
+
+**E** works on the Output card, in **Present** and in the popped-out window. **Done** hides the controls and keeps your changes. **⌘Z** undoes one edit at a time.
 
 [![Three poses from Overtime at increasing levels of simulated CPU load. The little desk robot lowers its arms and closes its eyes.](docs/overtime.png)](examples/modeling/Overtime.vessel)
 
@@ -37,7 +43,7 @@ Press **Tab** to browse node categories and hover for help. **⌘F** finds a nod
 
 [Watch Fireworks](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.15/Fireworks.mp4) · [Download the editable board](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.15/Fireworks.vessel) · [Build a particle system](docs/fireworks.md)
 
-**[Preview 14 · Soft Spectrum](examples/Spectrum.vessel)** · Vessel opens on a ring of 896 pearls when there’s no saved project to resume. Find it under **Examples → Spectrum**. Choose **Audio → Test bands**, press **⌘I** and drag **Settle** from **0 ms** for sharp hits to **320 ms** for bounce or **800 ms** for drift. **Pearl size** lives on the Pearls group.
+**[Preview 14 · Soft Spectrum](examples/Spectrum.vessel)** · Vessel opens on a ring of 896 pearls when there’s no saved project to resume. Find it under **Examples → Spectrum**. Choose **Audio → Test bands**, press **E** and drag **Settle** from **0 ms** for sharp hits to **320 ms** for bounce or **800 ms** for drift. **Pearl size** lives on the Pearls group.
 
 **[Preview 13 · Weather](docs/preview-13.md)** · Open **Examples → Weather**. CPU load builds a sunlit cloud. GPU load brings a storm. Set **Floor** on GPU Load just above your idle reading. Turn **Lightning** down to zero for rain without flashes.
 
@@ -71,7 +77,7 @@ To soften motion in your own board, put **Smooth Motion** on the last geometry c
 
 [Watch the film](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/After-Hours.mp4) · [Get the layered SVG](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/After-Hours.svg) · [Try the cursor-driven version](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/Night-Shift.vessel)
 
-**[Volumetric clouds](docs/volumes.md)** · Open **Examples → Cumulus** and press **⌘I**. Move **Sun** from 55% to 60% to catch the light along the edge of the cloud. The breeze moves on its own. Enable **Microphone** to stir the wisps with your voice. [Watch eight seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Cumulus.mp4).
+**[Volumetric clouds](docs/volumes.md)** · Open **Examples → Cumulus** and press **E**. Move **Sun** from 55% to 60% to catch the light along the edge of the cloud. The breeze moves on its own. Enable **Microphone** to stir the wisps with your voice. [Watch eight seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.8/Cumulus.mp4).
 
 ![Nebula in the native Vessel editor. Two layers of gas and stars feed Composite, with the result behind the nodes.](docs/nebula.png)
 
@@ -102,15 +108,16 @@ make run
 
 ## Pick something to watch
 
-Click **Examples**. Choose **Visuals** for 16 visualizers or **[Modelling](examples/modeling/)** for seven 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **⌘I** to play the controls or **F** to present in the same window.
+Click **Examples**. Choose **Visuals** for 16 visualizers or **[Modelling](examples/modeling/)** for eight 3D scenes. Scroll or use the arrow keys. Hover to preview with simulated inputs. Open one to edit it. Each board has two short notes and a small set of named sliders. Double-click a group header to see the nodes inside. Press **E** to play the controls or **F** to present in the same window.
 
 ![The Visuals gallery with Spectrum, Fireworks, Quill, Lightwell and Nebula Flight.](docs/examples.png)
 
 | Start with | Try this |
 | --- | --- |
 | [Viaduct](examples/modeling/Viaduct.vessel) | Choose **Audio → Test bands** for a silent dance. Drag a handle in **Edit** and the train, rails, sleepers and bridge all take the new route. |
+| [Cartoon Viaduct](examples/modeling/Cartoon%20Viaduct.vessel) | Drag **Look** to Gouache. Open **Three renders** and rotate the brush grain. |
 | [Overtime](examples/modeling/Overtime.vessel) | Switch Standby to Hello. CPU Load blends a wave into a slump and closes the robot's eyelids. |
-| [Spectrum](examples/Spectrum.vessel) | Press **⌘I** to tune Bass lift, Mid lift, High scatter and Settle together. |
+| [Spectrum](examples/Spectrum.vessel) | Press **E** to tune Bass lift, Mid lift, High scatter and Settle together. |
 | [Fireworks](examples/Fireworks.vessel) | Change Tempo and Delay in Cues. Use Reflection in Lake to take the ripples from a faint glint to a second show on the water. |
 | [Vellum](examples/Vellum.vessel) | Lower Width to let light through the folds. Try changing Depth on a kick. |
 | [Iris](examples/Iris.vessel) | Follow a frequency around the rim. Bass opens the center and treble swells the tips. |
@@ -179,13 +186,14 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | Group, edit exposed ports, fold | ⌘G, ⌘E, ⌘Return. Ungroup with ⇧⌘G |
 | Copy, cut or paste in Vessel | ⌘C, ⌘X, ⌘V |
 | Save or insert a reusable selection | ⌥⌘S, ⌥⌘O |
-| Arrange, trace, show pins | ⌘L, ⌘T, ⌘I |
+| Arrange or trace | ⌘L or ⌘T |
+| [Edit Output](docs/scene.md) | E shows pinned controls and handles together. E or Done hides them. ⌘I also works |
 | Import an illustration | **Import artwork…** or ⌘O on an SVG or PNG. Return on its node opens the layer picker or switches PNG sampling |
 | Move the camera | Drag to orbit and Shift-drag to pan in Output, Present or the pop-out. Pinch or use the mouse wheel to zoom. Press 0 to reset in either large view |
-| Pause or present | ⌘P pauses. F presents in the editor window. F, Esc or a double-click returns to the board. Tab toggles controls while presenting |
+| Pause or present | ⌘P pauses. F presents in the editor window. F or a double-click returns to the board. Esc finishes the current action first. Tab also toggles editing in Present |
 | Show the picture behind your nodes | **Canvas** on Output or B. Esc restores the dot grid |
 | Frame the picture | ⇧F switches Fill and Fit while presenting. In a detached window use F or double-click |
-| Move Output into its own window | **Pop out** or ⇧⌘P. ⌘I keeps controls open. ⌥⌘P floats the window on top |
+| Move Output into its own window | **Pop out** or ⇧⌘P. E opens the same editing tools. ⌥⌘P floats the window on top |
 | Return the picture to the board | Click **Bring back** or close the viewer with ⌘W |
 | Copy a prompt for your agent | ⌘K |
 | Undo or redo | ⌘Z, ⇧⌘Z |
@@ -228,7 +236,7 @@ Ask the agent to benchmark complex drafts before applying them. It can compare t
 
 ## Under the hood
 
-- **146 node types** cover particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
+- **155 node types** cover particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
 - The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
 - Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertex or index entries, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.

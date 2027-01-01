@@ -12,14 +12,21 @@ priv fn filtered_width(pixels: f32) -> u64 {
 // Presentation uses the existing content area and never changes macOS
 // Spaces. Leave a detached monitor on its chosen desktop throughout.
 priv fn toggle_stage(mut s: State) {
+    s.stage_hint=false
     if s.full {
-        if s.canvas_output || s.popped || s.edit3d.from_card {
+        let editing=scene_enabled(s)
+        if (s.canvas_output && !s.popped) || s.edit3d.from_card {
             s.edit3d.from_card=false
             close_scene_edit(mut s)
         }
         s.full = false
         s.controls = s.board_controls
         s.board_controls = false
+        if editing && s.edit3d.output!=NONE {
+            if s.popped {move_scene_edit(mut s,true)}
+            else if expand_to_edit(s) {close_scene_edit(mut s)}
+            else {move_scene_edit(mut s,false)}
+        }
         // A compact Output can occupy less space than the board did when
         // it was fitted. Present alone must not jump to a different fit.
         let before = s.nav.stage_size
@@ -31,7 +38,9 @@ priv fn toggle_stage(mut s: State) {
     if s.patch.active == NONE { s.note = "Connect an Output to present."; return }
     s.nav.stage_size = s.viewport
     s.nav.stage_revision = s.revision
+    let editing=scene_enabled(s)
     s.full = true
+    if editing {move_scene_edit(mut s,false)}
     s.board_controls = s.controls
     s.controls = false
 }

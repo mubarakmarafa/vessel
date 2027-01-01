@@ -1,0 +1,57 @@
+namespace vessel
+
+// A dab has a broken, tapered footprint and finer stripes in the same
+// direction. Its envelope reaches zero before the border of its cell.
+// Three offset grids overlap so individual strokes have no visible seams.
+// The topology sampler and Metal use the same coordinates and seeds.
+priv fn brush_strokes(point:V3,scale:f32,phase:f32,angle:f32) -> f32 {
+    let c=std.f32.cos(angle)
+    let s=std.f32.sin(angle)
+    let p=v_add(v_mul(point,scale),V3 {x:std.f32.sin(phase),y:std.f32.cos(phase)-1.0,z:0.55*std.f32.sin(phase*2.0)})
+    let along=p.x*c+p.y*s
+    let q=V3 {x:0.31*(0.96*along+0.28*p.z),y:p.y*c-p.x*s,z:0.96*p.z-0.28*along}
+    let paint:f32=0.0
+    for i in 0..3 {
+        let at=v_add(q,v_mul(V3 {x:0.337,y:0.719,z:0.421},i.to_f32()))
+        let cell=noise_index(at.x,0.0,0,false).wrapping_mul(73856093u32) ^
+            noise_index(at.y,0.0,0,false).wrapping_mul(19349663u32) ^
+            noise_index(at.z,0.0,0,false).wrapping_mul(83492791u32)
+        let pigment=trim_random(cell,29+i.to_u32())
+        let curl=trim_random(cell,73+i.to_u32())-0.5
+        let x=(at.x-std.f32.floor(at.x))*2.0-1.0
+        let y=(at.y-std.f32.floor(at.y))*2.0-1.0
+        let z=(at.z-std.f32.floor(at.z))*2.0-1.0
+        let across=y+curl*x*(1.0-x*x)*0.65
+        let bristle=0.5+0.5*std.f32.sin(28.0*across+7.0*z+9.0*curl)
+        let r=std.f32.max(y*y,x*x+across*across*1.22+z*z)
+        let t=clamp((1.0-r-(1.0-bristle)*0.16)*3.3,0.0,1.0)
+        let stroke=(0.32+0.68*pigment)*(0.74+0.26*bristle)*t*t*(3.0-2.0*t)
+        paint=std.f32.max(paint,stroke)
+    }
+    paint
+}
+
+priv fn brush_shader() -> str {
+    """
+float brushStrokes(float3 point,float scale,float phase,float angle) {
+    float c=cos(angle),s=sin(angle);
+    float3 p=point*scale+float3(sin(phase),cos(phase)-1.,.55*sin(phase*2.));
+    float along=p.x*c+p.y*s;
+    float3 q=float3(.31*(.96*along+.28*p.z),p.y*c-p.x*s,.96*p.z-.28*along);
+    float paint=0.;
+    for(uint i=0;i<3;i++) {
+        float3 at=q+float3(.337,.719,.421)*float(i);
+        uint3 cell=uint3(int3(floor(clamp(at,-1.e9,1.e9))));
+        float pigment=noiseCorner(cell,29u+i);
+        float curl=noiseCorner(cell,73u+i)-.5;
+        float3 d=fract(at)*2.-1.;
+        float across=d.y+curl*d.x*(1.-d.x*d.x)*.65;
+        float bristle=.5+.5*sin(28.*across+7.*d.z+9.*curl);
+        float r=max(d.y*d.y,d.x*d.x+across*across*1.22+d.z*d.z);
+        float t=saturate((1.-r-(1.-bristle)*.16)*3.3);
+        paint=max(paint,(.32+.68*pigment)*(.74+.26*bristle)*t*t*(3.-2.*t));
+    }
+    return paint;
+}
+"""
+}
