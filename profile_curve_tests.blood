@@ -225,3 +225,32 @@ test "profile validation rejects projected crossings and discontinuous open trim
     let .Ok(channel) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
     check_mesh(channel.cage,297,552,256,512,false)
 }
+
+test "the guide's SVG beam imports as twelve wall panels and two concave end faces" {
+    provide { std.sys.Host } {
+        let file = "docs/profiles/beam.svg"
+        let source = std.sys.Fs.read_text(file) ?? ""
+        let .Some(art) = svg_source(file,source) else { assert false; return }
+        let paths = svg_contours(art,0)
+        assert paths.len() == 1 && ink_closed(paths[0]) && paths[0].points.len() == 37
+        let p = section_board()
+        p.nodes[0].detail = 12
+        p.nodes[5] = Node { value: 52,..node(SVG_PATH,0.0,0.0) }
+        set_ink(mut p,5,paths[0].clone())
+        let .Ok(beam) = sweep_cage(p,0,Signals {},CurveClock {}) else { assert false; return }
+        check_mesh(beam.cage,396,780,386,788,true)
+        let cap = beam.cage.faces[384]
+        let area = v_length(poly_area(beam.cage,cap))*0.5
+        assert std.f32.abs(area-1.2164*0.12*0.12) < 0.000001
+        let saved = std.sys.Fs.read_text("docs/profiles/beam.vessel") ?? ""
+        let .Some(lesson) = decode_patch(saved) else { assert false; return }
+        assert encode_patch(lesson) == saved
+        let draw = evaluate(lesson,0.0)
+        assert draw.warning.is_empty() && draw.mesh.cage.points == 169*12
+        let embedded = ink_path(lesson,0)
+        assert embedded.points.len() == paths[0].points.len()
+        for i in 0..embedded.points.len() {
+            assert ink_distance(embedded.points[i],paths[0].points[i],1.0) < 0.000001
+        }
+    }
+}
