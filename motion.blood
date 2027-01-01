@@ -127,11 +127,14 @@ priv fn pieces(path: Cable) -> PathParts {
     if path.gap is .Some(y) {
         // Blend the *same* hanging cable into a return route through the
         // gap. Split each half again so the outer bends each take 30%.
-        let r = point(a.x,y)
-        let l = point(b.x,y)
-        let (outward,inward) = return_run(r,l,path.bow,path.clearance)
-        let enter = Cubic { a,b: point(a.x+h,a.y),c: point(a.x+h,y),d: r }
-        let exit = Cubic { a: l,b: point(b.x-h,y),c: point(b.x-h,b.y),d: b }
+        let (enter,outward,inward,exit) = if a.x < b.x { picture_pass(path,y) } else {
+            let r = point(a.x,y)
+            let l = point(b.x,y)
+            let (start,end) = return_run(r,l,path.bow,path.clearance)
+            let into = Cubic { a,b: point(a.x+h,a.y),c: point(a.x+h,y),d: r }
+            let from = Cubic { a: l,b: point(b.x-h,y),c: point(b.x-h,b.y),d: b }
+            (into,start,end,from)
+        }
         if path.wrap >= 1.0 {
             return PathParts { first: enter,middle: outward,tail: inward,last: exit,start: 0.30,end: 0.70 }
         }

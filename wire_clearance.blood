@@ -1,0 +1,65 @@
+namespace vessel
+
+// A free tip crossing back over its own card should already be going
+// around that card before the opposite socket takes hold. Keep the
+// loose end on the pointer, regardless of which end is attached.
+priv fn loose_return(s: State,path: Cable) -> Cable {
+    if path.a.x <= path.b.x || s.pin >= s.patch.nodes.len() || folded(s,s.pin) { return path }
+    let .Some(card) = visible_rect(s,s.pin) else { return path }
+    let reverse = s.action == .FromInput
+    let pin = if reverse { path.b } else { path.a }
+    let tip = if reverse { path.a } else { path.b }
+    let z = s.scale
+    let top = s.pan.y+card.y*z
+    let base = top+card.h*z
+    let free = if 2.0*pin.y < top+base { std.f32.min(top,tip.y-JACK*z)-38.0*z }
+        else { std.f32.max(base,tip.y+JACK*z)+38.0*z }
+    let away = std.f32.max(top-tip.y,tip.y-base)
+    let wrap = ease((path.a.x-path.b.x)/(CARD*z))*ease(1.0-away/(CARD*z))
+    if wrap <= 0.0 { return path }
+    Cable { gap: .Some(free),wrap,bend: (36.0+9.0*wrap)*z,clearance: 15.0*z,..path }
+}
+
+// A lead spanning the entire Output would disappear under the picture
+// and look connected to an unrelated jack on its left edge. Keep the
+// socket placement, routing above or below from the source side.
+// Only the active Output is tested. There is no graph walk per cable.
+priv fn past_picture(s: State,path: Cable) -> Cable {
+    let id = s.patch.active
+    let z = s.scale
+    if id >= s.patch.nodes.len() || path.b.x-path.a.x < CARD*z || path.lead > 0.0 || path.stem > 0.0 { return path }
+    let n = s.patch.nodes[id]
+    if n.kind != OUTPUT || n.preview == 0 || folded(s,id) { return path }
+    let corner = screen(s,n.x,n.y)
+    let room = std.f32.min(corner.x-path.a.x,path.b.x-corner.x-wide(n)*z)
+    if room <= 0.0 { return path }
+    let above = corner.y-path.a.y
+    let below = path.a.y-corner.y-tall(n)*z
+    let start = std.f32.max(above,below)
+    if start <= 0.0 { return path }
+    let side:f32 = if above > 0.0 { 1.0 } else { -1.0 }
+    let end = side*(path.b.y-path.a.y)-start
+    let wrap = ease(room/(40.0*z))*ease(start/(44.0*z))*ease((end+26.0*z)/(52.0*z))
+    if wrap <= 0.0 { return path }
+    let y = path.a.y+side*clamp(start-114.0*z,-48.0*z,0.0)
+    let clearance = std.f32.min(room*0.85,108.0*z)
+    Cable { gap: .Some(y),clearance,wrap,..path }
+}
+
+// Ease along the clear side, around the far corner and into the inlet.
+// The last bend must fit between the picture's right edge and the new jack.
+priv fn picture_pass(path: Cable,y: f32) -> (Cubic,Cubic,Cubic,Cubic) {
+    let a = path.a
+    let b = path.b
+    let span = path.clearance
+    let x = b.x-0.53*span
+    let knee = point(x,b.y-clamp(0.32*(b.y-y),-span,span))
+    let end = point(x-std.f32.min((b.x-a.x)*0.22,span*2.1),y)
+    let reach = (end.x-a.x)*0.29
+    let run = Cubic { a,b: point(a.x+reach,a.y),c: point(end.x-reach,y),d: end }
+    let (u,v) = split_arc(run,0.5)
+    let (first,second) = deflect(u,v,point(0.0,clamp(path.bow.y,-span*0.38,span*0.38)))
+    let turn = Cubic { a: end,b: point(x,y),c: point(x,y),d: knee }
+    let last = Cubic { a: knee,b: point(x,b.y),c: point(x,b.y),d: b }
+    (first,second,turn,last)
+}

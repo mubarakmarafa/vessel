@@ -212,3 +212,65 @@ test "canvas narrow names preserve axes, point origins and texture type" {
     assert narrow_key("Handle 1 X") == "H1 X" && narrow_key("Handle 2 Z") == "H2 Z"
     assert narrow_key("Start X") == "Start X" && narrow_caption("Points") == "Points"
 }
+
+test "canvas an outside preview approaches and leaves the same return arc from either end" {
+    for reverse in [false,true] {
+        let s = State { patch: Patch { nodes: [node(MESH_GRID,572.0,172.0),node(TRANSFORM,180.0,211.0)] },
+            viewport: point(960.0,600.0),scale: 1.0 }
+        let a = jack_at(s,0,false,false)
+        let b = input_at(s,1,0)
+        let origin = if reverse { b } else { a }
+        let target = if reverse { a } else { b }
+        let _ = start(mut s,origin,false,1)
+        let last = point(0.0,0.0)
+        for i in 0..=240 {
+            let fraction = 1.0-std.f32.abs(120.0-i.to_f32())/600.0
+            let p = blend_point(origin,target,fraction)
+            motion(mut s,p,false)
+            let path = loose_wire(s)
+            assert path.wrap == 1.0 && path.gap.is_some()
+            let mid = along(path,0.5)
+            assert mid.y < 165.0
+            if i > 0 { assert std.f32.abs(last.y-mid.y) < 4.0 }
+            if i == 120 {
+                assert s.nav.drop.mode == .Connect && path.a.x == a.x && path.b.x == b.x
+                assert along(path,0.12).x > a.x && along(path,0.9).x < b.x
+            } else if i == 240 {
+                assert s.nav.drop.mode != .Connect
+                let tip = if reverse { path.a } else { path.b }
+                assert tip.x == p.x && tip.y == p.y
+            }
+            last = mid
+        }
+        cancel(mut s)
+        assert s.undo.len() == 0 && s.patch.nodes[1].src == NONE
+    }
+}
+
+test "canvas a long forward Add passes beside Output without touching another card or its sockets" {
+    for reduced in [false,true] {
+        let s = navigation_state()
+        s.reduced_motion = reduced
+        let drop = point(905.0,313.0)
+        let _ = start(mut s,jack_at(s,0,false,false),false,1)
+        motion(mut s,drop,false)
+        assert loose_wire(s).wrap == 1.0
+        motion(mut s,drop,true)
+        insert_visible(mut s,TRANSFORM,960.0,600.0)
+        let _ = board_tick(mut s,VIEW_TIME)
+        let path = route(s,0,11,0)
+        assert path.wrap == 1.0 && path.gap.is_some() && path.b.x > path.a.x
+        for i in 1..144 {
+            let p = along(path,i.to_f32()/144.0)
+            assert hit(s,p) == NONE
+        }
+        let mid = along(path,0.48)
+        assert board_target(s,mid) is .Cable(link) && link.src == 0 && link.dst == 11
+        let _ = start(mut s,mid,false,1)
+        motion(mut s,mid,true)
+        remove_lead(mut s)
+        assert s.patch.nodes[11].src == NONE && s.patch.nodes[6].src == 0
+        let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
+        assert s.patch.nodes[11].src == 0 && s.patch.nodes[6].src == 0
+    }
+}

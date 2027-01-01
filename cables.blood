@@ -93,14 +93,19 @@ priv fn suspended(path: Cable,zoom: f32,src: Point,dst: Point) -> Cable {
     let limit = zoom*room/std.f32.sqrt(1.0+(dx*dx+dy*dy)/576.0)
     Cable { bow: point(dx*limit,sag*zoom+dy*limit),..path }
 }
-priv fn flying(s: State,a: Point,b: Point) -> Cable {
+priv fn moving_tip(s: State,path: Cable) -> Cable {
     let tip = s.cables.tip.lag
     let rest = point(0.0,0.0)
     let reverse = s.action == .FromInput
-    suspended(direct(a,b,s.scale),s.scale,if reverse { tip } else { rest },if reverse { rest } else { tip })
+    suspended(path,s.scale,if reverse { tip } else { rest },if reverse { rest } else { tip })
+}
+priv fn flying(s: State,a: Point,b: Point) -> Cable {
+    let line = direct(a,b,s.scale)
+    let free = if a.x > b.x { loose_return(s,line) } else { past_picture(s,line) }
+    moving_tip(s,free)
 }
 priv fn route(s: State,src: u64,dst: u64,lane: u64) -> Cable {
-    let path = routed_span(s,src,dst,lane)
+    let path = past_picture(s,routed_span(s,src,dst,lane))
     let rest = point(0.0,0.0)
     if !s.cables.active || s.cables.revision != s.revision { return suspended(path,s.scale,rest,rest) }
     let a = anchor(s.cables,cue_id(s,src))
