@@ -46,7 +46,12 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
             next.push(LayerHistory { path,slot,motion:m.clone(),seconds:u.time,texture:storage })
             return true
         }
-        if m.scratch > 0 && gpu.face_scan.is_none() { gpu.face_scan = compute_pipeline(gpu.device,gpu.library,c"scanFaces") }
+        if m.scratch > 0 {
+            for layer in mesh.instances {
+                if layer.triangles > 0 && gpu.face_scan.is_none() { gpu.face_scan = compute_pipeline(gpu.device,gpu.library,c"scanFaces") }
+                if spacing_radius(layer) > 0.0 && gpu.spacing.is_none() { gpu.spacing = compute_pipeline(gpu.device,gpu.library,c"spaceSites") }
+            }
+        }
     }
     if gpu.follower.is_none() { gpu.follower = compute_pipeline(gpu.device,gpu.library,c"easeMotion") }
     let .Some(pipe) = gpu.follower else { return false }

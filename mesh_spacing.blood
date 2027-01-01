@@ -1,0 +1,97 @@
+namespace vessel
+
+// These are placement uniforms, independent of the draw camera and
+// material fields at the same offsets in a surface draw.
+priv fn surface_filter(t: Tuning,mut data: buf<f32>) {
+    std.buf.set(mut data,353,t.values[12])
+    std.buf.set(mut data,354,std.f32.cos(t.values[14]*RAD))
+    std.buf.set(mut data,355,std.f32.cos(t.values[13]*RAD))
+}
+priv fn spacing_radius(layer: InstanceLayer) -> f32 {
+    let tag = std.buf.get(layer.data,4)
+    if tag == DISTRIBUTE_FACES.to_f32()+1.0 || tag == MESH_POINTS.to_f32()+1.0 { return std.buf.get(layer.data,353) }
+    0.0
+}
+priv fn spacing_capacity(count: u64) -> u64 {
+    let n: u64 = 64
+    while n < 4*count { n *= 2 }
+    n
+}
+priv fn placement_scratch(layer: InstanceLayer) -> u64 {
+    // The area scan has completed when the distance pass runs.
+    let a = face_scratch(layer.triangles)
+    if spacing_radius(layer) == 0.0 { return a }
+    let b = spacing_capacity(layer.count)*4
+    if b > a { b } else { a }
+}
+priv fn filter_sites(c: Obj,pipe: Obj,layer: InstanceLayer,offset: u64) needs { Metal } {
+    Metal.setCompute(c,pipe)
+    let buckets = spacing_capacity(layer.count)
+    for pass in 0..3 {
+        let settings = [pass.to_f32(),buckets.to_f32(),offset.to_f32(),spacing_radius(layer)]
+        Metal.computeValues(c,settings[0..4],16,6)
+        let count = if pass == 0 { buckets } else { layer.count }
+        Metal.dispatch(c,Size3 { width: count,height: 1 },Size3 { width: 64,height: 1 })
+    }
+}
+
+priv fn spacing_shader() -> str {
+    """
+bool surfaceSlope(float3 normal,constant float *d) {
+    return normal.y>=d[354]-.000001 && normal.y<=d[355]+.000001;
+}
+// A cell diagonal fits within one radius. Keep its lowest active site ID.
+// Linear probing checks full cell coordinates even after a hash collision.
+// The final pass compares representatives out to two cells on each axis.
+// Tests read only immutable positions, so scheduling cannot change winners.
+int3 siteCell(float3 p,float radius) {
+    return int3(floor(clamp(p*(1.733/max(radius,1.e-8)),-1.e9,1.e9)));
+}
+uint siteBucket(int3 cell,uint mask) {
+    uint3 u=as_type<uint3>(cell);
+    uint h=(u.x*73856093u)^(u.y*19349663u)^(u.z*83492791u);
+    h=(h^(h>>16))*0x7feb352du;
+    return (h^(h>>15))&mask;
+}
+kernel void spaceSites(uint i [[thread_position_in_grid]],device ModelSite *sites [[buffer(5)]],
+                       constant float4 &step [[buffer(6)]],device atomic_uint *table [[buffer(7)]]) {
+    constexpr uint empty=0xffffffffu;
+    const uint mask=uint(step.y)-1u;
+    if(step.x==0.) { atomic_store_explicit(table+i,empty,memory_order_relaxed); return; }
+    sites+=uint(step.z);
+    if(sites[i].right.w==0. || sites[i].state.value.w<=0.) return;
+    float3 p=sites[i].state.value.xyz;
+    int3 key=siteCell(p,step.w);
+    if(step.x==1.) {
+        uint j=siteBucket(key,mask);
+        for(;;) {
+            uint old=empty;
+            if(atomic_compare_exchange_weak_explicit(table+j,&old,i,memory_order_relaxed,memory_order_relaxed)) return;
+            if(old==empty) continue;
+            if(all(siteCell(sites[old].state.value.xyz,step.w)==key)) {
+                atomic_fetch_min_explicit(table+j,i,memory_order_relaxed);
+                return;
+            }
+            j=(j+1)&mask;
+        }
+    }
+    for(int z=-2;z<=2;z++) for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
+        int3 cell=key+int3(x,y,z);
+        uint j=siteBucket(cell,mask);
+        for(;;) {
+            uint other=atomic_load_explicit(table+j,memory_order_relaxed);
+            if(other==empty) break;
+            float3 q=sites[other].state.value.xyz;
+            if(all(siteCell(q,step.w)==cell)) {
+                if(other<i && (all(cell==key) || distance_squared(p,q)<step.w*step.w)) {
+                    sites[i].right.w=0.;
+                    return;
+                }
+                break;
+            }
+            j=(j+1)&mask;
+        }
+    }
+}
+"""
+}

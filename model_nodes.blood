@@ -71,7 +71,7 @@ priv fn model_keywords(k: u64) -> str {
         133 => "extrusion individual region face offset inset buildings towers terrain steps"
         134 => "wind curve arc warp bend root tilt flex stems leaves grass"
         135 => "mesh points vertices faces edges center midpoint normals domain corners windows"
-        127 => "scatter surface grass density random mesh faces normals seed foliage terrain windows"
+        127 => "scatter surface grass density random mesh faces normals seed foliage terrain windows spacing distance slope"
         126 => "follow path tangent spacing instances rails train resample chain"
         125 => "bezier segment cubic path handles spline"
         _ => ""
@@ -79,7 +79,7 @@ priv fn model_keywords(k: u64) -> str {
 }
 priv fn model_usage(k: u64) -> str {
     let summary = model_summary(k)
-    if k == MESH_POINTS { return "$summary Use a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus or edited mesh. Vertices average neighboring normals. Edges and faces keep the edge direction as local X in Z normal mode. Selection is a field above 0.5. Size is percent, roll is degrees and lift is in mesh units. Use Instance on Points downstream. Maximum 65,536 points." }
+    if k == MESH_POINTS { return "$summary Use a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus or edited mesh. Vertices average neighboring normals. Edges and faces keep the edge direction as local X in Z normal mode. Selection is a field above 0.5. Size is percent, roll is degrees and lift is in mesh units. Filter by the angle from +Y and enable Min distance to cull nearby points. Use Instance on Points downstream. Maximum 65,536 points." }
     if k == BEND { return "$summary Curvature is degrees per local unit along the first axis, toward the second axis. Points at the origin stay fixed. Negative Weight reverses the bend. On an instanced prototype the field can be sampled once at its placement or at each local vertex. Use a subdivided shape. Keep width below the bend radius to avoid folding." }
     if cage_node(k) {
         let inputs = "Input can be a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus, another mesh operation or a Join of these. Apply materials after modeling. A cage supports up to 131,072 points and 262,144 corners."
@@ -94,7 +94,7 @@ priv fn model_usage(k: u64) -> str {
         128 => "$summary Distance is hundredths of one path unit. Phase is degrees around the tangent. A Phase signal adds one revolution per unit, Scene Time adds one per cycle. Turns winds around the path. Tip is the end distance in percent. A Profile field multiplies distance. Trim after profiling."
         129 => "$summary Radius multiplies tube radius, ribbon width and Curve to Points size in percent. Start, Tip and Power shape the taper. Roll in degrees and Twist in turns rotate the frame. Profile multiplies radius by an optional per-sample field such as Spline Parameter through Float Curve. Trim after profiling."
         130 => "$summary Zero at the first end and one at the last, multiplied by Factor/100. Use on a curve Profile or a field evaluated on Curve to Points. Closed loops omit the repeated endpoint. Other point domains use normalized site index."
-        127 => "$summary Feed one mesh, optionally transformed or deformed, with up to 65,536 triangles. Area samples the visible surface. Attached weights the undeformed triangles and keeps barycentric coordinates as they move. Centers places one per Grid cell or triangle, up to Count. Density multiplies a 0–1 probability field. Align follows the face normal with local Z, X or Y, or uses fixed world axes. Size and its variation are percent. Roll and spin variation are degrees. Lift offsets along the normal. Send the output to Instance on Points."
+        127 => "$summary Feed one mesh, optionally transformed or deformed, with up to 65,536 triangles. Area samples the visible surface. Attached weights the undeformed triangles and keeps barycentric coordinates as they move. Centers places one per Grid cell or triangle, up to Count. Density multiplies a 0–1 probability field. Align follows the face normal with local Z, X or Y, or uses fixed world axes. Size and its variation are percent. Roll and spin variation are degrees. Lift offsets along the normal. The slope range is the angle between the normal and +Y. Min distance in local units rejects close sites in stable index order, so Count is an upper bound. Send the output to Instance on Points."
         126 => "$summary Wire Points to Instance on Points. Count includes both ends of an open path. Positive Spacing overrides Count using floor(length/spacing) intervals in local path units, capped at 4096 points. A complete loop omits the repeated seam point. Align 0/1/2 follows the tangent with local Z/X/Y, 3 keeps world axes. Size scales the prototype in percent. Offset adds a fraction from a signal, or one turn per cycle of Scene Time. Roll adds one turn per field unit. Step roll in degrees can alternate links. Span and speed use percent and percent per second."
         _ => summary.clone()
     }
@@ -146,19 +146,19 @@ priv fn model_rows(k: u64) -> u64 {
     match k {
         125 => 12
         126 => 8
-        127 => 9
+        127 => 12
         128 => 4
         129 | 133 => 6
         131 | 134 => 3
-        135 => 8
+        135 => 11
         132 => 4
         _ => 0
     }
 }
 priv const HANDLE_ROWS: [u64;12] = [9,10,11,1,3,4,6,7,8,12,13,14]
 priv const CURVE_POINT_ROWS: [u64;8] = [10,6,1,4,7,3,8,9]
-priv const FACE_SITE_ROWS: [u64;9] = [9,10,1,6,8,3,7,4,11]
-priv const MESH_SITE_ROWS: [u64;8] = [9,10,1,8,3,7,4,11]
+priv const FACE_SITE_ROWS: [u64;12] = [9,10,1,6,8,3,7,4,11,12,13,14]
+priv const MESH_SITE_ROWS: [u64;11] = [9,10,1,8,3,7,4,11,12,13,14]
 priv const PROFILE_ROWS: [u64;6] = [1,3,4,6,7,8]
 priv const SURFACE_ROWS: [u64;3] = [1,9,3]
 priv const BEVEL_ROWS: [u64;4] = [1,6,3,4]
@@ -265,6 +265,9 @@ priv fn model_dial(k: u64,slot: u64) -> ModelDial {
             3 => ModelDial { key: "roll",label: "Roll",lo: -360.0,hi: 360.0 }
             7 => ModelDial { key: "roll_jitter",label: "Vary roll",lo: 0.0,hi: 360.0,initial: 360.0 }
             4 => ModelDial { key: "lift",label: "Lift",lo: -2.0,hi: 2.0 }
+            12 => ModelDial { key: "min_distance",label: "Min distance",lo: 0.0,hi: 5.0 }
+            13 => ModelDial { key: "min_slope",label: "Min slope",lo: 0.0,hi: 180.0 }
+            14 => ModelDial { key: "max_slope",label: "Max slope",lo: 0.0,hi: 180.0,initial: 180.0 }
             _ => ModelDial { key: "seed",label: "Seed",lo: 0.0,hi: 9999.0,integer: true,initial: 1.0 }
         }
     }
@@ -351,8 +354,9 @@ priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
     if k == DISTRIBUTE_FACES || k == MESH_POINTS {
         if slot == 9 { return match value.to_u64() { 0 => "Area",1 => "Attached",_ => "Centers" } }
         if slot == 10 { return match value.to_u64() { 0 => "Z normal",1 => "X normal",2 => "Y normal",_ => "Fixed" } }
-        if slot == 3 || slot == 7 { return "$amount°" }
+        if slot == 3 || slot == 7 || slot == 13 || slot == 14 { return "$amount°" }
         if slot == 4 || slot == 11 { return amount.clone() }
+        if slot == 12 { return if value == 0.0 { "Off" } else { amount.clone() } }
         return "$amount%"
     }
     if k == CURVE_POINTS {

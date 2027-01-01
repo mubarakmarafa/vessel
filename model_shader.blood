@@ -22,6 +22,7 @@ SiteFrame curvePoint(uint id,constant Params &u,constant float* d,constant float
     return {p,right,axis,taper*d[303],spin};
 }
 
+${spacing_shader()}
 ${face_shader()}
 ${mesh_site_shader()}
 void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,constant float* d,
@@ -150,6 +151,12 @@ priv fn prepare_model_sites(gpu: Renderer,c: Obj,pipe: Obj,storage: Obj,mesh: Me
             std.f32.exp(-rate*std.f32.max(0.0,dt)),(MODEL_SITES+offset).to_f32()]
         Metal.computeValues(c,response[0..4],16,6)
         Metal.dispatch(c,Size3 { width: layer.count,height: 1 },Size3 { width: 64,height: 1 })
+        if spacing_radius(layer) > 0.0 {
+            let .Some(filter) = gpu.spacing else { return false }
+            Metal.dataBuffer(c,storage,mesh.motion.items*64,7)
+            filter_sites(c,filter,layer,offset)
+            Metal.setCompute(c,pipe)
+        }
         offset += layer.count
     }
     true
