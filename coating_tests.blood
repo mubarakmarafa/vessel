@@ -182,3 +182,46 @@ test "Metal reuses PBR channels across frames and invalidates the changed asset 
         assert gpu.art.tiles.len()==2
     }
 }
+
+// One material feeds a bare mesh and a row of bevelled beads repeated
+// around a second curve. They share an image, but require different Metal
+// vertex pipelines. Removing the instancer must leave the other draw intact.
+@timeout(ms: 30000)
+test "PBR travels with nested path instances and shares an image with an ordinary mesh" {
+    provide { Metal } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let p = path_train()
+        let pixels = image.png_encode(image.Image {w:1,h:1,pixels:[197,149,102,255]})?
+        let .Some(img) = png_source("honey.png",pixels.view_range(0,pixels.len())) else {assert false;return}
+        p.art.push(move img)
+        let colour = put(mut p,Node {asset:1,..node(PNG_IMAGE,0.0,0.0)})
+        let grain = put(mut p,node(FRACTAL,0.0,0.0))
+        let paint = put(mut p,Node {src:colour,field:grain,..node(PBR_TEXTURE,0.0,0.0)})
+        let bevel = put(mut p,Node {src:2,..node(MESH_BEVEL,0.0,0.0)})
+        let bead = put(mut p,Node {src:bevel,field:paint,..node(MATERIAL,0.0,0.0)})
+        p.nodes[3].field=bead
+        let arc = put(mut p,Node {detail:360,..node(ARC,0.0,0.0)})
+        let ring = put(mut p,Node {src:arc,value:4,..node(CURVE_POINTS,0.0,0.0)})
+        let strands = put(mut p,Node {src:ring,field:3,..node(SCATTER,0.0,0.0)})
+        let core = put(mut p,node(ICO,0.0,0.0))
+        let gold = put(mut p,Node {src:core,field:paint,..node(MATERIAL,0.0,0.0)})
+        let both = put(mut p,Node {src:strands,field:gold,..node(JOIN,0.0,0.0)})
+        p.nodes[4].src=both
+        let .Some(saved) = decode_patch(encode_patch(p)) else {assert false;return}
+        let plan = evaluate(saved,0.0)
+        assert plan.warning.is_empty() && plan.count==37 && plan.layers.len()==2
+        assert plan.map_sources.len()==1 && plan.layers[0].mesh.vertices>36
+        assert plan.layers[0].mesh.coat.is_some() && plan.layers[1].mesh.coat.is_some()
+        let .Some(gpu) = open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let zero = std.buf.filled<f32>(1024,0.0)
+        assert frame(mut gpu,plan,zero,zero,true,360)!=0
+        let .Some(passes) = gpu.maps else {assert false;return}
+        assert passes.standard.is_some() && passes.placed.is_some() && passes.slots.len()==1
+        p.nodes[4].src=gold
+        assert frame(mut gpu,evaluate(p,0.1),zero,zero,false,360)!=0
+        assert gpu.art.tiles.len()==1
+    }
+}
