@@ -23,14 +23,16 @@ SiteFrame curvePoint(uint id,constant Params &u,constant float* d,constant float
 }
 
 ${face_shader()}
+${mesh_site_shader()}
 void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,constant float* d,
                 constant float* samples,constant float* ram,texture3d<half> lattice,device const float4 *surface) {
     float3 center, x, y;
     float size;
     bool visible;
     float distance=siteFactor(id,d);
-    if(d[4]==$CURVE_POINTS+1 || d[4]==$DISTRIBUTE_FACES+1) {
-        SiteFrame f=d[4]==$DISTRIBUTE_FACES+1 ? facePoint(id,u,d,samples,ram,lattice,surface) : curvePoint(id,u,d,samples,ram,lattice);
+    if(d[4]==$CURVE_POINTS+1 || d[4]==$DISTRIBUTE_FACES+1 || d[4]==$MESH_POINTS+1) {
+        SiteFrame f=d[4]==$MESH_POINTS+1 ? meshPoint(id,u,d,samples,ram,lattice,surface) :
+            d[4]==$DISTRIBUTE_FACES+1 ? facePoint(id,u,d,samples,ram,lattice,surface) : curvePoint(id,u,d,samples,ram,lattice);
         float3 p=transformPosition(d+332,f.center);
         float3 z=unitOr(transformVector(d+332,f.axis),float3(0,0,1));
         x=unitOr(transformVector(d+332,f.right),float3(1,0,0));
@@ -139,6 +141,9 @@ priv fn prepare_model_sites(gpu: Renderer,c: Obj,pipe: Obj,storage: Obj,mesh: Me
                 Metal.dispatch(c,Size3 { width: groups*FACE_BLOCK,height: 1 },Size3 { width: FACE_BLOCK,height: 1 })
             }
             Metal.setCompute(c,pipe)
+        } else if layer.cage.points > 0 {
+            let .Some(points) = cage_storage(next,layer.cage) else { return false }
+            Metal.dataBuffer(c,points,0,7)
         }
         let rate = if layer.ms > 0.0 { SETTLE*1000.0/layer.ms } else { 0.0 }
         let response: [f32;4] = [if rate > 0.0 { dt } else { -1.0 },rate,

@@ -112,7 +112,7 @@ priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: Cu
     let id = point_modifiers(p,source.id,live,mut u)
     if id == NONE { return .Err("Connect points to Instance on Points.") }
     let k = p.nodes[id].kind
-    let length = if model_points(k) || curve_path(k) || k == FLOW { TRIM_END } else { DRAW_FLOATS }
+    let length = if k == CURVE_POINTS || k == DISTRIBUTE_FACES || curve_path(k) || k == FLOW { TRIM_END } else { DRAW_FLOATS }
     let data = std.buf.filled<f32>(length,0.0)
     std.buf.set(mut data,1,1.0)
     std.buf.set(mut data,3,if preview { 1.0 } else { n.value.to_f32()*0.01 })
@@ -125,7 +125,9 @@ priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: Cu
     let triangles: u64 = 0
     let cage = PackedMesh {}
     if model_points(k) {
-        let samples = if k == CURVE_POINTS { curve_sites(p,id,live,clock,mut data) } else { face_sites(p,id,live,clock,mut data,mut cage) }
+        let samples = if k == CURVE_POINTS { curve_sites(p,id,live,clock,mut data) }
+        else if k == MESH_POINTS { mesh_sites(p,id,live,clock,mut data,mut cage) }
+        else { face_sites(p,id,live,clock,mut data,mut cage) }
         if k == DISTRIBUTE_FACES { triangles = std.buf.get(data,5).to_u64() }
         match move samples {
             .Err(reason) => return .Err(move reason)
