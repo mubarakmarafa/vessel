@@ -7,6 +7,9 @@ priv fn palette(mut s: State, pending: u64, upstream: bool) {
     s.palette = true
     s.cursor = 0
     s.query = ""
+    s.browser = NodeBrowser { groups: node_categories() }
+    refresh_nodes(mut s)
+    s.browser.available = s.browser.options.len()
 }
 
 priv fn port_name(k: u64, lane: u64) -> str {
@@ -54,15 +57,6 @@ priv fn port_name(k: u64, lane: u64) -> str {
     if effect(k) || k == OUTPUT { return "Texture" }
     "Geometry"
 }
-priv fn choice_name(s: State, option: u64) -> str {
-    let k = option%KINDS
-    let name = title(k)
-    if s.pending == NONE || s.upstream { return name.clone() }
-    let port = port_name(k,option/KINDS)
-    if k == SCATTER { return "Instance  ·  $port" }
-    "$name  ·  $port"
-}
-
 // Rank exact names first. Subsequence matching accepts short forms like "iop".
 priv fn rank(name: str, query: str) -> u64 {
     if query.len == 0 || name == query { return 0 }
@@ -76,63 +70,6 @@ priv fn rank(name: str, query: str) -> u64 {
         }
     }
     NONE
-}
-
-// Encode a candidate as node kind + target lane. A mesh, for example,
-// can supply either Points or Instance on a new Instance on Points node.
-priv fn matches(s: State) -> Vec<u64> {
-    if library(s) { return catalogue() }
-    let found: Vec<u64> = []
-    let scores: Vec<u64> = []
-    let q = std.text.ascii_lower_str(s.query.trim())
-    let linked = s.pending < s.patch.nodes.len()
-    let pair = Patch { nodes: [node(NONE,0.0,0.0),node(NONE,0.0,0.0)] }
-    if linked { pair.nodes[0] = node(s.patch.nodes[s.pending].kind,0.0,0.0) }
-    for i in 0..KINDS {
-        pair.nodes[1] = node(i,0.0,0.0)
-        let score = rank(std.text.ascii_lower_str(title(i)),q)
-        if i == BURST && (q=="emitter" || q=="fireworks" || q=="sparks") { score=0 }
-        if i == SAMPLE_HOLD && (q=="sample & hold" || q=="hold" || q=="random signal") { score=0 }
-        if i == LIFETIME && (q=="progress" || q=="age" || q=="alive" || q=="remaining") { score=0 }
-        if i == FLOAT_CURVE && (q=="ease" || q=="easing" || q=="bezier") { score=0 }
-        if i==SWITCHER && (q=="switch" || q=="shuffle" || q=="selector" || q=="random" || q=="scenes") { score=0 }
-        if i == APPEARANCE && (q == "dark" || q == "light" || q == "dark mode" || q == "light mode" || q == "theme" || q == "device appearance" || q == "system appearance") { score = 0 }
-        if i == TIME_OF_DAY && (q == "clock" || q == "local time" || q == "wall clock" || q == "hour") { score = 0 }
-        if cursor_source(i) {
-            let name=if i==CURSOR_X {"mouse x"} else if i==CURSOR_Y {"mouse y"} else if i==CURSOR_SPEED {"mouse speed velocity"} else {"mouse acceleration flick"}
-            let alias=rank(name,q)
-            if alias<score {score=alias}
-        }
-        if i == MICROPHONE && (q == "mic" || q == "voice" || q == "audio input") { score = 0 }
-        if i == CAMERA && (q == "orbit" || q == "pan" || q == "yaw" || q == "pitch" || q == "roll" || q == "dolly") { score = 0 }
-        if i == TRIM && (q == "trim" || q == "reveal" || q == "draw on" || q == "stroke") { score = 0 }
-        if i == WEBSOCKET && (q == "ws" || q == "socket" || q == "network") { score = 0 }
-        if i == CAUSTICS && (q == "water" || q == "caustic" || q == "refraction" || q == "prism") { score = 0 }
-        if i == VOLUME && (q == "cloud" || q == "fog" || q == "smoke") { score = 0 }
-        if i == VOLUME_NOISE && (q == "perlin" || q == "worley") { score = 0 }
-        if i == VOLUME_LIGHT && (q == "sun" || q == "god rays" || q == "sky") { score = 0 }
-        for lane in INPUT_LANES {
-            if i==SWITCHER && lane!=0 && lane!=2 { continue }
-            if !linked || s.upstream {
-                if lane != 0 { break }
-                if linked && !compatible(pair,1,0,s.lane) { continue }
-            } else if !inlet(i,lane) || !compatible(pair,0,1,lane) { continue }
-            let option = i+lane*KINDS
-            let weight = if score == NONE && linked && !s.upstream { rank(std.text.ascii_lower_str(choice_name(s,option)),q) } else { score }
-            if weight == NONE { continue }
-            let at = found.len()
-            found.push(option)
-            scores.push(weight)
-            while at > 0 && scores[at-1] > weight {
-                found[at] = found[at-1]
-                scores[at] = scores[at-1]
-                at -= 1
-            }
-            found[at] = option
-            scores[at] = weight
-        }
-    }
-    move found
 }
 
 priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
@@ -150,50 +87,40 @@ priv fn insert_visible(mut s: State, option: u64, w: f32, h: f32) {
     }
 }
 
-// Column-major navigation follows the visible groups. Search and a cable
-// dropped onto the board continue to use the ranked, type-filtered list.
-priv fn library(s: State) -> bool { s.pending == NONE && s.query.is_empty() }
-// Note is a separate action in the header. The four shelves contain signal and rendering nodes.
-priv const SHELVED: u64 = KINDS-1
-priv const SHELF_SIZE: u64 = 31
-// The shelves match their names even when a section gains a single item.
-priv fn shelf_start(column: u64) -> u64 {
-    match column { 0 => 0, 1 => 31, 2 => 62, 3 => 93, _ => SHELVED }
-}
-priv fn shelf_cursor(index: u64,forward: bool) -> u64 {
-    for i in 0..4 {
-        if index >= shelf_start(i+1) { continue }
-        let column = (i+if forward { 1 } else { 3 })%4
-        let item = shelf_start(column)+(index-shelf_start(i))
-        if item < shelf_start(column+1) { return item }
-        return shelf_start(column+1)-1
-    }
-    0
-}
+priv fn library(s: State) -> bool { s.pending == NONE && s.query.trim().is_empty() }
+
+// The authoring guide and canvas icons retain their four broad families.
+// Keep each list independent so adding a kind cannot shift another family.
 priv fn shelf(column: u64) -> str {
     match column { 0 => "Geometry", 1 => "Fields & operations", 2 => "Inputs", _ => "Motion & render" }
 }
-priv fn catalogue() -> Vec<u64> {
-    [
+priv fn catalogue() -> Vec<Vec<u64>> {
+    let geometry: Vec<u64> = [
         SPIRAL, GRID_POINTS, RANDOM, BURST, STARS, STAR_CLOUD, CIRCLE, FLOW, MESH_LINE, MESH_CIRCLE, MESH_GRID, SUBDIVIDE, CUBE, ICO, CYLINDER, CONE, TORUS,
-        HELIX, SPLINE, ARC, SVG_PATH, TRIM, PATH_LIGHTS, RIBBON, CURVE_TUBE, SOLIDIFY, INSTANCE, SMOOTH_MOTION, VOLUME, SMOOTH_UNION, POSITION,
+        HELIX, SPLINE, ARC, SVG_PATH, TRIM, PATH_LIGHTS, RIBBON, CURVE_TUBE, SOLIDIFY, INSTANCE, SMOOTH_MOTION, VOLUME, SMOOTH_UNION, POSITION
+    ]
+    for k in (FIELD_MASK+1)..KINDS { geometry.push(k) }
+    let fields: Vec<u64> = [
         SCATTER, TRANSFORM, JOIN, DISPLACE, TWIST, STRETCH, ROTATE, PROXIMITY, WAVE, VECTOR, MATH, NOISE, NOISE_TEXTURE, FRACTAL, VOLUME_NOISE, CURL_NOISE,
-        VORONOI, MIX_FIELDS, RANDOM_VALUE, INDEX, SINE, MAP_RANGE, FLOAT_CURVE, LIFETIME, SMOOTH, LESS, RAMP, BUMP, FIELD_MASK, LAYER_TRANSFORM, SPECTRUM,
+        VORONOI, MIX_FIELDS, RANDOM_VALUE, INDEX, SINE, MAP_RANGE, FLOAT_CURVE, LIFETIME, SMOOTH, LESS, RAMP, BUMP, FIELD_MASK, LAYER_TRANSFORM, SPECTRUM
+    ]
+    let inputs: Vec<u64> = [
         CONTROL, CLOCK, TIME_OF_DAY, APPEARANCE, CPU, GPU_LOAD, RAM, HISTORY, RAM_HISTORY, DATA, WEBSOCKET, GITHUB, TYPING, CURSOR_X, CURSOR_Y, CURSOR_SPEED, CURSOR_ACCEL, AGENT_WORK, AGENT_TOOLS, AGENT_TOKENS, AGENT_ATTENTION,
-        AUDIO, MICROPHONE, BASS, MID, TREBLE, BEAT, BAND, LFO, ENVELOPE, SAMPLE_HOLD,
+        AUDIO, MICROPHONE, BASS, MID, TREBLE, BEAT, BAND, LFO, ENVELOPE, SAMPLE_HOLD
+    ]
+    let render: Vec<u64> = [
         TRAIL, TRIGGER_DELAY, SVG_LAYER, PNG_IMAGE, MATERIAL, SURFACE_TEXTURE, EMISSION, CAMERA, RENDER, VOLUME_MATERIAL, VOLUME_LIGHT, MULTIPLE_SCATTER, CAUSTICS, STORM,
         COMPOSITE, FOCUS, BACKDROP, COLOUR, EXPOSURE, GLARE, BLUR, LENS,
         FLUTED, KALEIDOSCOPE, CHROMATIC, VIGNETTE, GRAIN, FEEDBACK, ASPECT, SWITCHER, OUTPUT
     ]
+    [move geometry,move fields,move inputs,move render]
 }
 
-test "the four shelves and Note button include every node exactly once" {
-    let ids = catalogue()
-    for column in 0..4 {
-        assert shelf_start(column+1)-shelf_start(column) <= SHELF_SIZE
-    }
-    assert ids[shelf_start(2)] == CONTROL && ids[shelf_start(3)] == TRAIL
-    ids.push(NOTE)
+test "the four agent guide sections and Note include every node exactly once" {
+    let sections = catalogue()
+    assert sections.len() == FAMILIES && sections[2][0] == CONTROL && sections[3][0] == TRAIL
+    let ids: Vec<u64> = [NOTE]
+    for group in sections { for k in group { ids.push(k) } }
     assert ids.len() == KINDS
     let visited = std.Vec.filled<bool>(KINDS,false)
     for k in ids {

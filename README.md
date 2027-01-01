@@ -138,7 +138,8 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 
 | Action | Shortcut or gesture |
 | --- | --- |
-| Add or find a node | Tab or double-click empty space |
+| Add or find a node | Tab or double-click empty space. Type to search all categories. Hover or use ↑ and ↓ for help. Return adds the selected node |
+| Browse categories | With the search field empty, press ←, then ↑ or ↓. Press → to expand a category or Return to browse its nodes |
 | Leave a note | N or search for Note. Double-click the card or select it and press Return to edit |
 | Pan and zoom | Drag the canvas or scroll with two fingers. Pinch to zoom |
 | Frame everything or just the selection | ⌘0 or ⌘2 |

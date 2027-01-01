@@ -1,0 +1,525 @@
+namespace vessel
+
+test "every kind has one browse home, a useful tip and a first-place exact search" {
+    let s = State { patch:Patch {} }
+    palette(mut s,NONE,false)
+    let b = s.browser.clone()
+    let all = b.groups[0].kinds
+    assert all.len() == KINDS
+    let seen = std.Set.new<u64>()
+    let tips = std.Set.new<str>()
+    for k in all {
+        assert k < KINDS && !seen.contains(k)
+        seen.insert(k)
+        assert !node_category(b.groups,k).is_empty()
+        let help = node_hint(k)
+        assert help.summary.len > 16 && !tips.contains(help.summary)
+        tips.insert(help.summary.clone())
+        s.query = title(k)
+        assert matches(s)[0] == k
+    }
+    for i in 0..b.groups.len() {
+        s.browser.expanded = i
+        let visible: u64 = 0
+        for j in 0..b.groups.len() {
+            if group_visible(s.browser,j) { visible += 1 }
+            if b.groups[j].parent != NONE {
+                let parent = b.groups[b.groups[j].parent]
+                assert parent.expandable
+                for k in b.groups[j].kinds { assert parent.kinds.contains(k) }
+            }
+        }
+        assert visible <= node_capacity(s)
+    }
+}
+
+test "node search accepts common spellings, aliases and partial phrases" {
+    let s = State { patch:Patch {} }
+    palette(mut s,NONE,false)
+    for (term,k) in [("  IcO SPHeRe ",ICO),("color ramp",RAMP),("Bézier",FLOAT_CURVE),
+        ("iop",SCATTER),("dof",FOCUS),("circle mesh",MESH_CIRCLE),("clock",TIME_OF_DAY),
+        ("random signal",SAMPLE_HOLD),("fireworks",BURST),("mouse x",CURSOR_X),
+        ("flick",CURSOR_ACCEL),("hold",SAMPLE_HOLD),("fog",VOLUME),("bloom",GLARE),
+        ("png",PNG_IMAGE),("terrain",MESH_GRID),("gradient",RAMP),("preview",OUTPUT)] {
+        s.query = term.clone()
+        let choices = matches(s)
+        assert !choices.is_empty() && choices[0] == k
+    }
+    s.query = "gridxyz"
+    assert matches(s).is_empty()
+    s.query = "   "
+    assert library(s) && matches(s) == s.browser.groups[1].kinds
+}
+
+test "cable search uses the real port rules and names every destination" {
+    let s = State { patch:Patch { nodes:[node(CUBE,0.0,0.0)] } }
+    palette(mut s,0,false)
+    let pair = Patch { nodes:[node(CUBE,0.0,0.0),node(CUBE,0.0,0.0)] }
+    for source in 0..KINDS {
+        pair.nodes[0] = node(source,0.0,0.0)
+        s.patch.nodes[0] = pair.nodes[0]
+        let offered = matches(s)
+        let count: u64 = 0
+        for k in 0..KINDS {
+            pair.nodes[1] = node(k,0.0,0.0)
+            let roles = std.Set.new<str>()
+            for lane in INPUT_LANES {
+                if k == SWITCHER && lane != 0 && lane != 2 { continue }
+                if !compatible(pair,0,1,lane) { continue }
+                let option = k+lane*KINDS
+                assert offered.contains(option)
+                let explanation = node_explanation(s,option)
+                assert !option_detail(s,option).is_empty() && !explanation.is_empty()
+                assert !roles.contains(explanation)
+                roles.insert(explanation)
+                count += 1
+            }
+        }
+        assert offered.len() == count
+    }
+    s.patch.nodes[0] = node(ICO,0.0,0.0)
+    s.query = "geometry b"
+    assert matches(s)[0] == JOIN+KINDS
+    s.query = "iop"
+    let options = matches(s)
+    assert options.len() == 2 && node_explanation(s,options[0]) != node_explanation(s,options[1])
+}
+
+priv fn menu_test_input(mut scene: ui.Scene<Msg>, mut host: ui.Window, mut s: State, ev: ui.Input) {
+    scene.input_with(mut s,ev,draw,on)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+}
+
+priv fn menu_test_click(mut scene: ui.Scene<Msg>, mut host: ui.Window, mut s: State, rect: ui.Rect) {
+    let x = rect.x+rect.w*0.5
+    let y = rect.y+rect.h*0.5
+    menu_test_input(mut scene,mut host,mut s,.Move {x,y})
+    menu_test_input(mut scene,mut host,mut s,.Down {x,y})
+    menu_test_input(mut scene,mut host,mut s,.Up {x,y})
+}
+
+test "Tab opens at the edge, arrows leave the caret alone and all rows fit at minimum size" {
+    let scene = ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:Patch {},paused:true,pointer:point(958.0,539.0)}
+    fit(mut s,960.0,540.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    assert s.palette && scene.focused() == query_id()
+    let box = ui.key("root").child("dialog").child("palette")
+    let .Some(panel) = scene.rect_of(box) else { assert false; return }
+    assert panel.x >= 12.0 && panel.y >= 12.0 && panel.x+panel.w <= 948.0 && panel.y+panel.h <= 528.0
+    for key in [ui.KeyIn.Left,.Up,.Right] { menu_test_input(mut scene,mut host,mut s,.Key {key}) }
+    assert !s.browser.in_groups && s.browser.active == 0 && s.browser.options.len() == KINDS
+    let items = box.child("body").child("choices").child("items")
+    for i in 0..KINDS {
+        let k = s.browser.options[i]
+        assert s.cursor == i && scene.focused() == query_id()
+        let .Some(row) = scene.rect_of(items.child("node$k")) else { assert false; return }
+        assert row.h >= 28.0 && row.y >= panel.y && row.y+row.h <= panel.y+panel.h-NODE_HELP
+        menu_test_input(mut scene,mut host,mut s,.Key {key:.Down})
+    }
+    assert s.cursor == KINDS-1 && s.insert_at.x == 958.0 && s.insert_at.y == 539.0
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Home})
+    assert s.cursor == 0 && node_first(s.browser) == 0
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.PageDown})
+    assert s.cursor == node_capacity(s)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Escape})
+    assert !s.palette && s.revision == 0 && s.undo.is_empty()
+}
+
+test "clicking categories, typing and clearing preserve focus, position and insertion" {
+    let scene = ui.Scene.open<Msg>(128,960.0,600.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:Patch {},paused:true,pointer:point(265.0,180.0)}
+    fit(mut s,960.0,600.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    let box = ui.key("root").child("dialog").child("palette")
+    let groups = box.child("body").child("groups")
+    let items = box.child("body").child("choices").child("items")
+    let .Some(query) = scene.rect_of(query_id()) else { assert false; return }
+    for name in ["Inputs","Audio"] {
+        let index: u64 = 0
+        for i in 0..s.browser.groups.len() {
+            if s.browser.groups[i].name == name { index = i }
+        }
+        let .Some(row) = scene.rect_of(groups.child("group$index")) else { assert false; return }
+        menu_test_click(mut scene,mut host,mut s,row)
+        assert scene.focused() == query_id() && s.browser.active == index && s.palette
+    }
+    assert s.browser.options.contains(BASS) && !s.browser.options.contains(CUBE)
+    let .Some(bass) = scene.rect_of(items.child("node$BASS")) else { assert false; return }
+    menu_test_input(mut scene,mut host,mut s,.Move {x:bass.x+1.0,y:bass.y+1.0})
+    assert s.browser.options[s.cursor] == BASS
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Down})
+    assert s.browser.options[s.cursor] == MID
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"cube"})
+    assert s.browser.options[0] == CUBE && s.cursor == 0
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Left})
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"x"})
+    assert s.query == "cubxe" && s.browser.options.is_empty()
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Enter})
+    assert s.palette && s.revision == 0
+    let .Some(now) = scene.rect_of(query_id()) else { assert false; return }
+    assert query.x == now.x && query.y == now.y
+    let .Some(clear) = scene.rect_of(box.child("search").child("clear")) else { assert false; return }
+    menu_test_click(mut scene,mut host,mut s,clear)
+    assert s.query.is_empty() && scene.focused() == query_id() && s.browser.options.contains(BASS)
+    menu_test_click(mut scene,mut host,mut s,bass)
+    assert !s.palette && s.revision == 1 && s.undo.len() == 1
+    assert s.patch.nodes[0].kind == BASS && s.patch.nodes[0].x == 265.0-CARD*0.5
+}
+
+test "a wheel and a thumb drag reach the last result without moving the graph" {
+    let scene = ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:spheres(),paused:true,pointer:point(365.0,380.0)}
+    fit(mut s,960.0,540.0)
+    let origin = s.pan
+    let zoom = s.scale
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"e"})
+    let choices = ui.key("root").child("dialog").child("palette").child("body").child("choices")
+    let .Some(body) = scene.rect_of(choices) else { assert false; return }
+    let x = body.x+50.0
+    let y = body.y+34.0
+    for _ in 0..7 { menu_test_input(mut scene,mut host,mut s,.Wheel {x,y,dy:4.0,precise:true}) }
+    assert node_first(s.browser) == 1 && s.cursor == 2
+    menu_test_input(mut scene,mut host,mut s,.Wheel {x,y,dy:-1.0})
+    assert node_first(s.browser) == 0 && s.cursor == 1
+    let .Some(bar) = scene.rect_of(choices.child("scrollbar")) else { assert false; return }
+    let bx = bar.x+bar.w*0.5
+    menu_test_input(mut scene,mut host,mut s,.Down {x:bx,y:bar.y+4.0})
+    menu_test_input(mut scene,mut host,mut s,.Move {x:bx,y:bar.y+bar.h})
+    menu_test_input(mut scene,mut host,mut s,.Up {x:bx,y:bar.y+bar.h})
+    assert node_first(s.browser) == node_limit(s) && scene.focused() == query_id()
+    let last = s.browser.options[s.browser.options.len()-1]
+    let .Some(end) = scene.rect_of(choices.child("items").child("node$last")) else { assert false; return }
+    assert end.y+end.h <= body.y+body.h
+    menu_test_input(mut scene,mut host,mut s,.Wheel {x:15.0,y:120.0,dy:488.0})
+    assert s.pan.x == origin.x && s.pan.y == origin.y && s.scale == zoom
+    menu_test_click(mut scene,mut host,mut s,ui.Rect {x:14.0,y:118.0,w:5.0,h:5.0})
+    assert !s.palette
+    assert s.revision == 0
+    assert s.undo.is_empty()
+    assert s.action == .Idle
+}
+
+test "a hanging wire, search and Return connect the second socket in one undoable edit" {
+    let scene = ui.Scene.open<Msg>(128,960.0,600.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:spheres(),paused:true}
+    fit(mut s,960.0,600.0)
+    let before = encode_patch(s.patch)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let jack = jack_at(s,1,false,false)
+    menu_test_input(mut scene,mut host,mut s,.Down {x:jack.x,y:jack.y})
+    menu_test_input(mut scene,mut host,mut s,.Move {x:94.0,y:186.0})
+    menu_test_input(mut scene,mut host,mut s,.Up {x:94.0,y:186.0})
+    assert s.palette && s.pending == 1 && scene.focused() == query_id()
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"iop"})
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Down})
+    assert s.cursor == 1 && option_detail(s,s.browser.options[1]) == "Instance"
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Enter})
+    assert !s.palette && s.pending == NONE && s.undo.len() == 1
+    let added = s.patch.nodes[11]
+    assert added.kind == SCATTER && added.src == NONE && added.field == 1
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:122},mods:ui.Mods {cmd:true}})
+    assert encode_patch(s.patch) == before
+}
+
+test "blank menu clicks refocus search, Note explains itself, and click-away shields the board" {
+    let scene = ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:spheres(),paused:true,pointer:point(790.0,480.0)}
+    fit(mut s,960.0,540.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let board = encode_patch(s.patch)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    let box = ui.key("root").child("dialog").child("palette")
+    let .Some(help) = scene.rect_of(box.child("help")) else { assert false; return }
+    menu_test_click(mut scene,mut host,mut s,help)
+    assert s.palette && scene.focused() == query_id()
+    let .Some(note) = scene.rect_of(box.child("search").child("note")) else { assert false; return }
+    menu_test_input(mut scene,mut host,mut s,.Move {x:note.x+2.0,y:note.y+5.0})
+    assert s.browser.over_note
+    menu_test_input(mut scene,mut host,mut s,.Move {x:help.x,y:help.y})
+    assert !s.browser.over_note
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:99}})
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:117}})
+    assert s.query == "cu"
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Char {ch:97},mods:ui.Mods {cmd:true}})
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"sphere"})
+    assert s.query == "sphere" && s.browser.options[0] == ICO
+    menu_test_click(mut scene,mut host,mut s,ui.Rect {x:80.0,y:50.0,w:2.0,h:2.0})
+    assert !s.palette && s.menu == 0 && s.revision == 0 && s.undo.is_empty()
+    assert encode_patch(s.patch) == board
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    menu_test_click(mut scene,mut host,mut s,note)
+    assert s.menu == NOTE_MENU && !s.palette && s.undo.is_empty()
+}
+
+test "upstream searches can choose each Lifetime output and preserve it on the wire" {
+    for channel in 0..5 {
+        let s = State {patch:Patch {nodes:[node(FLOAT_CURVE,400.0,100.0)]},pointer:point(300.0,220.0),lane:0}
+        palette(mut s,0,true)
+        let option = LIFETIME+KINDS*channel
+        assert s.browser.options.contains(option) && option_detail(s,option) == life_name(channel)
+        s.query = "lifetime ${life_name(channel)}"
+        let choices = matches(s)
+        assert choices.contains(option)
+        s.query = life_name(channel)
+        let _ = on(mut s,.Search(s.query.clone()),ui.Cmds.new<Msg>())
+        for i in 0..s.browser.options.len() { if s.browser.options[i] == option { s.cursor = i; break } }
+        let _ = on(mut s,.Choose(960.0,540.0),ui.Cmds.new<Msg>())
+        assert s.patch.nodes[1].kind == LIFETIME && s.patch.nodes[0].src == 1
+        assert life_channel(s.patch,0,0) == channel && s.undo.len() == 1
+        assert s.patch.nodes[1].y+output_y(s.patch.nodes[1],channel) == 220.0
+    }
+}
+
+test "double click and cancelled row presses never insert a node or lose search focus" {
+    let scene = ui.Scene.open<Msg>(128,1360.0,790.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:Patch {},paused:true}
+    fit(mut s,1360.0,790.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let x:f32 = 348.0
+    let y:f32 = 232.0
+    menu_test_input(mut scene,mut host,mut s,.Move {x,y})
+    for _ in 0..2 {
+        menu_test_input(mut scene,mut host,mut s,.Down {x,y})
+        menu_test_input(mut scene,mut host,mut s,.Up {x,y})
+    }
+    assert s.palette && scene.focused() == query_id() && s.revision == 0
+    let items = ui.key("root").child("dialog").child("palette").child("body").child("choices").child("items")
+    let .Some(cube) = scene.rect_of(items.child("node$CUBE")) else { assert false; return }
+    let bx = cube.x+cube.w-1.0
+    let by = cube.y+cube.h-1.0
+    menu_test_input(mut scene,mut host,mut s,.Move {x:bx,y:by})
+    assert s.browser.options[s.cursor] == CUBE
+    for release in [point(bx,by+cube.h),point(4.0,4.0)] {
+        menu_test_input(mut scene,mut host,mut s,.Down {x:bx,y:by})
+        menu_test_input(mut scene,mut host,mut s,.Move {x:release.x,y:release.y})
+        menu_test_input(mut scene,mut host,mut s,.Up {x:release.x,y:release.y})
+        assert s.palette && s.revision == 0 && s.patch.nodes.is_empty()
+        assert scene.focused() == query_id()
+    }
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"glare"})
+    assert s.query == "glare" && s.browser.options[0] == GLARE
+}
+
+test "expanded categories, nested keyboard navigation and typing always agree on Return" {
+    let scene = ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:Patch {},paused:true,pointer:point(50.0,175.0)}
+    fit(mut s,960.0,540.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    for key in [ui.KeyIn.Tab,.Left,.Left] {menu_test_input(mut scene,mut host,mut s,.Key {key})}
+    assert s.browser.in_groups && s.browser.expanded == NONE && s.browser.active == 1
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Right})
+    assert s.browser.in_groups && s.browser.expanded == 1
+    for _ in 0..2 {menu_test_input(mut scene,mut host,mut s,.Key {key:.Down})}
+    assert s.browser.in_groups && s.browser.groups[s.browser.active].name == "Curves"
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Left})
+    assert s.browser.active == 1 && s.browser.in_groups
+    for key in [ui.KeyIn.End,.Enter] {menu_test_input(mut scene,mut host,mut s,.Key {key})}
+    assert s.palette && !s.browser.in_groups && s.browser.options.contains(OUTPUT) && s.revision == 0
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    assert s.browser.in_groups && scene.focused() == query_id()
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"grid"})
+    assert !s.browser.in_groups && s.browser.options[0] == MESH_GRID && s.cursor == 0
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    assert s.cursor == 1
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab,mods:ui.Mods {shift:true}})
+    assert s.cursor == 0
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Enter})
+    assert !s.palette && s.revision == 1 && s.patch.nodes[0].kind == MESH_GRID
+}
+
+test "a small pointer move after a category opens keeps Return in the chosen group" {
+    let scene = ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:Patch {},paused:true,pointer:point(284.0,200.0)}
+    fit(mut s,960.0,540.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    let groups = ui.key("root").child("dialog").child("palette").child("body").child("groups")
+    let index:u64 = 0
+    for i in 0..s.browser.groups.len() { if s.browser.groups[i].name == "Inputs" { index = i } }
+    let .Some(row) = scene.rect_of(groups.child("group$index")) else { assert false; return }
+    menu_test_click(mut scene,mut host,mut s,row)
+    menu_test_input(mut scene,mut host,mut s,.Move {x:row.x+row.w*0.5+1.0,y:row.y+row.h*0.5-1.0})
+    assert s.browser.active == index && s.browser.expanded == index && s.cursor == 0
+    assert s.browser.last_click.is_some() && s.browser.over_group == NONE
+    menu_test_input(mut scene,mut host,mut s,.Move {x:row.x+row.w*0.5+7.0,y:row.y+row.h*0.5})
+    assert s.browser.last_click.is_none() && s.browser.active == index
+    assert s.browser.groups[s.browser.over_group].name == "Data & agents"
+    assert s.browser.options[0] == AUDIO && scene.focused() == query_id()
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Enter})
+    assert !s.palette && s.patch.nodes[0].kind == AUDIO && s.undo.len() == 1
+}
+
+test "cable rows reveal the active socket on a live window resize and keep the field anchored" {
+    let scene = ui.Scene.open<Msg>(128,960.0,600.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:spheres(),paused:true}
+    fit(mut s,960.0,600.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let jack = jack_at(s,1,false,false)
+    menu_test_input(mut scene,mut host,mut s,.Down {x:jack.x,y:jack.y})
+    menu_test_input(mut scene,mut host,mut s,.Move {x:94.0,y:186.0})
+    menu_test_input(mut scene,mut host,mut s,.Up {x:94.0,y:186.0})
+    assert s.palette && s.browser.options.len() >= 14 && node_capacity(s) == 14
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.End})
+    let cursor = s.cursor
+    let option = s.browser.options[cursor]
+    let panel = ui.key("root").child("dialog").child("palette")
+    let item = panel.child("body").child("choices").child("items").child("node$option")
+    for h in [540.0f32,554.0,581.0,582.0,611.0,612.0,730.0,600.0] {
+        let _ = resize_board(mut s,960.0,h)
+        menu_test_input(mut scene,mut host,mut s,.Resize {width:960.0,height:h})
+        assert s.cursor == cursor && scene.focused() == query_id() && node_first(s.browser) == node_limit(s)
+        let .Some(box) = scene.rect_of(panel) else { assert false; return }
+        let .Some(row) = scene.rect_of(item) else { assert false; return }
+        assert box.y >= 12.0 && box.y+box.h <= h-12.0
+        assert row.h >= 28.0 && row.y+row.h <= box.y+box.h-NODE_HELP
+    }
+    let .Some(field) = scene.rect_of(query_id()) else { assert false; return }
+    menu_test_input(mut scene,mut host,mut s,.Commit {text:"iop"})
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Down})
+    let .Some(filtered) = scene.rect_of(query_id()) else { assert false; return }
+    assert field.x == filtered.x && field.y == filtered.y
+    assert node_caption(s,s.browser.options[s.cursor]) == "Instance on Points  ·  Instance"
+}
+
+test "single letters search titles and mouse aliases still find the four pointer signals" {
+    let s = State {patch:Patch {}}
+    palette(mut s,NONE,false)
+    s.query = "e"
+    let choices = matches(s)
+    for k in 0..KINDS { assert choices.contains(k) == search_text(title(k)).contains("e") }
+    s.query = "mouse"
+    for k in [CURSOR_X,CURSOR_Y,CURSOR_SPEED,CURSOR_ACCEL] { assert matches(s).contains(k) }
+}
+
+test "a node alias plus a port ranks the intended connection ahead of the other inputs" {
+    let s = State {patch:Patch {nodes:[node(ICO,0.0,0.0)]}}
+    palette(mut s,0,false)
+    for (q,option) in [("iop",SCATTER),("iop p",SCATTER),("iop inst",SCATTER+KINDS),
+            ("instance",SCATTER+KINDS),("instance on points instance",SCATTER+KINDS),
+            ("join b",JOIN+KINDS),("geometry a",JOIN),("geometry b",JOIN+KINDS)] {
+        s.query = q.clone()
+        assert matches(s)[0] == option
+    }
+    s.query = "iop inst"
+    let _ = on(mut s,.Choose(960.0,540.0),ui.Cmds.new<Msg>())
+    assert s.patch.nodes[1].kind == SCATTER && s.patch.nodes[1].field == 0
+}
+
+test "declared menu inputs have distinct labels on every node" {
+    for k in 0..KINDS {
+        let labels = std.Set.new<str>()
+        for lane in INPUT_LANES {
+            if !inlet(k,lane) { continue }
+            let label = port_name(k,lane)
+            assert !label.is_empty() && !labels.contains(label)
+            labels.insert(label)
+        }
+    }
+}
+
+test "precise scrolling follows fractional motion and reversals with Return on the pointed row" {
+    for height in [540.0f32,600.0] {
+        let scene = ui.Scene.open<Msg>(128,960.0,height)
+        defer scene.close()
+        let host = ui.Window.headless(.Dark)
+        let s = State {patch:Patch {},paused:true,pointer:point(220.0,200.0)}
+        fit(mut s,960.0,height)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+        for key in [ui.KeyIn.Tab,.Left,.Up,.Right] { menu_test_input(mut scene,mut host,mut s,.Key {key}) }
+        let list = ui.key("root").child("dialog").child("palette").child("body").child("choices")
+        let .Some(box) = scene.rect_of(list) else { assert false; return }
+        let row = node_row_height(height)
+        let x = box.x+72.0
+        let y = box.y+row-4.0
+        let items = list.child("items")
+        let thumb = list.child("scrollbar").child("thumb")
+        let offset:f32 = 0.0
+        for dy in [1.0f32,2.5,0.5,4.0,-3.5,-1.0,-2.5,10.5,14.0,3.0,5.0,-8.5,9.0] {
+            offset += dy
+            menu_test_input(mut scene,mut host,mut s,.Wheel {x,y,dy,precise:true})
+            let expected = ((offset+row-4.0)/row).to_u64()
+            assert s.cursor == expected && scene.focused() == query_id()
+            let id = s.browser.options[expected]
+            let .Some(hit) = scene.rect_of(items.child("node$id")) else { assert false; return }
+            let .Some(bar) = scene.rect_of(thumb) else { assert false; return }
+            assert hit.contains(x,y) && (hit.y-box.y+offset-row*expected.to_f32()).abs() < 0.01
+            assert (bar.y-box.y-offset*node_capacity(s).to_f32()/KINDS.to_f32()).abs() < 0.01
+        }
+        let k = s.browser.options[s.cursor]
+        menu_test_input(mut scene,mut host,mut s,.Key {key:.Enter})
+        assert !s.palette && s.patch.nodes[0].kind == k && s.undo.len() == 1
+    }
+}
+
+test "partial rows accept clicks only inside the scrolled list" {
+    let scene = ui.Scene.open<Msg>(128,960.0,540.0)
+    defer scene.close()
+    let host = ui.Window.headless(.Dark)
+    let s = State {patch:Patch {},paused:true}
+    fit(mut s,960.0,540.0)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+    menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+    let list = ui.key("root").child("dialog").child("palette").child("body").child("choices")
+    let .Some(box) = scene.rect_of(list) else { assert false; return }
+    let x = box.x+70.0
+    menu_test_input(mut scene,mut host,mut s,.Wheel {x,y:box.y+41.0,dy:16.0,precise:true})
+    for (inside,outside) in [(box.y+3.0,box.y-4.0),(box.y+box.h-3.0,box.y+box.h+4.0)] {
+        menu_test_input(mut scene,mut host,mut s,.Down {x,y:inside})
+        menu_test_input(mut scene,mut host,mut s,.Move {x,y:outside})
+        menu_test_input(mut scene,mut host,mut s,.Up {x,y:outside})
+        assert s.palette && s.patch.nodes.is_empty() && scene.focused() == query_id()
+    }
+    let k = s.browser.options[node_capacity(s)]
+    menu_test_click(mut scene,mut host,mut s,ui.Rect {x,y:box.y+box.h-6.0,w:2.0,h:2.0})
+    assert !s.palette && s.patch.nodes[0].kind == k && s.undo.len() == 1
+}
+
+test "the first group keeps one readable category label across slow scroll reversals" {
+    for height in [540.0f32,600.0] {
+        let scene = ui.Scene.open<Msg>(128,960.0,height)
+        defer scene.close()
+        let host = ui.Window.headless(.Dark)
+        let s = State {patch:Patch {},paused:true}
+        fit(mut s,960.0,height)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},draw)
+        menu_test_input(mut scene,mut host,mut s,.Key {key:.Tab})
+        let list = ui.key("root").child("dialog").child("palette").child("body").child("choices").child("items")
+        let .Some(box) = scene.rect_of(list) else { assert false; return }
+        for dy in [0.5f32,-0.5] {
+            for _ in 0..(node_row_height(height)*2.0).to_u64() {
+                menu_test_input(mut scene,mut host,mut s,.Wheel {x:box.x+45.0,y:box.y+48.0,dy,precise:true})
+                let labels:u64 = 0
+                for k in [MESH_GRID,CUBE] {
+                    if scene.rect_of(list.child("node$k").child("detail")) is .Some(tag) {
+                        assert tag.y>=box.y && tag.y+tag.h<=box.y+box.h
+                        labels+=1
+                    }
+                }
+                assert labels == 1
+            }
+        }
+    }
+}

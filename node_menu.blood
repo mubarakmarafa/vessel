@@ -1,0 +1,346 @@
+namespace vessel
+
+// These are window points, independent of graph zoom. Reserve the full
+// browse height when positioning so typing never moves the search field.
+priv const NODE_MENU_W: f32 = 496.0
+priv const NODE_INSET: f32 = 12.0
+priv const NODE_GROUP_W: f32 = 178.0
+priv const NODE_GAP: f32 = 8.0
+priv const NODE_TRACK: f32 = 14.0
+priv const NODE_HEAD: f32 = 34.0
+priv const NODE_HELP: f32 = 64.0
+
+priv const NODE_CHROME: f32 = NODE_INSET*2.0+NODE_HEAD+NODE_GAP*2.0+NODE_HELP
+priv fn node_row_height(h: f32, linked: bool = false) -> f32 {
+    let compact = if linked { 612.0 } else { 572.0 }
+    if h < compact { 28.0 } else { 30.0 }
+}
+
+priv fn node_capacity(s: State) -> u64 {
+    if s.pending == NONE { return 13 }
+    // Wiring uses one row for the source. Show 14 full sockets at 960 × 600.
+    let available = s.viewport.y-NODE_INSET*2.0-NODE_CHROME
+    clamp(available/node_row_height(s.viewport.y,true)-1.0,1.0,16.0).to_u64()
+}
+
+priv fn node_menu_origin(s: State, w: f32, h: f32) -> Point {
+    let linked = s.pending != NONE
+    let row = node_row_height(h,linked)
+    let header = if linked { row } else { 0.0 }
+    let limit = node_capacity(s)
+    let rows = if linked && s.browser.available < limit { s.browser.available } else { limit }
+    let height = NODE_CHROME+row*rows.to_f32()+header
+    let left = if linked { NODE_INSET } else { NODE_INSET+NODE_GROUP_W+NODE_GAP }
+    point(std.f32.round(clamp(s.insert_at.x-left-24.0,NODE_INSET,w-NODE_MENU_W-NODE_INSET)),
+        std.f32.round(clamp(s.insert_at.y-80.0-header,NODE_INSET,h-height-NODE_INSET)))
+}
+
+priv fn node_row_style(mut v: ui.View<Msg>, active: bool, focus: bool, group: bool, hover: bool = false) -> ui.StyleId {
+    let bg = if active { rgb(61,61,63) } else if hover { rgb(45,47,52) }
+        else if group { rgb(35,35,36) } else { rgb(26,26,27) }
+    v.style(ui.Style { bg: .Some(bg),
+        pressed_bg: .Some(rgb(75,81,87)), border_w: if focus { 1.0 } else { 0.0 }, border: .Some(accent(.Field)) })
+}
+
+// A cancelled press still owns keyboard focus in the UI library. Return it
+// to the field on release outside a row. Retain the click for accessibility.
+priv fn node_press(mut v: ui.View<Msg>, move action: Msg, hidden_top: f32 = 0.0, hidden_bottom: f32 = 0.0) {
+    v.on_click(action.clone())
+    v.on_drag(|ev| {
+        if ev.kind is .Cancel { return .Some(.Nodes(.Focus)) }
+        if !(ev.kind is .End) { return .None }
+        // A captured drag reports the entire row, even beyond a List clip.
+        if !ev.rect.contains(ev.x,ev.y) || ev.y < ev.rect.y+hidden_top || ev.y >= ev.rect.y+ev.rect.h-hidden_bottom {
+            return .Some(.Nodes(.Focus))
+        }
+        if action is .Nodes(.Category(i,_)) { return .Some(.Nodes(.Category(i,.Some(point(ev.x,ev.y))))) }
+        .Some(action.clone())
+    })
+}
+
+priv fn category_list(s: State, row: f32, mut v: ui.View<Msg>) {
+    v.col("groups",ui.Box { w:.Fixed(NODE_GROUP_W) }) { v =>
+        for i in 0..s.browser.groups.len() {
+            if !group_visible(s.browser,i) { continue }
+            let g = s.browser.groups[i]
+            let active = s.browser.active == i
+            let opened = g.expandable && s.browser.expanded == i
+            let nested = g.parent != NONE
+            let style = node_row_style(mut v,active,active && s.browser.in_groups && !s.browser.over_note,true,s.browser.over_group == i)
+            v.row("group$i",ui.Box { h:.Fixed(row), style, align:.Center, pad:ui.Insets.xy(NODE_GAP,0.0), gap:6.0 }) { v =>
+                node_press(mut v,.Nodes(.Category(i,.None)))
+                let state = if !g.expandable { "" } else if opened { ", expanded" } else { ", collapsed" }
+                v.describe_click_label("${g.name}, ${g.kinds.len()} nodes$state")
+                if g.expandable {
+                    v.canvas("toggle",ui.Size { w:10.0,h:10.0 }) { mut c,_ =>
+                        let pen = ui.canvas.StrokeStyle { width:1.5, ink:if active {ink()} else {muted()}, caps:ui.CAP_ROUND }
+                        if opened {
+                            stroke(mut c,pen,1.5,3.5,5.0,7.0)
+                            stroke(mut c,pen,5.0,7.0,8.5,3.5)
+                        } else {
+                            stroke(mut c,pen,3.5,1.5,7.0,5.0)
+                            stroke(mut c,pen,7.0,5.0,3.5,8.5)
+                        }
+                    }
+                } else { v.spacer("indent",.Fixed(if nested { 26.0 } else { 10.0 }),.Fixed(1.0)) }
+                if active { heading(mut v,"name",g.name,13.0) }
+                else { label(mut v,"name",g.name,if nested { accent(.Field) } else { ink() },13.0) }
+                v.spacer("gap",.Fill,.Fixed(1.0))
+                label(mut v,"count","${g.kinds.len()}",if active { accent(.Geometry) } else { muted() },12.0)
+            }
+        }
+    }
+    // Folding an earlier section can put a different row under a stationary
+    // pointer. Wait for deliberate movement before painting another hover.
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave),|move ev| {
+        if ev.kind is .Move && s.browser.last_click is .Some(p) &&
+            (ev.x+ev.rect.x-p.x).abs() <= 4.0 && (ev.y+ev.rect.y-p.y).abs() <= 4.0 { return .Pass }
+        let i = if ev.kind is .Leave || ev.y < 0.0 { NONE } else { group_under_pointer(s.browser,(ev.y/row).to_u64()) }
+        if i != s.browser.over_group || s.browser.last_click.is_some() { return .Send(.Nodes(.GroupHover(i))) }
+        .Pass
+    })
+}
+
+priv fn node_scrollbar(s: State, row: f32, mut v: ui.View<Msg>) {
+    let viewport = row*node_capacity(s).to_f32()
+    let step = viewport/s.browser.options.len().to_f32()
+    let y = s.browser.offset.to_f32()*step
+    let thumb = step*node_capacity(s).to_f32()
+    v.col("scrollbar",ui.Box { w:.Fixed(NODE_TRACK),h:.Fixed(viewport), align:.Center }) { v =>
+        v.spacer("space",.Fixed(1.0),.Fixed(y))
+        v.rect("thumb",ui.Box {w:.Fixed(4.0),h:.Fixed(thumb),style:v.style(ui.Style {bg:.Some(rgb(114,114,118))})})
+    }
+    v.on_drag(|ev| .Some(.Nodes(.Drag(ev))))
+}
+
+priv fn shows_socket(s: State, option: u64) -> bool {
+    s.pending != NONE && (!s.upstream || option%KINDS == LIFETIME)
+}
+
+priv fn option_detail(s: State, option: u64) -> str {
+    let k = option%KINDS
+    if s.pending != NONE && !s.upstream { return port_name(k,option/KINDS) }
+    if s.pending != NONE && k == LIFETIME { return life_name(option/KINDS) }
+    if !library(s) || s.browser.active == 0 || s.browser.groups[s.browser.active].expandable {
+        return node_category(s.browser.groups,k)
+    }
+    ""
+}
+
+priv fn node_choices(s: State, w: f32, h: f32, row: f32, mut v: ui.View<Msg>) {
+    let count = s.browser.options.len()
+    let first = node_first(s.browser)
+    let rows = node_capacity(s)
+    let top = (first.to_f64()-s.browser.offset).to_f32()*row
+    let end = if count <= first+rows { count } else if top < 0.0 { first+rows+1 } else { first+rows }
+    let at = ui.ListAt { first,end,anchor:first,top,count,sticky:.None }
+    // A category is labelled once. Use the first visible row whose central
+    // 16 pt (icon and metadata) fit, even while the list is between rows.
+    let inset = (row-16.0)*0.5
+    let tag_first = if -top > inset { first+1 } else { first }
+    let tag_end = if row+top > inset { first+rows } else { end }
+    let area = if library(s) { NODE_MENU_W-NODE_INSET*2.0-NODE_GROUP_W-NODE_GAP } else { NODE_MENU_W-NODE_INSET*2.0 }
+    let list_h = row*(if library(s) || count > rows { rows } else { count }).to_f32()
+    v.row("choices",ui.Box { w:.Fixed(area),h:.Fixed(list_h),style:v.style(ui.Style {bg:.Some(rgb(26,26,27))}) }) { v =>
+        v.list("items",ui.Box {w:.Fill,h:.Fixed(list_h)},at) { v =>
+            for j in first..end {
+                let option = s.browser.options[j]
+                let k = option%KINDS
+                let name = title(k)
+                let detail = option_detail(s,option)
+                let active = s.cursor == j && !s.browser.in_groups && !s.browser.over_note
+                let tag = !library(s) || (j >= tag_first && j < tag_end &&
+                    (j == tag_first || option_detail(s,s.browser.options[j-1]) != detail))
+                let style = node_row_style(mut v,active,active,false)
+                v.row("node$option",ui.Box {h:.Fixed(row),style,align:.Center,pad:ui.Insets.xy(NODE_GAP,0.0),gap:NODE_GAP}) { v =>
+                    node_press(mut v,.Insert(option,w,h),if j == first { -top } else { 0.0 },
+                        if j == first+rows { row+top } else { 0.0 })
+                    v.describe_click_label("$name  $detail. ${node_explanation(s,option)}")
+                    node_icon(s,k,1.0,mut v)
+                    label(mut v,"name",name,ink(),13.0)
+                    let socket = shows_socket(s,option)
+                    if !socket { v.spacer("gap",.Fill,.Fixed(1.0)) }
+                    if tag && !detail.is_empty() {
+                        let text = if socket { "·  $detail" } else { detail.clone() }
+                        label(mut v,"detail",text,if active { accent(.Geometry) } else { muted() },if socket { 13.0 } else { 12.0 })
+                    }
+                }
+                v.on_input_masked(ui.InputMask.of(.Move),|move ev| {
+                    if ev.kind is .Move && !active { return .Send(.Nodes(.Hover(j))) }
+                    .Pass
+                })
+            }
+        }
+        if node_limit(s) > 0 { node_scrollbar(s,row,mut v) }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel),|move ev| {
+        if ev.kind is .Wheel { dy,precise,.. } {
+            let y = if ev.x >= ev.rect.w-NODE_TRACK { -1.0 } else { ev.y.to_f64()/row.to_f64() }
+            return .Send(.Nodes(.Wheel(dy.to_f64()/row.to_f64(),y,precise)))
+        }
+        .Pass
+    })
+}
+
+priv fn node_keys(s: State) -> str {
+    if s.browser.over_note { return "↵  Add note     Esc  Close" }
+    if s.browser.in_groups {
+        let g = s.browser.groups[s.browser.active]
+        if g.parent != NONE { return "←  Parent     ↑↓  Select     →  Nodes" }
+        if g.expandable && s.browser.expanded != s.browser.active { return "↑↓  Select     →  Expand     ↵  Browse" }
+        if g.expandable { return "←  Collapse     ↑↓  Select     →  Nodes" }
+        return "↑↓  Categories     →  Nodes"
+    }
+    if library(s) { return "←  Categories     ↑↓  Select     ↵  Add" }
+    if s.pending != NONE { return "↑↓  Select     ↵  Connect     Esc  Close" }
+    "↑↓  Select     ↵  Add     Esc  Close"
+}
+
+priv fn node_caption(s: State, option: u64) -> str {
+    if s.browser.over_note { return title(NOTE) }
+    if s.browser.in_groups { return s.browser.groups[s.browser.active].name.clone() }
+    let name = title(option%KINDS)
+    if shows_socket(s,option) { return "$name  ·  ${option_detail(s,option)}" }
+    name
+}
+
+// A hint that needs two lines reads more naturally when the second line
+// starts with a sentence. For a single long sentence, balance the lines.
+priv fn node_help_lines(mut v: ui.View<Msg>, text: str) -> Vec<str> {
+    let width = NODE_MENU_W-NODE_INSET*2.0
+    let font = ui.Font { size_pt:13.0 }
+    if v.measure_text(text,font) <= width { return [text.clone()] }
+    let split: u64 = 0
+    let best = NONE
+    for i in 1..text.len {
+        if text.byte(i) != 32 { continue }
+        let distance = if i*2 > text.len { i*2-text.len } else { text.len-i*2 }
+        let score = if text.byte(i-1) == 46 { distance } else { text.len+distance }
+        if score >= best || v.measure_text(text[0..i],font) > width || v.measure_text(text[i+1..text.len],font) > width { continue }
+        best = score
+        split = i
+    }
+    if split == 0 { return note_lines(mut v,text,font,width,2) }
+    [text[0..split].clone(),text[split+1..text.len].clone()]
+}
+
+priv fn node_help_bar(s: State, mut v: ui.View<Msg>) {
+    let linked = s.pending != NONE
+    let note = s.browser.over_note
+    let groups = s.browser.in_groups && !note
+    v.col("help",ui.Box { h:.Fixed(NODE_HELP),gap:4.0 }) { v =>
+        rule(mut v,"line")
+        if !s.note.is_empty() {
+            heading(mut v,"warning",s.note,13.0)
+        } else if s.browser.options.get_cloned(s.cursor) is .Some(option) {
+            let name = node_caption(s,option)
+            let summary = if note { node_hint(NOTE).summary } else if groups { category_hint(s.browser) } else { node_explanation(s,option) }
+            v.row("caption",ui.Box { h:.Fixed(20.0),align:.Center,gap:NODE_GAP }) { v =>
+                heading(mut v,"title",name,13.0)
+                v.describe_label("$name. $summary")
+                v.describe_live_polite()
+                if !linked && !note && !groups && node_limit(s) > 0 {
+                    label(mut v,"position","${s.cursor+1} of ${s.browser.options.len()}",muted(),12.0)
+                }
+                v.spacer("gap",.Fill,.Fixed(1.0))
+                label(mut v,"keys",node_keys(s),muted(),12.0)
+            }
+            let lines = node_help_lines(mut v,summary)
+            for j in 0..lines.len() { label(mut v,"line$j",lines[j],accent(.Geometry),13.0) }
+        } else {
+            let text = if linked { "No matching connections" } else { "No matching nodes" }
+            let hint = if s.query.is_empty() { "Press Esc to return to the board." }
+                else if linked { "Try another node or socket name, or clear the search." }
+                else { "Try a shorter name, or clear the search to browse categories." }
+            heading(mut v,"title",text,13.0)
+            label(mut v,"hint",hint,muted(),13.0)
+        }
+    }
+}
+
+priv fn node_prompt(s: State) -> str {
+    if s.pending >= s.patch.nodes.len() { return "Add node" }
+    let k = s.patch.nodes[s.pending].kind
+    if s.upstream { return "Connect to ${title(k)}  ·  ${port_name(k,s.lane)}" }
+    if k == LIFETIME { return "Connect from ${title(k)}  ·  ${life_name(s.lane)}" }
+    "Connect from ${title(k)}"
+}
+
+priv fn node_wire_count(s: State) -> str {
+    let n = s.browser.options.len()
+    let unit = if s.upstream { if n == 1 { "source" } else { "sources" } }
+        else { if n == 1 { "input" } else { "inputs" } }
+    if node_limit(s) > 0 { "${s.cursor+1} of $n $unit" } else { "$n $unit" }
+}
+
+priv fn node_search(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let linked = s.pending != NONE
+    let prompt = node_prompt(s)
+    if linked {
+        v.row("wire",ui.Box { h:.Fixed(node_row_height(h,true)-NODE_GAP),align:.Center,justify:.SpaceBetween }) { v =>
+            heading(mut v,"title",prompt,15.0)
+            label(mut v,"count",node_wire_count(s),muted(),12.0)
+        }
+    }
+    v.row("search",ui.Box { h:.Fixed(NODE_HEAD),align:.Center,gap:NODE_INSET }) { v =>
+        if !linked { heading(mut v,"title",prompt,15.0) }
+        let field = v.style(ui.Style { bg:.Some(rgb(18,18,19)),border:.Some(rgb(81,85,95)),border_w:1.0,font:ui.Font {size_pt:13.0} })
+        let placeholder = if !linked { "Search all $KINDS nodes" } else if s.upstream { "Search compatible nodes" } else { "Search nodes or inputs" }
+        v.field("query",placeholder,s.query,ui.FieldSpec {style:field},|move q| .Search(move q))
+        v.describe_label(placeholder)
+        // Field-owned bindings win over the Mac's single-line caret keys.
+        for key in [ui.KeyIn.Down,.Up,.PageDown,.PageUp,.Home,.End] {
+            v.on_key(key,ui.Mods {},.Nodes(.Navigate(key)))
+        }
+        if library(s) {
+            v.on_key(.Left,ui.Mods {},.Nodes(.Navigate(.Left)))
+            v.on_key(.Right,ui.Mods {},.Nodes(.Navigate(.Right)))
+        }
+        v.on_key(.Tab,ui.Mods {},.Nodes(.Navigate(.Tab)))
+        v.on_key(.Tab,ui.Mods {shift:true},.Nodes(.Navigate(if library(s) { .Tab } else { .Up })))
+        if !s.query.is_empty() {
+            button(mut v,"clear","Clear",60.0,.Nodes(.Clear),false)
+            node_press(mut v,.Nodes(.Clear))
+        } else if !linked {
+            let hover = s.browser.over_note
+            v.row("note",ui.Box { h:.Fixed(NODE_HEAD),w:.Fixed(60.0),style:node_row_style(mut v,hover,hover,true),align:.Center,justify:.Center,gap:6.0 }) { v =>
+                node_press(mut v,.Insert(NOTE,w,h))
+                v.describe_click_label("Add note. ${node_hint(NOTE).summary}")
+                node_icon(s,NOTE,1.0,mut v)
+                label(mut v,"name","Note",ink(),13.0)
+            }
+            v.on_input_masked(ui.InputMask.of(.Move).with(.Leave),|move ev| {
+                if ev.kind is .Move && !hover { return .Send(.Nodes(.Note(true))) }
+                if ev.kind is .Leave && hover { return .Send(.Nodes(.Note(false))) }
+                .Pass
+            })
+        }
+    }
+}
+
+priv fn node_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let origin = node_menu_origin(s,w,h)
+    let row = node_row_height(h,s.pending != NONE)
+    let shade = v.style(ui.Style { overlay:true,blocks_input:true,bg:.Some(rgb(6,6,7).with_alpha(0.44)) })
+    let panel = v.style(ui.Style { overlay:true,blocks_input:true, bg:.Some(rgb(35,35,36)),border:.Some(rgb(81,85,95)),border_w:1.0,
+        shadow_blur:14.0,shadow_dy:6.0,shadow_alpha:0.28 })
+    v.col("dialog",ui.Box { w:.Fill,h:.Fill,pad:ui.Insets {left:origin.x,top:origin.y},style:shade }) { v =>
+        v.on_click(.Escape)
+        v.describe_click_label("Close the node menu")
+        v.col("palette",ui.Box { w:.Fixed(NODE_MENU_W),h:.Hug,style:panel,pad:ui.Insets.all(NODE_INSET),gap:NODE_GAP }) { v =>
+            v.on_click(.Nodes(.Focus))
+            v.describe_dialog()
+            v.describe_pane_title(node_prompt(s))
+            v.key(.Escape,ui.Mods {},.Escape)
+            v.key(.Enter,ui.Mods {},.Choose(w,h))
+            node_search(s,w,h,mut v)
+            if !s.browser.options.is_empty() {
+                v.row("body",ui.Box { h:.Hug,gap:NODE_GAP }) { v =>
+                    if library(s) { category_list(s,row,mut v) }
+                    node_choices(s,w,h,row,mut v)
+                }
+            }
+            node_help_bar(s,mut v)
+        }
+    }
+}
