@@ -19,6 +19,7 @@ priv struct Motion {
 
 priv fn motion_bytes(m:Motion) -> u64 {
     // Keep in sync with the float4 layout of MotionSample and PlacedMotion.
+    if m.mode==LIQUID_BUFFER {return LIQUID_BYTES+2*LIQUID_GRID}
     if m.mode==PEEL_BUFFER {return m.items*PEEL_BYTES}
     m.scratch+m.items*(if m.mode == PLACEMENTS { 80 } else if m.mode == MODEL_SITES { 64 } else { 32 })
 }
@@ -40,6 +41,7 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     }
     if !pose_draw(mut gpu,cb,mesh.cage,path,slot,mut next) {return false}
     if m.mode == 0 || m.items == 0 { return true }
+    if m.mode==LIQUID_BUFFER {return pour_draw(mut gpu,cb,mesh,u,path,slot,mut next)}
     if m.mode == MODEL_SITES {
         // All leaves of the same joined prototype use identical placements.
         // Share the actual Metal buffer, including density masks and motion.
@@ -136,6 +138,7 @@ float4 settle(device MotionSample &s,float4 target,float4 step) {
 
 ${model_shader()}
 ${peel_shader()}
+${liquid_shader()}
 kernel void easeMotion(uint i [[thread_position_in_grid]],constant Params &u [[buffer(0)]],
     constant float *d [[buffer(1)]],constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
     constant float *shot [[buffer(4)]],device float4 *records [[buffer(5)]],constant float4 &step [[buffer(6)]],

@@ -1,0 +1,101 @@
+namespace vessel
+
+// Keep the baked rest field keyed to asset contents (shared across copies)
+// and the generated geometry keyed to a particular draw and view.
+priv fn shell_storage(layers:Vec<LayerHistory>,mesh:PackedMesh) -> Option<Obj> {
+    for h in layers {
+        if h.motion.mode==DISTANCE_BUFFER && h.cage_key==mesh.key {return .Some(h.texture)}
+    }
+    .None
+}
+
+priv struct LiquidPipes {
+    clear:Option<Obj>=.None
+    scan:Option<Obj>=.None
+    fill:Option<Obj>=.None
+    pour:Option<Obj>=.None
+    bed:Option<Obj>=.None
+    extract:Option<Obj>=.None
+    seal:Option<Obj>=.None
+}
+priv fn close_liquid(l:LiquidPipes) needs {Metal} {
+    if l.clear is .Some(pipe) {Metal.release(pipe)}
+    if l.scan is .Some(pipe) {Metal.release(pipe)}
+    if l.fill is .Some(pipe) {Metal.release(pipe)}
+    if l.pour is .Some(pipe) {Metal.release(pipe)}
+    if l.bed is .Some(pipe) {Metal.release(pipe)}
+    if l.extract is .Some(pipe) {Metal.release(pipe)}
+    if l.seal is .Some(pipe) {Metal.release(pipe)}
+}
+
+priv fn shell_bake(mut gpu:Renderer,cb:Obj,m:Mesh,positions:Obj,indices:Obj,field:Obj) -> bool needs {Metal} {
+    if gpu.liquid.clear.is_none() {gpu.liquid.clear=compute_pipeline(gpu.device,gpu.library,c"clearShell")}
+    if gpu.liquid.scan.is_none() {gpu.liquid.scan=compute_pipeline(gpu.device,gpu.library,c"scanShell")}
+    if gpu.liquid.fill.is_none() {gpu.liquid.fill=compute_pipeline(gpu.device,gpu.library,c"fillShell")}
+    let .Some(clear)=gpu.liquid.clear else {return false}
+    let .Some(scan)=gpu.liquid.scan else {return false}
+    let .Some(fill)=gpu.liquid.fill else {return false}
+    let .Some(bufs)=Metal.scratch(gpu.device,8*LIQUID_GRID,32) else {return false}
+    defer Metal.release(bufs)
+    let c=Metal.compute(cb)
+    defer Metal.end(c)
+    Metal.setCompute(c,clear)
+    Metal.dataBuffer(c,bufs,0,0)
+    Metal.dispatch(c,Size3 {width:LIQUID_GRID,height:1},Size3 {width:128,height:1})
+    Metal.setCompute(c,scan)
+    Metal.dataBuffer(c,positions,0,1)
+    Metal.dataBuffer(c,indices,0,2)
+    Metal.computeValues(c,std.buf.slice<f32>(m.data,0,24),96,3)
+    Metal.dispatch(c,Size3 {width:32*m.motion.items,height:1},Size3 {width:32,height:1})
+    Metal.setCompute(c,fill)
+    Metal.dataBuffer(c,field,0,1)
+    Metal.dispatch(c,Size3 {width:LIQUID_N*LIQUID_N,height:1},Size3 {width:64,height:1})
+    true
+}
+
+priv fn pour_draw(mut gpu:Renderer,cb:Obj,m:Mesh,u:Uniforms,path:u64,slot:u64,mut next:Vec<LayerHistory>) -> bool needs {Metal} {
+    if gpu.liquid.pour.is_none() {gpu.liquid.pour=compute_pipeline(gpu.device,gpu.library,c"pour")}
+    if gpu.liquid.bed.is_none() {gpu.liquid.bed=compute_pipeline(gpu.device,gpu.library,c"clipBed")}
+    if gpu.liquid.extract.is_none() {gpu.liquid.extract=compute_pipeline(gpu.device,gpu.library,c"extractSurface")}
+    if gpu.liquid.seal.is_none() {gpu.liquid.seal=compute_pipeline(gpu.device,gpu.library,c"sealSurface")}
+    let .Some(pour)=gpu.liquid.pour else {return false}
+    let .Some(bed)=gpu.liquid.bed else {return false}
+    let .Some(extract)=gpu.liquid.extract else {return false}
+    let .Some(seal)=gpu.liquid.seal else {return false}
+    let .Some(mesh)=posed_cage(next,m.cage,path,slot) else {return false}
+    let .Some(indices)=cage_storage(next,m.cage) else {return false}
+    if shell_storage(next,m.cage).is_none() {
+        let field=if shell_storage(gpu.trails,m.cage) is .Some(old) {Metal.retain(old)} else {
+            let .Some(fresh)=Metal.scratch(gpu.device,2*LIQUID_GRID,32) else {return false}
+            if !shell_bake(mut gpu,cb,m,mesh,indices,fresh) {Metal.release(fresh);return false}
+            fresh
+        }
+        next.push(LayerHistory {path,slot,motion:Motion {mode:DISTANCE_BUFFER},texture:field,cage_key:m.cage.key.clone()})
+    }
+    let .Some(field)=shell_storage(next,m.cage) else {return false}
+    let saved:Option<Obj>=for h in gpu.trails {
+        if h.motion.mode==LIQUID_BUFFER && h.path==path && h.slot==slot {break Option.Some(Metal.retain(h.texture))}
+    } else {Metal.scratch(gpu.device,LIQUID_BYTES,32)}
+    let .Some(storage)=saved else {return false}
+    next.push(LayerHistory {path,slot,motion:m.motion.clone(),texture:storage})
+    let c=Metal.compute(cb)
+    defer Metal.end(c)
+    Metal.dataBuffer(c,storage,0,0)
+    Metal.dataBuffer(c,field,0,1)
+    let width=LIQUID_N-2*std.buf.get(m.data,26).to_u64()
+    let depth=LIQUID_N-2*std.buf.get(m.data,27).to_u64()
+    Metal.computeValues(c,std.buf.slice<f32>(m.data,0,29),116,3)
+    Metal.computeParams(c,u,48,4)
+    Metal.bind(c,gpu.lattice,1)
+    Metal.setCompute(c,pour)
+    Metal.dispatch(c,Size3 {width,height:LIQUID_H,depth},Size3 {width:16,height:4,depth:2})
+    Metal.setCompute(c,bed)
+    Metal.dataBuffer(c,mesh,0,1)
+    Metal.dataBuffer(c,indices,0,2)
+    Metal.dispatch(c,Size3 {width:m.motion.items,height:1},Size3 {width:64,height:1})
+    Metal.setCompute(c,extract)
+    Metal.dispatch(c,Size3 {width:width-1,height:LIQUID_H-1,depth:depth-1},Size3 {width:16,height:4,depth:2})
+    Metal.setCompute(c,seal)
+    Metal.dispatch(c,Size3 {width:1,height:1},Size3 {width:1,height:1})
+    true
+}

@@ -93,6 +93,8 @@ priv shareable extern service Metal {
     @objc("setVertexBuffer:offset:atIndex:") fn vertexBuffer(enc: Obj, data: Obj, offset: u64, index: u64)
     @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:")
     fn indexed(enc: Obj, primitive: u64, count: u64, indexType: u64, indices: Obj, offset: u64, instances: u64)
+    @objc("drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:")
+    fn indirect(enc:Obj,primitive:u64,indexType:u64,indices:Obj,offset:u64,args:Obj,base:u64)
     @objc("endEncoding") fn end(enc: Obj)
     @objc("computeCommandEncoder") fn compute(cb: Obj) -> Obj
     @objc("newBufferWithLength:options:") fn scratch(device: Obj,length: u64,options: u64) -> Option<Obj>
@@ -122,6 +124,7 @@ priv linear struct Renderer {
     follower: Option<Obj> = .None
     skinner: Option<Obj> = .None
     peeler:Option<Obj> = .None
+    liquid:LiquidPipes=LiquidPipes {}
     face_scan: Option<Obj> = .None
     spacing: Option<Obj> = .None
     models: Option<ModelPipelines> = .None
@@ -369,10 +372,11 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if paint.plain is .Some(pipe) {Metal.release(pipe)}
     if paint.placed is .Some(pipe) {Metal.release(pipe)}
     if skinner is .Some(pipe) {Metal.release(pipe)}
+    close_liquid(liquid)
     if peeler is .Some(pipe) {Metal.release(pipe)}
     if follower is .Some(pipe) { Metal.release(pipe) }
     if face_scan is .Some(pipe) { Metal.release(pipe) }
@@ -461,7 +465,10 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
     } else if mesh.vertices > 0 {
         let gas = mapped && std.buf.get(mesh.data,379) == 4.0 && std.buf.get(mesh.data,PAINT) > 0.0 && std.buf.get(mesh.data,356) > 0.0
         let diffuse = mesh.style.cel[0]>0.0 || (std.buf.get(mesh.data,354) >= 0.88 && std.buf.get(mesh.data,355) <= 0.03)
-        if mapped && !gas && mesh.style.cel[0]>0.0 && gpu.coverage.is_some() {
+        // Shading the moving grid once at the covered centroid keeps fine
+        // marble grain from running four copies per pixel. The contour
+        // still gets all four depth and coverage samples.
+        if mapped && !gas && paint_coverage(mesh) && gpu.coverage.is_some() {
             let .Some(pipe)=if packed_draw(mesh) {gpu.paint.placed} else {gpu.paint.plain} else {return false}
             Metal.setRender(r,pipe)
         } else if packed_draw(mesh) && gpu.models is .Some(m) {
@@ -489,16 +496,19 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
         if mapped { Metal.fragmentBuffer(r,storage,0,1) }
         Metal.release(storage)
     }
-    draw_sites(r,gpu,mesh,count,shape)
+    draw_sites(r,gpu,mesh,count,shape,storage)
     if !shadow && picker.is_none() && mesh.style.thickness>0.0 {
-        draw_hull(r,gpu,mesh,count,shape,u)
+        draw_hull(r,gpu,mesh,count,shape,storage,u)
     }
     true
 }
 
-priv fn draw_sites(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj) needs {Metal} {
+priv fn draw_sites(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj,storage:Obj) needs {Metal} {
     // Point sprites need one vertex per sample. Keep trail layers in their original order.
     if mesh.vertices == 0 { Metal.draw(r,0,0,count,1) }
+    else if mesh.motion.mode==LIQUID_BUFFER {
+        Metal.indirect(r,3,1,storage,LIQUID_OFFSET,storage,0)
+    }
     else if mesh.motion.mode==PEEL_BUFFER {
         Metal.draw(r,3,0,mesh.vertices*(if std.buf.get(mesh.data,20)>0.0 {8} else {1}),count)
     }

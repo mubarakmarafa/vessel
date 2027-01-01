@@ -1004,6 +1004,7 @@ struct Surface {
     float3 centroid [[centroid_perspective]];
     float3 objectNormal;
     float3 paintCoord [[centroid_perspective]];
+    float glaze;
 };
 struct Site { float3 center; float fit, scale, spin, radius; bool visible; };
 Site placement(uint id,constant Params &u,constant float *d,constant float *samples,
@@ -1184,11 +1185,18 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
     constant float* shot [[buffer(4)]],device const float4 *motion [[buffer(5)]],
     constant float &mode [[buffer(6)]],device const float4 *mesh [[buffer(7)]],
     device const float4 *original [[buffer(8)]],texture3d<half> lattice [[texture(1)]]) {
-    if(u.operation==$HULL_OUTLINE && mode!=$PEEL_BUFFER) v=hullVertex(v,d);
+    if(u.operation==$HULL_OUTLINE && mode!=$PEEL_BUFFER && mode!=$LIQUID_BUFFER) v=hullVertex(v,d);
     float3 center=0,normal,pattern,objectNormal;
     bool visible=true;
     float3 p;
-    if(mode==$PEEL_BUFFER) {
+    float wet=0.,blend=0.;
+    uint2 ends=0;
+    if(mode==$LIQUID_BUFFER) {
+        wet=liquidVertex(v,*(device const Liquid *)motion,mesh,(device const uint *)original,d,u.time,pattern,objectNormal,ends,blend);
+        p=transformPosition(d+308,pattern*d[300]);
+        normal=transformVector(d+308,objectNormal);
+        p=deform(p,normal,p,false,uint(d[373]),uint(d[374]),0,u.time,d,samples,ram,lattice);
+    } else if(mode==$PEEL_BUFFER) {
         visible=flakeCorner(motion,d,v,id,p,normal,pattern,objectNormal);
     } else if(mode==$MODEL_SITES) {
         p=modelTarget(v,id,u,d,samples,ram,shot,lattice,(device const ModelSite *)motion,mesh,normal,center,pattern,objectNormal,visible);
@@ -1198,6 +1206,39 @@ vertex Surface placedSolid(uint v [[vertex_id]],uint id [[instance_id]],
     }
     if(!visible) return {float4(2,2,2,1),0,0,0,0,0,0,0,float2(0),0,0};
     Surface s=finishSurface(id,u,d,samples,ram,shot,lattice,p,normal,pattern,pattern,center,objectNormal,siteFactor(id,d));
+    if(mode==$LIQUID_BUFFER) {
+        s.smoothness=1.;
+        if(d[2]>0. && u.operation>=0. && u.operation!=$HULL_OUTLINE) {
+            // The cut edge interpolates the bind material and UVs at
+            // exactly the same fraction as the clipped position. Newly
+            // formed sections have no UVs and take the base pigment.
+            uint a=8*ends.x,b=8*ends.y;
+            float4 base=mix(original[a+5],original[b+5],blend);
+            float4 uv=mix(original[a+6],original[b+6],blend);
+            float4 glow=mix(original[a+7],original[b+7],blend);
+            uint packedFinish=uint(glow.w);
+            s.albedo=base.xyz;
+            s.finish.xy=float2(packedFinish&1023u,packedFinish>>10)/1023.;
+            s.pattern=float3(uv.xy,0);
+            s.siteTime=v<liquidBase ? float2(0) : uv.zw;
+            s.centroid.x=v<liquidBase ? 1. : base.a;
+            s.objectNormal=v<liquidBase ? float3(0) : glow.xyz;
+        }
+        if(wet>0. && u.operation>=0. && u.operation!=$HULL_OUTLINE) {
+            float3 dye=customColor(d[20]);
+            float gleam=fractalNoise(pattern,d[16]*1.8,u.time*d[14]*.72,3,lattice);
+            float turn=d[18]*clamp(gleam*2.1-.18,-1.f,1.f);
+            float3 stain=mix(dye,customColor(d[24]),max(0.f,-turn));
+            stain=mix(stain,customColor(d[25]),max(0.f,turn));
+            // Thin, strongly lit patches read as coloured glass rather
+            // than a dark solid with a small white highlight.
+            s.albedo=mix(s.albedo,stain,wet);
+            s.finish.xy=mix(s.finish.xy,float2(.639-.606*d[17],.028),wet);
+            s.emission.x+=wet*(.085+.145*saturate(gleam+.35));
+            s.glaze=wet;
+        }
+        return s;
+    }
     if(d[0]==$MODEL_3D && u.operation>=0.) {
         s.smoothness=mesh[2*v+1].w;
         if(d[2]>0.) {
@@ -1397,12 +1438,12 @@ float4 lightTexture(Surface s,depth2d<float> shadowMap,float4 cel,constant Light
                     constant float *ram,texture3d<half> lattice) {
     uint id=uint(s.siteTime.x);
     float time=s.siteTime.y;
-    if(d[$PAINT]>0) s.albedo=materialRamp(s.albedo,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
+    if(d[$PAINT]>0) s.albedo=mix(materialRamp(s.albedo,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d)),s.albedo,s.glaze);
     uint count=uint(d[$PAINT+3]);
     float h=0;
     if(count>0) {
         uint start=$MODIFIERS+uint(d[374])*$WARP_FLOATS;
-        h=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
+        h=(1.-s.glaze)*d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice,float2(0.),siteFactor(id,d));
     }
     return litSurface(s,shadowMap,count>0,h,lights,environment,cel);
 }

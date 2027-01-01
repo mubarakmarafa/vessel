@@ -104,6 +104,14 @@ fragment float4 paintPBR(Surface s [[stage_in]],depth2d<float> shadowMap [[textu
     if(info[4]!=0) rough=coatingField(info[4],$MAP_FIELDS,s,info,samples,ram,lattice);
     if(info[5]!=0) metal=coatingField(info[5],${MAP_FIELDS+MAP_PROGRAM},s,info,samples,ram,lattice);
 
+    // Wet film covers the base finish and fills the recesses of the
+    // dry material. The underlying maps still show through as it thins.
+    if(s.glaze>0.) {
+        base=mix(base,s.albedo,s.glaze);
+        rough=mix(rough,s.finish.x,s.glaze);
+        metal=mix(metal,s.finish.y,s.glaze);
+        ao=mix(ao,1.,s.glaze);
+    }
     float3 dx=dfdx(s.view),dy=dfdy(s.view);
     float3 V=normalize(float3(0,0,4.5)-s.view);
     float3 face=cross(dx,dy);
@@ -127,6 +135,7 @@ fragment float4 paintPBR(Surface s [[stage_in]],depth2d<float> shadowMap [[textu
             float height=d[$PAINT+2]*fieldValueAt(start,count,id,time,s.pattern,d,samples,ram,lattice);
             slope-=float2(dfdx(height),dfdy(height));
         }
+        slope*=1.-s.glaze;
         if(abs(det)>1.e-12 && any(slope!=0)) N=normalize(N+(a*slope.x+b*slope.y)*scale/det);
     }
     // Widen specular highlights on small, rapidly changing normals.

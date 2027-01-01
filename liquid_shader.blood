@@ -1,0 +1,302 @@
+namespace vessel
+
+// A narrow signed distance field at rest. Each triangle contributes a
+// closest distance and a winding change to the columns it crosses. Match
+// shared edges exactly on a fixed sub-voxel lattice with a half-open rule.
+priv fn shell_shader() -> str {
+    """
+constant uint shellN=$LIQUID_N, shellH=$LIQUID_H, shellSize=$LIQUID_GRID;
+constant float shellScale=float(shellN)*.5, shellMid=shellScale-.5;
+constant float shellRange=float($LIQUID_RADIUS);
+uint shellID(uint3 q) {return q.x+shellN*(q.y+q.z*shellN);}
+kernel void clearShell(device atomic_uint *m [[buffer(0)]],uint i [[thread_position_in_grid]]) {
+    atomic_store_explicit(m+i,as_type<uint>(shellRange*shellRange),memory_order_relaxed);
+    atomic_store_explicit(m+i+shellSize,0u,memory_order_relaxed);
+}
+int signedSide(int2 a,int2 b) { return a.x*b.y-a.y*b.x; }
+bool ownsEdge(int2 a,int2 b,int side) {
+    return side>0 || (side==0 && (a.y<b.y || (a.y==b.y && a.x>b.x)));
+}
+float segmentD2(float3 r,float3 v,float inv) {
+    float3 q=r-clamp(dot(r,v)*inv,0.f,1.f)*v;
+    return dot(q,q);
+}
+kernel void scanShell(device atomic_uint *m [[buffer(0)]],device const float4 *positions [[buffer(1)]],
+        device const uint *indices [[buffer(2)]],constant float *d [[buffer(3)]],
+        uint tri [[threadgroup_position_in_grid]],uint lane [[thread_index_in_threadgroup]]) {
+    uint first=uint(d[22])+tri*3;
+    float3 a=positions[2*indices[first]].xyz*shellScale+shellMid;
+    float3 b=positions[2*indices[first+1]].xyz*shellScale+shellMid;
+    float3 c=positions[2*indices[first+2]].xyz*shellScale+shellMid;
+    float3 lo=min(a,min(b,c)),hi=max(a,max(b,c));
+    if(!all(lo>=1.) || !all(hi<float(shellN-1))) return;
+    int2 A=int2(round(128.*a.xy)),B=int2(round(128.*b.xy)),C=int2(round(128.*c.xy));
+    int det=signedSide(B-A,C-A);
+    if(det!=0) {
+        int2 start=int2(floor(lo.xy)),span=int2(ceil(hi.xy))+1-start;
+        bool reversed=det<0;
+        if(reversed) {int2 t=B; B=C; C=t; float3 q=b; b=c; c=q;}
+        for(uint i=lane;i<uint(span.x*span.y);i+=32) {
+            int2 xy=start+int2(i%uint(span.x),i/uint(span.x));
+            int2 p=xy*128;
+            int x=signedSide(C-B,p-B),y=signedSide(A-C,p-C),z=signedSide(B-A,p-A);
+            if(!ownsEdge(B,C,x) || !ownsEdge(C,A,y) || !ownsEdge(A,B,z)) continue;
+            float depth=dot(float3(x,y,z),float3(a.z,b.z,c.z))/float(abs(det));
+            uint3 q=uint3(uint2(xy),uint(clamp(ceil(depth),0.f,float(shellN-1))));
+            atomic_fetch_add_explicit(m+shellSize+shellID(q),reversed ? 1u : ~0u,memory_order_relaxed);
+        }
+    }
+    float3 ab=b-a,bc=c-b,ca=a-c,n=cross(ab,c-a);
+    float n2=dot(n,n);
+    if(n2<1.e-21f) return;
+    n*=rsqrt(n2);
+    float3 inv=1./max(float3(dot(ab,ab),dot(bc,bc),dot(ca,ca)),float3(1.e-18));
+    float3 na=cross(n,ab),nb=cross(n,bc),nc=cross(n,ca);
+    uint3 start=uint3(max(ceil(lo-shellRange),0.f));
+    uint3 span=uint3(min(floor(hi+shellRange),float(shellN-1)))+1-start;
+    for(uint i=lane;i<span.x*span.y*span.z;i+=32) {
+        uint3 q=start+uint3(i%span.x,(i/span.x)%span.y,i/(span.x*span.y));
+        float3 f=float3(q),r=f-a;
+        float h=dot(r,n);
+        if(abs(h)>=shellRange) continue;
+        float d2=h*h;
+        if(dot(na,r)<0 || dot(nb,f-b)<0 || dot(nc,f-c)<0) {
+            d2=min(segmentD2(r,ab,inv.x),min(segmentD2(f-b,bc,inv.y),segmentD2(f-c,ca,inv.z)));
+        }
+        if(d2<shellRange*shellRange)
+            atomic_fetch_min_explicit(m+shellID(q),as_type<uint>(d2),memory_order_relaxed);
+    }
+}
+kernel void fillShell(device const uint *m [[buffer(0)]],device half *sdf [[buffer(1)]],
+                      uint xy [[thread_position_in_grid]]) {
+    uint winding=0;
+    for(uint z=0;z<shellN;z++) {
+        uint i=xy+z*shellN*shellN;
+        winding+=m[shellSize+i];
+        sdf[i]=half((winding==0 ? 1. : -1.)*sqrt(as_type<float>(m[i]))/shellScale);
+    }
+}
+"""
+}
+
+// Indirect draw storage, tightly packed after a 256-byte header. The
+// top part of the source mesh is replaced with a dual grid. Each crossed
+// lattice edge emits one oriented quad joining its four adjacent cells.
+// The lower part reuses the original triangles, clipped where the two
+// surfaces overlap. No vertex count or positions travel back to the CPU.
+priv fn liquid_shader() -> str {
+    """
+${shell_shader()}
+struct Liquid {
+    atomic_uint count;
+    uint instanceCount,indexStart,baseVertex,baseInstance;
+    uint pad[59];
+    half2 samples[$LIQUID_CELLS];
+    uint2 vertices[$LIQUID_CELLS];
+    uint indices[$LIQUID_INDICES];
+};
+constant uint liquidBase=$LIQUID_CELLS;
+constant uint liquidCut=liquidBase+3*$LIQUID_TRIANGLES;
+constant uint liquidLimit=$LIQUID_INDICES;
+float frontY(constant float *d) {return (2.*d[12]-1.)*(d[21]+.215);}
+int firstRow(constant float *d) {return int(floor(frontY(d)*shellScale+shellMid))-int(shellH/2);}
+// A low-frequency bend common to the trim and the wet front allows
+// different sides to emerge at different times, even with Flow paused.
+float tide(float3 p,constant float *d,float time) {
+    float height=frontY(d);
+    float phase=time*d[14]+d[19]*1.618;
+    float wave=sin(dot(p.xz,float2(5.1,3.5))*d[28]+.91*phase-2.*height);
+    float bend=sin(dot(p.xz,float2(4.,-6.5))*d[28]-.69*phase+4.*height);
+    float fade=smoothstep(.0,.135,min(d[12],1.-d[12]));
+    return height+fade*d[15]*(.142*wave+.085*bend);
+}
+float bedY(float3 p,constant float *d,float time) {return tide(p,d,time)-.141;}
+uint sheetID(uint3 q) {return q.x+shellN*(q.y+shellH*q.z);}
+float3 sheetPos(float3 q,constant float *d) {
+    q.y+=float(firstRow(d));
+    return (q-shellMid)/shellScale;
+}
+kernel void pour(device Liquid &pool [[buffer(0)]],device const half *sdf [[buffer(1)]],
+          constant float *d [[buffer(3)]],constant Params &u [[buffer(4)]],
+          texture3d<half> lattice [[texture(1)]],uint3 q [[thread_position_in_grid]]) {
+    if(all(q==uint3(0))) {
+        atomic_store_explicit(&pool.count,0u,memory_order_relaxed);
+        pool.instanceCount=1;pool.indexStart=0;pool.baseVertex=0;pool.baseInstance=0;
+    }
+    // Leave two empty samples on every face of the dispatched
+    // volume. Extraction uses neighbour cells and centred gradients.
+    uint3 inset=uint3(uint(d[26]),0,uint(d[27]));
+    uint3 end=uint3(shellN,shellH,shellN)-2*inset;
+    bool margin=any(q<2u)||any(q+2u>=end);
+    q+=inset;
+    uint i=sheetID(q);
+    int y=int(q.y)+firstRow(d);
+    if(margin || y<1 || y>=int(shellN)-1 || d[12]<=0. || d[12]>=1.) {
+        pool.samples[i]=half2(.125h,0);
+        return;
+    }
+    float shape=float(sdf[shellID(uint3(q.x,uint(y),q.z))]);
+    float3 p=sheetPos(float3(q),d);
+    float level=p.y-tide(p,d,u.time);
+    if(shape>=.1249 || abs(level)>.271) {
+        pool.samples[i]=half2(.125h,0);
+        return;
+    }
+    float freq=max(.25,d[16]),phase=u.time*d[14];
+    float3 seed=(float3(fieldRandom(1,uint(d[19])),fieldRandom(2,uint(d[19])),fieldRandom(3,uint(d[19])))-.5)*24.;
+    float3 st=p*freq+seed;
+    float flow=fractalNoise(st,.76,phase,2,lattice);
+    float waves=fractalNoise(st+float3(flow*.53,0,flow*.48),1.52,phase*.79,2,lattice);
+    float tongue=fractalNoise(float3(st.x*1.42+.4*flow,st.y*.27,st.z*1.42-.35*flow),1.55,-phase*.42,1,lattice);
+    float tn=clamp(flow*.88+waves*.67+sin(st.x+1.2*st.z+phase)*.19,-1.,1.);
+    float ripples=tn*d[15];
+    float plane=level-.109*ripples;
+    float base=level+.141;
+    float running=.64*flow+1.46*tongue;
+    // Deep eddies carry wet pigment further down the side while small
+    // neighboring sections are already dry. The two surfaces overlap
+    // inside the band and never meet along a straight horizontal ring.
+    float stain=plane+.182*d[15]*running;
+    float lip=1.-smoothstep(.0,.157,abs(stain+.019));
+    float run=d[15]*smoothstep(.15,.68,tongue+.37*flow);
+    lip=max(lip,run*(1.-smoothstep(.122,.21,-level)));
+    float hill=clamp(.44+.91*d[15]*tongue+.46*ripples,.14,1.);
+    float swell=d[13]*(.016+.079*hill)*lip;
+    float overlap=.019*(1.-smoothstep(.027,.074,abs(base)));
+    float sink=.126*(1.-smoothstep(-.248,-.174,level));
+    float outer=shape-min(.111,overlap+swell)+sink;
+    float radius=.021+.041*d[13];
+    float join=max(0.,radius-abs(outer-plane))/radius;
+    float field=max(outer,plane)+.25*radius*join*join;
+    field=max(field,-level-.262);
+    float wet=max(smoothstep(-.06,-.026,plane),max(smoothstep(.005,.024,swell),smoothstep(-.088,-.049,stain)));
+    pool.samples[i]=half2(field,wet);
+}
+uint nextCorner(uint j) {return j-j%3+(j+1)%3;}
+// Clip the original triangles at their shared, gently curved boundary. An index
+// crossing the seam encodes the source edge for exact interpolation.
+kernel void clipBed(device Liquid &pool [[buffer(0)]],device const float4 *positions [[buffer(1)]],
+          device const uint *indices [[buffer(2)]],constant float *d [[buffer(3)]],
+          constant Params &u [[buffer(4)]],uint tri [[thread_position_in_grid]]) {
+    uint start=tri*3,first=uint(d[22])+start;
+    uint ids[3]; bool below[3];
+    for(uint j=0;j<3;++j) {
+        ids[j]=indices[first+j];
+        float3 p=positions[ids[j]*2].xyz;
+        below[j]=p.y<=bedY(p,d,u.time);
+    }
+    uint polygon[4],n=0;
+    for(uint j=0;j<3;++j) {
+        if(below[j]) polygon[n++]=liquidBase+ids[j];
+        if(below[j]!=below[(j+1)%3]) polygon[n++]=liquidCut+start+j;
+    }
+    if(n<3) return;
+    uint offset=atomic_fetch_add_explicit(&pool.count,(n-2)*3,memory_order_relaxed);
+    if(offset+(n-2)*3>liquidLimit) return;
+    pool.indices[offset]=polygon[0];
+    pool.indices[offset+1]=polygon[1];
+    pool.indices[offset+2]=polygon[2];
+    if(n>3) {
+        pool.indices[offset+3]=polygon[0];pool.indices[offset+4]=polygon[2];pool.indices[offset+5]=polygon[3];
+    }
+}
+float3 liquidGradient(device const Liquid &pool,uint i) {
+    constexpr uint y=$LIQUID_N,z=$LIQUID_N*$LIQUID_H;
+    return float3(pool.samples[i+1].x-pool.samples[i-1].x,
+                  pool.samples[i+y].x-pool.samples[i-y].x,
+                  pool.samples[i+z].x-pool.samples[i-z].x);
+}
+kernel void extractSurface(device Liquid &pool [[buffer(0)]],constant float *d [[buffer(3)]],uint3 q [[thread_position_in_grid]]) {
+    q+=uint3(uint(d[26]),0,uint(d[27]));
+    constexpr uint y=$LIQUID_N,z=$LIQUID_N*$LIQUID_H;
+    constexpr uint corner[8]={0,1,y,y+1,z,z+1,y+z,y+z+1};
+    uint cell=sheetID(q);
+    half2 value[8];
+    uint mask=0;
+    for(uint j=0;j<8;j++) {
+        value[j]=pool.samples[cell+corner[j]];
+        if(value[j].x<0) mask|=1u<<j;
+    }
+    if(mask==0 || mask==255) return;
+    float3 sum=0;
+    float weight=0;
+    constexpr uint steps[3]={1,y,z};
+    for(uint axis=0;axis<3;axis++) {
+        uint bit=1u<<axis;
+        for(uint first=0;first<8;first++) {
+            if(first&bit) continue;
+            uint next=first+bit;
+            if(((mask>>first)^(mask>>next))&1) {
+                float a=float(value[first].x),b=float(value[next].x);
+                float3 point=float3(first&1,(first>>1)&1,first>>2);
+                point[axis]=saturate(a/(a-b));
+                sum+=point;
+                weight+=1.;
+            }
+        }
+        if(((mask>>bit)^mask)&1) {
+            uint sa=steps[(axis+1)%3],sb=steps[(axis+2)%3];
+            if(!(mask&1)) {uint tmp=sa;sa=sb;sb=tmp;}
+            uint offset=atomic_fetch_add_explicit(&pool.count,6u,memory_order_relaxed);
+            if(offset+6<=liquidLimit) {
+                pool.indices[offset]=cell;
+                pool.indices[offset+1]=cell-sa;
+                pool.indices[offset+2]=cell-sa-sb;
+                pool.indices[offset+3]=cell;
+                pool.indices[offset+4]=cell-sa-sb;
+                pool.indices[offset+5]=cell-sb;
+            }
+        }
+    }
+    // Interpolate centred derivatives at the dual vertex. A single
+    // difference over the cell's edges leaves facets in glossy highlights.
+    float3 p=clamp(sum/max(weight,1.f),.003,.997);
+    float3 normal=0;
+    float plane=0;
+    for(uint j=0;j<8;j++) {
+        float3 w=select(1.-p,p,(uint3(j)&uint3(1,2,4))!=0u);
+        float factor=w.x*w.y*w.z;
+        normal+=liquidGradient(pool,cell+corner[j])*factor;
+        plane+=float(value[j].y)*factor;
+    }
+    uint3 local=uint3(round(p*255.));
+    uint3 n=uint3(round((unitOr(normal,float3(0,1,0))*.5+.5)*1023.));
+    uint wet=uint(round(255.*saturate(plane)));
+    pool.vertices[cell]=uint2(local.x|(local.y<<8)|(local.z<<16)|(wet<<24),n.x|(n.y<<10)|(n.z<<20));
+}
+kernel void sealSurface(device Liquid &pool [[buffer(0)]]) {
+    // Pathological sub-voxel geometry must never read unwritten indices.
+    if(atomic_load_explicit(&pool.count,memory_order_relaxed)>liquidLimit)
+        atomic_store_explicit(&pool.count,0u,memory_order_relaxed);
+}
+float liquidVertex(uint v,device const Liquid &pool,device const float4 *mesh,device const uint *indices,
+                   constant float *d,float time,thread float3 &pos,thread float3 &normal,
+                   thread uint2 &ends,thread float &blend) {
+    if(v>=liquidCut) {
+        uint i=v-liquidCut;
+        uint a=2*indices[uint(d[22])+i],b=2*indices[uint(d[22])+nextCorner(i)];
+        float3 p=mesh[a].xyz,q=mesh[b].xyz;
+        float a0=p.y-bedY(p,d,time),a1=q.y-bedY(q,d,time);
+        float t=saturate(a0/(a0-a1));
+        ends=uint2(a,b)/2;
+        blend=t;
+        pos=mix(p,q,t);
+        normal=unitOr(mix(mesh[a+1].xyz,mesh[b+1].xyz,t),float3(0,1,0));
+        return 0.;
+    }
+    if(v>=liquidBase) {
+        ends=uint2(v-liquidBase);
+        uint i=2*(v-liquidBase);
+        pos=mesh[i].xyz;
+        normal=mesh[i+1].xyz;
+        return 0.;
+    }
+    uint2 data=pool.vertices[v];
+    float3 local=float3(data.x&255,(data.x>>8)&255,(data.x>>16)&255)*(1./255.);
+    uint3 q=uint3(v%shellN,(v/shellN)%shellH,v/(shellN*shellH));
+    pos=sheetPos(float3(q)+local,d);
+    normal=normalize(float3(data.y&1023,(data.y>>10)&1023,(data.y>>20)&1023)*(2./1023.)-1.);
+    return float(data.x>>24)*(1./255.);
+}
+"""
+}

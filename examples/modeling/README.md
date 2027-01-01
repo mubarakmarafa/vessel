@@ -6,6 +6,8 @@ Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and
 
 [**Gilt**](Gilt.vessel) opens a stone shell over gold. Press **⌘P** to freeze the orbit, then **E**. Drag the centre of the small ringed planet. **Radius** changes how far it reaches. **Progress** at zero returns every piece to its original pose. Open *Gilding* to change the finishes independently. The embedded geometry adapts Rico Cilliers’ [Marble Bust 01](https://polyhaven.com/a/marble_bust_01) ([CC0](https://polyhaven.com/license)) with Vessel materials and an original studio panorama.
 
+[**Lacquer**](Lacquer.vessel) grows a portrait out of a moving tide of pigment. Unplug **Progress** from **Liquid Surface** to place the tide by hand. Change the colour of the glaze on the node, or open *Porcelain* to adjust the grain and the stone underneath. Try another closed, evenly triangulated GLB with up to 65,536 faces. The portrait uses the same CC0 geometry as *Gilt* with a separate studio panorama.
+
 [**Conservatory**](Conservatory.vessel) turns the free space on your Mac into a pose. Drag Free Space from 20% to 5% to see the heads bow. The plant, including the pollen and petal veins, is an original embedded model. [Try the signal and clip controls](../../docs/reactivity.md#let-a-plant-show-how-much-storage-is-free).
 
 | [Viaduct](Viaduct.vessel) | [Hawser](Hawser.vessel) |

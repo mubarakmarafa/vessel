@@ -5,6 +5,8 @@ namespace vessel
 // The skinning kernel produces the same two-float4 stream as packed cages.
 priv const RIG_WORDS:u64=32
 priv struct RigGeometry {
+    shell:ShellState=.Open
+    half_size:V3=V3 {}
     masked:bool=false
     data:Vec<f32>=[]
     images:Vec<RigImage>=[]
@@ -14,6 +16,7 @@ priv struct RigGeometry {
 }
 priv struct Rig { tree:Skeleton, geometry:RigGeometry }
 priv struct RigBuild {
+    positions:Vec<V3>=[]
     model:RigGeometry=RigGeometry {}
     morphs:Vec<f32>=[]
     indices:Vec<f32>=[]
@@ -162,6 +165,7 @@ priv fn glb_primitive(doc:GlbDocument,d:GlbData,tree:Skeleton,bind:Vec<Pose>,id:
         let p=glb_weights(d,skin,i,bind,rest,mut b.model.data)?
         if !glb_rgba(d,paint,i,mut b.model.data) {return .Err(GLB_SHAPE)}
         if !(v_dot(p,p)<1.0e16) {return .Err(GLB_SHAPE)}
+        if b.positions.len()<=LIQUID_TRIANGLES*3 {b.positions.push(p)}
         b.lo=V3 {x:std.f32.min(b.lo.x,p.x),y:std.f32.min(b.lo.y,p.y),z:std.f32.min(b.lo.z,p.z)}
         b.hi=V3 {x:std.f32.max(b.hi.x,p.x),y:std.f32.max(b.hi.y,p.y),z:std.f32.max(b.hi.z,p.z)}
     }
@@ -205,6 +209,8 @@ priv fn glb_build(doc:GlbDocument,d:GlbData) -> Result<Rig,str> {
     // A deep box has a larger projected diagonal than a slender person.
     let scale=1.48/std.f32.max(longest,0.74*std.f32.sqrt(v_dot(span,span)))
     tree.fit=Pose {right:V3 {x:scale},up:V3 {y:scale},out:V3 {z:scale},origin:v_mul(v_add(b.lo,b.hi),-0.5*scale)}
+    b.model.shell=shell_check(b.positions,b.indices,tree.fit)
+    b.model.half_size=v_mul(span,0.5*scale)
     b.model.indices=b.indices.len()
     b.model.data.reserve(b.morphs.len()+b.indices.len())
     for v in b.morphs {b.model.data.push(v)}

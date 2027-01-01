@@ -105,16 +105,19 @@ priv fn charge_mesh(mut budget:ImageBudget,mesh:Mesh,count:u64) {
     budget.vertices+=count*draws*(if mesh.vertices==0 {1} else {mesh.vertices})
 }
 
-// Compile a pattern pass only for the combination of cel shading and a
-// procedural map. A painted shape shares one lighting result per covered
-// pixel. Keep the usual per-sample reflections for photo materials.
+// Share map evaluation across the four covered samples on painted and
+// actively forming surfaces. A fully revealed model returns to the same
+// per-sample material pipeline as the original.
 @derive(Copy)
 priv struct PaintPipes {
     plain:Option<Obj> = .None
     placed:Option<Obj> = .None
 }
+priv fn paint_coverage(mesh:Mesh) -> bool {
+    mesh.style.cel[0]>0.0 || (mesh.motion.mode==LIQUID_BUFFER && std.buf.get(mesh.data,12)<1.0)
+}
 priv fn prepare_paint(mut gpu:Renderer,mesh:Mesh) -> bool needs {Metal} {
-    if mesh.style.cel[0]<=0.0 || mesh.vertices==0 || mesh.coat.is_some() || gpu.coverage.is_none() {return true}
+    if !paint_coverage(mesh) || mesh.vertices==0 || mesh.coat.is_some() || gpu.coverage.is_none() {return true}
     if std.buf.get(mesh.data,PAINT+3)==0.0 && std.buf.get(mesh.data,PAINT)==0.0 {return true}
     if packed_draw(mesh) {
         if gpu.paint.placed.is_none() {gpu.paint.placed=map_pass(gpu,c"placedSolid",c"paintedSurface")}
@@ -127,7 +130,7 @@ priv fn prepare_paint(mut gpu:Renderer,mesh:Mesh) -> bool needs {Metal} {
 // Reuse the actual mesh vertex pipeline and the same instance, skin,
 // deformation and motion buffers. Only the colour pass draws the shell.
 // The shadow map and editor picking IDs always belong to the original.
-priv fn draw_hull(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj,u:Uniforms) needs {Metal} {
+priv fn draw_hull(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj,storage:Obj,u:Uniforms) needs {Metal} {
     if packed_draw(mesh) && gpu.models is .Some(m) { Metal.setRender(r,m.matte) }
     else if gpu.coverage is .Some(aa) { Metal.setRender(r,aa.matte) }
     else { Metal.setRender(r,gpu.solids) }
@@ -137,7 +140,7 @@ priv fn draw_hull(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj,u:Uniforms) n
     Metal.vertexParams(r,Uniforms {operation:HULL_OUTLINE.to_f32(),strength:style.thickness,exposure:style.pressure,..u},48,0)
     Metal.winding(r,1)
     Metal.cull(r,1)
-    draw_sites(r,gpu,mesh,count,shape)
+    draw_sites(r,gpu,mesh,count,shape,storage)
     Metal.cull(r,0)
     Metal.winding(r,0)
 }
