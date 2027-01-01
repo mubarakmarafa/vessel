@@ -309,3 +309,56 @@ test "Metal two-contact alignment agrees with Blender Sample Curve on a moving r
         assert v_length(v_sub(axis,v_unit(v_sub(b,a),V3 {}))) < 0.0001
     }
 }
+
+@timeout(ms: 60000)
+test "Metal upright and tracked axes support sloping paths, vertical normals and yaw" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        for kind in [CURVE_POINTS,MESH_POINTS,DISTRIBUTE_FACES] {
+            let p = if kind == CURVE_POINTS { path_train() } else { mesh_board(kind) }
+            let t = tuning(p,1)
+            t.values[10] = 0.0
+            if kind != CURVE_POINTS {
+                t.values[7] = 0.0
+                t.values[9] = 2.0
+            }
+            store_tuning(mut p,1,t)
+            let reference = read_model_sites(mut gpu,p,0.0)
+            assert !reference.is_empty()
+            let vertical = V3 { y: 1.0 }
+            for mode in [4.0f32,5.0] {
+                t.values[10] = mode
+                t.values[3] = 0.0
+                store_tuning(mut p,1,t)
+                let .Some(copy) = decode_patch(encode_patch(p)) else { assert false; return }
+                let values = read_model_sites(mut gpu,copy,0.0)
+                assert values.len() == reference.len()
+                t.values[3] = 90.0
+                store_tuning(mut p,1,t)
+                let turned = read_model_sites(mut gpu,p,0.0)
+                assert turned.len() == values.len()
+                for j in 0..(values.len()/16) {
+                    let i = j*16
+                    let right = model_xyz(values,i+8)
+                    let up = model_xyz(values,i+12)
+                    let front = v_cross(right,up)
+                    let expected = v_cross(model_xyz(reference,i+8),model_xyz(reference,i+12))
+                    let yaw = model_xyz(turned,i+8)
+                    assert near_cut(v_length(front),1.0) && near_cut(v_dot(vertical,right),0.0)
+                    if mode == 4.0 {
+                        assert near_cut(up.y,1.0) && near_cut(v_dot(yaw,front),-1.0)
+                        let flat = v_unit(V3 { x: expected.x,z: expected.z },front)
+                        assert near_cut(v_dot(flat,front),1.0)
+                    } else {
+                        assert up.y >= -0.00001 && near_cut(v_dot(front,expected),1.0)
+                        assert near_cut(v_dot(up,yaw),1.0)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -71,13 +71,26 @@ void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,con
         size=f.size*d[3]*fieldValue(0,id,u.time,center,d,samples,ram,lattice,distance);
         float roll=f.spin+fieldValue(1,id,u.time,center,d,samples,ram,lattice,distance);
         if(d[344]==3.) { x=float3(1,0,0); z=float3(0,0,1); }
+        if(d[344]>=4.) {
+            // Project the reference up axis before banking. At a pole
+            // there is no heading, so use the transported or face frame.
+            float3 up=float3(0,1,0);
+            float3 flatRight=unitOr(float3(x.x,0,x.z),float3(1,0,0));
+            x=unitOr(cross(up,z),flatRight);
+            if(d[344]==4.) z=cross(x,up);
+        }
         float3 pole=abs(z.y)<.95 ? float3(0,1,0) : float3(1,0,0);
         y=unitOr(cross(z,x),normalize(cross(z,pole)));
         x=cross(y,z);
         float c=cos(roll), s=sin(roll);
-        float3 a=c*x+s*y, b=c*y-s*x;
-        x=d[344]==1. ? z : a;
-        y=d[344]==2. ? z : b;
+        if(d[344]==4.) {
+            x=c*x-s*z;
+            y=float3(0,1,0);
+        } else {
+            float3 a=c*x+s*y, b=c*y-s*x;
+            x=d[344]==1. ? z : a;
+            y=d[344]==2. ? z : b;
+        }
     } else {
         Site site=placement(id,u,d,samples,ram,lattice);
         center=site.center*site.fit;
