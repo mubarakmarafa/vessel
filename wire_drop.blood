@@ -1,0 +1,155 @@
+namespace vessel
+
+priv const JOIN_TIME: f32 = 0.24
+
+// A direct drop uses the pulse clock without queuing downstream arrivals
+// or allocating a screen-sized light texture. Explicit Trace stays separate.
+priv fn confirm_join(mut s: State,dst: u64,lane: u64) {
+    s.arrivals.clear()
+    s.pulse_dst = dst
+    s.pulse_lane = lane
+    s.pulse_age = 0.0
+    s.pulse_end = if s.reduced_motion { 0.0 } else { JOIN_TIME }
+    if !s.reduced_motion { seat_tip(mut s.cables,s.revision,dst,lane) }
+}
+priv fn join_light(s: State,dst: u64,lane: u64) -> f32 {
+    if dst != s.pulse_dst || lane != s.pulse_lane || s.pulse_age >= s.pulse_end || s.arrivals.len() != 0 { return 0.0 }
+    1.0-ease(s.pulse_age/JOIN_TIME)
+}
+
+// One proposal drives the live cable, target marker, prompt and mouse-up.
+// A tap or a return to the current connection has no effect on history.
+@derive(Copy,Eq)
+priv enum DropMode { Rest, Add, Disconnect, Connect, Replace, Same, Reject, Outside, Ambiguous }
+
+@derive(Copy)
+priv struct WireDrop {
+    mode: DropMode = .Rest
+    src: u64 = NONE
+    dst: u64 = NONE
+    lane: u64 = 0
+    out: u64 = 0
+    prior: u64 = NONE
+}
+
+priv fn outside_board(s: State,p: Point) -> bool {
+    p.x < 0.0 || p.y < 0.0 || p.x >= s.viewport.x || p.y >= s.viewport.y ||
+        over_deck(s,p,s.viewport.x,s.viewport.y)
+}
+priv fn board_pointer_motion(mut s: State,p: Point,end: bool) {
+    // A captured mouse can leave the window or cross the controls deck.
+    // Never drop onto an invisible socket or unplug behind that overlay.
+    if (s.action == .FromInput || s.action == .FromOutput) && outside_board(s,p) {
+        s.pointer = p
+        s.nav.drop = WireDrop { mode: .Outside }
+        if end { cancel(mut s) }
+        return
+    }
+    motion(mut s,p,end)
+}
+priv fn wire_drop(s: State) -> WireDrop {
+    if !s.nav.dragged { return WireDrop {} }
+    let reverse = s.action == .FromInput
+    let (other,port,ambiguous) = magnet(s)
+    if ambiguous { return WireDrop { mode: .Ambiguous } }
+    let src = if reverse { other } else { s.pin }
+    let dst = if reverse { s.pin } else { other }
+    let lane = if reverse { s.lane } else { port }
+    let out = if reverse { port } else { s.lane }
+    let prior = if dst == NONE { NONE } else { wire_source(s.patch,dst,lane) }
+    let mode = DropMode.Reject
+    if other != NONE {
+        if compatible(s.patch,src,dst,lane) {
+            mode = if prior == NONE { .Connect } else if prior == src && life_channel(s.patch,dst,lane) == out { .Same } else { .Replace }
+        }
+    } else if outside_board(s,s.pointer) {
+        mode = .Outside
+    } else {
+        let (same,_) = socket(s,s.pointer,reverse)
+        if same == s.pin { mode = .Rest }
+        else if same == NONE && hit(s,s.pointer) == NONE {
+            mode = if reverse && prior != NONE { .Disconnect } else { .Add }
+        }
+    }
+    WireDrop { mode,src,dst,lane,out,prior }
+}
+priv fn wire_reason(s: State,d: WireDrop) -> str {
+    if d.src == NONE || d.dst == NONE { return if s.action == .FromInput { "Drop on an output socket" } else { "Drop on an input socket" } }
+    if d.src == d.dst { return "A node can’t connect to itself" }
+    if depends_on(s.patch,d.src,d.dst) { return "This connection would create a cycle" }
+    let kind = s.patch.nodes[d.dst].kind
+    let name = port_name(kind,d.lane)
+    if d.lane == 2 { return "$name needs a number" }
+    if kind == SCATTER && d.lane == 4 { return "Selection needs a Less Than result" }
+    if kind == RENDER && d.lane == 1 { return "Connect a Camera to this input" }
+    let from = lead_source(s,d.src,d.out)
+    "$from can’t connect to $name"
+}
+priv fn drop_tip(s: State) -> str {
+    let d = s.nav.drop
+    let text = match d.mode {
+        .Rest => if s.action == .FromInput && wire_source(s.patch,s.pin,s.lane) != NONE {
+            "Drag to reconnect or pull away to disconnect"
+        } else { "Drag to connect" }
+        .Ambiguous => "Move closer to one socket"
+        .Outside => "Release to cancel"
+        .Add => "Release to add a compatible node"
+        .Disconnect => "Disconnect ${lead_source(s,d.prior,life_channel(s.patch,d.dst,d.lane))} from ${port_name(s.patch.nodes[d.dst].kind,d.lane)}"
+        .Connect => "Connect ${lead_source(s,d.src,d.out)} to ${port_name(s.patch.nodes[d.dst].kind,d.lane)}"
+        .Replace => "Replace ${lead_source(s,d.prior,life_channel(s.patch,d.dst,d.lane))} with ${lead_source(s,d.src,d.out)}    ·    ${port_name(s.patch.nodes[d.dst].kind,d.lane)}"
+        .Same => "Already connected"
+        .Reject => wire_reason(s,d)
+    }
+    "$text    ·    Esc cancel"
+}
+
+priv fn connect(mut s: State) {
+    let d = s.nav.drop
+    match d.mode {
+        .Rest | .Outside | .Same => ()
+        .Ambiguous => {
+            s.nav.notice = "Connection unchanged    ·    Drag closer to one socket"
+            s.nav.notice_time = 1.5
+        }
+        .Reject => {
+            s.nav.notice = if d.src == NONE { "Connection unchanged    ·    Drag to an output socket" }
+                else if d.dst == NONE { "Connection unchanged    ·    Drag to an input socket" }
+                else { wire_reason(s,d) }
+            s.nav.notice_time = 1.5
+        }
+        .Add => palette(mut s,s.pin,s.action == .FromInput)
+        .Connect | .Replace | .Disconnect => {
+            checkpoint(mut s)
+            attach(mut s,d.src,d.dst,d.lane,d.out,true)
+        }
+    }
+}
+priv fn target_radius(z: f32) -> f32 { clamp(12.0*socket_scale(z),7.2,12.0) }
+
+// Keep the input names steady throughout a drag. Reserve the socket halo
+// at small sizes instead of shifting the text when a magnet catches.
+priv fn port_pad(z: f32) -> f32 {
+    clamp(target_radius(z)+4.5-GUTTER*z,0.0,7.0)
+}
+priv fn drop_marker(s: State,mut c: ui.canvas.Ctx) {
+    let d = s.nav.drop
+    if d.src == NONE || d.dst == NONE { return }
+    let at = if s.action == .FromInput { jack_at(s,d.src,false,false,d.out) } else { input_at(s,d.dst,d.lane) }
+    let center = ui.canvas.Pt.new(at.x,at.y)
+    let r = target_radius(s.scale)
+    let dark = rgb(16,16,17)
+    c.ring(center,r,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 5.0,ink: dark })
+    if d.mode == .Reject {
+        let pen = ui.canvas.StrokeStyle { width: 1.8,ink: ink(),caps: ui.CAP_ROUND }
+        c.ring(center,r*0.5,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: r,ink: dark })
+        c.ring(center,r,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 1.8,ink: rgb(247,135,131) })
+        let a = r*0.42
+        stroke(mut c,pen,at.x-a,at.y-a,at.x+a,at.y+a)
+        stroke(mut c,pen,at.x-a,at.y+a,at.x+a,at.y-a)
+    } else {
+        c.ring(center,r,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.7,ink: ink() })
+        if d.mode == .Replace {
+            c.ring(center,r*0.55,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.1,ink: rgb(247,135,131) })
+        }
+    }
+}

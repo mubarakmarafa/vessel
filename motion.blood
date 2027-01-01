@@ -42,15 +42,17 @@ priv fn forward_span(a:Point,b:Point,left:bool,right:bool,settled:f32,z:f32) -> 
     }
     direct(a,b,z)
 }
-priv fn routed_span(s: State, src: u64, dst: u64, lane: u64) -> Cable {
+priv fn routed_span(s: State, src: u64, dst: u64, lane: u64,proposed: u64 = NONE) -> Cable {
     let left = folded(s,src)
     let right = folded(s,dst)
     // Land on the actual jack. Let the new connection illuminate it before
     // easing into the bundle. Other cables never follow the pointer.
     let joining = dst == s.pulse_dst && lane == s.pulse_lane && s.pulse_age < s.pulse_end && s.pulse_age < 0.62
-    let settled = if joining { ease((s.pulse_age-0.30)/0.32) } else { 1.0 }
-    let a = if !left { jack_at(s,src,false,false,life_channel(s.patch,dst,lane)) } else if !joining { face_bus(s,s.faces[src],false) }
-        else { blend_point(jack_at(s,src,false,false,life_channel(s.patch,dst,lane)),face_bus(s,s.faces[src],false),settled) }
+    let settled = if !joining { 1.0 } else if s.arrivals.len() == 0 { ease((s.pulse_age-0.06)/(JOIN_TIME-0.06)) }
+        else { ease((s.pulse_age-0.30)/0.32) }
+    let out = if proposed == NONE { life_channel(s.patch,dst,lane) } else { proposed }
+    let a = if !left { jack_at(s,src,false,false,out) } else if !joining { face_bus(s,s.faces[src],false) }
+        else { blend_point(jack_at(s,src,false,false,out),face_bus(s,s.faces[src],false),settled) }
     let b = if !right { input_at(s,dst,lane) } else if !joining { face_bus(s,s.faces[dst],true) }
         else { blend_point(input_at(s,dst,lane),face_bus(s,s.faces[dst],true),settled) }
     if a.x <= b.x { return forward_span(a,b,left,right,settled,s.scale) }
@@ -59,6 +61,18 @@ priv fn routed_span(s: State, src: u64, dst: u64, lane: u64) -> Cable {
     let top = if n.y < m.y { n } else { m }
     let bottom = if n.y < m.y { m } else { n }
     let room = bottom.y-top.y-top.h
+    // A reverse link between neighbours in the same row can vanish behind
+    // both cards. Use the existing return run outside the pair. Pick a side
+    // from local jack heights so that moving a card never flips the route.
+    // Fade through the direct curve before the gap opens between rows.
+    if !left && !right && room < -28.0 && n.x > m.x+m.w-ROW_GAP {
+        let side = ease((n.x-m.x-m.w+ROW_GAP)/ROW_GAP)
+        let turn = side*ease((-room-28.0)/ROW_GAP)
+        let upper = output_y(s.patch.nodes[src],out)+port_y(s.patch.nodes[dst],lane)
+        let free = if upper*2.0 <= n.h+m.h { top.y-38.0 } else { std.f32.max(n.y+n.h,m.y+m.h)+38.0 }
+        return Cable { a,b,bend: (36.0+9.0*turn)*s.scale,gap: .Some(s.pan.y+free*s.scale),
+            clearance: 15.0*s.scale,wrap: turn }
+    }
     let wrap = settled*ease((a.x-b.x)/(60.0*s.scale))*ease((room+28.0)/40.0)
     if wrap <= 0.0 { return direct(a,b,s.scale) }
     let y = s.pan.y+(top.y+top.h+bottom.y)*0.5*s.scale
@@ -162,7 +176,7 @@ priv fn pull(cursor: Point, target: Point) -> Point {
     let factor = ease((676.0-dx*dx-dy*dy)/470.0)
     point(cursor.x+factor*dx,cursor.y+factor*dy)
 }
-priv fn cable_ink() -> ui.Color { rgb(164,44,56) }
+priv fn cable_ink() -> ui.Color { rgb(180,47,59) }
 priv fn cable_width(zoom: f32) -> f32 { 2.15*clamp(zoom*1.22,0.65,1.0) }
 
 priv fn splash(mut c: ui.canvas.Ctx, p: Point, t: f32) {

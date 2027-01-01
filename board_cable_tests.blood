@@ -1,0 +1,230 @@
+namespace vessel
+
+test "canvas cables select the painted curve and remove just one wire with undo" {
+    let s = navigation_state()
+    let scene = ui.Scene.open<Msg>(64,960.0,600.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let before = encode_patch(s.patch)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let curve = route(s,0,6,0)
+    let p = along(curve,0.54)
+    nav_host(mut scene,mut s,3,p)
+    assert active_lead(s) is .Some(hot) && hot.src == 0 && hot.dst == 6 && hot.lane == 0
+    assert picked_lead(s).is_none() && lead_tip(s).contains("Grid")
+    for i in 0..2 {
+        nav_host(mut scene,mut s,4,p)
+        nav_host(mut scene,mut s,5,p)
+        assert picked_lead(s).is_some() && selection_box(s.patch).count == 0
+        assert lead_tip(s).contains("Delete") && s.undo.len() == 0
+        if i == 0 {
+            let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+            assert active_lead(s).is_none() && s.revision == 0
+            // A rapid double-click on the cable still opens Add for a splice.
+            s.elapsed += 1000000000
+            scene.input_with(mut s,.Tick { now_ns: s.elapsed },draw,on)
+        }
+    }
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key: .Backspace },draw,on)
+    assert s.revision == 1 && s.undo.len() == 1 && picked_lead(s).is_none()
+    assert s.patch.nodes[6].src == NONE && s.patch.nodes[6].field == 1 && s.patch.nodes[6].signal == 5
+    scene.input_with(mut s,.Key { key: .Char { ch: 122 },mods: ui.Mods { cmd: true } },draw,on)
+    assert encode_patch(s.patch) == before
+}
+
+test "canvas cables use screen points, respect occlusion and yield to connector hit areas" {
+    for scale in [0.45f32,1.0,1.8] {
+        let s = State { patch: Patch { nodes: [node(CUBE,80.0,180.0),Node { src: 0,..node(RENDER,700.0,180.0) }] },scale }
+        let path = route(s,0,1,0)
+        let at = along(path,0.5)
+        assert board_target(s,point(at.x,at.y+5.0)) is .Cable
+        assert board_target(s,point(at.x,at.y+6.5)) is .Blank
+        assert board_target(s,path.a) is .Socket(0,0,false)
+        assert board_target(s,path.b) is .Socket(1,0,true)
+        let middle = world(s,at)
+        s.patch.nodes.push(node(ICO,middle.x-60.0,middle.y-30.0))
+        assert board_target(s,at) is .Blank
+    }
+}
+
+test "canvas cables protect a folded bundle and never disconnect a stale selection" {
+    let s = navigation_state()
+    for i in [0u64,1] { s.patch.nodes[i] = Node { selected: true,..s.patch.nodes[i] } }
+    group_nodes(mut s,false)
+    toggle_group(mut s,1)
+    select_all(mut s.patch,false)
+    for i in [6u64,7] { s.patch.nodes[i] = Node { selected: true,..s.patch.nodes[i] } }
+    group_nodes(mut s,false)
+    toggle_group(mut s,2)
+    let p = along(route(s,0,6,0),0.5)
+    assert board_target(s,p) is .Bundle
+    let t = navigation_state()
+    let q = along(route(t,0,6,0),0.5)
+    let _ = start(mut t,q,false,1)
+    motion(mut t,q,true)
+    assert picked_lead(t).is_some()
+    t.patch.nodes[6] = Node { src: 1,..t.patch.nodes[6] }
+    remove_lead(mut t)
+    assert t.patch.nodes[6].src == 1 && t.undo.len() == 0 && picked_lead(t).is_none()
+}
+
+test "canvas cables preview a replacement, ignore identical ends and avoid undo for a tap" {
+    for reverse in [false,true] {
+        let s = navigation_state()
+        let from = jack_at(s,0,false,false)
+        let to = input_at(s,6,1)
+        let start_at = if reverse { to } else { from }
+        let end = if reverse { from } else { to }
+        let _ = start(mut s,start_at,false,1)
+        motion(mut s,start_at,true)
+        assert s.undo.len() == 0 && !s.palette && s.nav.notice_time == 0.0
+        let _ = start(mut s,start_at,false,1)
+        motion(mut s,end,false)
+        assert s.nav.drop.mode == .Replace && s.nav.drop.prior == 1
+        assert drop_tip(s).contains("Replace Ico Sphere with Grid")
+        assert s.patch.nodes[6].field == 1 && s.revision == 0
+        motion(mut s,end,true)
+        assert s.patch.nodes[6].field == 0 && s.revision == 1 && s.pulse_end <= 0.25
+        assert join_light(s,6,1) == 1.0 && join_light(s,6,0) == 0.0 && highlights(s).records.len() == 0
+        s.pulse_age = 0.25
+        assert join_light(s,6,1) == 0.0
+        let _ = start(mut s,start_at,false,1)
+        motion(mut s,end,false)
+        assert s.nav.drop.mode == .Same
+        motion(mut s,end,true)
+        assert s.revision == 1 && s.undo.len() == 1
+    }
+}
+
+test "canvas cables explain invalid targets and cancel unplugging outside the viewport" {
+    let s = navigation_state()
+    let from = jack_at(s,0,false,false)
+    let to = input_at(s,6,2)
+    let _ = start(mut s,from,false,1)
+    motion(mut s,to,false)
+    assert s.nav.drop.mode == .Reject && drop_tip(s).contains("Scale needs a number")
+    motion(mut s,to,true)
+    assert s.patch.nodes[6].signal == 5 && s.revision == 0 && s.undo.len() == 0
+    motion(mut s,point(to.x+20.0,to.y),false)
+    assert !board_tick(mut s,1.4) && board_tip(s) == "Scale needs a number"
+    assert board_tick(mut s,0.11) && s.nav.notice_time <= 0.0
+    let _ = start(mut s,to,false,1)
+    motion(mut s,point(-10.0,300.0),false)
+    assert s.nav.drop.mode == .Outside
+    motion(mut s,point(-10.0,300.0),true)
+    assert s.patch.nodes[6].signal == 5 && s.revision == 0
+    let _ = start(mut s,to,false,1)
+    motion(mut s,point(78.0,210.0),false)
+    assert s.nav.drop.mode == .Disconnect && s.patch.nodes[6].signal == 5
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.patch.nodes[6].signal == 5 && s.revision == 0 && s.action == .Idle
+    s.reduced_motion = true
+    let _ = start(mut s,from,false,1)
+    motion(mut s,input_at(s,6,1),true)
+    assert s.patch.nodes[6].field == 0 && s.revision == 1 && !s.cables.active && s.pulse_age >= s.pulse_end
+}
+
+test "canvas cables refuse a midpoint at fit and distinguish either side and direct centers" {
+    let s = navigation_state()
+    let start_at = jack_at(s,0,false,false)
+    let a = input_at(s,6,0)
+    let b = input_at(s,6,1)
+    let middle = point(a.x,(a.y+b.y)*0.5)
+    let _ = start(mut s,start_at,false,1)
+    motion(mut s,point(a.x-24.0,middle.y-1.0),false)
+    assert s.nav.drop.mode == .Add
+    motion(mut s,middle,false)
+    assert s.nav.drop.mode == .Ambiguous
+    motion(mut s,middle,true)
+    assert s.patch.nodes[6].field == 1 && s.undo.len() == 0 && !s.palette
+    assert board_tip(s).contains("Connection unchanged") && !board_tip(s).contains("Esc")
+    let _ = start(mut s,start_at,false,1)
+    for p in [point(a.x-4.0,middle.y-3.0),a] {
+        motion(mut s,p,false)
+        assert s.nav.drop.mode == .Same && s.nav.drop.lane == 0
+    }
+    for p in [point(b.x-4.0,middle.y+3.0),b] {
+        motion(mut s,p,false)
+        assert s.nav.drop.mode == .Replace && s.nav.drop.lane == 1
+    }
+    motion(mut s,b,true)
+    assert s.patch.nodes[6].src == 0 && s.patch.nodes[6].field == 0 && s.undo.len() == 1
+    for scale in [0.32f32,0.34,0.45,0.6,0.7,0.85,1.0] {
+        assert GUTTER*scale+port_pad(scale) >= target_radius(scale)+4.49
+    }
+}
+
+test "canvas cables choose the nearest curve on either side of a crossing" {
+    let s = State { patch: Patch { nodes: [
+        node(CUBE,40.0,100.0),node(CUBE,40.0,330.0),
+        Node { src: 0,..node(RENDER,740.0,330.0) },Node { src: 1,..node(RENDER,740.0,100.0) }
+    ] } }
+    for id in [0u64,1] {
+        let lead = route(s,id,id+2,0)
+        for t in [0.47f32,0.49,0.51,0.53] {
+            let p = along(lead,t)
+            assert board_target(s,p) is .Cable(link) && link.src == id && link.dst == id+2
+        }
+    }
+}
+
+test "canvas cables never land behind controls or in a hidden socket outside the window" {
+    for controls in [false,true] {
+        let s = navigation_state()
+        s.controls = controls
+        s.deck = .Some(point(430.0,330.0))
+        let deck = deck_position(s,s.viewport.x,s.viewport.y,deck_width(pinned_ids(s.patch).len(),s.page,s.viewport.x))
+        let target = if controls { point(deck.x+30.0,deck.y+22.0) } else { point(s.viewport.x+3.0,357.0) }
+        let at = input_at(s,6,1)
+        s.pan = point(s.pan.x+target.x-at.x,s.pan.y+target.y-at.y)
+        s.fitted = false
+        let initial = s.pan
+        let scene = ui.Scene.open<Msg>(64,960.0,600.0)
+        defer scene.close()
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        let from = jack_at(s,0,false,false)
+        nav_host(mut scene,mut s,4,from)
+        assert s.action == .FromOutput
+        nav_host(mut scene,mut s,3,target)
+        assert s.nav.drop.mode == .Outside && !board_moving(s)
+        nav_host(mut scene,mut s,5,target)
+        assert s.action == .Idle && s.patch.nodes[6].field == 1 && !s.palette
+        assert s.undo.len() == 0 && s.pan.x == initial.x && s.pan.y == initial.y
+    }
+}
+
+test "canvas cables always include visible midpoints, stem bends and gap runs" {
+    for path in [
+        direct(point(130.0,300.0),point(120.0,100.0),2.0),
+        Cable { a: point(670.0,300.0),b: point(90.0,300.0),bend: 160.0,gap: .Some(182.0),wrap: 1.0,clearance: 42.0,bow: point(13.0,-39.0) },
+        Cable { a: point(135.0,680.0),b: point(420.0,689.0),lead: 70.0,stem: 98.0,bend: 200.0,bow: point(-14.0,40.0) }
+    ] {
+        for i in 0..101 {
+            let p = along(path,i.to_f32()*0.01)
+            assert cable_in(path,p.x-0.5,p.y-0.5,p.x+0.5,p.y+0.5)
+        }
+        assert !cable_in(path,1100.0,1000.0,1200.0,1130.0)
+    }
+}
+
+test "canvas wires keep a short red bridge between touching jacks at overview scale" {
+    let s = State { patch: Patch { nodes: [
+        node(CUBE,180.0,310.0),Node { src: 0,..node(TRANSFORM,402.0,310.0) },
+        Node { src: 1,..node(TRANSFORM,800.0,310.0) }
+    ] },scale: 0.238 }
+    let a = jack_at(s,0,false,false)
+    let b = input_at(s,1,0)
+    let hidden = joined_jacks(s)
+    assert hidden.contains(jack_key(0,OUTLET)) && hidden.contains(jack_key(1,0))
+    assert !hidden.contains(jack_key(1,OUTLET)) && !hidden.contains(jack_key(2,0))
+    assert !(board_target(s,a) is .Socket) && !(board_target(s,b) is .Socket)
+    assert board_target(s,jack_at(s,1,false,false)) is .Socket(1,0,false)
+    s.action = .FromOutput
+    assert socket(s,b,true) == (1,0)
+    s.action = .Idle
+    s.scale = 0.42
+    assert board_target(s,input_at(s,1,0)) is .Socket(1,0,true)
+    assert board_target(s,jack_at(s,0,false,false)) is .Socket(0,0,false)
+}

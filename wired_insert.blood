@@ -1,0 +1,162 @@
+namespace vessel
+
+// Dragging a cable into space fixes the position of its new socket.
+// The node's actual height is only known after Add has chosen a kind, a
+// lane and, for some kinds, which parameter row the new wire replaces.
+priv fn inserted_jack(n: Node,upstream: bool,port: u64) -> Point {
+    if upstream { point(CARD,output_y(n,port)) } else { point(0.0,port_y(n,port)) }
+}
+
+priv fn clear_wire_slot(cards: Vec<ui.Rect>,box: ui.Rect,gap: f32) -> bool {
+    for r in cards { if covers_card(box,r,gap) { return false } }
+    true
+}
+// Zero-width samples along a cable need less clearance than a card.
+priv fn wire_gap(r: ui.Rect) -> f32 { if r.w == 0.0 { 12.0 } else { ROW_GAP } }
+
+// A clear landing can still hide the new connection behind a neighbour.
+// Only test forward runs. Return cables already have a direction penalty.
+priv fn buried_lead(cards: Vec<ui.Rect>,a: Point,b: Point) -> bool {
+    if a.x >= b.x || cards.len() > 4096 { return false }
+    let rest = point(0.0,0.0)
+    let path = pieces(suspended(direct(a,b,1.0),1.0,rest,rest))
+    for r in cards {
+        if r.w == 0.0 || r.x >= b.x || r.x+r.w <= a.x { continue }
+        for j in 1..16 {
+            let p = sample_path(path,j.to_f32()/16.0)
+            if p.x > r.x && p.x < r.x+r.w && p.y > r.y && p.y < r.y+r.h { return true }
+        }
+    }
+    false
+}
+
+// Search a bounded set of columns near the requested socket. Sweep each
+// column once in each direction to find the nearest free vertical interval.
+// A full column remains cheap even in a 4,096-card file.
+priv fn wire_slot(mut cards: Vec<ui.Rect>,box: ui.Rect,socket: Point,anchor: Point,upstream: bool) -> Point {
+    let aim = point(box.x,box.y)
+    if clear_wire_slot(cards,box,0.0) { return aim }
+    let aligned = point(anchor.x-socket.x+if upstream { -84.0 } else { 84.0 },anchor.y-socket.y)
+    let xs: Vec<f32> = [aim.x,aligned.x,aim.x-box.w-84.0,aim.x+box.w+84.0]
+    for r in cards {
+        if xs.len() >= 22 { break }
+        if r.w == 0.0 || !covers_card(box,r,ROW_GAP) { continue }
+        xs.push(r.x)
+        xs.push(r.x-box.w-ROW_GAP)
+        xs.push(r.x+r.w+ROW_GAP)
+    }
+    cards.sort_by(|a: ui.Rect,b: ui.Rect| -> std.Ordering {
+        let ay = a.y-wire_gap(a)
+        let by = b.y-wire_gap(b)
+        if ay < by { .Less } else if ay > by { .Greater } else { .Equal }
+    })
+    let best = aim
+    let distance: f32 = 1.0e20
+    for x in xs {
+        if x < -10000000.0 || x > 10000000.0 { continue }
+        let up = point(x,aim.y)
+        let down = up
+        for j in 0..cards.len() {
+            let a = cards[cards.len()-1-j]
+            let b = cards[j]
+            let ga = wire_gap(a)
+            let gb = wire_gap(b)
+            if covers_card(ui.Rect { x,y: up.y,..box },a,ga) { up.y = a.y-box.h-ga }
+            if covers_card(ui.Rect { x,y: down.y,..box },b,gb) { down.y = b.y+b.h+gb }
+        }
+        for p in [up,down] {
+            if p.y < -10000000.0 || p.y > 10000000.0 { continue }
+            // A socket-aligned column wins a close call. Longer jumps or a
+            // backwards connection have to buy a materially clearer spot.
+            let backwards = if upstream { p.x > aligned.x+60.0 } else { p.x < aligned.x-60.0 }
+            let cost = std.f32.abs(p.x-aim.x)+std.f32.abs(p.y-aim.y)+
+                (if backwards { CARD } else { 0.0 })+(if p.x == aligned.x { 0.0 } else { CARD*0.6 })+
+                0.12*std.f32.abs(p.y-aligned.y)
+            if cost >= distance { continue }
+            let pin = point(p.x+socket.x,p.y+socket.y)
+            let blocked = if upstream { buried_lead(cards,pin,anchor) } else { buried_lead(cards,anchor,pin) }
+            if blocked { cost += CARD*2.0 }
+            if cost < distance { distance = cost; best = p }
+        }
+    }
+    best
+}
+
+// When a card must move, keep existing leads visible too. Sample their
+// resting curves in graph coordinates. Very dense boards use the card
+// search alone to bound work and stay near the user's drop.
+priv fn wired_position(s: State,id: u64,mut cards: Vec<ui.Rect>,box: ui.Rect,socket: Point,anchor: Point) -> Point {
+    let closest = wire_slot(mut cards,box,socket,anchor,s.upstream)
+    if (closest.x == box.x && closest.y == box.y) || cards.len() > 128 { return closest }
+    let solid = cards.len()
+    let rest = point(0.0,0.0)
+    for dst in 0..s.patch.nodes.len() {
+        let k = s.patch.nodes[dst].kind
+        if dst == id || k == NONE { continue }
+        for lane in 0..input_end(k) {
+            if lane == OUTLET { continue }
+            let src = wire_source(s.patch,dst,lane)
+            if src == NONE || src == id || inside_group(s,src,dst) { continue }
+            let path = pieces(suspended(routed_span(s,src,dst,lane),s.scale,rest,rest))
+            for j in 1..16 {
+                let p = world(s,sample_path(path,j.to_f32()/16.0))
+                cards.push(ui.Rect { x: p.x,y: p.y,w: 0.0,h: 0.0 })
+            }
+            if cards.len() > 4096 { return closest }
+        }
+    }
+    if cards.len() == solid { return closest }
+    let safe = wire_slot(mut cards,box,socket,anchor,s.upstream)
+    let cost = std.f32.abs(safe.x-box.x)+std.f32.abs(safe.y-box.y)
+    let direct = std.f32.abs(closest.x-box.x)+std.f32.abs(closest.y-box.y)
+    if cost > direct+CARD*2.0 { closest } else { safe }
+}
+priv fn place_wired_card(mut s: State,id: u64,port: u64,group: u16) {
+    if !s.patch.groups.is_empty() { sync_faces(mut s) }
+    let n = board_node(s,id)
+    let socket = inserted_jack(n,s.upstream,port)
+    let anchor = world(s,if s.upstream { input_at(s,s.pending,s.lane) } else { jack_at(s,s.pending,false,false,s.lane) })
+    let at = world(s,s.insert_at)
+    let box = ui.Rect { x: clamp(at.x-socket.x,-10000000.0,10000000.0),y: clamp(at.y-socket.y,-10000000.0,10000000.0),
+        w: wide(n),h: tall(n) }
+    let cards: Vec<ui.Rect> = []
+    for j in 0..s.patch.nodes.len() {
+        if j != id && visible_rect(s,j) is .Some(r) { cards.push(r) }
+    }
+    // Do not put an ungrouped card in a different open frame when a
+    // neighbouring column is busy. Leave hidden folded members alone.
+    for frame in group_boxes(s.patch) {
+        if frame.group == group || folded_group(s.patch,frame.group) { continue }
+        cards.push(ui.Rect { x: frame.left-16.0,y: frame.top-36.0,w: frame.right-frame.left+32.0,h: frame.bottom-frame.top+52.0 })
+    }
+    let pos = wired_position(s,id,mut cards,box,socket,anchor)
+    s.patch.nodes[id] = Node { x: pos.x,y: pos.y,..s.patch.nodes[id] }
+    s.nav.focus = id
+    s.nav.show_focus = false
+}
+
+// If a tall node cannot fit, keep its newly connected socket in reach.
+// The view can move. The rest of the board keeps its authored coordinates.
+priv fn reveal_wired_card(mut s: State,port: u64,w: f32,h: f32) {
+    let id = s.nav.focus
+    if id >= s.patch.nodes.len() || !s.patch.nodes[id].selected { return }
+    let n = board_node(s,id)
+    let from = board_view(s)
+    let corner = screen(s,n.x,n.y)
+    let x = clamp(corner.x,24.0,std.f32.max(24.0,w-24.0-wide(n)*s.scale))
+    let (left,right) = toolbar_gap(s,w)
+    let below: f32 = if x >= left && x+wide(n)*s.scale <= right { 16.0 } else { 94.0 }
+    let y = clamp(corner.y,below,std.f32.max(below,h-100.0-tall(n)*s.scale))
+    let socket = inserted_jack(n,s.upstream,port)
+    let a = point(x+socket.x*s.scale,y+socket.y*s.scale)
+    let b = point(clamp(a.x,24.0,w-24.0),clamp(a.y,below,h-100.0))
+    s.pan = point(from.pan.x+(x-corner.x)+(b.x-a.x),from.pan.y+(y-corner.y)+(b.y-a.y))
+    if over_deck(s,b,w,h) {
+        let deck = deck_position(s,w,h,deck_width(pinned_ids(s.patch).len(),s.page,w))
+        let y = if deck.y-20.0 >= 94.0 && (deck.y+86.0 > h-100.0 || b.y < deck.y+33.0) { deck.y-20.0 } else { deck.y+86.0 }
+        s.pan.y += y-b.y
+    }
+    if s.pan.x == from.pan.x && s.pan.y == from.pan.y { return }
+    s.fitted = false
+    animate_view(mut s,from)
+}

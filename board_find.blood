@@ -1,0 +1,177 @@
+namespace vessel
+
+// This is a locator for nodes that already exist in the patch. The Add
+// palette's text, insertion point, filtered sockets and cursor are separate.
+priv enum BoardFind { Open,Query(str),Cycle(bool),Accept }
+priv struct BoardSearch {
+    open: bool = false
+    query: str = ""
+    matches: Vec<u64> = []
+    index: u64 = 0
+    initial: BoardView = BoardView {}
+    revision: u64 = 0
+}
+priv fn board_matches(s: State,query: str) -> Vec<u64> {
+    let text = std.text.ascii_lower_str(query.trim())
+    let results: Vec<u64> = []
+    if text == "" { return move results }
+    let seen = std.Set.new<u64>()
+    for i in 0..s.patch.nodes.len() {
+        let n = s.patch.nodes[i]
+        if n.kind == NONE { continue }
+        let id = cue_id(s,i)
+        if seen.contains(id) { continue }
+        let hit = std.text.ascii_lower_str(title(n.kind)).contains(text)
+        if !hit && editable_text(n.kind) {
+            let note = note_at(s.patch,i)
+            hit = std.text.ascii_lower_str(note.title).contains(text) ||
+                (n.kind == NOTE && std.text.ascii_lower_str(note.text).contains(text)) ||
+                (n.kind == CONTROL && std.text.ascii_lower_str(control_name(s.patch,i)).contains(text))
+        }
+        if !hit && folded(s,i) { hit = std.text.ascii_lower_str(board_caption(s,id)).contains(text) }
+        // Several matching members can share the same collapsed face. Visit
+        // it once, without opening the group or editing the patch.
+        if hit { let _ = seen.insert(id); results.push(i) }
+    }
+    move results
+}
+priv fn find_result(s: State) -> u64 {
+    if !s.nav.find.open || s.nav.find.revision != s.revision || s.nav.find.index >= s.nav.find.matches.len() { return NONE }
+    let id = cue_id(s,s.nav.find.matches[s.nav.find.index])
+    if id >= s.patch.nodes.len() || visible_rect(s,id).is_none() { NONE } else { id }
+}
+priv fn result_name(s: State,id: u64) -> str {
+    let name = board_caption(s,id)
+    if !folded(s,id) || std.text.ascii_lower_str(name).contains(std.text.ascii_lower_str(s.nav.find.query.trim())) { return name.clone() }
+    let member = member_caption(s,s.nav.find.matches[s.nav.find.index])
+    "$name  ›  $member"
+}
+priv fn close_find(mut s: State,accept: bool) {
+    let id = find_result(s)
+    let initial = s.nav.find.initial
+    let unchanged = s.revision == s.nav.find.revision
+    s.nav.find = BoardSearch {}
+    if !unchanged { return }
+    if !accept || id == NONE {
+        // Clearing the query can already be returning to this view. Escape
+        // closes the field without restarting the same trip.
+        if s.nav.flight is .Some(view) && view.goal.scale == initial.scale &&
+            view.goal.pan.x == initial.pan.x && view.goal.pan.y == initial.pan.y { return }
+        let from = board_view(s)
+        apply_view(mut s,initial)
+        if initial.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
+        animate_view(mut s,from)
+        return
+    }
+    s.nav.picked = .None
+    select_all(mut s.patch,false)
+    s.patch.nodes[id] = Node { selected: true,..s.patch.nodes[id] }
+    if folded(s,id) { expand_box_selection(mut s.patch) }
+    s.nav.focus = id
+    s.nav.show_focus = true
+    frame_board(mut s,s.viewport.x,s.viewport.y,true)
+}
+
+priv fn search_board(mut s: State,move command: BoardFind) {
+    if command is .Open {
+        if !board_ready(s) || s.action != .Idle { return }
+        s.nav.panel = false
+        s.nav.hand = false
+        s.nav.flight = .None
+        s.nav.over = .Blank
+        s.nav.find = BoardSearch { open: true,initial: board_view(s),revision: s.revision }
+        return
+    }
+    if !s.nav.find.open { return }
+    if s.nav.find.revision != s.revision { s.nav.find = BoardSearch {}; return }
+    let previous = find_result(s)
+    match move command {
+        .Open => ()
+        .Query(q) => {
+            s.nav.find.matches = board_matches(s,q)
+            s.nav.find.query = move q
+            s.nav.find.index = 0
+        }
+        .Cycle(next) => {
+            let count = s.nav.find.matches.len()
+            if count < 2 { return }
+            s.nav.find.index = (s.nav.find.index+(if next { 1 } else { count-1 }))%count
+        }
+        .Accept => {
+            if find_result(s) != NONE { close_find(mut s,true) }
+            return
+        }
+    }
+    let id = find_result(s)
+    // A longer query often keeps the very same first result. Keep its
+    // momentum, including a trip home while there are no matches.
+    if id == previous && s.nav.flight.is_some() { return }
+    s.nav.flight = .None
+    if id != NONE { reveal_card(mut s,id) }
+    else {
+        let from = board_view(s)
+        apply_view(mut s,s.nav.find.initial)
+        animate_view(mut s,from)
+    }
+}
+
+priv fn show_find_target(s: State,size: ui.Size,mut v: ui.View<Msg>) {
+    let id = find_result(s)
+    if id == NONE { return }
+    let .Some(r) = visible_rect(s,id) else { return }
+    let a = screen(s,r.x,r.y)
+    let b = screen(s,r.x+r.w,r.y+r.h)
+    // Corner marks frame the actual tile and stay distinct from selection.
+    v.canvas("result",size) { mut c,_ =>
+        for halo in [true,false] {
+            let pen = ui.canvas.StrokeStyle { width: if halo { 5.0 } else { 2.5 },ink: if halo { rgb(16,16,17) } else { ink() } }
+            for side in [-1.0f32,1.0] {
+                let x = if side < 0.0 { a.x-4.0 } else { b.x+4.0 }
+                for end in [-1.0f32,1.0] {
+                    let y = if end < 0.0 { a.y-4.0 } else { b.y+4.0 }
+                    stroke(mut c,pen,x+side,y,x-side*10.0,y)
+                    stroke(mut c,pen,x,y,x,y-end*10.0)
+                }
+            }
+        }
+    }
+}
+priv fn find_button(mut v: ui.View<Msg>,key: str,text: str,description: str,width: f32,enabled: bool,move msg: Msg) {
+    let style = v.style(ui.Style { bg: .Some(rgb(35,35,36)),hover_bg: .Some(if enabled { rgb(55,55,58) } else { rgb(35,35,36) }),pressed_bg: .Some(rgb(73,73,76)) })
+    v.row(key,ui.Box { w: .Fixed(width),h: .Fixed(34.0),style,align: .Center,justify: .Center }) { v =>
+        if enabled { v.on_click(move msg); v.describe_click_label(description) }
+        label(mut v,"label",text,if enabled { ink() } else { rgb(108,108,112) },if width < 36.0 { 16.0 } else { 12.5 })
+    }
+}
+priv fn find_bar(mut v: ui.View<Msg>,s: State) {
+    let n = s.nav.find.matches.len()
+    let id = find_result(s)
+    let style = v.style(ui.Style { bg: .Some(rgb(29,29,30)),border: .Some(rgb(64,64,67)),border_w: 1.0 })
+    v.row("find",ui.Box { w: .Fixed(548.0),h: .Fixed(46.0),style,pad: ui.Insets.all(6.0),align: .Center,gap: 4.0 }) { v =>
+        v.field("query","Find on board",s.nav.find.query,ui.FieldSpec { w: .Fixed(160.0),h: .Fixed(34.0) },|move q| .Find(.Query(move q)))
+        v.on_input_masked(ui.InputMask.of(.Key),|move ev| {
+            if ev.kind is .Key { key,.. } {
+                if key is .Down { return .Send(.Find(.Cycle(true))) }
+                if key is .Up { return .Send(.Find(.Cycle(false))) }
+                if key is .Enter { return .Send(.Find(.Accept)) }
+                if key is .Escape { return .Send(.Escape) }
+            }
+            .Pass
+        })
+        v.row("status",ui.Box { w: .Fill,pad: ui.Insets.xy(6.0,0.0),align: .Center,justify: .SpaceBetween }) { v =>
+            if id == NONE {
+                label(mut v,"empty",if s.nav.find.query.trim() == "" { "Search names and notes" } else { "No matching nodes" },muted(),12.0)
+            } else {
+                let count = "${s.nav.find.index+1} / $n"
+                let span = 160.0-v.measure_text(count,ui.Font { size_pt: 12.0 })
+                let name = fitted_project(mut v,result_name(s,id),span,12.0)
+                heading(mut v,"name",name,12.0)
+                label(mut v,"index",count,muted(),12.0)
+            }
+        }
+        find_button(mut v,"up","↑","Previous result",32.0,n > 1,.Find(.Cycle(false)))
+        find_button(mut v,"down","↓","Next result",32.0,n > 1,.Find(.Cycle(true)))
+        find_button(mut v,"focus","Focus  ↵","Focus on result",74.0,id != NONE,.Find(.Accept))
+        find_button(mut v,"cancel","×","Close Find   Esc",32.0,true,.Escape)
+    }
+}

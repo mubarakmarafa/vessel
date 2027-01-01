@@ -1,0 +1,126 @@
+namespace vessel
+
+// A fixed-width control keeps Fit, Add and the editing tools still while the
+// percentage changes. The additional view commands only appear on request.
+priv fn board_percent(scale: f32) -> str {
+    let tenths = (scale*1000.0+0.5).to_u64()
+    if tenths%10 == 0 { return "${tenths/10}%" }
+    "${tenths/10}.${tenths%10}%"
+}
+priv fn typed_zoom(entry: str) -> Option<f32> {
+    if entry.len > 32 { return .None }
+    let text = entry.trim().replace(",",".")
+    if text.ends_with("%") { text = text[0..text.len-1].trim().clone() }
+    let n = std.num.parse_f32(text) ?? return .None
+    if !std.f32.is_finite(n) || n < 1.0 || n > 200.0 { return .None }
+    .Some(n/100.0)
+}
+priv fn apply_zoom_entry(mut s: State) {
+    if !s.nav.panel { return }
+    if !s.nav.percent.trim().is_empty() {
+        let .Some(scale) = typed_zoom(s.nav.percent) else { return }
+        let from = board_view(s)
+        zoom_panel_step(mut s,scale/s.scale)
+        animate_view(mut s,from)
+    }
+    s.nav.panel = false
+}
+priv fn board_scale_button(mut v: ui.View<Msg>,s: State) {
+    let value = board_percent(s.scale)
+    let style = v.style(ui.Style { bg: .Some(if s.nav.panel { rgb(63,63,66) } else { rgb(29,29,30) }),
+        hover_bg: .Some(rgb(55,55,58)),pressed_bg: .Some(rgb(73,73,76)) })
+    v.row("zoom",ui.Box { w: .Fixed(65.0),h: .Fixed(34.0),style,align: .Center,justify: .Center,gap: 5.0 }) { v =>
+        v.on_click(.Navigate(.Panel))
+        v.describe_click_label("Board zoom   $value   ·   View options")
+        label(mut v,"value",value,ink(),12.5)
+        v.canvas("arrow",ui.Size { w: 10.0,h: 10.0 }) { mut c,_ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.5,ink: muted() }
+            stroke(mut c,pen,1.5,3.5,5.0,7.0)
+            stroke(mut c,pen,5.0,7.0,8.5,3.5)
+        }
+    }
+}
+priv fn board_view_item(mut v: ui.View<Msg>,key: str,name: str,keys: str,move action: Msg) {
+    let style = v.style(ui.Style { hover_bg: .Some(rgb(55,55,58)),pressed_bg: .Some(rgb(73,73,76)) })
+    v.row(key,ui.Box { h: .Fixed(32.0),pad: ui.Insets.xy(10.0,0.0),style,align: .Center,justify: .SpaceBetween }) { v =>
+        v.on_click(move action)
+        v.describe_click_label("$name  $keys")
+        label(mut v,"name",name,ink(),13.0)
+        label(mut v,"keys",keys,muted(),12.0)
+    }
+}
+priv fn board_view_menu(mut v: ui.View<Msg>,s: State,selected: u64) {
+    let w = s.viewport.x
+    let h = s.viewport.y
+    let filled = !s.nav.percent.trim().is_empty()
+    let invalid = filled && typed_zoom(s.nav.percent).is_none()
+    let style = v.style(ui.Style { bg: .Some(rgb(29,29,30)),border: .Some(rgb(64,64,67)),border_w: 1.0 })
+    v.col("views",ui.Box { w: .Fixed(238.0),h: .Hug,pad: ui.Insets.all(6.0),style,gap: 2.0 }) { v =>
+        v.row("zoom",ui.Box { h: .Fixed(34.0),align: .Center,justify: .SpaceBetween }) { v =>
+            button(mut v,"out","−",34.0,.Scale(1.0/1.2),false)
+            label(mut v,"name","Zoom",if invalid { rgb(247,135,131) } else { ink() },12.5)
+            v.field("size",board_percent(s.scale),s.nav.percent,ui.FieldSpec { w: .Fixed(86.0),h: .Fixed(30.0),
+                font: .Some(ui.Font { size_pt: 13.0 }) },|move q| .Navigate(.Percent(move q)))
+            v.on_input_masked(ui.InputMask.of(.Key),|move ev| {
+                if ev.kind is .Key { key: .Enter,.. } { return .Send(.Navigate(.ApplyZoom)) }
+                if ev.kind is .Key { key: .Escape,.. } { return .Send(.Escape) }
+                .Pass
+            })
+            button(mut v,"in","+",34.0,.Scale(1.2),false)
+        }
+        board_view_item(mut v,"graph","Fit graph","⌘0",.Fit(w,h))
+        board_view_item(mut v,"actual","Actual size","⌘1",.Navigate(.Actual))
+        if selected > 0 { board_view_item(mut v,"selected","Fit selection","⌘2",.Focus(w,h)) }
+        board_view_item(mut v,"find","Find on board","⌘F",.Find(.Open))
+        rule(mut v,"divider")
+        v.col("help",ui.Box { h: .Hug,gap: 5.0,pad: ui.Insets.xy(10.0,7.0) }) { v =>
+            let tip = if invalid { "Enter a zoom from 1% to 200%" } else if filled { "Return to apply    ·    Esc cancel" } else { "Space + drag to pan" }
+            label(mut v,"hand",tip,if invalid { rgb(247,135,131) } else { muted() },12.0)
+            label(mut v,"browse","⌘ + arrows to select nodes",muted(),12.0)
+        }
+    }
+}
+priv const STATUS_W: f32 = 160.0
+priv fn selection_status(mut v: ui.View<Msg>,s: State,live: u64) {
+    let busy = s.action != .Idle
+    let style = v.style(ui.Style { hover_bg: if busy { .None } else { .Some(rgb(55,55,58)) } })
+    v.row("selection",ui.Box { w: .Fixed(STATUS_W),h: .Fixed(34.0),style,align: .Center,
+        justify: .SpaceBetween,pad: ui.Insets.xy(8.0,0.0) }) { v =>
+        if !busy { v.on_click(.Focus(s.viewport.x,s.viewport.y)); v.describe_click_label("Fit selection   ⌘2") }
+        label(mut v,"count","$live selected",ink(),12.0)
+        label(mut v,"help",if busy { "Esc cancel" } else { "Focus  ⌘2" },muted(),12.0)
+    }
+    divider(mut v,"count-edge")
+}
+
+priv fn board_tip(s: State) -> str {
+    if !board_ready(s) { return "" }
+    if s.nav.notice_time > 0.0 { return s.nav.notice.clone() }
+    if s.action == .FromInput || s.action == .FromOutput { return drop_tip(s) }
+    if s.nav.hand && s.action == .Idle { return "Drag to pan" }
+    if s.action != .Idle { return "" }
+    let wire = lead_tip(s)
+    if wire != "" { return wire.clone() }
+    if s.nav.show_focus && s.nav.focus < s.patch.nodes.len() && s.patch.nodes[s.nav.focus].selected {
+        let title = short_title(board_caption(s,s.nav.focus),36)
+        if folded(s,s.nav.focus) { return "$title    ·    ⌘Return to expand" }
+        return "$title    ·    ⌘2 to focus    ·    Arrows to move"
+    }
+    if s.nav.flight.is_some() || s.nav.scroll > 0.0 { return "" }
+    if preview_at(s,s.pointer) == s.patch.active && s.patch.active != NONE && !s.popped {
+        return "Drag to orbit    ·    ⇧ drag to pan    ·    Pinch or scroll to zoom"
+    }
+    if s.scale < OVERVIEW_ZOOM {
+        let id = hit(s,s.pointer)
+        if id != NONE { return overview_tip(s,id) }
+    }
+    small_control_tip(s,hit(s,s.pointer))
+}
+priv fn hint_gap(s: State,w: f32,h: f32) -> f32 {
+    if !s.controls || s.nav.find.open || s.nav.panel || s.studio != NONE || s.picker != NONE { return 8.0 }
+    let deck = deck_position(s,w,h,deck_width(pinned_ids(s.patch).len(),s.page,w))
+    if deck.y+66.0 <= h-102.0 { return 8.0 }
+    // The performance deck can be dragged. Keep hints above its current
+    // position without displacing the shared tools below.
+    h-62.0-deck.y+8.0
+}

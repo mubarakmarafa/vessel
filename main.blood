@@ -77,7 +77,11 @@ pub fn main() -> u8 {
         let count: u64 = 0
         loop {
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 64)
-            if !sh.poll_inputs_with(if bridge.peer.is_some() { 2 } else if app.cables.active || app.menu == 1 { 12 } else if app.paused && app.draft.attention >= 2.3 && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
+            let navigating = board_moving(app)
+            let waiting = if bridge.peer.is_some() { 2 } else if navigating { board_wait_ms(std.perf.now_ns()-last) }
+                else if app.cables.active || app.menu == 1 || app.nav.scroll > 0.0 { 12 }
+                else if app.paused && app.draft.attention >= 2.3 && !app.lit && !assembling(app.build) && !watching(app) && app.pulse_age >= app.pulse_end { if app.popped { 30 } else { 100 } } else { 30 }
+            if !sh.poll_inputs_with(waiting, mut events, mut scene, mut app, ui.OutlineText {}, draw, on) { break }
             let vp = scene.vp()
             if resize_board(mut app,vp.w,vp.h) { scene.invalidate() }
             if attached is .None && Gestures.window(Gestures.app(Gestures.appClass())) is .Some(win) {
@@ -93,10 +97,7 @@ pub fn main() -> u8 {
                     let anchor = pinch_position(editor_window,vp.h,app.pointer)
                     if app.full {
                         let _=frame_input(mut app,.Zoom(anchor,delta.to_f32()*1.44),vp.w,vp.h,!app.stage_fit,PRESENT)
-                    } else if !over_deck(app,anchor,vp.w,vp.h) {
-                        app.picker = NONE
-                        if !camera_zoom(mut app,anchor,delta.to_f32()*1.44) { zoom(mut app, 1.0 + delta.to_f32(), anchor) }
-                    }
+                    } else { let _ = board_pinch(mut app,anchor,delta.to_f32()) }
                     scene.invalidate()
                 }
             }
@@ -126,6 +127,9 @@ pub fn main() -> u8 {
             }
             if projects_tick(mut app,now) { scene.invalidate() }
             app.zoom_time += dt
+            // Time asleep before a keypress should not consume its transition.
+            let view_dt = if !navigating && (board_moving(app) || app.nav.scroll > 0.0) { clamp(dt,0.0,1.0/60.0) } else { dt }
+            if board_tick(mut app,view_dt) { scene.invalidate() }
             if socket_tick(mut sockets,mut app,sh,now) { scene.invalidate() }
             feed_tick(mut feeds,mut app,now,dt)
             typing_tick(mut app,dt)
@@ -147,7 +151,7 @@ pub fn main() -> u8 {
             if step_assembly(mut app.build,dt) { scene.invalidate() }
             flow_tick(mut app,dt)
             last = now
-            let display_width = window_pixels(app,sh,viewer)
+            let display_width = board_picture_width(app,window_pixels(app,sh,viewer),gpu.shown_width)
             // Keep one clear texture on a blank board. Rendering the blank
             // pass every tick would compete with an agent's live preview.
             let blank = app.patch.active == NONE && empty_patch(app.patch)

@@ -15,16 +15,6 @@ priv fn load_icons(mut sh: ui.Window) -> Vec<ui.ImageId> needs { ui.WindowHost }
         let glyph = svg.render(family_art(j),64,64) ?? return []
         icons.push(sh.upload_image(glyph.pixels.view_range(0,glyph.pixels.len()),64,64))
     }
-    // Cache a direct lookup for each card. No catalogue walk while panning.
-    let sections = std.Vec.filled<u64>(KINDS,0)
-    let ids = catalogue()
-    for j in 0..FAMILIES {
-        for k in ids[j] { sections[k] = j }
-    }
-    for id in 0..KINDS {
-        let icon = if id >= SVG_LAYER && id < KINDS { icons[id] } else { icons[KINDS+sections[id]] }
-        icons.push(icon)
-    }
     move icons
 }
 
@@ -49,8 +39,8 @@ test "all picker symbols and the four distinct family marks rasterize with visib
     }
 }
 
-// A card has one family mark. The picker keeps the individual pictograms
-// beside their names and repeats the family mark at the head of each shelf.
+// Cards and picker entries share a node pictogram across zoom levels.
+// Family marks identify shelves in the picker.
 // All four silhouettes share the same 24-unit grid and two-unit clearances.
 priv fn family_art(section: u64) -> str {
     let path: str = match section {
@@ -65,8 +55,4 @@ priv fn family_art(section: u64) -> str {
 priv fn family_icon(s: State, section: u64, z: f32, mut v: ui.View<Msg>) {
     let id = KINDS+section
     if id < s.icons.len() { v.image("family",ui.Size { w: 16.0*z,h: 16.0*z },s.icons[id]) }
-}
-
-priv fn card_icon(s: State, k: u64, z: f32, mut v: ui.View<Msg>) {
-    family_icon(s,FAMILIES+k,z,mut v)
 }
