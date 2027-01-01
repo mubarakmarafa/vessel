@@ -4,6 +4,8 @@ Open **Examples → Modelling** in Vessel. Hover over a scene to see it move and
 
 [Watch Viaduct and Overtime](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.18/Live-Edit.mp4) · [Watch the 28-second reel](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.17/Moving-Models.mp4) · [Follow the construction notes](../../docs/procedural-modeling.md) · [Remix with an agent](../../docs/mcp.md)
 
+[**Gilt**](Gilt.vessel) opens a stone shell over gold. Press **⌘P** to freeze the orbit, then **E**. Drag the centre of the small ringed planet. **Radius** changes how far it reaches. **Progress** at zero returns every piece to its original pose. Open *Gilding* to change the finishes independently. The embedded geometry adapts Rico Cilliers’ [Marble Bust 01](https://polyhaven.com/a/marble_bust_01) ([CC0](https://polyhaven.com/license)) with Vessel materials and an original studio panorama.
+
 [**Conservatory**](Conservatory.vessel) turns the free space on your Mac into a pose. Drag Free Space from 20% to 5% to see the heads bow. The plant, including the pollen and petal veins, is an original embedded model. [Try the signal and clip controls](../../docs/reactivity.md#let-a-plant-show-how-much-storage-is-free).
 
 | [Viaduct](Viaduct.vessel) | [Hawser](Hawser.vessel) |

@@ -121,6 +121,7 @@ priv linear struct Renderer {
     library: Obj
     follower: Option<Obj> = .None
     skinner: Option<Obj> = .None
+    peeler:Option<Obj> = .None
     face_scan: Option<Obj> = .None
     spacing: Option<Obj> = .None
     models: Option<ModelPipelines> = .None
@@ -368,10 +369,11 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _,paint, library, follower, skinner, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, face_scan, spacing, models, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if paint.plain is .Some(pipe) {Metal.release(pipe)}
     if paint.placed is .Some(pipe) {Metal.release(pipe)}
     if skinner is .Some(pipe) {Metal.release(pipe)}
+    if peeler is .Some(pipe) {Metal.release(pipe)}
     if follower is .Some(pipe) { Metal.release(pipe) }
     if face_scan is .Some(pipe) { Metal.release(pipe) }
     if spacing is .Some(pipe) { Metal.release(pipe) }
@@ -497,6 +499,9 @@ priv fn submit(r: Obj, gpu: Renderer, mesh: Mesh, count: u64, u: Uniforms, shado
 priv fn draw_sites(r:Obj,gpu:Renderer,mesh:Mesh,count:u64,shape:Obj) needs {Metal} {
     // Point sprites need one vertex per sample. Keep trail layers in their original order.
     if mesh.vertices == 0 { Metal.draw(r,0,0,count,1) }
+    else if mesh.motion.mode==PEEL_BUFFER {
+        Metal.draw(r,3,0,mesh.vertices*(if std.buf.get(mesh.data,20)>0.0 {8} else {1}),count)
+    }
     else if indexed_mesh(mesh.cage) {
         let offset=if mesh.cage.rig is .Some(skin) {skin.indices} else {mesh.cage.points*32}
         Metal.indexed(r,3,mesh.vertices,1,shape,offset,count)

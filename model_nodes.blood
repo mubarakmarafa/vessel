@@ -32,9 +32,10 @@ priv fn model_points(k: u64) -> bool { k == CURVE_POINTS || k == DISTRIBUTE_FACE
 priv fn rig_kind(k:u64) -> bool {k>=MODEL_3D && k<=APPLY_ANIMATION}
 priv fn animation_kind(k:u64) -> bool {k==ANIMATION_CLIP || k==BLEND_ANIMATIONS}
 priv fn rig_source(k:u64) -> bool {k==MODEL_3D || k==ANIMATION_CLIP}
-priv fn model_kind(k: u64) -> bool { (k >= BEZIER_SEGMENT && k <= MESH_POINTS) || rig_kind(k) || light_node(k) }
+priv fn model_kind(k: u64) -> bool { k==PEEL_FACES || (k >= BEZIER_SEGMENT && k <= MESH_POINTS) || rig_kind(k) || light_node(k) }
 priv fn model_title(k: u64) -> str {
     match k {
+        157 => "Peel Faces"
         143 => "World"
         144 => "Point Light"
         145 => "Directional Light"
@@ -60,6 +61,7 @@ priv fn model_title(k: u64) -> str {
 }
 priv fn model_summary(k: u64) -> str {
     match k {
+        157 => "Lift and turn separate triangles, then shrink them to reveal the surface underneath."
         143 => "Light a scene from all sides with a tint or a local HDR panorama."
         144 => "Place a lamp in 3D space. Nearby surfaces receive more light."
         145 => "Aim a distant sun or studio key across the whole scene."
@@ -85,6 +87,7 @@ priv fn model_summary(k: u64) -> str {
 }
 priv fn model_keywords(k: u64) -> str {
     match k {
+        157 => "fracture shatter explode dissolve split triangles flake breakup reveal scatter chips"
         143 => "hdri environment panorama ambient lighting hdr sky background radiance"
         144 => "lamp position bulb lights 3d point source"
         145 => "sun shadow key fill studio lights direction 3d"
@@ -109,6 +112,9 @@ priv fn model_keywords(k: u64) -> str {
     }
 }
 priv fn model_usage(k: u64) -> str {
+    if k==PEEL_FACES {
+        return "Peel one triangle at a time from a mesh, posed 3D Model or joined meshes. Attach Proximity to Mask and a movable Transform to its Target. Mask samples each world-space face centre after deformation. Progress controls the whole reveal. Full Shrink removes open faces, zero Shrink leaves floating pieces. For a continuous core, join an unpeeled copy underneath. Use direct meshes without instancing or Smooth Motion."
+    }
     if light_node(k) {return light_usage(k)}
     if rig_kind(k) {return match k {
         137 => "Use set_model with a GLB asset ID or inline artwork.glb_base64. Import once, then share the asset with Animation Clip nodes. Output to Apply Animation, Pose Bone, Set Material or Render. Size (2) scales the mesh."
@@ -142,6 +148,7 @@ priv fn model_usage(k: u64) -> str {
 }
 priv fn model_parameter(k: u64) -> str {
     match k {
+        157 => "Progress"
         143 => "Strength"
         144 | 145 => "Intensity"
         137 => "Size"
@@ -165,6 +172,7 @@ priv fn model_parameter(k: u64) -> str {
 }
 priv fn model_value(k: u64) -> u32 {
     match k {
+        157 => 50
         140 => 0
         125 => 128
         126 => 16
@@ -180,6 +188,7 @@ priv fn model_value(k: u64) -> u32 {
 }
 priv fn model_bounds(k: u64) -> (f32,f32) {
     match k {
+        157 => (0.0,100.0)
         143 | 144 | 145 => (0.0,1000.0)
         137 => (0.0,500.0)
         125 => (4.0,512.0)
@@ -196,6 +205,7 @@ priv fn model_bounds(k: u64) -> (f32,f32) {
 }
 priv fn model_rows(k: u64) -> u64 {
     match k {
+        157 => 8
         143 | 145 => 2
         144 => 4
         140 => 3
@@ -221,6 +231,7 @@ priv const SURFACE_ROWS: [u64;3] = [1,9,3]
 priv const BEVEL_ROWS: [u64;4] = [1,6,3,4]
 priv const EXTRUDE_ROWS: [u64;6] = [9,10,1,3,4,6]
 priv fn model_slot(k: u64,index: u64) -> u64 {
+    if k==PEEL_FACES {return ([1u64,3,4,6,7,8,10,9])[index]}
     if light_node(k) {return ([1u64,3,4,6])[index]}
     if k==ANIMATION_CLIP {return ([9u64,11,1])[index]}
     if k==POSE_BONE {return ([9u64,1,3,4])[index]}
@@ -246,6 +257,7 @@ priv struct ModelDial {
     integer: bool = false
 }
 priv fn model_dial(k: u64,slot: u64) -> ModelDial {
+    if k==PEEL_FACES {return peel_dial(slot)}
     if light_node(k) {return lamp_dial(k,slot)}
     if rig_kind(k) {return rig_dial(k,slot)}
     if model_points(k) && slot == SOURCE_SPACE {
@@ -366,6 +378,7 @@ priv fn model_tuning(k: u64) -> Tuning {
     t
 }
 priv fn model_inlet(k: u64,lane: u64) -> bool {
+    if k==PEEL_FACES {return lane<=4 || lane==6 || lane==7}
     if k==WORLD {return lane==1 || lane==2 || lane==3}
     if k==SUN_LIGHT {return lane<=3}
     if k==POINT_LIGHT {return lane<=4 || lane==6}
@@ -385,6 +398,7 @@ priv fn model_inlet(k: u64,lane: u64) -> bool {
     false
 }
 priv fn model_port(k: u64,lane: u64) -> str {
+    if k==PEEL_FACES && (lane==0 || lane==OUTLET) {return "Mesh"}
     if light_node(k) && (lane==OUTLET || lane==0) {return "Lights"}
     if lane==OUTLET && animation_kind(k) {return "Animation"}
     if k==BLEND_ANIMATIONS && lane<2 {return if lane==0 {"Motion A"} else {"Motion B"}}
@@ -407,6 +421,11 @@ priv fn model_choice(k: u64,slot: u64) -> bool {
         (k == SUBDIVISION_SURFACE && slot == 9) || ((k == EXTRUDE_FACES || k == BEND) && (slot == 9 || slot == 10))
 }
 priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
+    if k==PEEL_FACES {
+        if slot==4 {return "$amount°"}
+        if slot==1 || slot==7 || slot==8 || slot==10 {return "$amount%"}
+        return amount.clone()
+    }
     if light_node(k) {
         if k==POINT_LIGHT {return amount.clone()}
         if k==WORLD && slot==3 {return "$amount%"}

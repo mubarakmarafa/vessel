@@ -1,0 +1,166 @@
+namespace vessel
+
+// One temporary record per triangle, shared by the depth, picking, colour
+// and outline passes. Never overwrite an imported model or its posed buffer.
+priv const PEEL_BUFFER:u64=7
+priv const PEEL_BYTES:u64=13*16
+
+priv fn peel_input(k:u64) -> bool {
+    rig_kind(k) || cage_node(k) || k==JOIN || k==SUBDIVIDE || k==MESH_GRID ||
+    k==CUBE || k==ICO || k==CONE || k==CYLINDER || k==TORUS || k==SOLIDIFY ||
+    curve_sweep(k) || deformation(k) || (wrapper(k) && k!=PEEL_FACES)
+}
+priv fn peel_dial(slot:u64) -> ModelDial {
+    match slot {
+        1 => ModelDial {key:"mask_gain",label:"Mask",lo:0.0,hi:400.0,initial:100.0}
+        3 => ModelDial {key:"lift",label:"Lift",lo:-2.0,hi:2.0,initial:0.24}
+        4 => ModelDial {key:"spin",label:"Spin",lo:-360.0,hi:360.0,initial:110.0}
+        6 => ModelDial {key:"scatter",label:"Scatter",lo:0.0,hi:2.0,initial:0.08}
+        7 => ModelDial {key:"shrink",label:"Shrink",lo:0.0,hi:100.0,initial:100.0}
+        8 => ModelDial {key:"stagger",label:"Stagger",lo:0.0,hi:100.0,initial:24.0}
+        9 => ModelDial {key:"seed",label:"Seed",lo:0.0,hi:9999.0,initial:17.0,integer:true}
+        _ => ModelDial {key:"edge_depth",label:"Edge depth",lo:0.0,hi:100.0,initial:18.0}
+    }
+}
+
+// A direct mesh has no instance scale, spin or selection. Reuse the
+// vacant scale program for settings and the selection program for the field.
+priv fn encode_peel(p:Patch,id:u64,live:Signals,time:f32,mut data:buf<f32>) -> bool {
+    let n=p.nodes[id]
+    let t=tuning(p,id)
+    if !field_program(p,n.field,live,time,mut data,2,life_channel(p,id,1)) {return false}
+    let mask=if n.field!=NONE && std.buf.get(data,10)==0.0 {0.0} else {t.values[1]*0.01}
+    std.buf.set(mut data,12,control_value(p,id,live)*0.01)
+    std.buf.set(mut data,13,mask)
+    std.buf.set(mut data,14,rig_amount(p,id,t,3,live))
+    std.buf.set(mut data,15,rig_amount(p,id,t,4,live)*RAD)
+    std.buf.set(mut data,16,rig_amount(p,id,t,6,live))
+    std.buf.set(mut data,17,rig_amount(p,id,t,7,live)*0.01)
+    std.buf.set(mut data,18,t.values[8]*0.01)
+    std.buf.set(mut data,19,t.values[9])
+    std.buf.set(mut data,20,t.values[10]*0.01)
+    true
+}
+
+// The compute pass addresses exactly the same corners as draw_sites. Bind
+// indices at byte zero and add the element offset in the shader so even
+// 16-bit subranges meet Metal's buffer alignment constraints.
+priv fn dispatch_peel(c:Obj,gpu:Renderer,m:Mesh,next:Vec<LayerHistory>) -> bool needs {Metal} {
+    let indices=gpu.bevel
+    let width:u64=0
+    let first:u64=0
+    let k=std.buf.get(m.data,0).to_u64()
+    if indexed_mesh(m.cage) {
+        let .Some(model)=cage_storage(next,m.cage) else {return false}
+        indices=model
+        width=4
+        first=if m.cage.rig is .Some(skin) {skin.indices/4} else {m.cage.points*8}
+    } else if k==CUBE && std.buf.get(m.data,2)>0.0 {
+        width=2
+        first=bevel_offset(std.buf.get(m.data,11).to_u64())
+    } else if (k==CONE || k==CYLINDER) && m.vertices<=LATHE_SECTORS*(if k==CONE {6u64} else {12u64}) {
+        width=2
+        first=lathe_offset(k==CONE)
+    }
+    let address:[f32;4]=[width.to_f32(),first.to_f32(),m.cage.points.to_f32(),0.0]
+    Metal.computeValues(c,address[0..4],16,6)
+    Metal.dataBuffer(c,indices,0,8)
+    Metal.dispatch(c,Size3 {width:m.motion.items,height:1},Size3 {width:64,height:1})
+    true
+}
+
+priv fn peel_shader() -> str {
+    """
+struct Flake {
+    float4 top[3], normal[3], pattern[3], object[3];
+    float4 back;
+};
+float3 spinFragment(float3 q,float3 axis,float s,float c) {
+    return c*q+s*cross(axis,q)+(1.-c)*axis*dot(axis,q);
+}
+kernel void peelTriangles(uint i [[thread_position_in_grid]],constant Params &u [[buffer(0)]],
+    constant float *d [[buffer(1)]],constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
+    constant float *shot [[buffer(4)]],device Flake *faces [[buffer(5)]],constant float4 &address [[buffer(6)]],
+    device const float4 *mesh [[buffer(7)]],device const uint *indices [[buffer(8)]],
+    texture3d<half> lattice [[texture(1)]]) {
+    device Flake &face=faces[i];
+    uint ids[3];
+    float3 p[3],n[3],pattern[3],object[3];
+    Site site;
+    if(address.z==0.) site=placement(0,u,d,samples,ram,lattice);
+    for(uint j=0;j<3;j++) {
+        uint v=i*3+j, idx=uint(address.y)+v;
+        if(address.x==4.) v=indices[idx];
+        else if(address.x==2.) v=((device const ushort *)indices)[idx];
+        ids[j]=v;
+        if(address.z>0.) {
+            p[j]=directMeshTarget(v,u,d,samples,ram,lattice,mesh,n[j],pattern[j],object[j]);
+        } else {
+            float3 localPoint;
+            p[j]=surfaceTarget(v,0,site,u,d,samples,ram,shot,lattice,n[j],localPoint,pattern[j],object[j]);
+        }
+    }
+    float3 pivot=(p[0]+p[1]+p[2])*(1./3.);
+    uint seed=uint(d[19]), count=uint(d[10]);
+    float mask=count==0 ? 1. : fieldValueAt(204,count,i,u.time,pivot,d,samples,ram,lattice);
+    float f=saturate(mask*d[13]);
+    // Stable per-face variation is strictly monotone. Both ends are exact.
+    float stagger=(fieldRandom(i,seed)*2.-1.)*d[18];
+    float x=saturate((f+stagger*f*(1.-f))*d[12]);
+    float t=smoothstep(0.,1.,x);
+    float size=1.-t*d[17];
+    face.back=float4(0,0,0,-1);
+    if(size<=.0001) return;
+    float3 edge=p[1]-p[0], other=p[2]-p[0];
+    float3 axis=unitOr(float3(fieldRandom(i,seed+1),fieldRandom(i,seed+2),fieldRandom(i,seed+3))-.5,float3(1,0,0));
+    float3 flat=unitOr(cross(edge,other),float3(0,0,1));
+    float3 avg=n[0]+n[1]+n[2];
+    if(dot(flat,avg)<0.) flat=-flat;
+    float3 up=unitOr(avg,flat);
+    float sweep=mix(t,4.*t*(1.-t),d[17]);
+    float travel=sweep*(.56+.68*fieldRandom(i,seed+4));
+    float3 offset=travel*(d[14]*up+d[16]*cross(axis,up));
+    float angle=t*d[15]*(.45+.9*fieldRandom(i,seed+5));
+    float s=sin(angle),c=cos(angle);
+    for(uint j=0;j<3;j++) {
+        // Skip the pivot subtraction at rest to preserve common edges bit for bit.
+        float3 pos=t==0. ? p[j] : pivot+offset+spinFragment(p[j]-pivot,axis,s,c)*size;
+        face.top[j]=float4(pos,float(ids[j]));
+        face.normal[j]=float4(spinFragment(n[j],axis,s,c),0);
+        face.pattern[j]=float4(pattern[j],0);
+        face.object[j]=float4(object[j],0);
+    }
+    float depth=d[20]*min(.15,sqrt(length(cross(edge,other))))*size*smoothstep(0.,.09,t);
+    face.back=float4(-depth*spinFragment(flat,axis,s,c),depth);
+}
+// The front keeps its smooth vertex normals, UVs and material. A separate
+// flat normal on each cut makes even a nearly edge-on fragment readable.
+bool flakeCorner(device const float4 *records,constant float *d,thread uint &v,thread uint &id,
+                 thread float3 &p,thread float3 &n,thread float3 &pattern,thread float3 &objectNormal) {
+    uint stride=d[20]>0. ? 24 : 3;
+    id=v/stride;
+    device const Flake &f=((device const Flake *)records)[id];
+    uint corner=v%stride;
+    if(f.back.w<0. || (corner>=3 && f.back.w==0.)) return false;
+    uint j=corner;
+    bool lower=false;
+    if(corner<6) {
+        lower=corner>=3;
+        if(lower) j=5-corner;
+        n=f.normal[j].xyz*(lower ? -1. : 1.);
+    } else {
+        uint a=corner/6-1,b=(a+1)%3,k=corner%6;
+        lower=k==1 || k==3 || k==4;
+        j=(k==0 || k==1 || k==3) ? a : b;
+        float3 along=f.top[b].xyz-f.top[a].xyz;
+        n=unitOr(cross(f.back.xyz,along),f.normal[j].xyz);
+        if(dot(n,f.top[(a+2)%3].xyz-f.top[a].xyz)>0.) n=-n;
+    }
+    p=f.top[j].xyz+(lower ? f.back.xyz : float3(0));
+    pattern=f.pattern[j].xyz;
+    objectNormal=f.object[j].xyz;
+    v=uint(f.top[j].w);
+    return true;
+}
+"""
+}

@@ -1,0 +1,119 @@
+namespace vessel
+
+priv fn shard_board() -> Patch {
+    Patch {active:3,nodes:[
+        Node {value:67,detail:4,..node(ICO,0.0,0.0)},
+        Node {src:0,..node(PEEL_FACES,338.0,0.0)},
+        Node {src:1,..node(RENDER,692.0,0.0)},
+        Node {src:2,..node(OUTPUT,1060.0,0.0)}
+    ]}
+}
+
+test "peel faces separates meshes, field masks and timed controls" {
+    let p=shard_board()
+    let field=put(mut p,node(PROXIMITY,20.0,446.0))
+    let dial=put(mut p,Node {value:50,..node(CONTROL,0.0,868.0)})
+    let clock=put(mut p,node(CLOCK,0.0,1208.0))
+    let clouds=put(mut p,node(VOLUME,0.0,1600.0))
+    let points=put(mut p,node(SPIRAL,0.0,1970.0))
+    let model=put(mut p,node(MODEL_3D,0.0,2370.0))
+    assert compatible(p,0,1,0) && compatible(p,model,1,0)
+    assert compatible(p,field,1,1) && compatible(p,dial,1,2) && compatible(p,clock,1,3)
+    assert !compatible(p,0,1,1) && !compatible(p,clouds,1,0) && !compatible(p,points,1,0)
+    assert !compatible(p,1,1,1) && !compatible(p,2,1,0)
+    plug(mut p,field,1,1)
+    plug(mut p,dial,1,2)
+    plug(mut p,dial,1,3)
+    let plan=evaluate(p,0.0)
+    assert plan.warning.is_empty() && plan.mesh.motion.mode==PEEL_BUFFER
+    assert plan.mesh.vertices==plan.mesh.motion.items*3 && plan.mesh.motion.items==1280
+    assert motion_bytes(plan.mesh.motion)==1280*208
+    assert std.buf.get(plan.mesh.data,204)==PROXIMITY.to_f32()
+    assert std.f32.abs(std.buf.get(plan.mesh.data,12)-0.25)<0.0001
+    assert std.f32.abs(std.buf.get(plan.mesh.data,14)-0.12)<0.0001
+    let q=decode_patch(encode_patch(p)) ?? {assert false;return}
+    assert encode_patch(q)==encode_patch(p) && wire_source(q,1,3)==dial
+}
+
+test "peel faces knobs round trip through an agent proposal and undo together" {
+    let s=State {patch:shard_board(),mcp_mode:2}
+    let original=encode_patch(s.patch)
+    let edit=r#"{"base_revision":0,"ops":[
+        {"op":"set_param","id":1,"parameter":"spin","value":-122},
+        {"op":"set_param","id":1,"parameter":"lift","value":0.34},
+        {"op":"set_param","id":1,"parameter":"seed","value":809},
+        {"op":"set_param","id":1,"parameter":"edge_depth","value":0},
+        {"op":"set_param","id":1,"parameter":"pinned","enabled":true}]}"#
+    assert !mcp_apply(mut s,edit).failed && s.undo.len()==1
+    let p=decode_patch(encode_patch(s.patch)) ?? {assert false;return}
+    assert pinned_ids(p)==[1u64]
+    assert tuning(p,1).values[9]==809.0 && tuning(p,1).values[4]==-122.0
+    let plan=evaluate(p,0.0)
+    assert std.buf.get(plan.mesh.data,20)==0.0 && std.buf.get(plan.mesh.data,15)< -2.0
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==original
+}
+
+@timeout(ms:30000)
+test "peel faces preserves intact topology and restores the same pose after crossing the mask" {
+    provide {std.sys.Host,Metal} {
+        if !surface_test_device() {return}
+        let p=shard_board()
+        for k in [ICO,CUBE,MESH_GRID,CYLINDER] {
+            p.nodes[0]=node(k,0.0,0.0)
+            if k==CUBE {p.nodes[0].detail=12}
+            if k==MESH_GRID {p.nodes[0].value=20;p.nodes[0].detail=20}
+            p.nodes[2].src=0
+            let .Some(base)=snapshot_pixels(p,0.0,Signals {}) else {assert false;return}
+            p.nodes[2].src=1
+            p.nodes[1].value=55
+            let .Some(broken)=snapshot_pixels(p,0.0,Signals {}) else {assert false;return}
+            assert base.pixels!=broken.pixels
+            p.nodes[1].value=0
+            let .Some(joined)=snapshot_pixels(p,0.0,Signals {}) else {assert false;return}
+            assert base.pixels==joined.pixels
+        }
+    }
+}
+
+@timeout(ms:30000)
+test "peel faces on Gilt follows the visible planet, drag undo and orbit in the same space" {
+    provide {std.sys.Host,Metal} {
+        let .Some(p)=decode_patch(std.sys.Fs.read_text("examples/modeling/Gilt.vessel")?) else {assert false;return}
+        let s=State {patch:move p,viewport:point(1120.0,700.0),full:true,paused:true}
+        let layout=board_report(s.patch)
+        assert layout.issues.is_empty() && layout.crossings==0 && layout.close_pairs==0 && layout.near_cards==0
+        assert mcp_diagnostics(s).text.contains("\"missing\":[]")
+        let original=encode_patch(s.patch)
+        toggle_scene_edit(mut s)
+        let items=scene_choices(s)
+        let id=current_guide(s,items)
+        assert id<items.len() && items[id].key.kind==.Object && items[id].key.id==6
+        let b=editor_box(s)
+        let .Some(at)=guide_project(b,items[id],guide_anchor(s,items[id])) else {assert false;return}
+        let before=evaluate(s.patch,0.0)
+        assert before.layers[1].mesh.motion.mode==PEEL_BUFFER && before.layers[1].mesh.motion.items==17456
+        let x=std.buf.get(before.layers[1].mesh.data,207)
+        assert x< -0.55
+        assert guide_down(mut s,at,false,false)
+        drag_scene(mut s,point(at.x+210.0,at.y-11.0),true)
+        let after=evaluate(s.patch,0.0)
+        assert s.undo.len()==1 && std.buf.get(after.layers[1].mesh.data,207)>x+0.3
+        let .Some(undo)=s.undo.try_pop() else {assert false;return}
+        project_history(mut s,move undo,false)
+        assert encode_patch(s.patch)==original
+        let orbit=evaluate(s.patch,8.0)
+        assert std.buf.get(orbit.layers[1].mesh.data,207)>0.55
+        if !surface_test_device() {return}
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        assert frame(mut gpu,before,zero,zero,true,512,s.patch.art)!=0
+        let first=for h in gpu.trails {if h.motion.mode==PEEL_BUFFER {break h.texture.raw}} else {0}
+        assert first!=0 && frame(mut gpu,orbit,zero,zero,false,512,s.patch.art)!=0
+        let second=for h in gpu.trails {if h.motion.mode==PEEL_BUFFER {break h.texture.raw}} else {0}
+        assert first==second
+    }
+}

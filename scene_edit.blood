@@ -230,11 +230,47 @@ priv fn scene_choices(s:State,one:bool=false) -> Vec<SceneItem> {
     }
     move items
 }
+// When a visible object is driving a field, offer its handle before a
+// bare mesh pivot. A chain can include an orbit on the outside and the
+// editable offset inside it. The latter tracks the marker itself.
+priv fn proximity_guide(p:Patch,items:Vec<SceneItem>) -> u64 {
+    if p.active>=p.nodes.len() {return NONE}
+    let stack:Vec<u64>=[p.active]
+    let seen=std.Vec.filled<bool>(p.nodes.len(),false)
+    while stack.try_pop() is .Some(id) {
+        if id>=p.nodes.len() || seen[id] {continue}
+        seen[id]=true
+        let n=p.nodes[id]
+        if n.kind==PROXIMITY && n.field!=NONE {
+            let at=n.field
+            let best=NONE
+            for _ in 0..32 {
+                if at>=p.nodes.len() || !wrapper(p.nodes[at].kind) {break}
+                if p.nodes[at].kind==TRANSFORM {
+                    for j in 0..items.len() {
+                        if items[j].key.kind==.Object && items[j].key.id==at {best=j;break}
+                    }
+                }
+                at=p.nodes[at].src
+            }
+            if best!=NONE {return best}
+        }
+        for lane in 0..input_end(n.kind) {
+            if lane==OUTLET {continue}
+            let src=wire_source(p,id,lane)
+            if src<p.nodes.len() && !seen[src] {stack.push(src)}
+        }
+    }
+    NONE
+}
+
 priv fn current_guide(s:State,items:Vec<SceneItem>) -> u64 {
     if items.is_empty() {return NONE}
     for i in 0..items.len() {if items[i].key==s.edit3d.chosen {return i}}
     for i in 0..items.len() {if s.patch.nodes[items[i].key.id].selected {return i}}
     for i in 0..items.len() {if items[i].key.kind==.Path {return i}}
+    let target=proximity_guide(s.patch,items)
+    if target!=NONE {return target}
     0
 }
 priv fn choose_scene(mut s:State,key:SceneKey) {

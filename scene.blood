@@ -19,6 +19,7 @@ priv struct Branch {
     pose: Pose = Pose {}
     spinning: bool = false
     smooth: u64 = NONE
+    peel:u64=NONE
     material: u64 = NONE
     cel:u64=NONE
     hull:u64=NONE
@@ -87,6 +88,9 @@ priv fn unwrap_geometry(p: Patch, branch: Branch, time: f32, live: Signals) -> B
             b.after[b.steps] = b.pose
             b.steps += 1
             b.pose = Pose {}
+        } else if n.kind==PEEL_FACES {
+            if b.peel!=NONE {return Branch {id:NONE}}
+            b.peel=b.id
         } else if n.kind==CEL_SHADE {
             if b.cel==NONE {b.cel=b.id}
         } else if n.kind==HULL_OUTLINE {
@@ -344,6 +348,10 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             continue
         }
         let tip = p.nodes[leaf.id]
+        if leaf.peel!=NONE && (!parents.is_empty() || !peel_input(tip.kind) || leaf.smooth!=NONE) {
+            warning="Peel Faces needs a direct mesh. Smooth its driving signal and keep instances on a separate branch."
+            continue
+        }
         if tip.kind == JOIN {
             joined = true
             if tip.field != NONE { stack.push(SceneBranch { branch: Branch { id: tip.field,edit_edge:leaf.id*2+1,..leaf },parents: parents.clone() }) }
@@ -415,6 +423,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         if nested || rig_kind(n.kind) || cage_node(n.kind) || primitive(n.kind) || curve_sweep(n.kind) || n.kind == SUBDIVIDE || n.kind == SOLIDIFY || n.kind == SCATTER {
             let direct = !nested && n.kind != SCATTER
             let model = if nested { leaf.clone() } else { unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live) }
+            if !direct && model.peel!=NONE {warning="Connect Peel Faces to a direct mesh outside Instance on Points.";continue}
             if model.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
             if material == NONE { material = model.material }
             if emission == NONE { emission = model.emission }
@@ -515,6 +524,11 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         let style=surface_style(p,cel,hull,live)
         if vertices==0 {style.thickness=0.0}
         let draws:u64=if style.thickness>0.0 {2} else {1}
+        if b.peel!=NONE {
+            if vertices==0 || vertices%3!=0 {warning="Peel Faces needs triangles.";continue}
+            if !encode_peel(p,b.peel,live,u.time,mut data) {warning="Limit the Peel Faces mask to 32 field instructions.";continue}
+            if std.buf.get(data,20)>0.0 {submitted+=sites*draws*vertices*7}
+        }
         submitted += sites*draws*(if vertices == 0 { 1 } else { vertices })
         if submitted > 12000000 { warning = "Mesh budget exceeded. Reduce points or subdivisions."; break }
         if lamps!=NONE && vertices!=0 {
@@ -532,6 +546,10 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             let shared = for layer in layers { if same_motion(layer.mesh.motion,motion) { break true } } else { false }
             if !shared { tracking += motion_bytes(motion) }
             if tracking > 67108864 { warning = "Reduce the point count to fit the 64 MiB instance cache."; break }
+        } else if b.peel!=NONE {
+            motion=Motion {node:b.peel,source:b.id,mode:PEEL_BUFFER,items:vertices/3}
+            tracking+=motion_bytes(motion)
+            if tracking>67108864 {warning="Peel Faces needs a smaller mesh to fit the 64 MiB geometry cache.";break}
         } else if b.smooth != NONE && burst_id==NONE {
             let filter = p.nodes[b.smooth]
             let ms = driven(p,filter,live)

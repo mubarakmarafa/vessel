@@ -19,6 +19,7 @@ priv struct Motion {
 
 priv fn motion_bytes(m:Motion) -> u64 {
     // Keep in sync with the float4 layout of MotionSample and PlacedMotion.
+    if m.mode==PEEL_BUFFER {return m.items*PEEL_BYTES}
     m.scratch+m.items*(if m.mode == PLACEMENTS { 80 } else if m.mode == MODEL_SITES { 64 } else { 32 })
 }
 
@@ -57,8 +58,10 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
             }
         }
     }
-    if gpu.follower.is_none() { gpu.follower = compute_pipeline(gpu.device,gpu.library,c"easeMotion") }
-    let .Some(pipe) = gpu.follower else { return false }
+    if m.mode==PEEL_BUFFER {
+        if gpu.peeler.is_none() {gpu.peeler=compute_pipeline(gpu.device,gpu.library,c"peelTriangles")}
+    } else if gpu.follower.is_none() { gpu.follower = compute_pipeline(gpu.device,gpu.library,c"easeMotion") }
+    let .Some(pipe)=if m.mode==PEEL_BUFFER {gpu.peeler} else {gpu.follower} else {return false}
     let keys = placement_keys(mesh)
     let reuse: u64 = 0
     let saved:Option<Obj> = .None
@@ -83,7 +86,7 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     Metal.computeValues(c,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     Metal.dataBuffer(c,storage,0,5)
     Metal.bind(c,gpu.lattice,1)
-    if mesh.cage.points > 0 && m.mode == SURFACE {
+    if mesh.cage.points > 0 && (m.mode == SURFACE || m.mode==PEEL_BUFFER) {
         let .Some(data) = posed_cage(next,mesh.cage,path,slot) else { return false }
         Metal.dataBuffer(c,data,0,7)
     } else { Metal.dataBuffer(c,gpu.bevel,0,7) }
@@ -93,6 +96,7 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
         std.buf.len(mesh.data)
     } else { draw_size(std.buf.get(mesh.data,374).to_u64()) }
     if !compute_draw_data(gpu.device,c,mesh.data,floats) { return false }
+    if m.mode==PEEL_BUFFER {return dispatch_peel(c,gpu,mesh,next)}
     // Compute the response once per draw, in seconds, independent of frame rate.
     let rate = SETTLE*1000.0/m.ms
     let response:[f32;4] = [dt,rate,std.f32.exp(-rate*std.f32.max(0.0,dt)),m.mode.to_f32()]
@@ -131,6 +135,7 @@ float4 settle(device MotionSample &s,float4 target,float4 step) {
 }
 
 ${model_shader()}
+${peel_shader()}
 kernel void easeMotion(uint i [[thread_position_in_grid]],constant Params &u [[buffer(0)]],
     constant float *d [[buffer(1)]],constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
     constant float *shot [[buffer(4)]],device float4 *records [[buffer(5)]],constant float4 &step [[buffer(6)]],
