@@ -336,3 +336,161 @@ test "canvas controls yield to Find and view options, then return to the same sa
         assert after.x == r.x && after.y == r.y && s.controls && s.undo.len() == 0
     }
 }
+
+test "canvas focus keeps an overlapping header in front and preserves its real socket priority" {
+    let s = State { patch: Patch { nodes: [node(CUBE,110.0,160.0),node(ICO,130.0,120.0)] },
+        viewport: point(960.0,540.0) }
+    let p = point(152.0,182.0)
+    assert hit(s,p) == 1
+    s.nav.focus = 0
+    s.nav.show_focus = true
+    s.patch.nodes[0] = Node { selected: true,..s.patch.nodes[0] }
+    assert hit(s,p) == 0 && lifted(s,0,front_card(s)) && !lifted(s,1,front_card(s))
+    motion(mut s,p,false)
+    assert !s.nav.show_focus && hit(s,p) == 0
+    let _ = start(mut s,p,false,1)
+    assert s.action == .Move && s.pin == 0
+    motion(mut s,p,true)
+    assert hit(s,p) == 0
+    let other = input_at(s,1,2)
+    assert socket(s,other,true) == (NONE,0u64)
+    let selected = jack_at(s,0,false,false)
+    assert socket(s,selected,false) == (0u64,0u64)
+}
+
+test "canvas panel zoom keeps the selected title visible and frame transitions scale gradually" {
+    let s = navigation_state()
+    s.patch.nodes[0] = Node { selected: true,..s.patch.nodes[0] }
+    let _ = on(mut s,.Navigate(.Panel),ui.Cmds.new<Msg>())
+    for _ in 0..6 {
+        let _ = on(mut s,.Scale(1.2),ui.Cmds.new<Msg>())
+        assert screen(s,s.patch.nodes[0].x,s.patch.nodes[0].y).y >= 91.99
+    }
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    s.scale = 0.162
+    frame_board(mut s,960.0,600.0,true)
+    let start = s.scale
+    for i in 0..12 {
+        let previous = s.scale
+        assert board_tick(mut s,1.0/60.0)
+        assert s.scale > previous && s.scale/previous < 1.35
+        if i == 0 { assert s.scale < start*1.10 }
+    }
+    assert s.nav.flight.is_none() && s.scale == 1.5
+}
+
+test "canvas inspection at fit shows a readable note and a numeric value without opening an editor" {
+    let s = State { patch: Patch { nodes: [node(NOTE,180.0,60.0),node(BASS,740.0,360.0)] },
+        viewport: point(960.0,540.0),scale: 0.34,pan: point(120.0,100.0) }
+    store_note(mut s.patch,0,Note { title: "Why",text: "Bass controls the radius" })
+    let n = s.patch.nodes[1]
+    let paper = screen(s,192.0,70.0)
+    motion(mut s,paper,false)
+    assert s.nav.note == 0
+    assert !board_tick(mut s,0.12)
+    assert board_tick(mut s,0.18)
+    let scene = ui.Scene.open<Msg>(64,960.0,540.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+    let key = ui.key("root").child("canvas").child("read-note").child("paper")
+    let .Some(bounds) = scene.rect_of(key) else { assert false; return }
+    assert bounds.x > paper.x && bounds.w == NOTE_W && bounds.y > 78.0 && bounds.y+bounds.h < 475.0
+    let value = screen(s,n.x+70.0,n.y+tall(n)-GUTTER-ROW_H*0.5)
+    motion(mut s,value,false)
+    assert s.nav.note == NONE && board_tip(s).contains("Bass") && board_tip(s).contains("%")
+    assert s.action == .Idle && s.undo.len() == 0 && s.revision == 0
+}
+
+test "canvas movement cancels before a drag can create an unsaveable project" {
+    let s = State { patch: Patch { nodes: [node(CUBE,9999900.0,90.0),node(ICO,9999800.0,400.0)] } }
+    fit(mut s,960.0,600.0)
+    select_all(mut s.patch,true)
+    let p = screen(s,9999950.0,110.0)
+    let _ = start(mut s,p,false,1)
+    assert s.action == .Move
+    motion(mut s,point(p.x+32.0,p.y),false)
+    assert s.patch.nodes[0].x > 9999900.0
+    motion(mut s,point(p.x+230.0,p.y),true)
+    assert s.action == .Idle && s.nav.notice_time > 0.0 && s.undo.len() == 0 && s.fitted
+    assert s.patch.nodes[0].x == 9999900.0 && s.patch.nodes[1].x == 9999800.0
+}
+
+test "canvas navigation saves intermediate filtering only for hidden paused pictures" {
+    let s = navigation_state()
+    s.paused = true
+    s.dirty = false
+    s.pan.x += 2500.0
+    frame_board(mut s,960.0,600.0,false)
+    assert s.nav.flight.is_some()
+    assert board_picture_width(s,520,388) == 388
+    s.paused = false
+    assert board_picture_width(s,520,388) == 520
+    s.paused = true
+    s.popped = true
+    assert board_picture_width(s,520,388) == 520
+    s.popped = false
+    assert board_tick(mut s,VIEW_TIME*0.96) && s.nav.flight.is_some()
+    assert board_picture_width(s,520,388) == 520
+    assert board_tick(mut s,VIEW_TIME)
+    s.pan.x += 2500.0
+    assert board_picture_width(s,520,388) == 520
+}
+
+test "canvas exact zoom accepts local decimals and visibly refuses invalid input" {
+    for value in ["","%","-10","0","200.01","1,3,4","50 % %","NaN","Inf","10x"] {
+        assert typed_zoom(value).is_none()
+    }
+    assert typed_zoom(" 1% ") == .Some(0.01f32) && typed_zoom("200") == .Some(2.0f32)
+    assert typed_zoom("62,5 %") == .Some(0.625f32) && board_percent(0.625) == "62.5%"
+    let s = navigation_state()
+    s.patch.nodes[1] = Node { selected: true,..s.patch.nodes[1] }
+    let before = s.patch.nodes[1]
+    let initial = board_view(s)
+    let scene = ui.Scene.open<Msg>(64,960.0,600.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let edit = ui.key("root").child("hud").child("bottom").child("edit")
+    for i in 0..3 {
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(zoom) = scene.rect_of(edit.child("zoom")) else { assert false; return }
+        let p = point(zoom.x+30.0,zoom.y+17.0)
+        nav_host(mut scene,mut s,4,p)
+        nav_host(mut scene,mut s,5,p)
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert s.nav.panel
+        scene.input_with(mut s,.Commit { text: if i == 2 { "62,5%" } else { "201" } },draw,on)
+        let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+        if i == 0 {
+            assert s.nav.percent == "201"
+            scene.input_with(mut s,.Key { key: .Left },draw,on)
+            scene.input_with(mut s,.Key { key: .Backspace },draw,on)
+            let _ = scene.step_with(s,mut shell,ui.OutlineText {},draw)
+            assert s.nav.percent == "21" && s.patch.nodes[1] == before
+        } else {
+            scene.input_with(mut s,.Key { key: .Enter },draw,on)
+            if i == 2 { break }
+            assert s.nav.panel && s.scale == initial.scale && s.nav.flight.is_none()
+        }
+        scene.input_with(mut s,.Key { key: .Escape },draw,on)
+        assert !s.nav.panel && s.pan.x == initial.pan.x && s.pan.y == initial.pan.y
+    }
+    assert !s.nav.panel && board_tick(mut s,VIEW_TIME)
+    assert std.f32.abs(s.scale-0.625) < 0.0001 && s.revision == 0 && s.patch.nodes[1] == before
+}
+
+test "canvas find closing a cleared query continues the same return flight" {
+    let s = navigation_state()
+    board_wheel(mut s,point(140.0,155.0),1100.0,125.0,false)
+    let initial = board_view(s)
+    search_board(mut s,.Open)
+    search_board(mut s,.Query("Grid"))
+    assert board_tick(mut s,VIEW_TIME)
+    search_board(mut s,.Query("None here"))
+    assert board_tick(mut s,VIEW_TIME*0.4)
+    let .Some(going) = s.nav.flight else { assert false; return }
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert !s.nav.find.open && s.nav.flight is .Some(still) && still.age == going.age
+    assert board_tick(mut s,VIEW_TIME*0.61) && s.nav.flight.is_none()
+    assert s.pan.x == initial.pan.x && s.pan.y == initial.pan.y
+}

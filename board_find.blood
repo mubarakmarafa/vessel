@@ -31,14 +31,20 @@ priv fn board_matches(s: State,query: str) -> Vec<u64> {
         if !hit && folded(s,i) { hit = std.text.ascii_lower_str(node_caption(s,id)).contains(text) }
         // Several matching members can share the same collapsed face. Visit
         // it once, without opening the group or editing the patch.
-        if hit { let _ = seen.insert(id); results.push(id) }
+        if hit { let _ = seen.insert(id); results.push(i) }
     }
     move results
 }
 priv fn find_result(s: State) -> u64 {
     if !s.nav.find.open || s.nav.find.revision != s.revision || s.nav.find.index >= s.nav.find.matches.len() { return NONE }
-    let id = s.nav.find.matches[s.nav.find.index]
+    let id = cue_id(s,s.nav.find.matches[s.nav.find.index])
     if id >= s.patch.nodes.len() || visible_rect(s,id).is_none() { NONE } else { id }
+}
+priv fn result_name(s: State,id: u64) -> str {
+    let name = node_caption(s,id)
+    if !folded(s,id) || std.text.ascii_lower_str(name).contains(std.text.ascii_lower_str(s.nav.find.query.trim())) { return name.clone() }
+    let member = member_caption(s,s.nav.find.matches[s.nav.find.index])
+    "$name  ›  $member"
 }
 priv fn close_find(mut s: State,accept: bool) {
     let id = find_result(s)
@@ -47,6 +53,10 @@ priv fn close_find(mut s: State,accept: bool) {
     s.nav.find = BoardSearch {}
     if !unchanged { return }
     if !accept || id == NONE {
+        // Clearing the query can already be returning to this view. Escape
+        // closes the field without restarting the same trip.
+        if s.nav.flight is .Some(view) && view.goal.scale == initial.scale &&
+            view.goal.pan.x == initial.pan.x && view.goal.pan.y == initial.pan.y { return }
         let from = board_view(s)
         apply_view(mut s,initial)
         if initial.fitted { fit(mut s,s.viewport.x,s.viewport.y) }
@@ -58,6 +68,7 @@ priv fn close_find(mut s: State,accept: bool) {
     s.patch.nodes[id] = Node { selected: true,..s.patch.nodes[id] }
     if folded(s,id) { expand_box_selection(mut s.patch) }
     s.nav.focus = id
+    s.nav.show_focus = true
     frame_board(mut s,s.viewport.x,s.viewport.y,true)
 }
 
@@ -148,7 +159,7 @@ priv fn find_bar(mut v: ui.View<Msg>,s: State) {
             } else {
                 let count = "${s.nav.find.index+1} / $n"
                 let span = 160.0-v.measure_text(count,ui.Font { size_pt: 12.0 })
-                let name = fitted_project(mut v,node_caption(s,id),span,12.0)
+                let name = fitted_project(mut v,result_name(s,id),span,12.0)
                 heading(mut v,"name",name,12.0)
                 label(mut v,"index",count,muted(),12.0)
             }

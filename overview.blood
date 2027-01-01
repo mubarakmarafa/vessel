@@ -87,6 +87,28 @@ priv fn overview_down(mut s: State,id: u64,shift: bool,clicks: u32) {
     s.pin = id
     s.before = .Some(s.patch.clone())
 }
-priv fn lifted(s: State,id: u64) -> bool {
-    s.action == .Move && s.nav.dragged && s.patch.nodes[id].selected
+// A focused card can overlap a later sibling in a hand-placed graph. Use
+// the same front layer for paint, pointer targeting and socket occlusion.
+priv fn front_card(s: State) -> u64 {
+    if s.action == .Lasso || s.action == .Box { return NONE }
+    if s.nav.find.open { return find_result(s) }
+    let id = s.nav.focus
+    if id >= s.patch.nodes.len() || !s.patch.nodes[id].selected { return NONE }
+    cue_id(s,id)
+}
+priv fn front_at(s: State,p: Point) -> u64 {
+    let id = front_card(s)
+    if id == NONE { return NONE }
+    let .Some(r) = visible_rect(s,id) else { return NONE }
+    let a = world(s,p)
+    if a.x >= r.x && a.x <= r.x+r.w && a.y >= r.y && a.y <= r.y+r.h { id } else { NONE }
+}
+priv fn lifted(s: State,id: u64,front: u64) -> bool {
+    if s.action == .Move && s.nav.dragged { return s.patch.nodes[id].selected }
+    front != NONE && cue_id(s,id) == front
+}
+priv fn card_in_view(s: State,id: u64,w: f32,h: f32,pad: f32) -> bool {
+    let .Some(r) = visible_rect(s,cue_id(s,id)) else { return false }
+    let a = screen(s,r.x,r.y)
+    a.x <= w+pad && a.y <= h+pad && a.x+r.w*s.scale >= -pad && a.y+r.h*s.scale >= -pad
 }

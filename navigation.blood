@@ -22,7 +22,9 @@ priv struct Navigation {
     clear_on_click: bool = false
     hand: bool = false
     panel: bool = false
+    percent: str = ""
     focus: u64 = NONE
+    show_focus: bool = false
     nudge: f32 = 0.0
     nudge_revision: u64 = NONE
     over: BoardTarget = .Blank
@@ -30,10 +32,11 @@ priv struct Navigation {
     drop: WireDrop = WireDrop {}
     notice: str = ""
     notice_time: f32 = 0.0
+    note: u64 = NONE
+    dwell: f32 = 0.0
     find: BoardSearch = BoardSearch {}
 }
-@derive(Copy)
-priv enum Navigate { Panel, Actual, Hand(bool), Arrow(ui.KeyIn,bool,bool) }
+priv enum Navigate { Panel, Percent(str), ApplyZoom, Actual, Hand(bool), Arrow(ui.KeyIn,bool,bool) }
 
 priv fn board_view(s: State) -> BoardView {
     BoardView { pan: s.pan,scale: s.scale,fitted: s.fitted,section: s.focused_section }
@@ -72,11 +75,12 @@ priv fn step_view(mut s: State,dt: f32) -> bool {
     if age >= VIEW_TIME || s.reduced_motion {
         apply_view(mut s,f.goal)
     } else {
-        // Interpolate one shared transform. A point visible at both ends
-        // stays on the segment between its projected positions.
-        let remain = 1.0-age/VIEW_TIME
-        let amount = 1.0-remain*remain*remain
-        s.scale = f.start.scale+(f.goal.scale-f.start.scale)*amount
+        // Smooth the zoom ratio, not just the numeric percentage. Pan uses
+        // the same transform so a stationary screen anchor never drifts.
+        let t = ease(age/VIEW_TIME)
+        let span = f.goal.scale-f.start.scale
+        s.scale = f.start.scale*std.f32.exp2(std.f32.log2(f.goal.scale/f.start.scale)*t)
+        let amount = if std.f32.abs(span) < 0.0001 { t } else { (s.scale-f.start.scale)/span }
         s.pan = blend_point(f.start.pan,f.goal.pan,amount)
         s.nav.flight = .Some(BoardFlight { age,..f })
     }
@@ -105,6 +109,22 @@ priv fn actual_size(mut s: State) {
     s.pan = point(center.x-at.x,center.y-at.y)
     animate_view(mut s,from)
 }
+
+priv fn zoom_panel_step(mut s: State,factor: f32) {
+    let r = board_bounds(s,true)
+    let center = point(s.viewport.x*0.5,s.viewport.y*0.5)
+    if r.count == 0 { zoom(mut s,factor,center); return }
+    let anchor = screen(s,(r.left+r.right)*0.5,(r.top+r.bottom)*0.5)
+    zoom(mut s,factor,anchor)
+    // A panel click has no board pointer anchor. Preserve the selection’s
+    // center where possible, and its title if it outgrows the window.
+    let a = screen(s,r.left,r.top)
+    let b = screen(s,r.right,r.bottom)
+    let x = if b.x > s.viewport.x-24.0 { s.viewport.x-24.0-b.x } else { 0.0 }
+    let y = if b.y > s.viewport.y-85.0 { s.viewport.y-85.0-b.y } else { 0.0 }
+    s.pan.x += if a.x+x < 24.0 { 24.0-a.x } else { x }
+    s.pan.y += if a.y+y < 92.0 { 92.0-a.y } else { y }
+}
 priv fn board_lost(s: State) -> bool {
     if !board_ready(s) || s.action != .Idle || s.nav.flight.is_some() || s.nav.panel { return false }
     let content = false
@@ -123,8 +143,9 @@ priv fn begin_board_drag(mut s: State,p: Point) {
     s.nav.dragged = false
     s.nav.drop = WireDrop {}
     s.nav.notice_time = 0.0
+    s.nav.note = NONE
     s.nav.clear_on_click = false
-    s.nav.focus = NONE
+    s.nav.show_focus = false
     s.nav.over = .Blank
     s.origin = p
     s.pointer = p
@@ -174,11 +195,20 @@ priv fn edge_velocity(x: f32,span: f32) -> f32 {
 priv fn edge_pan(s: State) -> Point {
     if !s.nav.dragged || !(s.action == .Move || s.action == .FromInput || s.action == .FromOutput || s.action == .Box) ||
         !board_ready(s) { return point(0.0,0.0) }
+    if (s.action == .FromInput || s.action == .FromOutput) && s.nav.drop.mode == .Outside { return point(0.0,0.0) }
     point(edge_velocity(s.pointer.x,s.viewport.x),edge_velocity(s.pointer.y,s.viewport.y))
 }
 priv fn board_moving(s: State) -> bool {
     let speed = edge_pan(s)
     s.nav.flight.is_some() || speed.x != 0.0 || speed.y != 0.0
+}
+// A paused graph already has a filtered texture. While framing distant
+// cards, skip intermediate resizes when the picture cannot be seen. The
+// first visible or settled frame always requests its exact pixel width.
+priv fn board_picture_width(s: State,requested: u64,shown: u64) -> u64 {
+    if shown == 0 || shown == requested || !s.paused || s.dirty || s.nav.flight.is_none() ||
+        s.full || s.popped || s.proof || s.menu != 0 || on_canvas(s) || s.patch.active >= s.patch.nodes.len() { return requested }
+    if card_in_view(s,s.patch.active,s.viewport.x,s.viewport.y,2.0) { requested } else { shown }
 }
 priv fn board_tick(mut s: State,dt: f32) -> bool {
     if s.nav.find.open && s.nav.find.revision != s.revision {
@@ -189,7 +219,14 @@ priv fn board_tick(mut s: State,dt: f32) -> bool {
     if s.nav.nudge > 0.0 { s.nav.nudge -= dt }
     let clear = s.nav.notice_time > 0.0 && dt >= s.nav.notice_time
     if s.nav.notice_time > 0.0 { s.nav.notice_time -= dt }
-    if step_view(mut s,dt) { return true }
+    if s.nav.note != NONE && s.nav.dwell < NOTE_DELAY {
+        s.nav.dwell += dt
+        if s.nav.dwell >= NOTE_DELAY { clear = true }
+    }
+    if step_view(mut s,dt) {
+        if s.nav.flight.is_none() && !s.nav.show_focus { board_hover(mut s,s.pointer) }
+        return true
+    }
     let speed = edge_pan(s)
     if speed.x == 0.0 && speed.y == 0.0 { return clear }
     let step = clamp(dt,0.0,0.05)
@@ -210,6 +247,7 @@ priv fn board_wheel(mut s: State,p: Point,dx: f32,dy: f32,magnify: bool) {
     s.nav.over = .Blank
     s.pointer = p
     s.nav.notice_time = 0.0
+    s.nav.note = NONE
     if magnify {
         if dy == 0.0 { return }
         s.nav.flight = .None
@@ -228,6 +266,7 @@ priv fn board_pinch(mut s: State,anchor: Point,delta: f32) -> bool {
     if !std.f32.is_finite(delta) || delta == 0.0 { return false }
     s.nav.flight = .None
     s.nav.notice_time = 0.0
+    s.nav.note = NONE
     if !camera_zoom(mut s,anchor,delta*1.44) { zoom(mut s,if delta < 0.0 { 1.0/(1.0-delta) } else { 1.0+delta },anchor) }
     true
 }

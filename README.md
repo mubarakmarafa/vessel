@@ -138,12 +138,14 @@ Choose **Pop out** on Output to keep the scene in a separate window. Hover near 
 | --- | --- |
 | Add or find a node | Tab or double-click empty space |
 | Leave a note | N or search for Note. Double-click the card or select it and press Return to edit |
-| Pan and zoom | Drag the canvas or scroll with two fingers. Pinch to zoom |
-| Frame everything or just the selection | ⌘0 or ⌘2 |
+| [Find an existing node](docs/canvas.md) | ⌘F, type a name, then ↑ or ↓ to preview matches. Return focuses one. Esc goes back |
+| Pan and zoom | Drag empty space, Space-drag over a node, or scroll with two fingers. Pinch or use the mouse wheel to zoom |
+| Frame everything, return to 100%, or frame a selection | ⌘0, ⌘1, ⌘2 or click the zoom percentage |
+| Navigate by keyboard | ⌘ and an arrow selects a nearby node. Arrows nudge a selection. Shift moves ten points |
 | Move, select and duplicate | Drag a header, Shift-click or Shift-drag a box, then ⌘D |
 | Select a freehand area | L, then drag from empty space. Hold Shift to add. Option-drag for one lasso. Esc exits |
 | Change a value | Drag sideways. Option is fine, Command is coarse. Double-click for an exact value. Return commits, Esc cancels. Click a color to pick or enter hex |
-| Patch or disconnect | Drag from a socket. Drop on a compatible input to replace its wire. Pull an input into space to disconnect |
+| Patch or disconnect | Drag from a socket to a compatible input. Click a cable and press Delete, or pull an input into space. Esc cancels a drag |
 | Group, edit exposed ports, fold | ⌘G, ⌘E, ⌘Return. Ungroup with ⇧⌘G |
 | Copy, cut or paste in Vessel | ⌘C, ⌘X, ⌘V |
 | Save or insert a reusable selection | ⌥⌘S, ⌥⌘O |

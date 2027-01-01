@@ -2,6 +2,9 @@ namespace vessel
 
 priv fn node_caption(s: State,id: u64) -> str {
     if folded(s,id) { return group_name(s.patch.groups[s.faces[id].index]) }
+    member_caption(s,id)
+}
+priv fn member_caption(s: State,id: u64) -> str {
     let kind = s.patch.nodes[id].kind
     if kind == NOTE {
         let note = note_at(s.patch,id)
@@ -11,9 +14,8 @@ priv fn node_caption(s: State,id: u64) -> str {
     title(kind)
 }
 
-priv fn board_keys(mut v: ui.View<Msg>,w: f32,h: f32) {
+priv fn board_view_keys(mut v: ui.View<Msg>,w: f32,h: f32) {
     let cmd = ui.Mods { cmd: true }
-    v.key(.Space,ui.Mods {},.Navigate(.Hand(true)))
     v.key(.Char { ch: 102 },cmd,.Find(.Open))
     v.key(.Char { ch: 48 },cmd,.Fit(w,h))
     v.key(.Char { ch: 49 },cmd,.Navigate(.Actual))
@@ -23,6 +25,11 @@ priv fn board_keys(mut v: ui.View<Msg>,w: f32,h: f32) {
     v.key(.Char { ch: 43 },ui.Mods { cmd: true,shift: true },.Scale(1.2))
     v.key(.Char { ch: 61 },ui.Mods { cmd: true,shift: true },.Scale(1.2))
     v.key(.Char { ch: 45 },cmd,.Scale(1.0/1.2))
+}
+priv fn board_keys(mut v: ui.View<Msg>,w: f32,h: f32) {
+    board_view_keys(mut v,w,h)
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Space,ui.Mods {},.Navigate(.Hand(true)))
     for key in [ui.KeyIn.Left,.Right,.Up,.Down] {
         v.key(key,ui.Mods {},.Navigate(.Arrow(key,false,false)))
         v.key(key,ui.Mods { shift: true },.Navigate(.Arrow(key,true,false)))
@@ -116,6 +123,7 @@ priv fn board_arrow(mut s: State,key: ui.KeyIn,shift: bool,select: bool) {
         s.patch.nodes[id] = Node { selected: true,..s.patch.nodes[id] }
         if folded(s,id) { expand_box_selection(mut s.patch) }
         s.nav.focus = id
+        s.nav.show_focus = true
         reveal_card(mut s,id)
     } else if selection_box(s.patch).count > 0 {
         let step: f32 = if shift { 10.0 } else { 1.0 }

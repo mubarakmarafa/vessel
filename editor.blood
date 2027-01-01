@@ -760,12 +760,14 @@ priv fn input_at(s: State, id: u64, lane: u64) -> Point {
 priv fn socket_scale(zoom: f32) -> f32 { clamp(zoom*1.5,0.30,clamp(zoom*1.2,0.50,1.0)) }
 priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
     if s.scale < MIN_SOCKET_ZOOM { return (NONE,0) }
+    let front = front_at(s,p)
     let radius = 11.0*socket_scale(s.scale)
     let best = NONE
     let lane: u64 = 0
     let distance = radius*radius
     for j in 0..s.patch.nodes.len() {
         let i = s.patch.nodes.len()-1-j
+        if front != NONE && cue_id(s,i) != front { continue }
         let k = s.patch.nodes[i].kind
         if k == NONE || (!input && k == OUTPUT) { continue }
         for slot in 0..input_end(k) {
@@ -786,6 +788,8 @@ priv fn socket(s: State, p: Point, input: bool) -> (u64,u64) {
     (best,lane)
 }
 priv fn hit(s: State, p: Point) -> u64 {
+    let front = front_at(s,p)
+    if front != NONE { return front }
     let a = world(s, p)
     for j in 0..s.patch.nodes.len() {
         let i = s.patch.nodes.len() - 1 - j
@@ -829,6 +833,7 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
     }
     if group_start(mut s,p,shift,clicks) { return false }
     let id = hit(s, p)
+    if id != NONE { s.nav.focus = id }
     if id != NONE && s.scale < OVERVIEW_ZOOM && preview_at(s,p) != id {
         overview_down(mut s,id,shift,clicks)
         return false
@@ -1005,13 +1010,16 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
     false
 }
 // The white cable and mouse-up use the same closest compatible socket.
-priv fn magnet(s: State) -> (u64,u64) {
+priv fn magnet(s: State) -> (u64,u64,bool) {
     let reverse = s.action == .FromInput
     let (direct,port) = socket(s,s.pointer,!reverse)
-    if direct != NONE && !inside_group(s,s.pin,direct) { return (direct,port) }
+    if direct != NONE && !inside_group(s,s.pin,direct) { return (direct,port,false) }
+    let radius = clamp(26.0*s.scale,12.0,26.0)
+    let margin: f32 = 2.0
+    let second = (radius+margin)*(radius+margin)
+    let distance = second
     let best = NONE
     let lane: u64 = 0
-    let distance: f32 = 26.0*26.0
     for i in 0..s.patch.nodes.len() {
         let n = s.patch.nodes[i]
         if n.kind == NONE { continue }
@@ -1024,19 +1032,28 @@ priv fn magnet(s: State) -> (u64,u64) {
             let dx = a.x-s.pointer.x
             let dy = a.y-s.pointer.y
             let d = dx*dx+dy*dy
-            if d >= distance { continue }
+            if d >= second { continue }
+            let front = front_at(s,a)
+            if front != NONE && front != cue_id(s,i) { continue }
             if !(if reverse { compatible(s.patch,i,s.pin,s.lane) } else { compatible(s.patch,s.pin,i,j) }) { continue }
+            if d >= distance { second = d; continue }
+            second = distance
             distance = d
             lane = j
             best = i
         }
     }
-    (best,lane)
+    if distance > radius*radius { return (NONE,0,false) }
+    // A tie outside the visible jacks is never an instruction to replace
+    // or remove an occupied link, even if the mouse is released here.
+    if std.f32.sqrt(second)-std.f32.sqrt(distance) < margin { return (NONE,0,true) }
+    (best,lane,false)
 }
-priv fn attach(mut s: State, src: u64, dst: u64, lane: u64,out:u64=0) {
+priv fn attach(mut s: State, src: u64, dst: u64, lane: u64,out:u64=0,manual:bool=false) {
     plug(mut s.patch,src,dst,lane,true,out)
     if src != NONE {
-        trace(mut s,dst,lane)
+        if manual { confirm_join(mut s,dst,lane) }
+        else { trace(mut s,dst,lane) }
         if s.patch.nodes[dst].kind == CAMERA {
             let neutral = if lane == 2 { s.patch.nodes[dst].value == 100 } else { camera_read(camera_at(s.patch,dst),lane) == 0.0 }
             if neutral { s.note = "Adjust ${camera_name(lane)} to set the signal’s reach" }
@@ -1089,8 +1106,8 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     if s.action == .Lasso { trace_lasso(mut s,end); return }
     if s.action == .Idle {
         if !end {
-            s.nav.over = board_target(s,pos)
-            if delta.x != 0.0 || delta.y != 0.0 { s.nav.focus = NONE }
+            board_hover(mut s,pos)
+            if delta.x != 0.0 || delta.y != 0.0 { s.nav.show_focus = false }
         }
         return
     }
@@ -1100,7 +1117,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
         s.nav.dragged = x*x+y*y >= DRAG_SLOP*DRAG_SLOP
     }
     if s.action == .FromInput || s.action == .FromOutput {
-        if !s.reduced_motion { pull_tip(mut s.cables,s.revision,s.action == .FromInput,delta.x/s.scale,delta.y/s.scale) }
+        if s.nav.dragged && !s.reduced_motion { pull_tip(mut s.cables,s.revision,s.action == .FromInput,delta.x/s.scale,delta.y/s.scale) }
         s.nav.drop = wire_drop(s)
     }
     // Discrete modes keep the same drag gesture as other value rows.
@@ -1152,6 +1169,12 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
             set_extra(mut s.patch,s.pin,settings)
             s.dirty = true
         } else if s.action == .Move {
+            if !can_place(old,point(dx,dy)) {
+                cancel(mut s)
+                s.nav.notice = "Selection would leave the board"
+                s.nav.notice_time = 1.5
+                return
+            }
             for i in 0..old.nodes.len() {
                 let n = old.nodes[i]
                 if n.selected {
@@ -1319,12 +1342,13 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         s.nav.panel = false
         return move cmds
     }
-    if !(msg is .Pointer || msg is .Navigate(.Panel) || msg is .Scale) { s.nav.panel = false }
+    if !(msg is .Pointer || msg is .Navigate(.Panel) || msg is .Navigate(.Percent) || msg is .Navigate(.ApplyZoom) || msg is .Scale) { s.nav.panel = false }
     if !(msg is .Navigate(.Arrow(_,_,false))) { s.nav.nudge = 0.0 }
     if !(msg is .Pointer) {
         s.nav.notice_time = 0.0
+        s.nav.note = NONE
         s.nav.over = .Blank
-        if !(msg is .Delete || msg is .Escape || msg is .Fit || msg is .Focus || msg is .Scale || msg is .Find || msg is .Navigate(.Actual) || msg is .Navigate(.Panel)) {
+        if !(msg is .Delete || msg is .Escape || msg is .Fit || msg is .Focus || msg is .Scale || msg is .Find || msg is .Navigate(.Actual) || msg is .Navigate(.Panel) || msg is .Navigate(.Percent) || msg is .Navigate(.ApplyZoom)) {
             s.nav.picked = .None
         }
         s.nav.hand = false
@@ -1360,7 +1384,13 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if s.nav.find.open { cmds.focus(ui.key("root").child("hud").child("bottom").child("find").child("query")) }
         }
         .Navigate(.Hand(_)) => ()
-        .Navigate(.Panel) => s.nav.panel = !s.nav.panel
+        .Navigate(.Panel) => {
+            s.nav.panel = !s.nav.panel
+            s.nav.percent = ""
+            if s.nav.panel { cmds.focus(ui.key("root").child("hud").child("bottom").child("views").child("zoom").child("size")) }
+        }
+        .Navigate(.Percent(text)) => if s.nav.panel { s.nav.percent = move text }
+        .Navigate(.ApplyZoom) => apply_zoom_entry(mut s)
         .Navigate(.Actual) => actual_size(mut s)
         .Navigate(.Arrow(key,shift,select)) => board_arrow(mut s,key,shift,select)
         .Amount(.Open(id)) => open_value(mut s,id,false,s.pointer)
@@ -1474,9 +1504,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 }
                 .Move => {
                     s.precision = drag_gain(ev.mods)
-                    if !s.palette && s.menu != 1 { motion(mut s,p,false) }
+                    if !s.palette && s.menu != 1 { board_pointer_motion(mut s,p,false) }
                 }
-                .Up => motion(mut s, p, true)
+                .Up => board_pointer_motion(mut s,p,true)
                 .Cancel => { s.nav.hand = false; cancel(mut s) }
                 .Wheel { dx, dy, precise } => {
                     if s.menu == 1 {
@@ -1516,7 +1546,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             let p = if s.menu == 0 && !s.nav.panel && s.pointer.x >= 0.0 && s.pointer.y >= 0.0 && s.pointer.x < s.viewport.x && s.pointer.y < s.viewport.y {
                 s.pointer
             } else { point(s.viewport.x*0.5,s.viewport.y*0.5) }
-            zoom(mut s,f,p)
+            if s.nav.panel { s.nav.percent = ""; zoom_panel_step(mut s,f) } else { zoom(mut s,f,p) }
         }
         .Toggle => s.paused = !s.paused
         .CursorAccess(allow) => choose_cursor(mut s,allow)

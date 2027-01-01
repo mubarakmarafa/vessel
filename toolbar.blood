@@ -317,10 +317,12 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         // stay in exactly the same place when a selection comes and goes.
         let cable = picked_lead(s).is_some()
         let extension = if cable { 47.0 } else if selected == 0 { 0.0 } else { 11.0+36.0*tools.to_f32() }
-        v.col("bottom",ui.Box { h: .Hug,pad: ui.Insets { left: extension },align: .Center,gap: hint_gap(s,w,h) }) { v =>
+        let count = selected > 1 || s.action == .Lasso || s.action == .Box || (s.action == .Move && s.nav.dragged)
+        let leading = if count { STATUS_W+13.0 } else { 0.0 }
+        v.col("bottom",ui.Box { h: .Hug,pad: ui.Insets { left: extension,right: leading },align: .Center,gap: hint_gap(s,w,h) }) { v =>
             let hint = tool_tip(mut v,s,selected,id)
-            let board = board_tip(s,selected,live)
-            let help = scrub_tip(s)
+            let board = board_tip(s)
+            let help = if s.nav.flight.is_some() || s.nav.hand || s.nav.panel || s.nav.find.open { "" } else { scrub_tip(s) }
             let message = if hint != "" { hint.clone() } else if s.note != "" { s.note.clone() }
                 else if board != "" { board.clone() } else if help != "" { help.clone() }
                 else if s.lasso_on { "Lasso    ·    Drag on empty space    ·    ⇧ add    ·    Esc exit" } else { s.warning.clone() }
@@ -334,6 +336,7 @@ priv fn board_tools(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 }
             }
             v.row("edit",group) { v =>
+                if count { selection_status(mut v,s,live) }
                 tool_button(mut v,"undo",.Undo,.Undo,s.undo.len() == 0,false)
                 tool_button(mut v,"redo",.Redo,.Redo,s.redo.len() == 0,false)
                 divider(mut v,"left")

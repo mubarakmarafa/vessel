@@ -1,0 +1,56 @@
+namespace vessel
+
+// Keep values readable at fit without expanding a live control or moving
+// its hit target. Use the same displayed value as the card itself.
+priv fn small_control_tip(s: State,id: u64) -> str {
+    if id == NONE || s.scale >= 0.70 || s.scale < OVERVIEW_ZOOM { return "" }
+    let n = board_node(s,id)
+    let pos = world(s,s.pointer)
+    let label = ""
+    let amount = ""
+    if folded(s,id) {
+        let f = s.faces[id]
+        let dy = pos.y-f.y-GROUP_BODY
+        if dy < 0.0 { return "" }
+        let row = (dy/GROUP_ROW).to_u64()
+        let g = s.patch.groups[f.index]
+        if row >= g.ports.len() { return "" }
+        let port = g.ports[row]
+        let member = s.patch.nodes[port.node]
+        label = portal_label(member,port)
+        if port.lane == 2 { amount = display(member.kind,(editable_value(s,port.node)+0.5).to_u64()) }
+        else if port.lane != OUTLET && member.kind == CAMERA { amount = camera_text(port.lane,camera_read(camera_at(s.patch,port.node),port.lane)) }
+        else if port.lane > 0 && port.lane != OUTLET && member.kind == TRIM {
+            amount = trim_text(port.lane,trim_read(member,trim_at(s.patch,port.node),port.lane))
+        }
+    } else if has_value(n.kind) && n.kind != TRIM && row_hit(pos.y-n.y,tall(n)-GUTTER-ROW_H) {
+        label = parameter(n.kind)
+        amount = display(n.kind,(editable_value(s,id)+0.5).to_u64())
+    } else if (node_body(n) == .Detail && row_hit(pos.y-n.y,BODY_START)) ||
+            (body(n.kind) == .Deform && row_hit(pos.y-n.y,SECOND_START)) {
+        label = detail_name(n.kind)
+        amount = detail_value(n.kind,n.detail)
+    }
+    if amount == "" || label == "" { return "" }
+    "${short_title(node_caption(s,id),28)}    ·    $label   $amount    ·    Double-click to edit"
+}
+
+priv const NOTE_DELAY: f32 = 0.28
+priv fn board_hover(mut s: State,p: Point) {
+    s.nav.over = board_target(s,p)
+    let id = if s.scale < 0.75 && board_ready(s) && !s.nav.panel && !s.nav.hand && s.nav.flight.is_none() { hit(s,p) } else { NONE }
+    let note = if id != NONE && !folded(s,id) && s.patch.nodes[id].kind == NOTE { id } else { NONE }
+    if s.nav.note != note { s.nav.note = note; s.nav.dwell = 0.0 }
+}
+priv fn note_peek(s: State,id: u64,w: f32,h: f32,mut v: ui.View<Msg>) {
+    if id == NONE || id != s.nav.note || s.nav.dwell < NOTE_DELAY || s.action != .Idle || s.scale >= 0.75 ||
+        !board_ready(s) || s.patch.nodes[id].kind != NOTE || folded(s,id) { return }
+    let n = s.patch.nodes[id]
+    let a = screen(s,n.x,n.y)
+    let right = a.x+NOTE_W*s.scale+12.0
+    let x = if right+NOTE_W < w-18.0 { right } else { a.x-NOTE_W-12.0 }
+    let y = clamp(a.y,88.0,h-114.0-NOTE_H)
+    v.col("read-note",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: x,top: y } }) { v =>
+        note_panel(mut v,note_at(s.patch,id),1.0,false,true,1.0)
+    }
+}

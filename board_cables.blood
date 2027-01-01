@@ -22,6 +22,17 @@ priv fn active_lead(s: State) -> Option<BoardLead> {
     if s.nav.over is .Cable(lead) && current_lead(s,lead) { return .Some(lead) }
     .None
 }
+// Cull by a conservative bound on every Bézier handle, including the
+// horizontal stems, suspended center and optional return through a gap.
+priv fn cable_in(path: Cable,left: f32,top: f32,right: f32,bottom: f32) -> bool {
+    let mx = path.bend+path.lead+path.stem+std.f32.abs(path.bow.x)
+    if (path.a.x < left-mx && path.b.x < left-mx) || (path.a.x > right+mx && path.b.x > right+mx) { return false }
+    let my = std.f32.abs(path.bow.y)
+    let y = path.gap ?? path.a.y
+    if path.a.y < top-my && path.b.y < top-my && y < top-my { return false }
+    if path.a.y > bottom+my && path.b.y > bottom+my && y > bottom+my { return false }
+    true
+}
 priv fn board_target(s: State,p: Point) -> BoardTarget {
     if !board_ready(s) || s.nav.panel || s.nav.hand || s.nav.flight.is_some() || s.lasso_on { return .Blank }
     // The drawn sockets are in front of the cards. A path passing behind a
@@ -43,8 +54,7 @@ priv fn board_target(s: State,p: Point) -> BoardTarget {
             let src = wire_source(s.patch,dst,lane)
             if src == NONE || inside_group(s,src,dst) || wire_progress(s,dst,lane) < 1.0 { continue }
             let path = route(s,src,dst,lane)
-            let pad = 360.0*s.scale+6.0
-            if (path.a.x < p.x-pad && path.b.x < p.x-pad) || (path.a.x > p.x+pad && path.b.x > p.x+pad) { continue }
+            if !cable_in(path,p.x-6.0,p.y-6.0,p.x+6.0,p.y+6.0) { continue }
             let (distance,_) = cable_hit(path,p,p,s.scale)
             if distance > closest { continue }
             if distance == closest && target is .Cable(lead) && (folded(s,src) || folded(s,dst)) &&

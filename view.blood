@@ -70,7 +70,7 @@ priv fn diamond(mut c: ui.canvas.Ctx, p: Point, color: ui.Color, filled: bool, z
     c.ring(ui.canvas.Pt.new(p.x,p.y),1.55*z,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 3.1*z, ink: if filled { color } else { rgb(20,20,21) } })
 }
 
-priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: ui.canvas.Ctx) {
+priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, size: ui.Size, mut c: ui.canvas.Ctx) {
     for i in first..last {
         for lane in 0..input_end(s.patch.nodes[i].kind) {
             if lane==OUTLET { continue }
@@ -85,13 +85,16 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: u
                 wire(mut c,direct(jack_at(s,cut.card,false,false),path.b,s.scale),ink(),s.scale)
                 continue
             }
+            if !cable_in(path,-6.0,-6.0,size.w+6.0,size.h+6.0) { continue }
             let photo = on_canvas(s)
             if photo { wire(mut c,path,ui.Color.srgb(10,6,9,0.79),s.scale,progress,2.7) }
             let color = if highlight { rgb(247,135,131) } else if photo { rgb(222,63,72) } else { cable_ink() }
             let drop = s.nav.drop
             let dim = s.nav.dragged && ((s.action == .FromInput && s.pin == i && s.lane == lane) ||
                 (s.action == .FromOutput && drop.mode == .Replace && drop.dst == i && drop.lane == lane))
-            wire(mut c,path,if dim { color.with_alpha(0.31) } else { color },s.scale,progress)
+            let flash = join_light(s,i,lane)
+            let red = if dim { color.with_alpha(0.31) } else if flash > 0.0 { color.mix_srgb(rgb(247,135,131),flash) } else { color }
+            wire(mut c,path,red,s.scale,progress,1.7*flash)
         }
     }
     if first != 0 || !s.nav.dragged || !(s.action == .FromInput || s.action == .FromOutput) { return }
@@ -106,13 +109,15 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, mut c: u
     }
 }
 
-priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx, front: bool = false) {
+priv fn ports(s: State, first: u64, last: u64, size: ui.Size, mut c: ui.canvas.Ctx, front: bool, focused: u64) {
     let z = socket_scale(s.scale)
     for i in first..last {
-        if front != lifted(s,i) { continue }
+        if front != lifted(s,i,focused) { continue }
         let n = s.patch.nodes[i]
         if n.kind == NONE { continue }
         if s.scale < MIN_SOCKET_ZOOM { continue }
+        // Include the longest trace particle, even with its jack offscreen.
+        if !card_in_view(s,i,size.w,size.h,56.0) { continue }
         if card_alpha(s,i) < 0.6 { continue }
         if folded(s,i) && s.faces[i].leader == i {
             let f = s.faces[i]
@@ -144,6 +149,11 @@ priv fn ports(s: State, first: u64, last: u64, mut c: ui.canvas.Ctx, front: bool
                 (n.kind == TRIM && lane > 0) || n.kind == CAMERA || (n.kind==INSTANCE && lane>=1) || (n.kind==FIELD_MASK && lane==1) || (n.kind == SCATTER && lane >= 2) || ((n.kind == POSITION || n.kind == EMISSION || n.kind == BUMP || n.kind == MIX_FIELDS || deformation(n.kind)) && lane == 1) || ((scalar(n.kind) || n.kind == RAMP || n.kind == CAUSTICS) && lane == 0)
             } else { output_type(n.kind) == .Field }
             let filled = !input || (wire_source(s.patch,i,lane) != NONE && wire_progress(s,i,lane) >= 1.0)
+            let flash = if input { join_light(s,i,lane) } else { 0.0 }
+            if flash > 0.0 {
+                c.ring(ui.canvas.Pt.new(p.x,p.y),(14.0-4.0*flash)*z,0.0,6.284,1.0,
+                    ui.canvas.StrokeStyle { width: 2.0,ink: rgb(247,135,131).with_alpha(flash) })
+            }
             if field { diamond(mut c,p,color,filled,z) } else { jack(mut c,p,color,filled,z) }
             if !input && n.kind==LIFETIME && !folded(s,i) {
                 for out in 1..5 {
@@ -237,7 +247,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
             let surface = v.style(ui.Style { opacity: card_alpha(s,i),bg: .Some(rgb(32,33,35)), border_w: if n.selected { 1.8 } else { 1.0 }, border: .Some(border), radius: 0.0, clip_children: true })
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(GUTTER*z,0.0) }) { v =>
                 v.row("header", ui.Box { h: .Fixed(CAP*z), align: .Center, gap: 10.0*z }) { v =>
-                    card_icon(s,k,clamp(text,z,1.35*z),mut v)
+                    node_icon(s,k,clamp(text,z,1.35*z),mut v)
                     if k == CONTROL {
                         let size = 14.0*line
                         let name = control_name(s.patch,i)
@@ -280,7 +290,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 if part == .Colour {
                     swatch_row(mut v,n,z,hovered == i || s.picker == i,PORTS)
                 } else {
-                    v.row("ports", ui.Box { h: .Fixed(PORTS*z), align: .Center, justify: .SpaceBetween }) { v =>
+                    v.row("ports", ui.Box { h: .Fixed(PORTS*z), align: .Center, justify: .SpaceBetween,pad: ui.Insets.xy(port_pad(z),0.0) }) { v =>
                         let left = if k == SWITCHER {
                             let count=scene_count(bank_at(s.patch,i))
                             let existing=if count==0 && editable { gather_count(s.patch,i) } else { 0 }
@@ -339,7 +349,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     if !editable { v.rect("foot",ui.Box { h: .Fixed(FOOT*z) }) }
                     else {
                         v.row("resize",ui.Box { h: .Fixed(FOOT*z),align: .Center,justify: .SpaceBetween }) { v =>
-                            label(mut v,"tip",if !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
+                            label(mut v,"tip",if z >= 0.9 && !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
                             v.canvas("grip",ui.Size { w: 16.0*z,h: 16.0*z }) { mut c,_ =>
                                 for j in 0..3 {
                                     let offset = (2.0+5.0*j.to_f32())*z
@@ -350,7 +360,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     }
                 } else if k==LIFETIME {
                     for out in 1..5 {
-                        v.row("life$out",ui.Box { h:.Fixed(SOCKET_ROW*z), align:.Center,justify:.End }) { v =>
+                        v.row("life$out",ui.Box { h:.Fixed(SOCKET_ROW*z), align:.Center,justify:.End,pad: ui.Insets { right: port_pad(z) } }) { v =>
                             label(mut v,"out",life_name(out),color,12.0*line)
                         }
                     }
@@ -377,7 +387,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     ramp_row(mut v,n,extra(s.patch,i),driven(s.patch,n,s.live),z)
                 } else if part != .Plain && part != .Colour {
                     let meter = part == .Meter || part == .Feed
-                    v.row("field", ui.Box { h: .Fixed((if meter { STRIP } else { SOCKET_ROW })*z),align: .Center }) { v =>
+                    v.row("field", ui.Box { h: .Fixed((if meter { STRIP } else { SOCKET_ROW })*z),align: .Center,
+                        pad: ui.Insets { left: if meter { 0.0 } else { port_pad(z) } } }) { v =>
                         if meter {
                             v.canvas("meter",ui.Size { w: INNER*z,h: 15.0*z }) { mut c,_ =>
                                 meter_ticks(mut c,source_level(s.patch,n,s.live,i),color,z,INNER)
@@ -413,7 +424,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                 }
                 if part == .Instances {
                     for row in 0..2 {
-                        v.row("input$row",ui.Box { h: .Fixed(SOCKET_ROW*z),align: .Center }) { v =>
+                        v.row("input$row",ui.Box { h: .Fixed(SOCKET_ROW*z),align: .Center,pad: ui.Insets { left: port_pad(z) } }) { v =>
                             label(mut v,"name",port_name(k,row+3),muted(),12.0*line)
                         }
                     }
@@ -464,15 +475,16 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         }
         group_backdrops(s,w,h,mut v)
         // Keep each draw below pkg/ui's per-canvas stroke budget.
-        let hovered = if s.action == .Lasso || s.action == .Box || s.nav.hand || s.nav.panel || s.nav.find.open { NONE } else { hit(s,s.pointer) }
-        let (inspect,slot) = inspect_port(s,hovered)
+        let quiet = s.action == .Lasso || s.action == .Box || s.nav.hand || s.nav.panel || s.nav.find.open || s.nav.flight.is_some()
+        let hovered = if quiet { NONE } else { hit(s,s.pointer) }
+        let (inspect,slot) = if quiet { (NONE,NONE) } else { inspect_port(s,hovered) }
         let count = s.patch.nodes.len()
         let span: u64 = if on_canvas(s) { 4 } else { 8 }
         let batches = (count+span-1)/span
         for batch in 0..batches {
             let first = batch*span
             let last = if first+span < count { first+span } else { count }
-            v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,inspect,slot,mut c) }
+            v.canvas("paths$batch",size) { mut c, _ => paths(s,first,last,inspect,slot,size,mut c) }
         }
         if s.lit { v.image("flow",size,ui.ImageId.external(LIGHT)) }
         let inspected = active_lead(s)
@@ -485,16 +497,18 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 wire(mut c,path,if picked { rgb(247,135,131) } else { rgb(237,83,84) },s.scale,1.0,extra)
             }
         }
+        let focused = front_card(s)
         for front in [false,true] {
-            if front && !(s.action == .Move && s.nav.dragged) { break }
+            if front && focused == NONE && !(s.action == .Move && s.nav.dragged) { break }
             for i in 0..count {
-                if front == lifted(s,i) { card(s,i,hovered,w,h,mut v) }
+                if front == lifted(s,i,focused) { card(s,i,hovered,w,h,mut v) }
             }
+            if s.scale < MIN_SOCKET_ZOOM && s.action != .Box { continue }
             for batch in 0..batches {
                 let first = batch*span
                 let last = if first+span < count { first+span } else { count }
                 let key = if front { "lifted$batch" } else { "ports$batch" }
-                v.canvas(key,size) { mut c, _ => ports(s,first,last,mut c,front) }
+                v.canvas(key,size) { mut c, _ => ports(s,first,last,size,mut c,front,focused) }
             }
         }
         if inspected is .Some(lead) {
@@ -526,6 +540,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         }
         if s.action == .Lasso { draw_lasso(s,size,mut v) }
         if s.nav.find.open { show_find_target(s,size,mut v) }
+        if s.nav.note != NONE && s.nav.note == hovered { note_peek(s,hovered,w,h,mut v) }
         v.rect("gestures",ui.Box.fixed(w,h))
         v.on_input_masked(ui.InputMask.pointer().with(.Wheel).with(.KeyUp).with(.Blur), |move ev| {
             if ev.kind is .KeyUp { key: .Space } || ev.kind is .Blur { return .Send(.Navigate(.Hand(false))) }
@@ -581,6 +596,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.key(.Enter,ui.Mods {},.Find(.Accept))
                 v.key(.Up,ui.Mods {},.Find(.Cycle(false)))
                 v.key(.Down,ui.Mods {},.Find(.Cycle(true)))
+            } else if s.nav.panel {
+                board_view_keys(mut v,w,h)
+                v.key(.Enter,ui.Mods {},.Navigate(.ApplyZoom))
+                v.key(.Tab,ui.Mods {},.Add)
             } else if s.picker != NONE { v.key(.Enter,ui.Mods {},.ApplyHex) }
             else if !s.palette && s.menu != 1 && s.menu != 2 && s.menu != 8 {
                 let group = one_selected_group(s.patch)
