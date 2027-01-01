@@ -89,3 +89,37 @@ test "gallery collection buttons stay fixed across compact and large windows" {
         assert b.w>a.w && b.y+b.visible+16.0<=vp.y
     }
 }
+
+// A board can look tidy when folded yet hide two controls on top of each
+// other inside a group. Check both views and all the published pins.
+priv fn study_layout_error(p: Patch,name:str) -> str {
+    let board = board_report(p)
+    if !board.issues.is_empty() { return "$name ${board.issues[0]}" }
+    if board.crossings > 1 || board.returns > 0 || board.truncated { return "$name wiring" }
+    for i in 0..p.nodes.len() {
+        let n = p.nodes[i]
+        if n.group==0 { continue }
+        if n.pinned && portal_index(p.groups[group_index(p,n.group)],i,2)==NONE {
+            return "$name pin $i"
+        }
+        for j in 0..i {
+            let m = p.nodes[j]
+            if m.group != n.group { continue }
+            if n.x < m.x+wide(m) && m.x < n.x+wide(n) && n.y < m.y+tall(m) && m.y < n.y+tall(n) {
+                return "$name group ${n.group}, nodes $i and $j"
+            }
+        }
+    }
+    ""
+}
+
+test "modelling layouts fit a laptop and keep controls distinct when expanded" {
+    let library = StudyLibrary {root:"examples/modeling"}
+    provide { std.sys.Host } { assert read_studies(mut library) }
+    let errors: str = ""
+    for item in library.boards {
+        let issue = study_layout_error(item.patch,item.name)
+        if !issue.is_empty() { errors = "$errors $issue" }
+    }
+    assert errors == ""
+}
