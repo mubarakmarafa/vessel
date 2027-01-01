@@ -1,0 +1,55 @@
+namespace vessel
+
+// A 256-wide inclusive scan per block and a final 256-wide scan over
+// block totals address at most 65,536 source triangles. One record holds
+// three deformed corners, orientation and the local cumulative area.
+priv const FACE_BLOCK: u64 = 256
+priv const FACE_LIMIT: u64 = FACE_BLOCK*FACE_BLOCK
+priv fn face_input(k: u64) -> bool {
+    k == MESH_GRID || k == SUBDIVIDE || k == CUBE || k == ICO || k == CONE || k == CYLINDER ||
+        k == TORUS || k == SOLIDIFY || curve_sweep(k)
+}
+priv fn face_scratch(triangles: u64) -> u64 {
+    triangles*48+((triangles+FACE_BLOCK-1)/FACE_BLOCK)*4
+}
+priv fn face_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: buf<f32>) -> Result<u64,str> {
+    let n = p.nodes[id]
+    let surface = unwrap_geometry(p,Branch { id: n.src },live.seconds,live)
+    if surface.id == NONE || !face_input(p.nodes[surface.id].kind) {
+        return .Err("Connect one mesh with faces to Distribute Points on Faces.")
+    }
+    let shape = match prepare_surface(p,surface.id,live,clock,surface.steps == 0,false,false,mut data) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(model) => model
+    }
+    if shape.vertices == NONE { return .Ok(0) }
+    let triangles = surface_vertices(shape,1,false,mut data)/3
+    if triangles < 1 || triangles > FACE_LIMIT { return .Err("Distribute on a surface with 1 to 65,536 triangles.") }
+    let first = std.buf.get(data,372).to_u64()
+    if !encode_modifiers(p,surface,live,first,373,mut data) { return .Err("Limit the surface and point deformations to 16 stages in total.") }
+    store_pose(mut data,320,surface.pose)
+    let t = tuning(p,id)
+    let count = driven(p,n,live).to_u64()
+    let grid = std.buf.get(data,0) == MESH_GRID.to_f32()
+    if t.values[9] == 2.0 {
+        let cells = if grid { triangles/2 } else { triangles }
+        if count > cells { count = cells }
+    }
+    std.buf.set(mut data,5,triangles.to_f32())
+    std.buf.set(mut data,6,t.values[11])
+    std.buf.set(mut data,344,t.values[10])
+    std.buf.set(mut data,345,t.values[9])
+    std.buf.set(mut data,346,t.values[1]*0.01)
+    std.buf.set(mut data,347,model_control(p,id,6,t,live)*0.01)
+    std.buf.set(mut data,348,model_control(p,id,8,t,live)*0.01)
+    std.buf.set(mut data,349,model_control(p,id,3,t,live)*RAD)
+    std.buf.set(mut data,350,model_control(p,id,7,t,live)*RAD)
+    std.buf.set(mut data,351,model_control(p,id,4,t,live))
+    if shape.proto.kind == CUBE && shape.proto.detail != 0 {
+        std.buf.set(mut data,352,bevel_offset(bevel_steps(1)).to_f32())
+    }
+    if !field_program(p,n.field,live,live.seconds,mut data,3,life_channel(p,id,1)) {
+        return .Err("Limit the density field to 32 instructions.")
+    }
+    .Ok(count)
+}

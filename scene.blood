@@ -387,50 +387,15 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
             let direct = !nested && n.kind != SCATTER
             let model = if nested { leaf.clone() } else { unwrap_geometry(p,Branch { id: if direct { b.id } else { n.field } },u.time,live) }
             if model.steps > MAX_WARPS { warning = modifier_limit.clone(); continue }
-            let proto_id = model.id
-            let thickness: f32 = 0.0
-            if proto_id != NONE && p.nodes[proto_id].kind == SOLIDIFY {
-                let shell = p.nodes[proto_id]
-                proto_id = shell.src
-                if proto_id >= p.nodes.len() || !solidify_input(p.nodes[proto_id].kind) {
-                    warning = "Connect a Ribbon or Grid directly to Solidify."
-                    continue
-                }
-                thickness = driven(p,shell,live)*0.01
-            }
-            if proto_id == NONE { warning = "Instance needs a mesh primitive."; continue }
-            let .Some(original) = split_grid(p,p.nodes[proto_id],live) else { warning = "Connect Grid directly to Subdivide Grid."; continue }
-            let proto = if model_points(original.kind) { Node { value: 24,detail: 1,..node(ICO,0.0,0.0) } } else if compact { monitor_prototype(original,!direct) } else { original }
-            if !(primitive(proto.kind) || curve_sweep(proto.kind)) {
-                warning = "Instance needs a mesh primitive."
-                continue
-            }
             if material == NONE { material = model.material }
             if emission == NONE { emission = model.emission }
             if bump == NONE { bump = model.bump }
-            let size = driven(p,proto,live)
-            std.buf.set(mut data,0,proto.kind.to_f32())
-            std.buf.set(mut data,1,if proto.kind == CUBE || proto.kind == ICO { size/100.0 } else { 1.0 })
-            std.buf.set(mut data,2,primitive_detail(proto).to_f32())
-            std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
-            std.buf.set(mut data,300,extra(p,proto_id).tube)
-            if curve_path(proto.kind) || curve_sweep(proto.kind) {
-                let path_id=if curve_sweep(proto.kind) {proto.src} else {proto_id}
-                if path_id<p.nodes.len() && p.nodes[path_id].kind==SVG_PATH && !pack_ink(p,path_id,INK_SHAPE,mut data) {
-                    warning = "This SVG path has no length."
-                    continue
-                }
-                if path_id < p.nodes.len() && (p.nodes[path_id].kind == TRIM || p.nodes[path_id].kind == BEZIER_SEGMENT) {
-                    vertices = trimmed_mesh(p,path_id,proto,live,clock,mut data,b.steps == 0 && model.steps == 0)
-                    if vertices == 0 {
-                        if std.buf.get(data,302) != TRIM.to_f32() { warning = "Trim needs a source path and supported per-curve fields of at most 32 nodes." }
-                        continue
-                    }
-                } else {
-                    vertices = curve_mesh(p,proto,live,mut data)
-                    if vertices == 0 { warning = "Connect a Bézier Segment, Helix, Spline, Arc, SVG Path or Trim Curve to the sweep."; continue }
-                }
+            let shape = match prepare_surface(p,model.id,live,clock,b.steps == 0 && model.steps == 0,compact,!direct,mut data) {
+                .Err(reason) => { warning = move reason; continue }
+                .Ok(prepared) => prepared
             }
+            if shape.vertices == NONE { continue }
+            std.buf.set(mut data,3,if direct { 1.0 } else { n.value.to_f32()/100.0 })
             store_pose(mut data,320,model.pose)
             store_pose(mut data,332,Pose {})
             if nested {
@@ -460,12 +425,7 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
                 }
                 if !ok { warning = "Limit each field chain to 32 nodes."; continue }
             }
-            if vertices == 0 {
-                let segments = if proto.kind == CUBE && proto.detail > 0 { if compact && sites>16 {1} else { bevel_steps(sites) } } else { size.to_u64() }
-                vertices = draw_vertices(proto,segments)
-                std.buf.set(mut data,11,segments.to_f32())
-            }
-            if thickness > 0.0 { vertices = solidify_mesh(proto,thickness,mut data) }
+            vertices = surface_vertices(shape,sites,compact,mut data)
             if !nested {
                 if !encode_modifiers(p,model,live,step,373,mut data) { warning = modifier_limit.clone(); continue }
                 step += model.steps
@@ -511,8 +471,9 @@ priv fn scene_plan(p: Patch, start: u64, base: Uniforms, live: Signals, move pas
         if vertices != 0 && studio.shadow > 0.0 { shadows = true }
         let motion = Motion {}
         if nested {
-            motion = Motion { node:b.id,source:n.src,shape:leaf.id,mode:MODEL_SITES,items:assembly.items }
-            tracking += motion_bytes(motion)
+            motion = Motion { node:b.id,source:n.src,mode:MODEL_SITES,items:assembly.items,sources:assembly.sources,scratch:assembly.scratch }
+            let shared = for layer in layers { if same_motion(layer.mesh.motion,motion) { break true } } else { false }
+            if !shared { tracking += motion_bytes(motion) }
             if tracking > 67108864 { warning = "Reduce the point count to fit the 64 MiB instance cache."; break }
         } else if b.smooth != NONE && burst_id==NONE {
             let filter = p.nodes[b.smooth]

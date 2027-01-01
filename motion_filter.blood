@@ -6,29 +6,43 @@ priv const SPRITES: u64 = 1
 priv const PLACEMENTS: u64 = 2
 priv const SURFACE: u64 = 3
 
-@derive(Copy)
 priv struct Motion {
     node:u64 = NONE
     source:u64 = NONE
     shape:u64 = NONE
     mode:u64 = 0
     items:u64 = 0
+    scratch:u64 = 0
+    sources:[u16;16] = [0;16]
     ms:f32 = 0.0
 }
 
 priv fn motion_bytes(m:Motion) -> u64 {
     // Keep in sync with the float4 layout of MotionSample and PlacedMotion.
-    m.items*(if m.mode == PLACEMENTS { 80 } else if m.mode == MODEL_SITES { 64 } else { 32 })
+    m.scratch+m.items*(if m.mode == PLACEMENTS { 80 } else if m.mode == MODEL_SITES { 64 } else { 32 })
 }
 
 priv fn same_motion(a:Motion,b:Motion) -> bool {
-    a.mode == b.mode && a.items == b.items && a.node == b.node && a.source == b.source && a.shape == b.shape
+    a.mode == b.mode && a.items == b.items && a.node == b.node && a.source == b.source && a.shape == b.shape && a.scratch == b.scratch && a.sources == b.sources
 }
 
 priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>,ram:buf<f32>,
                    path:u64,slot:u64,reset:bool,mut next:Vec<LayerHistory>) -> bool needs { Metal } {
     let m = mesh.motion
     if m.mode == 0 || m.items == 0 { return true }
+    if m.mode == MODEL_SITES {
+        // All leaves of the same joined prototype use identical placements.
+        // Share the actual Metal buffer, including density masks and motion.
+        let shared: Option<Obj> = .None
+        for h in next {
+            if h.path == path && same_motion(h.motion,m) { shared = .Some(Metal.retain(h.texture)); break }
+        }
+        if shared is .Some(storage) {
+            next.push(LayerHistory { path,slot,motion:m.clone(),seconds:u.time,texture:storage })
+            return true
+        }
+        if m.scratch > 0 && gpu.face_scan.is_none() { gpu.face_scan = compute_pipeline(gpu.device,gpu.library,c"scanFaces") }
+    }
     if gpu.follower.is_none() { gpu.follower = compute_pipeline(gpu.device,gpu.library,c"easeMotion") }
     let .Some(pipe) = gpu.follower else { return false }
     let saved:Option<Obj> = .None
@@ -42,7 +56,7 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     }
     if saved.is_none() { saved = Metal.scratch(gpu.device,motion_bytes(m),32) }
     let .Some(storage) = saved else { return false }
-    next.push(LayerHistory { path,slot,motion:m,seconds:u.time,texture:storage })
+    next.push(LayerHistory { path,slot,motion:m.clone(),seconds:u.time,texture:storage })
     let c = Metal.compute(cb)
     defer Metal.end(c)
     Metal.setCompute(c,pipe)
@@ -51,7 +65,8 @@ priv fn track_draw(mut gpu:Renderer,cb:Obj,mesh:Mesh,u:Uniforms,history:buf<f32>
     Metal.computeValues(c,mesh.shot.data[0..CAMERA_FLOATS],CAMERA_FLOATS*4,4)
     Metal.dataBuffer(c,storage,0,5)
     Metal.bind(c,gpu.lattice,1)
-    if m.mode == MODEL_SITES { return prepare_model_sites(gpu.device,c,mesh,dt) }
+    Metal.dataBuffer(c,gpu.bevel,0,7)
+    if m.mode == MODEL_SITES { return prepare_model_sites(gpu,c,pipe,storage,mesh,dt) }
     Metal.computeParams(c,u,48,0)
     let floats = if std.buf.len(mesh.data) == TRIM_END || std.buf.len(mesh.data) == INK_END {
         std.buf.len(mesh.data)
@@ -98,10 +113,11 @@ ${model_shader()}
 kernel void easeMotion(uint i [[thread_position_in_grid]],constant Params &u [[buffer(0)]],
     constant float *d [[buffer(1)]],constant float *samples [[buffer(2)]],constant float *ram [[buffer(3)]],
     constant float *shot [[buffer(4)]],device float4 *records [[buffer(5)]],constant float4 &step [[buffer(6)]],
+    device const float4 *surface [[buffer(7)]],
     texture3d<half> lattice [[texture(1)]]) {
     if(step.w>=$MODEL_SITES) {
         device ModelSite &out=((device ModelSite *)records)[i+uint(step.w)-$MODEL_SITES];
-        placeModel(i,out,step,u,d,samples,ram,lattice);
+        placeModel(i,out,step,u,d,samples,ram,lattice,surface);
         return;
     }
     if(step.w==$PLACEMENTS) {

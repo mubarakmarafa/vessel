@@ -5,19 +5,22 @@ namespace vessel
 // public group outlet and lane 2 is the node's ordinary pinnable control.
 priv const BEZIER_SEGMENT: u64 = 125
 priv const CURVE_POINTS: u64 = 126
+priv const DISTRIBUTE_FACES: u64 = 127
 
-priv fn model_points(k: u64) -> bool { k == CURVE_POINTS }
+priv fn model_points(k: u64) -> bool { k == CURVE_POINTS || k == DISTRIBUTE_FACES }
 
 priv fn model_kind(k: u64) -> bool { k >= BEZIER_SEGMENT && k < KINDS }
 priv fn model_title(k: u64) -> str {
     match k {
         125 => "Bézier Segment"
         126 => "Curve to Points"
+        127 => "Distribute Points on Faces"
         _ => ""
     }
 }
 priv fn model_summary(k: u64) -> str {
     match k {
+        127 => "Scatter seeded points over mesh surfaces or place one at each face center."
         126 => "Space objects by arc length and turn them to follow the path."
         125 => "Draw a cubic 3D path with two endpoints and two movable handles."
         _ => ""
@@ -25,6 +28,7 @@ priv fn model_summary(k: u64) -> str {
 }
 priv fn model_keywords(k: u64) -> str {
     match k {
+        127 => "scatter surface grass density random mesh faces normals seed foliage terrain windows"
         126 => "follow path tangent spacing instances rails train resample chain"
         125 => "bezier segment cubic path handles spline"
         _ => ""
@@ -34,6 +38,7 @@ priv fn model_usage(k: u64) -> str {
     let summary = model_summary(k)
     match k {
         125 => "$summary All XYZ coordinates are absolute, in local units. Signals multiply the signed handle coordinates. Resolution sets the sweep segments. Feed Curve to Points, Trim Curve, Curve Tube, Ribbon or Flow on Curve."
+        127 => "$summary Feed one mesh, optionally transformed or deformed, with up to 65,536 triangles. Area samples the visible surface. Attached weights the undeformed triangles and keeps barycentric coordinates as they move. Centers places one per Grid cell or triangle, up to Count. Density multiplies a 0–1 probability field. Align follows the face normal with local Z, X or Y, or uses fixed world axes. Size and its variation are percent. Roll and spin variation are degrees. Lift offsets along the normal. Send the output to Instance on Points."
         126 => "$summary Wire Points to Instance on Points. Count includes both ends of an open path. Positive Spacing overrides Count using floor(length/spacing) intervals in local path units, capped at 4096 points. A complete loop omits the repeated seam point. Align 0/1/2 follows the tangent with local Z/X/Y, 3 keeps world axes. Size scales the prototype in percent. Offset adds a fraction from a signal, or one turn per cycle of Scene Time. Roll adds one turn per field unit. Step roll in degrees can alternate links. Span and speed use percent and percent per second."
         _ => summary.clone()
     }
@@ -41,7 +46,7 @@ priv fn model_usage(k: u64) -> str {
 priv fn model_parameter(k: u64) -> str {
     match k {
         125 => "Resolution"
-        126 => "Count"
+        126 | 127 => "Count"
         _ => ""
     }
 }
@@ -49,6 +54,7 @@ priv fn model_value(k: u64) -> u32 {
     match k {
         125 => 128
         126 => 16
+        127 => 200
         _ => 100
     }
 }
@@ -56,6 +62,7 @@ priv fn model_bounds(k: u64) -> (f32,f32) {
     match k {
         125 => (4.0,512.0)
         126 => (1.0,4096.0)
+        127 => (1.0,65536.0)
         _ => (0.0,100.0)
     }
 }
@@ -63,12 +70,15 @@ priv fn model_rows(k: u64) -> u64 {
     match k {
         125 => 12
         126 => 8
+        127 => 9
         _ => 0
     }
 }
 priv const HANDLE_ROWS: [u64;12] = [9,10,11,1,3,4,6,7,8,12,13,14]
 priv const CURVE_POINT_ROWS: [u64;8] = [10,6,1,4,7,3,8,9]
+priv const FACE_SITE_ROWS: [u64;9] = [9,10,1,6,8,3,7,4,11]
 priv fn model_slot(k: u64,index: u64) -> u64 {
+    if k == DISTRIBUTE_FACES { return FACE_SITE_ROWS[index] }
     if k == CURVE_POINTS { return CURVE_POINT_ROWS[index] }
     if k == BEZIER_SEGMENT { return HANDLE_ROWS[index] }
     NONE
@@ -111,6 +121,19 @@ priv fn model_dial(k: u64,slot: u64) -> ModelDial {
             _ => ModelDial { key: "spacing",label: "Spacing",lo: 0.0,hi: 5.0 }
         }
     }
+    if k == DISTRIBUTE_FACES {
+        return match slot {
+            9 => ModelDial { key: "mode",label: "Placement",lo: 0.0,hi: 2.0,integer: true }
+            10 => ModelDial { key: "align",label: "Align",lo: 0.0,hi: 3.0,initial: 2.0,integer: true }
+            1 => ModelDial { key: "density",label: "Density",lo: 0.0,hi: 100.0,initial: 100.0 }
+            6 => ModelDial { key: "size",label: "Size",lo: 0.0,hi: 500.0,initial: 5.0 }
+            8 => ModelDial { key: "size_jitter",label: "Vary size",lo: 0.0,hi: 100.0,initial: 20.0 }
+            3 => ModelDial { key: "roll",label: "Roll",lo: -360.0,hi: 360.0 }
+            7 => ModelDial { key: "roll_jitter",label: "Vary roll",lo: 0.0,hi: 360.0,initial: 360.0 }
+            4 => ModelDial { key: "lift",label: "Lift",lo: -2.0,hi: 2.0 }
+            _ => ModelDial { key: "seed",label: "Seed",lo: 0.0,hi: 9999.0,integer: true,initial: 1.0 }
+        }
+    }
     ModelDial { key: "",label: "" }
 }
 priv fn model_tuning(k: u64) -> Tuning {
@@ -122,7 +145,7 @@ priv fn model_tuning(k: u64) -> Tuning {
     t
 }
 priv fn model_inlet(k: u64,lane: u64) -> bool {
-    if k == CURVE_POINTS { return lane <= 8 && lane != OUTLET }
+    if model_points(k) { return lane <= 8 && lane != OUTLET }
     if k == BEZIER_SEGMENT { return lane > 0 && lane <= 8 && lane != OUTLET }
     false
 }
@@ -130,15 +153,23 @@ priv fn model_port(k: u64,lane: u64) -> str {
     if lane == OUTLET { return if model_points(k) { "Points" } else { "Curve" } }
     if lane == 2 { return model_parameter(k) }
     if lane == 0 && k == CURVE_POINTS { return "Curve" }
+    if lane == 0 && k == DISTRIBUTE_FACES { return "Mesh" }
     model_dial(k,lane).label
 }
 priv fn tuned_link(k: u64,lane: u64) -> bool {
     lane >= 3 && lane <= 8 && lane != OUTLET && (k == BURST || model_inlet(k,lane))
 }
 priv fn model_choice(k: u64,slot: u64) -> bool {
-    k == CURVE_POINTS && slot == 10
+    (model_points(k) && slot == 10) || (k == DISTRIBUTE_FACES && slot == 9)
 }
 priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
+    if k == DISTRIBUTE_FACES {
+        if slot == 9 { return match value.to_u64() { 0 => "Area",1 => "Attached",_ => "Centers" } }
+        if slot == 10 { return match value.to_u64() { 0 => "Z normal",1 => "X normal",2 => "Y normal",_ => "Fixed" } }
+        if slot == 3 || slot == 7 { return "$amount°" }
+        if slot == 4 || slot == 11 { return amount.clone() }
+        return "$amount%"
+    }
     if k == CURVE_POINTS {
         if slot == 10 {
             return match value.to_u64() { 0 => "Z tangent",1 => "X tangent",2 => "Y tangent",_ => "Fixed" }

@@ -1,0 +1,59 @@
+namespace vessel
+
+// Drawing and surface distribution share topology, resolution, bevel
+// indices and the Trim Curve cut. Even animated source sweeps coincide.
+priv struct MeshShape { proto: Node,vertices: u64,size: f32,thickness: f32 }
+priv fn prepare_surface(p: Patch,id: u64,live: Signals,clock: CurveClock,flat: bool,compact: bool,instanced: bool,mut data: buf<f32>) -> Result<MeshShape,str> {
+    let proto_id = id
+    let vertices: u64 = 0
+    let thickness: f32 = 0.0
+    if proto_id != NONE && p.nodes[proto_id].kind == SOLIDIFY {
+        let shell = p.nodes[proto_id]
+        proto_id = shell.src
+        if proto_id >= p.nodes.len() || !solidify_input(p.nodes[proto_id].kind) {
+            return .Err("Connect a Ribbon or Grid directly to Solidify.")
+        }
+        thickness = driven(p,shell,live)*0.01
+    }
+    if proto_id == NONE { return .Err("Instance needs a mesh primitive.") }
+    let .Some(original) = split_grid(p,p.nodes[proto_id],live) else { return .Err("Connect Grid directly to Subdivide Grid.") }
+    let proto = if model_points(original.kind) { Node { value: 24,detail: 1,..node(ICO,0.0,0.0) } } else if compact { monitor_prototype(original,instanced) } else { original }
+    if !(primitive(proto.kind) || curve_sweep(proto.kind)) {
+        return .Err("Instance needs a mesh primitive.")
+    }
+    let size = driven(p,proto,live)
+    std.buf.set(mut data,0,proto.kind.to_f32())
+    std.buf.set(mut data,1,if proto.kind == CUBE || proto.kind == ICO { size/100.0 } else { 1.0 })
+    std.buf.set(mut data,2,primitive_detail(proto).to_f32())
+    std.buf.set(mut data,300,extra(p,proto_id).tube)
+    if curve_path(proto.kind) || curve_sweep(proto.kind) {
+        let path_id=if curve_sweep(proto.kind) {proto.src} else {proto_id}
+        if path_id<p.nodes.len() && p.nodes[path_id].kind==SVG_PATH && !pack_ink(p,path_id,INK_SHAPE,mut data) {
+            return .Err("This SVG path has no length.")
+        }
+        if path_id < p.nodes.len() && (p.nodes[path_id].kind == TRIM || p.nodes[path_id].kind == BEZIER_SEGMENT) {
+            vertices = trimmed_mesh(p,path_id,proto,live,clock,mut data,flat)
+            if vertices == 0 {
+                if std.buf.get(data,302) != TRIM.to_f32() { return .Err("Trim needs a source path and supported per-curve fields of at most 32 nodes.") }
+                vertices = NONE
+            }
+        } else {
+            vertices = curve_mesh(p,proto,live,mut data)
+            if vertices == 0 { return .Err("Connect a Bézier Segment, Helix, Spline, Arc, SVG Path or Trim Curve to the sweep.") }
+        }
+    }
+    .Ok(MeshShape { proto,vertices,size,thickness })
+}
+priv fn surface_vertices(shape: MeshShape,sites: u64,compact: bool,mut data: buf<f32>) -> u64 {
+    let vertices = shape.vertices
+    let proto = shape.proto
+    let size = shape.size
+    let thickness = shape.thickness
+    if vertices == 0 {
+        let segments = if proto.kind == CUBE && proto.detail > 0 { if compact && sites>16 {1} else { bevel_steps(sites) } } else { size.to_u64() }
+        vertices = draw_vertices(proto,segments)
+        std.buf.set(mut data,11,segments.to_f32())
+    }
+    if thickness > 0.0 { vertices = solidify_mesh(proto,thickness,mut data) }
+    vertices
+}

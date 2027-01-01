@@ -23,13 +23,14 @@ SiteFrame curvePoint(uint id,constant Params &u,constant float* d,constant float
     return {p,right,axis,taper*d[303],spin};
 }
 
+${face_shader()}
 void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,constant float* d,
-                constant float* samples,constant float* ram,texture3d<half> lattice) {
+                constant float* samples,constant float* ram,texture3d<half> lattice,device const float4 *surface) {
     float3 center, x, y;
     float size;
     bool visible;
-    if(d[4]==$CURVE_POINTS+1) {
-        SiteFrame f=curvePoint(id,u,d,samples,ram,lattice);
+    if(d[4]==$CURVE_POINTS+1 || d[4]==$DISTRIBUTE_FACES+1) {
+        SiteFrame f=d[4]==$DISTRIBUTE_FACES+1 ? facePoint(id,u,d,samples,ram,lattice,surface) : curvePoint(id,u,d,samples,ram,lattice);
         float3 p=transformPosition(d+332,f.center);
         float3 z=unitOr(transformVector(d+332,f.axis),float3(0,0,1));
         x=unitOr(transformVector(d+332,f.right),float3(1,0,0));
@@ -47,14 +48,14 @@ void placeModel(uint id,device ModelSite &out,float4 step,constant Params &u,con
         visible=fieldValue(2,id,u.time,center,d,samples,ram,lattice)>=.5;
         size=f.size*d[3]*fieldValue(0,id,u.time,center,d,samples,ram,lattice);
         float roll=f.spin+fieldValue(1,id,u.time,center,d,samples,ram,lattice);
-        if(d[302]==3.) { x=float3(1,0,0); z=float3(0,0,1); }
+        if(d[344]==3.) { x=float3(1,0,0); z=float3(0,0,1); }
         float3 pole=abs(z.y)<.95 ? float3(0,1,0) : float3(1,0,0);
         y=unitOr(cross(z,x),normalize(cross(z,pole)));
         x=cross(y,z);
         float c=cos(roll), s=sin(roll);
         float3 a=c*x+s*y, b=c*y-s*x;
-        x=d[302]==1. ? z : a;
-        y=d[302]==2. ? z : b;
+        x=d[344]==1. ? z : a;
+        y=d[344]==2. ? z : b;
     } else {
         Site site=placement(id,u,d,samples,ram,lattice);
         center=site.center*site.fit;
@@ -109,12 +110,31 @@ priv fn compute_draw_data(device: Obj,c: Obj,values: buf<f32>,floats: u64) -> bo
     true
 }
 
-priv fn prepare_model_sites(device: Obj,c: Obj,mesh: Mesh,dt: f32) -> bool needs { Metal } {
+priv fn prepare_model_sites(gpu: Renderer,c: Obj,pipe: Obj,storage: Obj,mesh: Mesh,dt: f32) -> bool needs { Metal } {
     let offset: u64 = 0
     for layer in mesh.instances {
         Metal.computeParams(c,layer.uniforms,48,0)
-        let floats = if std.buf.len(layer.data) == TRIM_END { TRIM_END } else { draw_size(std.buf.get(layer.data,372).to_u64()) }
-        if !compute_draw_data(device,c,layer.data,floats) { return false }
+        let floats = draw_size(std.buf.get(layer.data,372).to_u64())
+        if layer.triangles > 0 {
+            floats = draw_size(std.buf.get(layer.data,373).to_u64())
+            if std.buf.get(layer.data,302) == TRIM.to_f32() { floats = TRIM_SITES }
+            if std.buf.get(layer.data,302) == SVG_PATH.to_f32() { floats = INK_SITES }
+        } else if std.buf.len(layer.data) == TRIM_END { floats = TRIM_END }
+        if !compute_draw_data(gpu.device,c,layer.data,floats) { return false }
+        if layer.triangles > 0 {
+            let .Some(scan) = gpu.face_scan else { return false }
+            Metal.dataBuffer(c,storage,mesh.motion.items*64,7)
+            Metal.dataBuffer(c,gpu.bevel,0,8)
+            Metal.setCompute(c,scan)
+            let blocks = (layer.triangles+FACE_BLOCK-1)/FACE_BLOCK
+            for pass in 0..2 {
+                let step: [f32;1] = [pass.to_f32()]
+                Metal.computeValues(c,step[0..1],4,6)
+                let groups = if pass == 0 { blocks } else { 1 }
+                Metal.dispatch(c,Size3 { width: groups*FACE_BLOCK,height: 1 },Size3 { width: FACE_BLOCK,height: 1 })
+            }
+            Metal.setCompute(c,pipe)
+        }
         let rate = if layer.ms > 0.0 { SETTLE*1000.0/layer.ms } else { 0.0 }
         let response: [f32;4] = [if rate > 0.0 { dt } else { -1.0 },rate,
             std.f32.exp(-rate*std.f32.max(0.0,dt)),(MODEL_SITES+offset).to_f32()]

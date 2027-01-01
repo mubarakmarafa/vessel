@@ -12,12 +12,15 @@ priv struct InstanceLayer {
     data: buf<f32>
     uniforms: Uniforms
     count: u64
+    triangles: u64 = 0
     ms: f32 = 0.0
 }
 priv struct AssemblyDraw {
     layers: Vec<InstanceLayer> = []
     count: u64 = 1
     items: u64 = 0
+    scratch: u64 = 0
+    sources: [u16;16] = [0;16]
     steps: u64 = 0
 }
 
@@ -88,7 +91,7 @@ priv fn curve_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: b
     std.buf.set(mut data,300,phase)
     std.buf.set(mut data,307,if looped { 1.0 } else { 0.0 })
     std.buf.set(mut data,301,stride)
-    std.buf.set(mut data,302,t.values[10])
+    std.buf.set(mut data,344,t.values[10])
     std.buf.set(mut data,303,model_control(p,id,6,t,live)*0.01)
     std.buf.set(mut data,304,t.values[3]*RAD)
     std.buf.set(mut data,305,model_control(p,id,8,t,live)*RAD)
@@ -108,16 +111,21 @@ priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: Cu
     let id = point_modifiers(p,source.id,live,mut u)
     if id == NONE { return .Err("Connect points to Instance on Points.") }
     let k = p.nodes[id].kind
-    let length = if k == CURVE_POINTS || curve_path(k) || k == FLOW { TRIM_END } else { DRAW_FLOATS }
+    let length = if model_points(k) || curve_path(k) || k == FLOW { TRIM_END } else { DRAW_FLOATS }
     let data = std.buf.filled<f32>(length,0.0)
     std.buf.set(mut data,1,1.0)
     std.buf.set(mut data,3,if preview { 1.0 } else { n.value.to_f32()*0.01 })
     if live.listening {
         for i in 0..SPECTRUM_BINS { std.buf.set(mut data,360+i,spectrum_bin(live,i)) }
     }
+    store_pose(mut data,332,source.pose)
+    if !encode_modifiers(p,source,live,0,372,mut data) { return .Err("Limit point deformations to 16 stages with 32 instructions per weight.") }
     let sites: u64 = 0
+    let triangles: u64 = 0
     if model_points(k) {
-        match curve_sites(p,id,live,clock,mut data) {
+        let samples = if k == CURVE_POINTS { curve_sites(p,id,live,clock,mut data) } else { face_sites(p,id,live,clock,mut data) }
+        if k == DISTRIBUTE_FACES { triangles = std.buf.get(data,5).to_u64() }
+        match move samples {
             .Err(reason) => return .Err(move reason)
             .Ok(total) => sites = total
         }
@@ -129,8 +137,6 @@ priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: Cu
             .Ok(total) => sites = total
         }
     }
-    store_pose(mut data,332,source.pose)
-    if !encode_modifiers(p,source,live,0,372,mut data) { return .Err("Limit point deformations to 16 stages with 32 instructions per weight.") }
     if !preview {
         for slot in 0..3 {
             if !field_program(p,link(n,slot+2),live,u.time,mut data,slot,life_channel(p,b.id,slot+2)) {
@@ -140,7 +146,7 @@ priv fn instance_layer(p: Patch,b: Branch,base: Uniforms,live: Signals,clock: Cu
     }
     let smooth = if b.smooth != NONE { b.smooth } else { source.smooth }
     let ms = if smooth == NONE { 0.0 } else { driven(p,p.nodes[smooth],live) }
-    .Ok(InstanceLayer { data: move data,uniforms: u,count: sites,ms })
+    .Ok(InstanceLayer { data: move data,uniforms: u,count: sites,ms,triangles })
 }
 
 priv fn instance_draw(p: Patch,parents: Vec<Branch>,leaf: Branch,base: Uniforms,live: Signals,clock: CurveClock,mut data: buf<f32>) -> Result<AssemblyDraw,str> {
@@ -175,6 +181,10 @@ priv fn instance_draw(p: Patch,parents: Vec<Branch>,leaf: Branch,base: Uniforms,
                 out.count *= layer.count
                 out.items += layer.count
                 out.steps += model.steps
+                out.sources[2*i] = packed(parent.id)
+                out.sources[2*i+1] = packed(parent.smooth)
+                let bytes = face_scratch(layer.triangles)
+                if bytes > out.scratch { out.scratch = bytes }
                 std.buf.set(mut data,4,std.buf.get(layer.data,4))
                 out.layers.push(move layer)
             }

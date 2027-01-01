@@ -1,0 +1,118 @@
+namespace vessel
+
+priv fn surface_sites_board() -> Patch {
+    let p = path_train()
+    p.nodes[0] = Node { value: 17,detail: 13,..node(MESH_GRID,0.0,0.0) }
+    p.nodes[1] = Node { src: 0,value: 1024,..node(DISTRIBUTE_FACES,320.0,0.0) }
+    p.nodes[2].value = 24
+    p.nodes.push(Node { src: 0,field: 8,value: 35,detail: 3,..node(DISPLACE,0.0,0.0) })
+    p.nodes.push(Node { value: 100,detail: 0,..node(VECTOR,0.0,0.0) })
+    p.nodes.push(Node { value: 200,detail: 4,src: 7,..node(MATH,0.0,0.0) })
+    p.nodes.push(Node { value: 0,src: 7,..node(LESS,0.0,0.0) })
+    p
+}
+
+test "surface distribution validates topology, reports scan limits and round trips masks and placement options" {
+    let p = surface_sites_board()
+    assert accepts(p,6,1,false) && accepts(p,9,1,true) && !accepts(p,1,1,false)
+    assert !accepts(p,3,1,false) && !accepts(p,9,1,false)
+    p.nodes[1].src = 6
+    p.nodes[1].field = 9
+    let t = tuning(p,1)
+    t.values[9] = 2.0
+    t.values[10] = 0.0
+    t.values[11] = 307.0
+    t.values[4] = -0.04
+    store_tuning(mut p,1,t)
+    let .Some(restored) = decode_patch(encode_patch(p)) else { assert false; return }
+    assert restored.nodes[1].field == 9 && tuning(restored,1) == t
+    let plan = evaluate(restored,0.0)
+    assert plan.count == 192 && plan.warning.is_empty()
+    assert plan.mesh.instances[0].triangles == 384
+    assert motion_bytes(plan.mesh.motion) == 192*64+384*48+8
+    assert std.buf.get(plan.mesh.instances[0].data,356) == 2.0
+    p.nodes.push(Node { value: 6,src: 0,..node(SUBDIVIDE,0.0,0.0) })
+    p.nodes[1].src = 10
+    let large = evaluate(p,0.0)
+    assert large.count == 0 && large.warning.contains("65,536")
+    p.nodes[1].src = 0
+    p.nodes[0] = Node { value: 100,detail: 15,..node(CUBE,0.0,0.0) }
+    assert evaluate(p,0.0).mesh.instances[0].triangles == bevel_count(12)/3
+    p.nodes.push(node(BEZIER_SEGMENT,0.0,0.0))
+    p.nodes[0] = Node { src: 11,detail: 8,..node(CURVE_TUBE,0.0,0.0) }
+    assert evaluate(p,0.0).mesh.instances[0].triangles == 129*16
+    assert model_options(DISTRIBUTE_FACES,10).contains("2 Y normal")
+}
+
+@timeout(ms: 60000)
+test "Metal distribution follows displaced triangles, preserves seeded samples and weights unequal faces by area" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = surface_sites_board()
+        let t = tuning(p,1)
+        t.values[9] = 1.0
+        t.values[7] = 0.0
+        t.values[8] = 0.0
+        store_tuning(mut p,1,t)
+        let flat = read_model_sites(mut gpu,p,0.0)
+        assert flat.len() == 1024*16
+        p.nodes[1].src = 6
+        p.nodes[1].value = 1536
+        p.nodes[1].field = 9
+        let curved = read_model_sites(mut gpu,p,0.0)
+        assert curved.len() == 1536*16
+        let left: u64 = 0
+        for i in 0..1024 {
+            let a = i*16
+            let q = model_xyz(curved,a)
+            assert near_cut(q.x,flat[a]) && near_cut(q.y,flat[a+1])
+            assert std.f32.abs(q.x) <= 0.5751 && std.f32.abs(q.y) <= 0.5751
+            // The signed-power field is sampled at the Grid vertices, then
+            // interpolated on triangles, just like the render. It is not the
+            // analytic power at the random point.
+            let dx: f32 = 1.15/16.0
+            let low = std.f32.floor(q.x/dx)*dx
+            let high = low+dx
+            let lo = low*std.f32.abs(low)*0.35
+            let hi = high*std.f32.abs(high)*0.35
+            assert near_cut(q.z,lo+(hi-lo)*(q.x-low)/dx)
+            let normal = v_unit(V3 { x: lo-hi,z: dx },V3 {})
+            assert v_length(v_sub(model_xyz(curved,a+12),normal)) < 0.0001
+            if q.x < 0.0 { left += 1; assert curved[a+3] > 0.0 } else { assert curved[a+3] == 0.0 }
+        }
+        assert left > 430 && left < 600
+        p.nodes[0] = Node { value: 100,..node(CUBE,0.0,0.0) }
+        p.nodes[6] = Node { src: 0,value: 300,detail: 0,..node(STRETCH,0.0,0.0) }
+        p.nodes[1].value = 4096
+        p.nodes[1].field = NONE
+        t.values[9] = 0.0
+        store_tuning(mut p,1,t)
+        let box = read_model_sites(mut gpu,p,0.0)
+        assert box.len() == 4096*16
+        let ends: u64 = 0
+        for i in 0..4096 {
+            let q = model_xyz(box,i*16)
+            let normal = model_xyz(box,i*16+12)
+            assert v_dot(q,normal) > 0.57
+            if std.f32.abs(normal.x)>0.99 { ends += 1 }
+        }
+        // Two unit end faces out of fourteen square units of total area.
+        assert ends > 475 && ends < 700
+        t.values[9] = 2.0
+        store_tuning(mut p,1,t)
+        p.nodes[0] = Node { value: 4,detail: 3,..node(MESH_GRID,0.0,0.0) }
+        p.nodes[1].src = 0
+        let cells = read_model_sites(mut gpu,p,0.0)
+        assert cells.len() == 6*16 && near_cut(cells[0],-1.15/3.0) && near_cut(cells[1],-1.15/4.0)
+        assert near_cut(cells[80],1.15/3.0) && near_cut(cells[81],1.15/4.0)
+        p.nodes.push(Node { src: 2,field: 2,..node(JOIN,0.0,0.0) })
+        p.nodes[3].field = 10
+        let zero = std.buf.filled<f32>(1024,0.0)
+        assert frame(mut gpu,evaluate(p,0.0),zero,zero,true) != 0
+        assert gpu.trails.len() == 2 && gpu.trails[0].texture.raw == gpu.trails[1].texture.raw
+    }
+}
