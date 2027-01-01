@@ -102,11 +102,8 @@ priv fn loose_wire(s: State) -> Cable {
     let d = s.nav.drop
     let snap = d.mode == .Connect || d.mode == .Replace || d.mode == .Same
     if snap && !folded(s,d.src) && !folded(s,d.dst) {
-        let path = routed_span(s,d.src,d.dst,d.lane,d.out)
-        if path.gap.is_some() {
-            let rest = point(0.0,0.0)
-            return suspended(path,s.scale,rest,rest)
-        }
+        let path = past_picture(s,routed_span(s,d.src,d.dst,d.lane,d.out))
+        if path.gap.is_some() { return moving_tip(s,path) }
     }
     if s.action == .FromOutput {
         let b = if snap { pull(s.pointer,input_at(s,d.dst,d.lane)) } else { s.pointer }
@@ -131,14 +128,27 @@ priv fn loose_tip(s: State,mut c: ui.canvas.Ctx) {
     if !s.nav.dragged || (d.src != NONE && d.dst != NONE) { return }
     let dark = rgb(16,16,17)
     let at = ui.canvas.Pt.new(s.pointer.x,s.pointer.y)
-    if s.popped || preview_at(s,s.pointer) != s.patch.active { loose_tail(s,dark,mut c) }
+    if s.popped || s.patch.active == NONE || preview_at(s,s.pointer) != s.patch.active { loose_tail(s,dark,mut c) }
     c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 4.8,ink: dark })
     c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: ink() })
 }
 priv fn loose_tail(s: State,dark: ui.Color,mut c: ui.canvas.Ctx) {
     let arcs = pieces(loose_wire(s))
-    let tip = if s.action == .FromInput { arcs.middle }
-        else { Cubic { a: arcs.tail.d,b: arcs.tail.c,c: arcs.tail.b,d: arcs.tail.a } }
+    let last = if arcs.end < 1.0 { arcs.last } else { arcs.tail }
+    let tip = if s.action == .FromInput { if arcs.start > 0.0 { arcs.first } else { arcs.middle } }
+        else { Cubic { a: last.d,b: last.c,c: last.b,d: last.a } }
+    if arcs.start > 0.0 {
+        // Only a hairline continues across the card under the moving tip.
+        // Keep intervening labels and the rest of the connection untouched.
+        let id = hit(s,s.pointer)
+        let ghost = ui.canvas.StrokeStyle { width: 1.0,ink: ink().with_alpha(0.56),caps: ui.CAP_ROUND }
+        if id == s.pin {
+            draw_arc(mut c,arcs.first,ghost,1.0)
+            draw_arc(mut c,arcs.middle,ghost,1.0)
+            draw_arc(mut c,arcs.tail,ghost,1.0)
+            draw_arc(mut c,arcs.last,ghost,1.0)
+        } else if id != NONE { draw_arc(mut c,tip,ghost,1.0) }
+    }
     let start: f32 = 0.0
     let end: f32 = 1.0
     for _ in 0..9 {
