@@ -35,6 +35,8 @@ Hover a cable to see its endpoints. Click the cable, then press **Delete** to di
 
 Drag a socket to connect it. An occupied target shows which source you would replace. A crossed socket explains why the drop is unavailable. If the pointer is exactly between two nearby targets, move closer to the one you want. Pull a connected input into empty space to unplug it, or drag a free socket into empty space to choose a compatible node. Releasing outside the window cancels the connection.
 
+When you choose a compatible node, its socket lands where you released the cable. If the new card would overlap another, Vessel looks for nearby space and brings the connection into view. Existing cards stay where you put them. **⌘Z** removes the new card and connection together.
+
 ## Try it in Spheres
 
 1. Press **⌘F**, type **Ico**, then press **Return**. Press **⌘0** to see how Ico Sphere feeds Instance on Points.

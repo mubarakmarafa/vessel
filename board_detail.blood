@@ -18,14 +18,24 @@ priv fn fitted_caption(mut v: ui.View<Msg>,name: str,span: f32,font: ui.Font) ->
 // describe and activate them so a pointing error is apparent before a click.
 @derive(Copy,Eq)
 priv enum OutputHeader { Move,Reset,Detach,Present,Pin }
+priv const PRESENT_W: f32 = 88.0
+priv const DETACH_W: f32 = 70.0
+priv const RESET_W: f32 = 60.0
+priv const OUTPUT_ACTIONS: f32 = RESET_W+DETACH_W+PRESENT_W
 priv fn output_header(n: Node,p: Point,away: bool) -> OutputHeader {
     let inset = n.x+wide(n)-p.x
     if p.y < n.y || p.y >= n.y+CAP || inset < 0.0 { return .Move }
     if away { return if inset < 124.0 { .Pin } else { .Move } }
-    if inset < 102.0 { .Present }
-    else if inset < 172.0 { .Detach }
-    else if inset < 234.0 { .Reset }
+    if inset < GUTTER+PRESENT_W { .Present }
+    else if inset < GUTTER+PRESENT_W+DETACH_W { .Detach }
+    else if inset < GUTTER+OUTPUT_ACTIONS { .Reset }
     else { .Move }
+}
+priv fn output_action(mut v: ui.View<Msg>,key: str,text: str,width: f32,z: f32,size: f32,idle: ui.Color,hot: bool) {
+    let style = v.style(ui.Style { bg: if hot { .Some(rgb(64,66,71)) } else { .None } })
+    v.row(key,ui.Box { w: .Fixed(width*z),h: .Fill,style,align: .Center,justify: .Center }) { v =>
+        if text != "" { label(mut v,"label",text,if hot { ink() } else { idle },size) }
+    }
 }
 
 // One hit test for direct adjustment, double-click reset and hover help.
@@ -119,15 +129,47 @@ priv fn board_hover(mut s: State,p: Point) {
     let note = if id != NONE && !folded(s,id) && s.patch.nodes[id].kind == NOTE { id } else { NONE }
     if s.nav.note != note { s.nav.note = note; s.nav.dwell = 0.0 }
 }
+priv fn covers_card(a: ui.Rect,b: ui.Rect,gap: f32 = 0.0) -> bool {
+    a.x < b.x+b.w+gap && a.x+a.w+gap > b.x && a.y < b.y+b.h+gap && a.y+a.h+gap > b.y
+}
+// Use the open space immediately above the source note when possible.
+// In the top row, reserve the full project bar and playback controls.
+// A wider control set keeps the preview entirely below the toolbars.
+priv fn note_above(s: State,a: Point,w: f32,height: f32) -> Option<Point> {
+    let top = a.y-height-12.0
+    if top < 18.0 || s.controls { return .None }
+    let left: f32 = 18.0
+    let right = w-18.0
+    if top < 88.0 {
+        if has_draft(s) || can_revert_agent(s) || offer_ready(s) || s.activity.enabled || s.agent_demo ||
+            s.socket.enabled || s.mouse.enabled || s.keys.enabled { return .None }
+        left = if w < 1140.0 { 312.0 } else { 375.0 }
+        right = w-if s.audio.source == .Off { 322.0 } else { 350.0 }
+    }
+    if right-left < NOTE_W { return .None }
+    let x = clamp(a.x-NOTE_W*(1.0-s.scale)*0.5,left,right-NOTE_W)
+    if a.x+NOTE_W*s.scale < x || a.x > x+NOTE_W { return .None }
+    let corner = world(s,point(x,top))
+    let preview = ui.Rect { x: corner.x,y: corner.y,w: NOTE_W/s.scale,h: height/s.scale }
+    for i in 0..s.patch.nodes.len() {
+        if visible_rect(s,i) is .Some(r) && covers_card(r,preview,4.0/s.scale) { return .None }
+    }
+    .Some(point(x,top))
+}
 priv fn note_peek(s: State,id: u64,w: f32,h: f32,mut v: ui.View<Msg>) {
     if id == NONE || id != s.nav.note || s.nav.dwell < NOTE_DELAY || s.action != .Idle || s.scale >= 0.75 ||
         !board_ready(s) || s.patch.nodes[id].kind != NOTE || folded(s,id) { return }
     let n = s.patch.nodes[id]
     let a = screen(s,n.x,n.y)
+    let note = note_at(s.patch,id)
+    let titled = !note.title.trim().is_empty()
+    let rows = note_lines(mut v,note.text,ui.Font { size_pt: font_stop(15.5) },NOTE_W-34.0,if titled { 4 } else { 5 })
+    let height = (if titled { 49.0 } else if rows.len() == 0 { 42.0 } else { 20.0 })+22.0*rows.len().to_f32()
     let right = a.x+NOTE_W*s.scale+12.0
     let x = if right+NOTE_W < w-18.0 { right } else { a.x-NOTE_W-12.0 }
-    let y = clamp(a.y-NOTE_H*(1.0-s.scale)*0.5,88.0,h-114.0-NOTE_H)
-    v.col("read-note",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: x,top: y } }) { v =>
-        note_panel(mut v,note_at(s.patch,id),1.0,false,true,1.0,true)
+    let y = clamp(a.y-(height-NOTE_H*s.scale)*0.5,88.0,h-114.0-height)
+    let at = note_above(s,a,w,height) ?? point(clamp(x,18.0,w-18.0-NOTE_W),y)
+    v.col("read-note",ui.Box { w: .Fixed(w),h: .Fixed(h),pad: ui.Insets { left: at.x,top: at.y } }) { v =>
+        note_panel(mut v,note,1.0,false,true,1.0,true)
     }
 }

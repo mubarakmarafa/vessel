@@ -98,26 +98,51 @@ priv fn paths(s: State, first: u64, last: u64, inspect: u64, slot: u64, size: ui
         }
     }
 }
-// Draw only the loose end above the cards. Existing connections still
-// thread behind them, including the connection being replaced.
-priv fn loose_wire(s: State,mut c: ui.canvas.Ctx) {
-    if !s.nav.dragged { return }
+priv fn loose_wire(s: State) -> Cable {
     let d = s.nav.drop
     let snap = d.mode == .Connect || d.mode == .Replace || d.mode == .Same
-    let path = if s.action == .FromOutput {
+    if s.action == .FromOutput {
         let b = if snap { pull(s.pointer,input_at(s,d.dst,d.lane)) } else { s.pointer }
         flying(s,jack_at(s,s.pin,false,false,s.lane),b)
     } else {
         let a = if snap { pull(s.pointer,jack_at(s,d.src,false,false,d.out)) } else { s.pointer }
         flying(s,a,input_at(s,s.pin,s.lane))
     }
+}
+priv fn loose_stroke(s: State,offset: Point,mut c: ui.canvas.Ctx) {
+    let line = loose_wire(s)
+    let path = Cable { a: point(line.a.x-offset.x,line.a.y-offset.y),b: point(line.b.x-offset.x,line.b.y-offset.y),..line }
     wire(mut c,path,ui.Color.srgb(16,16,17,0.90),s.scale,1.0,2.6)
     wire(mut c,path,ink(),s.scale)
-    if !snap && (d.mode != .Reject || d.src == NONE || d.dst == NONE) {
-        let at = ui.canvas.Pt.new(s.pointer.x,s.pointer.y)
-        c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 4.8,ink: rgb(16,16,17) })
-        c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: ink() })
+}
+// Paint the cable under the cards, then retrace only the last few points
+// above the card under the pointer. The free tip follows the exact spring
+// curve without running through the names of intervening sockets.
+priv fn loose_tip(s: State,mut c: ui.canvas.Ctx) {
+    let d = s.nav.drop
+    if !s.nav.dragged || (d.src != NONE && d.dst != NONE) { return }
+    let dark = rgb(16,16,17)
+    let at = ui.canvas.Pt.new(s.pointer.x,s.pointer.y)
+    if s.popped || preview_at(s,s.pointer) != s.patch.active { loose_tail(s,dark,mut c) }
+    c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 4.8,ink: dark })
+    c.ring(at,2.4,0.0,6.284,1.0,ui.canvas.StrokeStyle { width: 2.0,ink: ink() })
+}
+priv fn loose_tail(s: State,dark: ui.Color,mut c: ui.canvas.Ctx) {
+    let arcs = pieces(loose_wire(s))
+    let tip = if s.action == .FromInput { arcs.middle }
+        else { Cubic { a: arcs.tail.d,b: arcs.tail.c,c: arcs.tail.b,d: arcs.tail.a } }
+    let start: f32 = 0.0
+    let end: f32 = 1.0
+    for _ in 0..9 {
+        let fraction = (start+end)*0.5
+        let p = curve(tip.a,tip.b,tip.c,tip.d,fraction)
+        let dx = p.x-tip.a.x
+        let dy = p.y-tip.a.y
+        if dx*dx+dy*dy <= 22.0*22.0 { start = fraction } else { end = fraction }
     }
+    let width = cable_width(s.scale)
+    draw_arc(mut c,tip,ui.canvas.StrokeStyle { width: width+2.6,ink: dark,caps: ui.CAP_ROUND },end)
+    draw_arc(mut c,tip,ui.canvas.StrokeStyle { width,ink: ink(),caps: ui.CAP_ROUND },end)
 }
 
 priv fn ports(s: State, first: u64, last: u64, size: ui.Size, mut c: ui.canvas.Ctx, front: bool, focused: u64,joined: std.Set<u64>) {
@@ -244,6 +269,19 @@ priv fn heading(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
 priv fn output_surface(s: State,width: f32,mut v: ui.View<Msg>) {
     let ratio = picture_ratio(s.patch)
     if s.popped && !s.proof { popped_tile(width,width/ratio,mut v); return }
+    // The live image has no socket text. Reveal the cable where it crosses
+    // the picture, clipping its stroke precisely at the picture's frame.
+    if s.nav.dragged && (s.action == .FromInput || s.action == .FromOutput) && !s.proof &&
+        s.patch.active < s.patch.nodes.len() && !folded(s,s.patch.active) {
+        let n = s.patch.nodes[s.patch.active]
+        let top = screen(s,n.x+GUTTER,n.y+BODY_START)
+        let style = v.style(ui.Style { clip_children: true })
+        v.stack("wired",ui.Box { w: .Fixed(width),h: .Fixed(width/ratio),style }) { v =>
+            picture(mut v,width,ratio,SLOT,output_alpha(s))
+            v.canvas("lead",ui.Size { w: width,h: width/ratio }) { mut c,_ => loose_stroke(s,top,mut c) }
+        }
+        return
+    }
     picture(mut v,width,ratio,if s.proof { STUDY } else { SLOT },output_alpha(s))
 }
 
@@ -271,7 +309,8 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
             }
             let surface = v.style(ui.Style { opacity: card_alpha(s,i),bg: .Some(rgb(32,33,35)), border_w: if n.selected { 1.8 } else { 1.0 }, border: .Some(border), radius: 0.0, clip_children: true })
             v.col("card", ui.Box { w: .Fixed(wide(n)*z), h: .Fixed(tall(n)*z), style: surface, pad: ui.Insets.xy(GUTTER*z,0.0) }) { v =>
-                v.row("header", ui.Box { h: .Fixed(CAP*z), align: .Center, gap: 10.0*z }) { v =>
+                let compact = k == OUTPUT && wide(n) < 420.0 && z < 0.58
+                v.row("header", ui.Box { h: .Fixed(CAP*z), align: .Center, gap: if compact { 5.0*z } else { 10.0*z } }) { v =>
                     node_icon(s,k,clamp(text,z,1.35*z),mut v)
                     if k == CONTROL {
                         let size = 14.0*line
@@ -279,7 +318,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         let caption = note_lines(mut v,name,ui.Font { size_pt: font_stop(size),face: ui.FACE_SEMIBOLD },(INNER-30.0)*z,1)
                         if caption.len() > 0 { heading(mut v,"title",caption[0],size) }
                     } else {
-                        heading(mut v, "title", card_title(k,z), if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE || k==CURSOR_ACCEL) && z >= 0.84 { 13.0*z } else { 14.0*text })
+                        heading(mut v, "title", card_title(k,z), if compact { 13.0*line } else if (k == TRANSFORM || k == CHROMATIC || k == EXPOSURE || k==CURSOR_ACCEL) && z >= 0.84 { 13.0*z } else { 14.0*text })
                     }
                     if k == RENDER && editable {
                         v.rect("space",ui.Box { h: .Fixed(1.0) })
@@ -292,16 +331,10 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                         } else {
                             let small = clamp(text,z,1.23*z)
                             let over = if hovered == i { output_header(n,world(s,s.pointer),false) } else { OutputHeader.Move }
-                            v.row("actions",ui.Box { w: .Fixed(218.0*z),h: .Fixed(30.0*z),align: .Center }) { v =>
-                                v.row("reset",ui.Box { w: .Fixed(60.0*z),justify: .Center }) { v =>
-                                    if hovered == i || n.selected { label(mut v,"home","Reset",if over == .Reset { ink() } else { muted() },11.5*small) }
-                                }
-                                v.row("pop",ui.Box { w: .Fixed(70.0*z),justify: .Center }) { v =>
-                                    label(mut v,"label",if z < 0.55 { "Pop" } else { "Pop out" },if over == .Detach { ink() } else { muted() },12.0*small)
-                                }
-                                v.row("full",ui.Box { w: .Fixed(88.0*z),justify: .Center }) { v =>
-                                    label(mut v,"label",if z < 0.88 { "Present" } else { "Present  ↗" },if over == .Present { ink() } else { color },12.0*small)
-                                }
+                            v.row("actions",ui.Box { w: .Fixed(OUTPUT_ACTIONS*z),h: .Fixed(30.0*z),align: .Center }) { v =>
+                                output_action(mut v,"reset",if hovered == i || n.selected { "Reset" } else { "" },RESET_W,z,11.5*small,muted(),over == .Reset)
+                                output_action(mut v,"pop",if z < 0.55 { "Pop" } else { "Pop out" },DETACH_W,z,12.0*small,muted(),over == .Detach)
+                                output_action(mut v,"full",if z < 0.88 { "Present" } else { "Present  ↗" },PRESENT_W,z,12.0*small,color,over == .Present)
                             }
                         }
                     }
@@ -327,7 +360,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             121 => if pulse_level(s.patch,n,s.live,i).age<0.14 {"Fired"} else {"Pulse"}
                             id if id == OUTPUT => if !editable { if s.patch.active != i { "" } else if s.proof { "Preview" } else { "Current" } }
                                 else if s.patch.active == i { "Live" } else if hovered == i { "Make active" } else { "Preview" }
-                            _ => outlet_caption(k)
+                            _ => port_name(k,OUTLET)
                         }
                         let clear = left == right || (z < 0.7 && !trigger_node(k) && left != "" && (source_kind(k) || effect(k)))
                         if !clear && z < 0.85 && left != "" && right != "" {
@@ -507,6 +540,9 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
                 wire(mut c,path,if picked { rgb(247,135,131) } else { rgb(237,83,84) },s.scale,1.0,extra)
             }
         }
+        if s.nav.dragged && (s.action == .FromInput || s.action == .FromOutput) {
+            v.canvas("loose",size) { mut c,_ => loose_stroke(s,point(0.0,0.0),mut c) }
+        }
         let focused = front_card(s)
         let joined = joined_jacks(s)
         for front in [false,true] {
@@ -533,7 +569,7 @@ priv fn canvas(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
         }
         if s.action == .FromInput || s.action == .FromOutput {
             v.canvas("target",size) { mut c,_ =>
-                loose_wire(s,mut c)
+                loose_tip(s,mut c)
                 drop_marker(s,mut c)
             }
         }
