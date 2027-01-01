@@ -96,6 +96,16 @@ priv fn curve_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: b
     std.buf.set(mut data,303,model_control(p,id,6,t,live)*0.01)
     std.buf.set(mut data,304,t.values[3]*RAD)
     std.buf.set(mut data,305,model_control(p,id,8,t,live)*RAD)
+    if t.values[11] > 0.0 {
+        let length = path_length(data,TRIM_SITES)
+        let scale = v_length(path.pose.right)
+        if length*scale > 0.000001 {
+            let reach = 0.5*t.values[11]/(length*scale)
+            let looped_path = std.buf.get(data,TRIM_SITES+4) > 0.0 && window >= 1.0
+            std.buf.set(mut data,308,if looped_path && reach > 0.25 { 0.25 } else { reach })
+            std.buf.set(mut data,309,length)
+        }
+    }
     if !field_program(p,unpack(t.links[3]),live,live.seconds,mut data,3,life_channel(p,id,3)) {
         return .Err("Limit the roll field to 32 instructions.")
     }

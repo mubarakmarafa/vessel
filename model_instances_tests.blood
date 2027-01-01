@@ -195,6 +195,7 @@ test "Curve to Points publishes editable alignment, travel and roll across group
         {"op":"add_node","id":8,"kind":"Control","label":"Speed","value":80},
         {"op":"set_param","id":1,"parameter":"align","value":1},
         {"op":"set_param","id":1,"parameter":"speed","value":-32.5},
+        {"op":"set_param","id":1,"parameter":"frame_span","value":0.36},
         {"op":"connect","source":6,"id":1,"lane":1},
         {"op":"connect","source":7,"id":1,"lane":3},
         {"op":"connect","source":8,"id":1,"lane":7},
@@ -211,6 +212,7 @@ test "Curve to Points publishes editable alignment, travel and roll across group
     assert std.buf.get(mesh.instances[0].data,344) == 1.0
     assert near_cut(std.buf.get(mesh.instances[0].data,300),0.865)
     assert typed_tune(CURVE_POINTS,7,"−32.50%/s") == .Some(-32.5)
+    assert near_cut(std.buf.get(mesh.instances[0].data,308)*std.buf.get(mesh.instances[0].data,309),0.18)
     assert model_options(CURVE_POINTS,10).contains("1 X tangent")
     let _ = on(mut s,.Undo,ui.Cmds.new<Msg>())
     assert s.patch.nodes.len() == 6 && tuning(s.patch,1).values[10] == 0.0
@@ -224,4 +226,86 @@ test "Curve to Points publishes editable alignment, travel and roll across group
     assert tuning(app.patch,1).values[10] == 2.0 && app.undo.len() == 1
     let _ = on(mut app,.Undo,ui.Cmds.new<Msg>())
     assert tuning(app.patch,1).values[10] == 0.0
+}
+
+@timeout(ms: 60000)
+test "Metal chord frames meet a closed circle at two contacts and never bridge a wrapped open trim" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = path_train()
+        p.nodes[0] = Node { detail: 360,..node(ARC,0.0,0.0) }
+        p.nodes[1].value = 8
+        let t = tuning(p,1)
+        t.values[11] = 0.38
+        store_tuning(mut p,1,t)
+        let looped = read_model_sites(mut gpu,p,0.0)
+        assert looped.len() == 8*16
+        for i in 0..8 {
+            let center = model_xyz(looped,16*i)
+            let z = v_cross(model_xyz(looped,16*i+8),model_xyz(looped,16*i+12))
+            let theta = i.to_f32()*45.0*RAD
+            for sign in [-1.0f32,1.0] {
+                let angle = theta+0.25*sign
+                let contact = v_add(center,v_mul(z,sign*0.76*1.15*std.f32.sin(0.25)))
+                let expected = v_mul(V3 { x: std.f32.cos(angle),y: std.f32.sin(angle) },0.76*1.15)
+                assert v_length(v_sub(contact,expected)) < 0.00001
+            }
+        }
+        p.nodes[0].detail = 180
+        p.nodes[1].value = 3
+        let arc = read_model_sites(mut gpu,p,0.0)
+        let entry = V3 { x: 0.76*(1.0+std.f32.cos(0.25)),y: 0.76*std.f32.sin(0.25)-0.19 }
+        assert v_length(v_sub(model_xyz(arc,0),v_mul(entry,1.15*0.5))) < 0.00001
+        p.nodes.push(Node { src: 0,detail: 75,value: 25,..node(TRIM,0.0,0.0) })
+        store_trim(mut p,6,Trim { loop_mode: 1 })
+        p.nodes[1].src = 6
+        let split = read_model_sites(mut gpu,p,0.0)
+        assert split.len() == 3*16
+        assert v_length(v_sub(model_xyz(split,16),model_xyz(arc,32))) < 0.00001
+    }
+}
+
+@timeout(ms: 60000)
+test "Metal two-contact alignment agrees with Blender Sample Curve on a moving railway" {
+    provide { Metal, ModelReadback } {
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let .Some(gpu) = open_gpu() else { assert false; return }
+        defer close_gpu(move gpu)
+        let p = path_train()
+        let guide = tuning(p,0)
+        let controls = [-2.0f32,0.0,0.12,-0.45,0.0,-1.72,0.57,0.0,1.72,2.0,0.0,-0.12]
+        for i in 0..12 { guide.values[HANDLE_ROWS[i]] = controls[i] }
+        store_tuning(mut p,0,guide)
+        p.nodes[1].value = 1
+        let t = tuning(p,1)
+        t.values[1] = 69.25
+        t.values[7] = 5.0
+        t.values[3] = -90.0
+        t.values[11] = 0.19
+        store_tuning(mut p,1,t)
+        let sample = read_model_sites(mut gpu,p,2.0)
+        assert sample.len() == 16
+        // Blender 5.0.1, resolution 2048, length mode at 0.7925 of
+        // the guide's length (4.59327022), plus and minus 0.095.
+        let a = V3 { x: 1.149669,z: 0.438138 }
+        let b = V3 { x: 1.335910,z: 0.402676 }
+        let center = model_xyz(sample,0)
+        let up = model_xyz(sample,12)
+        let axis = v_cross(model_xyz(sample,8),up)
+        assert v_length(v_sub(center,v_mul(v_add(a,b),0.575))) < 0.0001
+        // Blender's evaluated polyline shifts by several 1e-5 units as
+        // its resolution changes. Also check a double-precision reference
+        // using 131072 uniform cubic steps, measured by chord length.
+        let rear = V3 { x: 1.14968535,z: 0.43809455 }
+        let front = V3 { x: 1.33592411,z: 0.40262091 }
+        assert v_length(v_sub(center,v_mul(v_add(rear,front),0.575))) < 0.00001
+        assert v_length(v_sub(up,V3 { y: 1.0 })) < 0.0001
+        assert v_length(v_sub(axis,v_unit(v_sub(b,a),V3 {}))) < 0.0001
+    }
 }

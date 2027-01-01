@@ -9,11 +9,30 @@ ${cage_shader()}
 struct ModelSite { MotionSample state; float4 right, up; };
 struct SiteFrame { float3 center, right, axis; float size, spin; };
 
+// A long rigid piece can be supported at two points instead of touching
+// the path at its center. Extend each trimmed piece independently. Never
+// sample across the gap when an open guide wraps through a trim.
+float3 supportPoint(float distance,float delta,constant float *d) {
+    constant float *h=d+$TRIM_SITES;
+    bool second=distance>h[6];
+    bool looped=h[4]>0. && h[2]>=1.;
+    float at=distance+delta;
+    float bounded=looped ? fract(at) : clamp(at,second?h[6]:0.,second?h[2]:h[6]);
+    float t=0.,taper=1.,slope=0.;
+    PathFrame f=croppedFrame(h,d,bounded,second,t,taper,slope);
+    return f.point+(looped?0.:(at-bounded)*d[309])*unitOr(f.velocity,float3(0,0,1));
+}
 SiteFrame curvePoint(uint id,constant Params &u,constant float* d,constant float* samples,
                      constant float* ram,texture3d<half> lattice) {
     float t=siteFactor(id,d);
     float taper=1.;
     PathFrame f=siteFrame($TRIM,min(t,1.),0.,d,taper);
+    if(d[308]>0.) {
+        float distance=t*d[$TRIM_SITES+2];
+        float3 a=supportPoint(distance,-d[308],d), b=supportPoint(distance,d[308],d);
+        f.point=.5*(a+b);
+        f.velocity=unitOr(b-a,f.velocity);
+    }
     float3 p=transformPosition(d+320,1.15*f.point);
     float3 right=transformVector(d+320,f.side);
     float3 axis=transformVector(d+320,f.velocity);
