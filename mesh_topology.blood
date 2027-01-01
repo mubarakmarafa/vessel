@@ -1,0 +1,117 @@
+namespace vessel
+
+// A cage keeps n-gons and shared corners through every modeling operation.
+// Only the final draw tessellates it. Faces have consecutive corner slots,
+// each containing the index of one point. A half-edge starts at its slot.
+priv const CAGE_POINTS: u64 = 131072
+priv const CAGE_CORNERS: u64 = 262144
+priv const CAGE_LIMIT: str = "This mesh exceeds 131,072 points or 262,144 corners. Reduce resolution, levels or bevel segments."
+priv const CAGE_INVALID: str = "This operation needs consistently wound faces with at most two uses per edge."
+@derive(Copy)
+priv struct Polygon {
+    start: u64
+    size: u64
+}
+priv struct Cage {
+    points: Vec<V3> = []
+    corners: Vec<u64> = []
+    faces: Vec<Polygon> = []
+}
+
+priv fn corner(f: Polygon,i: u64) -> u64 { f.start+i%f.size }
+priv fn poly(mut m: Cage,size: u64) {
+    m.faces.push(Polygon { start: m.corners.len()-size,size })
+}
+priv fn quad(mut m: Cage,a: u64,b: u64,c: u64,d: u64) {
+    m.corners.push(a)
+    m.corners.push(b)
+    m.corners.push(c)
+    m.corners.push(d)
+    poly(mut m,4)
+}
+priv fn tri(mut m: Cage,a: u64,b: u64,c: u64) {
+    m.corners.push(a)
+    m.corners.push(b)
+    m.corners.push(c)
+    poly(mut m,3)
+}
+priv fn poly_center(m: Cage,f: Polygon) -> V3 {
+    let sum = V3 {}
+    for k in f.start..(f.start+f.size) { sum = v_add(sum,m.points[m.corners[k]]) }
+    v_mul(sum,1.0/f.size.to_f32())
+}
+priv fn poly_area(m: Cage,f: Polygon) -> V3 {
+    // Subtract the first point to keep precision on small, distant faces.
+    let a = m.points[m.corners[f.start]]
+    let b = v_sub(m.points[m.corners[f.start+1]],a)
+    let area = V3 {}
+    for k in (f.start+2)..(f.start+f.size) {
+        let c = v_sub(m.points[m.corners[k]],a)
+        area = v_add(area,v_cross(b,c))
+        b = c
+    }
+    area
+}
+priv fn poly_normal(m: Cage,f: Polygon) -> V3 {
+    let area = poly_area(m,f)
+    let length = v_length(area)
+    if length > 0.000000000001 { v_mul(area,1.0/length) } else { V3 { z: 1.0 } }
+}
+priv fn mesh_edge(a: u64,b: u64) -> u64 {
+    if a < b { a*CAGE_POINTS+b } else { b*CAGE_POINTS+a }
+}
+@derive(Copy)
+priv struct CageEdge {
+    a: u64
+    b: u64
+    left: u64
+    right: u64 = NONE
+    first: u64
+    other: u64 = NONE
+}
+priv struct CageLinks {
+    edges: Vec<CageEdge> = []
+    edge: Vec<u64> = []
+}
+priv fn cage_links(m: Cage) -> Result<CageLinks,str> {
+    if m.points.len() > CAGE_POINTS || m.corners.len() > CAGE_CORNERS { return .Err(CAGE_LIMIT) }
+    let slots = std.Map.new<u64,u64>()
+    let out = CageLinks {}
+    out.edge.reserve(m.corners.len())
+    out.edges.reserve(m.corners.len()/2)
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        for j in 0..f.size {
+            let at = f.start+j
+            let a = m.corners[at]
+            let b = m.corners[corner(f,j+1)]
+            if a == b { return .Err(CAGE_INVALID) }
+            let key = mesh_edge(a,b)
+            if slots.get_cloned(key) is .Some(id) {
+                let e = out.edges[id]
+                if e.right != NONE || e.a != b { return .Err(CAGE_INVALID) }
+                out.edges[id] = CageEdge { right: i,other: at,..e }
+                out.edge.push(id)
+            } else {
+                let id = out.edges.len()
+                slots.insert(key,id)
+                out.edge.push(id)
+                out.edges.push(CageEdge { a,b,left: i,first: at })
+            }
+        }
+    }
+    .Ok(move out)
+}
+
+// Region extrusion can leave old interior vertices unreferenced.
+priv fn compact_cage(mut m: Cage) {
+    let ids = std.Vec.filled<u64>(m.points.len(),NONE)
+    for i in m.corners { ids[i] = 0 }
+    let points: Vec<V3> = []
+    points.reserve(m.points.len())
+    for i in 0..m.points.len() {
+        if ids[i] != NONE { ids[i] = points.len(); points.push(m.points[i]) }
+    }
+    for i in 0..m.corners.len() { m.corners[i] = ids[m.corners[i]] }
+    m.points = move points
+}

@@ -1,0 +1,250 @@
+namespace vessel
+
+// A bevel cuts each incident face, bridges the two cut lines and fills
+// the hole at their common vertex. Keep the strips and corner patches
+// indexed, so another bevel or subdivision sees continuous boundaries.
+priv fn bevel_root(mut groups: Vec<u64>,id: u64) -> u64 {
+    let i = id
+    while groups[i] != i {
+        groups[i] = groups[groups[i]]
+        i = groups[i]
+    }
+    i
+}
+priv fn bevel_weld(mut groups: Vec<u64>,a: u64,b: u64) {
+    let i = bevel_root(mut groups,a)
+    let j = bevel_root(mut groups,b)
+    if i < j { groups[j] = i } else { groups[i] = j }
+}
+priv fn inset_corner(before: V3,p: V3,after: V3,normal: V3,w: f32,h: f32) -> V3 {
+    if w == 0.0 && h == 0.0 { return p }
+    let a = v_sub(before,p)
+    let b = v_sub(after,p)
+    let left = v_unit(v_cross(a,normal),V3 {})
+    let right = v_unit(v_cross(normal,b),V3 {})
+    let dot = v_dot(left,right)
+    let delta = if std.f32.abs(dot) > 0.99999 {
+        v_mul(v_add(v_mul(left,w),v_mul(right,h)),0.5)
+    } else {
+        v_mul(v_add(v_mul(left,w-dot*h),v_mul(right,h-dot*w)),1.0/(1.0-dot*dot))
+    }
+    // Leave a positive interval even when both ends of a short edge
+    // request a cut larger than half its length.
+    let reach = std.f32.max(v_dot(delta,a)/std.f32.max(v_dot(a,a),1.0e-12),
+        v_dot(delta,b)/std.f32.max(v_dot(b,b),1.0e-12))
+    if reach > 0.49 { delta = v_mul(delta,0.49/reach) }
+    v_add(p,delta)
+}
+
+// Rational quadratic through two tangency points. On a right angle the
+// control lies on the original edge and the weight is cos(pi/4).
+priv fn bevel_arc(a: V3,b: V3,control: V3,weight: f32,u: f32) -> V3 {
+    let i = (1.0-u)*(1.0-u)
+    let j = 2.0*weight*u*(1.0-u)
+    let k = u*u
+    v_mul(v_add(v_add(v_mul(a,i),v_mul(control,j)),v_mul(b,k)),1.0/(i+j+k))
+}
+priv fn round_toward(a: V3,target: V3,center: V3,u: f32) -> V3 {
+    let p = v_mix(a,target,u)
+    let r = v_length(v_sub(a,center))*(1.0-u)+v_length(v_sub(target,center))*u
+    let v = v_sub(p,center)
+    if v_length(v) < 0.000001 { return p }
+    v_add(center,v_mul(v,r/v_length(v)))
+}
+
+// Each ring consumes two samples of each incident arc. Even segment
+// counts meet at one center. Odd counts leave a small central polygon.
+priv fn bevel_corner(mut out: Cage,move rim: Vec<u64>,steps: u64,center: V3) -> bool {
+    let degree = rim.len()/steps
+    if degree < 3 { return true }
+    let mean = V3 {}
+    let radius: f32 = 0.0
+    for id in rim {
+        mean = v_add(mean,out.points[id])
+        radius += v_length(v_sub(out.points[id],center))
+    }
+    let inv = 1.0/rim.len().to_f32()
+    let direction = v_unit(v_sub(v_mul(mean,inv),center),V3 {})
+    let target = v_add(center,v_mul(direction,radius*inv))
+    let n = steps
+    while n > 1 {
+        let count = if n == 2 { 1 } else { degree*(n-2) }
+        if out.corners.len()+4*(n-1)*degree > CAGE_CORNERS || out.points.len()+count > CAGE_POINTS { return false }
+        let inner: Vec<u64> = []
+        inner.reserve(count)
+        if n == 2 {
+            inner.push(out.points.len())
+            out.points.push(target)
+        } else {
+            for side in 0..degree {
+                let base = side*n
+                let head = out.points[rim[base]]
+                for j in 0..(n-2) {
+                    let u = j.to_f32()/(n-2).to_f32()
+                    let scaled = u*n.to_f32()
+                    let k = scaled.to_u64()
+                    let a = out.points[rim[base+k]]
+                    let b = out.points[rim[(base+k+1)%rim.len()]]
+                    let q = if j == 0 { head } else { round_toward(a,b,center,scaled-k.to_f32()) }
+                    inner.push(out.points.len())
+                    out.points.push(round_toward(q,target,center,2.0/n.to_f32()))
+                }
+            }
+        }
+        for side in 0..degree {
+            let i = n*side
+            let j = (n-2)*side
+            quad(mut out,rim[i+1],rim[i],rim[(i+rim.len()-1)%rim.len()],inner[j])
+            for k in 1..(n-1) {
+                quad(mut out,rim[i+k+1],rim[i+k],inner[j+k-1],inner[(j+k)%count])
+            }
+        }
+        rim = move inner
+        n -= 2
+    }
+    if n == 1 {
+        if out.corners.len()+degree > CAGE_CORNERS { return false }
+        for i in 0..degree { out.corners.push(rim[degree-1-i]) }
+        poly(mut out,degree)
+    }
+    true
+}
+
+priv fn bevel_cage(m: Cage,links: CageLinks,widths: Vec<f32>,steps: u64,angle: f32) -> Result<Cage,str> {
+    if steps < 1 || steps > 8 || widths.len() != links.edges.len() { return .Err("Choose one to eight bevel segments.") }
+    let normals: Vec<V3> = []
+    normals.reserve(m.faces.len())
+    for f in m.faces { normals.push(poly_normal(m,f)) }
+    let groups: Vec<u64> = []
+    let next: Vec<u64> = []
+    let around = std.Vec.filled<u64>(m.corners.len(),NONE)
+    groups.reserve(m.corners.len())
+    next.reserve(m.corners.len())
+    for f in m.faces {
+        for i in 0..f.size {
+            groups.push(f.start+i)
+            next.push(corner(f,i+1))
+        }
+    }
+    let active = std.Vec.filled<f32>(links.edges.len(),0.0)
+    let threshold = std.f32.min(0.999999,std.f32.cos(angle))
+    let strips: u64 = 0
+    for i in 0..links.edges.len() {
+        let e = links.edges[i]
+        if e.right == NONE { continue }
+        let a = next[e.other]
+        let b = next[e.first]
+        around[e.first] = a
+        around[e.other] = b
+        let dot = v_dot(normals[e.left],normals[e.right])
+        if widths[i] > 0.000001 && dot < threshold && dot > -0.999999 {
+            active[i] = widths[i]
+            strips += 1
+        } else {
+            bevel_weld(mut groups,e.first,a)
+            bevel_weld(mut groups,e.other,b)
+        }
+    }
+    if strips == 0 { return .Ok(m.clone()) }
+    if m.corners.len()+4*steps*strips > CAGE_CORNERS { return .Err(CAGE_LIMIT) }
+    let out = Cage { faces: m.faces.clone() }
+    out.corners.reserve(m.corners.len()+4*steps*strips)
+    let ids = std.Vec.filled<u64>(m.corners.len(),NONE)
+    let uses: Vec<u64> = []
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        for j in 0..f.size {
+            let k = f.start+j
+            let prev = corner(f,j+f.size-1)
+            let point = inset_corner(m.points[m.corners[prev]],m.points[m.corners[k]],m.points[m.corners[next[k]]],
+                normals[i],active[links.edge[prev]],active[links.edge[k]])
+            let root = bevel_root(mut groups,k)
+            if ids[root] == NONE {
+                if out.points.len() >= CAGE_POINTS { return .Err(CAGE_LIMIT) }
+                ids[root] = out.points.len()
+                uses.push(1)
+                out.points.push(point)
+            } else {
+                let id = ids[root]
+                uses[id] += 1
+                out.points[id] = v_add(out.points[id],point)
+            }
+            out.corners.push(ids[root])
+        }
+    }
+    for i in 0..uses.len() { out.points[i] = v_mul(out.points[i],1.0/uses[i].to_f32()) }
+
+    // At a vertex with exactly two cut edges, both strips end in the
+    // same arc. Reverse the existing samples so the join is watertight.
+    let starts = std.Vec.filled<u64>(m.corners.len(),NONE)
+    let runs: Vec<u64> = []
+    runs.reserve(2*(steps+1)*strips)
+    let shared = std.Map.new<u64,u64>()
+    for i in 0..links.edges.len() {
+        if active[i] == 0.0 { continue }
+        let e = links.edges[i]
+        let dot = v_dot(normals[e.left],normals[e.right])
+        let weight = std.f32.sqrt(0.5+0.5*dot)
+        let axis = v_unit(v_sub(m.points[e.b],m.points[e.a]),V3 {})
+        for k in [e.first,e.other] {
+            let a = out.corners[k]
+            let b = out.corners[around[k]]
+            let key = mesh_edge(a,b)
+            let from = runs.len()
+            starts[k] = from
+            if a == b {
+                for _ in 0..(steps+1) { runs.push(a) }
+            } else if shared.get_cloned(key) is .Some(prior) {
+                for j in 0..(steps+1) { runs.push(runs[prior+steps-j]) }
+            } else {
+                shared.insert(key,from)
+                let p = m.points[m.corners[k]]
+                let mid = v_mix(out.points[a],out.points[b],0.5)
+                let control = v_add(p,v_mul(axis,v_dot(v_sub(mid,p),axis)))
+                runs.push(a)
+                if out.points.len()+steps-1 > CAGE_POINTS { return .Err(CAGE_LIMIT) }
+                for j in 1..steps {
+                    let q = bevel_arc(out.points[a],out.points[b],control,weight,j.to_f32()/steps.to_f32())
+                    runs.push(out.points.len())
+                    out.points.push(q)
+                }
+                runs.push(b)
+            }
+        }
+        for j in 0..steps {
+            let a = starts[e.first]+j
+            let b = starts[e.other]+steps-j
+            if runs[a] == runs[a+1] && runs[b] == runs[b-1] { continue }
+            if runs[a] == runs[a+1] { tri(mut out,runs[b],runs[a],runs[b-1]) }
+            else if runs[b] == runs[b-1] { tri(mut out,runs[b],runs[a],runs[a+1]) }
+            else { quad(mut out,runs[b],runs[a],runs[a+1],runs[b-1]) }
+        }
+    }
+    let seen = std.Vec.filled<bool>(m.corners.len(),false)
+    for i in 0..m.corners.len() {
+        if seen[i] || starts[i] == NONE { continue }
+        let rim: Vec<u64> = []
+        let center = V3 {}
+        let k = i
+        while k != NONE && !seen[k] {
+            seen[k] = true
+            let start = starts[k]
+            if start != NONE && runs[start] != runs[start+steps] {
+                let edge = links.edges[links.edge[k]]
+                let a = normals[if edge.first == k { edge.left } else { edge.right }]
+                let b = normals[if edge.first == k { edge.right } else { edge.left }]
+                let p = out.points[runs[start]]
+                let delta = v_sub(out.points[runs[start+steps]],p)
+                let radius = -v_dot(delta,a)/(1.0-v_dot(a,b))
+                center = v_add(center,v_sub(p,v_mul(a,radius)))
+                for j in 0..steps { rim.push(runs[start+j]) }
+            }
+            k = around[k]
+        }
+        if k == i && rim.len() >= 3*steps {
+            center = v_mul(center,steps.to_f32()/rim.len().to_f32())
+            if !bevel_corner(mut out,move rim,steps,center) { return .Err(CAGE_LIMIT) }
+        }
+    }
+    .Ok(move out)
+}

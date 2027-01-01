@@ -1,0 +1,108 @@
+namespace vessel
+
+// Boundary rules are the uniform cubic B-spline masks. The interior
+// valence and face sums come from the original cage, before any point
+// moves. Interpolating each mask toward identity also supports Simple.
+@derive(Copy)
+priv struct SubdivisionSums {
+    edges: V3 = V3 {}
+    faces: V3 = V3 {}
+    boundary: V3 = V3 {}
+    valence: u64 = 0
+    open: u64 = 0
+}
+priv fn smooth_cage(m: Cage,links: CageLinks,centers: Vec<V3>,blend: f32,limit: bool) -> Vec<V3> {
+    if blend == 0.0 { return m.points.clone() }
+    let sums = std.Vec.filled<SubdivisionSums>(m.points.len(),SubdivisionSums {})
+    for e in links.edges {
+        for v in [e.a,e.b] {
+            let other = m.points[if v == e.a { e.b } else { e.a }]
+            sums[v].valence += 1
+            sums[v].edges = v_add(sums[v].edges,other)
+            if e.right == NONE {
+                sums[v].open += 1
+                sums[v].boundary = v_add(sums[v].boundary,other)
+            }
+        }
+    }
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        for j in 0..f.size {
+            let id = m.corners[f.start+j]
+            let q = if limit { m.points[m.corners[corner(f,j+2)]] } else { centers[i] }
+            sums[id].faces = v_add(sums[id].faces,q)
+        }
+    }
+    let points: Vec<V3> = []
+    points.reserve(m.points.len())
+    for i in 0..m.points.len() {
+        let p = m.points[i]
+        let s = sums[i]
+        let n = s.valence.to_f32()
+        let target = p
+        if s.open == 2 {
+            target = v_add(p,v_mul(v_sub(s.boundary,v_mul(p,2.0)),if limit { 1.0/6.0 } else { 0.125 }))
+        } else if s.open == 0 && n >= 3.0 {
+            if limit {
+                // Once subdivided, every face is a quad. At an
+                // extraordinary point this is the analytic limit stencil.
+                target = v_mul(v_add(v_mul(p,n*n),v_add(v_mul(s.edges,4.0),s.faces)),1.0/(n*(n+5.0)))
+            } else {
+                target = v_add(v_mul(p,(n-2.0)/n),v_mul(v_add(s.edges,s.faces),1.0/(n*n)))
+            }
+        }
+        points.push(v_mix(p,target,blend))
+    }
+    move points
+}
+priv fn refine_cage(m: Cage,blend: f32) -> Result<Cage,str> {
+    if m.corners.len() > CAGE_CORNERS/4 { return .Err(CAGE_LIMIT) }
+    let links = match cage_links(m) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(x) => x
+    }
+    let first = m.points.len()
+    let second = first+links.edges.len()
+    if second+m.faces.len() > CAGE_POINTS { return .Err(CAGE_LIMIT) }
+    let centers: Vec<V3> = []
+    centers.reserve(m.faces.len())
+    for f in m.faces { centers.push(poly_center(m,f)) }
+    let out = Cage { points: smooth_cage(m,links,centers,blend,false) }
+    out.points.reserve(links.edges.len()+centers.len())
+    out.faces.reserve(m.corners.len())
+    out.corners.reserve(m.corners.len()*4)
+    for e in links.edges {
+        let middle = v_mul(v_add(m.points[e.a],m.points[e.b]),0.5)
+        if e.right == NONE { out.points.push(middle) }
+        else {
+            let adjacent = v_mul(v_add(centers[e.left],centers[e.right]),0.5)
+            out.points.push(v_mix(middle,adjacent,0.5*blend))
+        }
+    }
+    for q in centers { out.points.push(q) }
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        for j in 0..f.size {
+            let k = f.start+j
+            let prev = corner(f,j+f.size-1)
+            quad(mut out,m.corners[k],first+links.edge[k],second+i,first+links.edge[prev])
+        }
+    }
+    .Ok(move out)
+}
+priv fn subdivide_cage(move m: Cage,levels: u64,blend: f32,limit: bool) -> Result<Cage,str> {
+    for _ in 0..levels {
+        m = match refine_cage(m,blend) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(x) => x
+        }
+    }
+    if limit && levels > 0 && blend > 0.0 {
+        let links = match cage_links(m) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(x) => x
+        }
+        m.points = smooth_cage(m,links,[],blend,true)
+    }
+    .Ok(move m)
+}

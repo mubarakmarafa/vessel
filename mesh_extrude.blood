@@ -1,0 +1,83 @@
+namespace vessel
+
+// Each direction is evaluated at the original face center. For a region,
+// move a shared vertex by the mean of the selected face offsets. The old
+// face is replaced by the new top. Only the perimeter needs side walls.
+@derive(Copy)
+priv struct FaceExtrusion {
+    selected: bool = false
+    offset: V3 = V3 {}
+    inset: f32 = 0.0
+}
+priv fn face_offsets(m: Cage,height: f32) -> Vec<FaceExtrusion> {
+    let edits: Vec<FaceExtrusion> = []
+    edits.reserve(m.faces.len())
+    for f in m.faces {
+        edits.push(FaceExtrusion { selected: true,offset: v_mul(poly_normal(m,f),height) })
+    }
+    move edits
+}
+priv fn extrude_singles(m: Cage,edits: Vec<FaceExtrusion>) -> Result<Cage,str> {
+    let added: u64 = 0
+    for i in 0..m.faces.len() { if edits[i].selected { added += m.faces[i].size } }
+    if m.points.len()+added > CAGE_POINTS || m.corners.len()+4*added > CAGE_CORNERS { return .Err(CAGE_LIMIT) }
+    let out = m.clone()
+    out.points.reserve(added)
+    out.corners.reserve(4*added)
+    out.faces.reserve(added)
+    for i in 0..m.faces.len() {
+        let edit = edits[i]
+        if !edit.selected { continue }
+        let f = m.faces[i]
+        let center = poly_center(m,f)
+        let base = out.points.len()
+        for j in 0..f.size {
+            let a = m.corners[f.start+j]
+            let b = m.corners[corner(f,j+1)]
+            out.corners[f.start+j] = base+j
+            out.points.push(v_add(v_mix(m.points[a],center,edit.inset),edit.offset))
+            quad(mut out,a,b,base+(j+1)%f.size,base+j)
+        }
+    }
+    .Ok(move out)
+}
+priv fn extrude_region(m: Cage,edits: Vec<FaceExtrusion>) -> Result<Cage,str> {
+    let links = match cage_links(m) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(x) => x
+    }
+    let delta = std.Vec.filled<V3>(m.points.len(),V3 {})
+    let uses = std.Vec.filled<u64>(m.points.len(),0)
+    let ids = std.Vec.filled<u64>(m.points.len(),NONE)
+    for i in 0..m.faces.len() {
+        if !edits[i].selected { continue }
+        let f = m.faces[i]
+        for k in f.start..(f.start+f.size) {
+            let a = m.corners[k]
+            delta[a] = v_add(delta[a],edits[i].offset)
+            uses[a] += 1
+        }
+    }
+    let out = m.clone()
+    for i in 0..m.points.len() {
+        if uses[i] == 0 { continue }
+        ids[i] = out.points.len()
+        out.points.push(v_add(m.points[i],v_mul(delta[i],1.0/uses[i].to_f32())))
+    }
+    for i in 0..m.faces.len() {
+        if !edits[i].selected { continue }
+        let f = m.faces[i]
+        for k in f.start..(f.start+f.size) { out.corners[k] = ids[m.corners[k]] }
+    }
+    for e in links.edges {
+        let left = edits[e.left].selected
+        let right = e.right != NONE && edits[e.right].selected
+        if left == right { continue }
+        if out.corners.len()+4 > CAGE_CORNERS { return .Err(CAGE_LIMIT) }
+        if left { quad(mut out,e.a,e.b,ids[e.b],ids[e.a]) }
+        else { quad(mut out,e.b,e.a,ids[e.a],ids[e.b]) }
+    }
+    compact_cage(mut out)
+    if out.points.len() > CAGE_POINTS { return .Err(CAGE_LIMIT) }
+    .Ok(move out)
+}
