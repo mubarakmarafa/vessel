@@ -50,14 +50,14 @@ priv fn domain_sites(m: Cage,domain: u64,move key: Vec<f32>) -> Result<PackedMes
     .Ok(PackedMesh { key: move key,data: move data,points })
 }
 
-priv fn mesh_point_data(p: Patch,id: u64,live: Signals,clock: CurveClock,domain: u64) -> Result<PackedMesh,str> {
-    let key: Vec<f32> = [id.to_f32(),MESH_POINTS.to_f32(),domain.to_f32()]
+priv fn mesh_point_data(p: Patch,id: u64,live: Signals,clock: CurveClock,domain: u64,local: bool) -> Result<PackedMesh,str> {
+    let key: Vec<f32> = [id.to_f32(),MESH_POINTS.to_f32(),domain.to_f32(),if local { 1.0 } else { 0.0 }]
     let left: u64 = 64
     let src = p.nodes[id].src
     if !mesh_key(p,src,live,mut key,mut left,clock,true) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
     for old in clock.cages { if old.key == key { return .Ok(old.clone()) } }
     left = 64
-    match surface_cage(p,Branch { id: src },live,mut left,clock) {
+    match surface_cage(p,Branch { id: src },live,mut left,clock,local) {
         .Err(reason) => .Err(move reason)
         .Ok(m) => domain_sites(m.cage,domain,move key)
     }
@@ -66,7 +66,7 @@ priv fn mesh_point_data(p: Patch,id: u64,live: Signals,clock: CurveClock,domain:
 // A visible join is a collection of objects. Preserve each leaf's fit and
 // apply the enclosing transforms and modifiers just as the draw traversal
 // does. A join *inside* a modeling operation stays in local mesh space.
-priv fn surface_cage(p: Patch,branch: Branch,live: Signals,mut left: u64,clock: CurveClock) -> Result<MeshModel,str> {
+priv fn surface_cage(p: Patch,branch: Branch,live: Signals,mut left: u64,clock: CurveClock,local: bool) -> Result<MeshModel,str> {
     let surface = unwrap_geometry(p,branch,live.seconds,live)
     if surface.steps > MAX_WARPS { return .Err("Limit a source mesh to 16 deformations.") }
     if surface.id >= p.nodes.len() { return .Err(CAGE_SOURCE) }
@@ -78,7 +78,7 @@ priv fn surface_cage(p: Patch,branch: Branch,live: Signals,mut left: u64,clock: 
         for id in [n.src,n.field] {
             if id == NONE { continue }
             let part = Branch { id,..surface }
-            let m = match surface_cage(p,part,live,mut left,clock) {
+            let m = match surface_cage(p,part,live,mut left,clock,local) {
                 .Err(reason) => return .Err(move reason)
                 .Ok(model) => model
             }
@@ -87,10 +87,11 @@ priv fn surface_cage(p: Patch,branch: Branch,live: Signals,mut left: u64,clock: 
         return .Ok(MeshModel { cage: move combined,fit: 1.0 })
     }
     let m = match cage_at(p,surface.id,live,mut left,clock) { .Err(reason) => return .Err(move reason),.Ok(x) => x }
-    // The direct mesh draw applies fit before the outer transforms. Do
-    // this in exactly that order, then compute each domain's normal.
+    // Direct draws fit each object before its outer transforms. Nested
+    // prototypes skip that fit and keep the same poses and deformations.
+    let fit = if local { 1.0 } else { m.fit }
     for i in 0..m.cage.points.len() {
-        m.cage.points[i] = projected(surface.pose,v_mul(m.cage.points[i],m.fit),surface.pose.origin)
+        m.cage.points[i] = projected(surface.pose,v_mul(m.cage.points[i],fit),surface.pose.origin)
     }
     for j in 0..surface.steps {
         let i = surface.steps-1-j
@@ -105,7 +106,7 @@ priv fn surface_cage(p: Patch,branch: Branch,live: Signals,mut left: u64,clock: 
 priv fn mesh_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: buf<f32>,mut cage: PackedMesh) -> Result<u64,str> {
     let n = p.nodes[id]
     let t = tuning(p,id)
-    cage = match mesh_point_data(p,id,live,clock,t.values[9].to_u64()) {
+    cage = match mesh_point_data(p,id,live,clock,t.values[9].to_u64(),t.values[SOURCE_SPACE] > 0.0) {
         .Err(reason) => return .Err(move reason)
         .Ok(x) => x
     }

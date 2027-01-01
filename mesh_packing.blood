@@ -95,15 +95,19 @@ priv fn pack_cage(model: MeshModel,move key: Vec<f32>) -> Result<PackedMesh,str>
     }
     .Ok(PackedMesh { key: move key,data: move data,points: count,fit: model.fit,shading: model.shading })
 }
-priv fn prepared_cage(p: Patch,id: u64,live: Signals,clock: CurveClock) -> Result<PackedMesh,str> {
+priv fn prepared_cage(p: Patch,id: u64,live: Signals,clock: CurveClock,local: bool = false) -> Result<PackedMesh,str> {
     let key: Vec<f32> = []
     let left: u64 = 64
     let joined = id < p.nodes.len() && p.nodes[id].kind == JOIN
+    // A join bakes the fit of each child into its vertices. Keep both
+    // versions resident if a board samples the same join in both spaces.
+    // Cache entries with integral first words belong to the display mesh.
+    if joined && local { key.push(id.to_f32()+0.5) }
     if !mesh_key(p,id,live,mut key,mut left,clock,joined) { return .Err(if left == 0 { CAGE_DEPTH } else { CAGE_SOURCE }) }
     for old in clock.cages { if old.key == key { return .Ok(old.clone()) } }
     left = 64
     if joined {
-        return match surface_cage(p,Branch { id },live,mut left,clock) {
+        return match surface_cage(p,Branch { id },live,mut left,clock,local) {
             .Err(reason) => .Err(move reason)
             .Ok(model) => pack_cage(model,move key)
         }

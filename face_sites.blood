@@ -18,7 +18,9 @@ priv fn face_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: bu
     if surface.id == NONE || !face_input(p.nodes[surface.id].kind) {
         return .Err("Connect a mesh or a Join of meshes to Distribute Points on Faces.")
     }
-    let shape = match prepare_surface(p,surface.id,live,clock,surface.steps == 0,false,false,mut data) {
+    let t = tuning(p,id)
+    let local = t.values[SOURCE_SPACE] > 0.0
+    let shape = match prepare_surface(p,surface.id,live,clock,surface.steps == 0,false,local,mut data) {
         .Err(reason) => return .Err(move reason)
         .Ok(model) => model
     }
@@ -28,7 +30,7 @@ priv fn face_sites(p: Patch,id: u64,live: Signals,clock: CurveClock,mut data: bu
     let first = std.buf.get(data,372).to_u64()
     if !encode_modifiers(p,surface,live,first,373,mut data) { return .Err("Limit the surface and point deformations to 16 stages in total.") }
     store_pose(mut data,320,surface.pose)
-    let t = tuning(p,id)
+    std.buf.set(mut data,SITE_LOCAL,t.values[SOURCE_SPACE])
     let count = driven(p,n,live).to_u64()
     let grid = std.buf.get(data,0) == MESH_GRID.to_f32()
     if t.values[9] == 2.0 {

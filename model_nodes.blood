@@ -14,6 +14,7 @@ priv const MESH_BEVEL: u64 = 132
 priv const EXTRUDE_FACES: u64 = 133
 priv const BEND: u64 = 134
 priv const MESH_POINTS: u64 = 135
+priv const SOURCE_SPACE: u64 = 15
 
 priv fn cage_node(k: u64) -> bool { k == SUBDIVISION_SURFACE || k == MESH_BEVEL || k == EXTRUDE_FACES }
 priv fn cage_input(k: u64) -> bool {
@@ -79,7 +80,7 @@ priv fn model_keywords(k: u64) -> str {
 }
 priv fn model_usage(k: u64) -> str {
     let summary = model_summary(k)
-    let aim = "Align 4 Upright keeps local Y vertical, aims Z horizontally and turns Roll into yaw. Align 5 Z track points Z along the path or normal and keeps Y as close to vertical as possible before Roll. At a vertical direction both use the reference frame."
+    let aim = "Align 4 Upright keeps local Y vertical, aims Z horizontally and turns Roll into yaw. Align 5 Z track points Z along the path or normal and keeps Y as close to vertical as possible before Roll. At a vertical direction both use the reference frame. Source space 0 Display fits each object as for a direct Render. Use 1 Local when the source and its points are instanced together. Both preserve transforms."
     if k == MESH_POINTS { return "$summary Use a Grid, Subdivide Grid, Cube, Ico Sphere, Cylinder, Cone, Torus, Curve Tube, Ribbon, Solidify, edited mesh or Join of meshes. Vertices average neighboring normals. Edges and faces keep the edge direction as local X in Z normal mode. Selection is a field above 0.5. $aim Size is percent, roll is degrees and lift is in mesh units. Filter by the angle from +Y and enable Min distance to thin nearby points in two rounds. Use Instance on Points downstream. Maximum 65,536 points." }
     if k == BEND { return "$summary Curvature is degrees per local unit along the first axis, toward the second axis. Points at the origin stay fixed. Negative Weight reverses the bend. On an instanced prototype the field can be sampled once at its placement or at each local vertex. Use a subdivided shape. Keep width below the bend radius to avoid folding." }
     if cage_node(k) {
@@ -146,20 +147,20 @@ priv fn model_bounds(k: u64) -> (f32,f32) {
 priv fn model_rows(k: u64) -> u64 {
     match k {
         125 => 12
-        126 => 9
-        127 => 12
+        126 => 10
+        127 => 13
         128 => 4
         129 | 133 => 6
         131 | 134 => 3
-        135 => 11
+        135 => 12
         132 => 4
         _ => 0
     }
 }
 priv const HANDLE_ROWS: [u64;12] = [9,10,11,1,3,4,6,7,8,12,13,14]
-priv const CURVE_POINT_ROWS: [u64;9] = [10,6,1,4,7,3,8,9,11]
-priv const FACE_SITE_ROWS: [u64;12] = [9,10,1,6,8,3,7,4,11,12,13,14]
-priv const MESH_SITE_ROWS: [u64;11] = [9,10,1,8,3,7,4,11,12,13,14]
+priv const CURVE_POINT_ROWS: [u64;10] = [10,6,1,4,7,3,8,9,11,SOURCE_SPACE]
+priv const FACE_SITE_ROWS: [u64;13] = [9,10,1,6,8,3,7,4,11,12,13,14,SOURCE_SPACE]
+priv const MESH_SITE_ROWS: [u64;12] = [9,10,1,8,3,7,4,11,12,13,14,SOURCE_SPACE]
 priv const PROFILE_ROWS: [u64;6] = [1,3,4,6,7,8]
 priv const SURFACE_ROWS: [u64;3] = [1,9,3]
 priv const BEVEL_ROWS: [u64;4] = [1,6,3,4]
@@ -186,6 +187,9 @@ priv struct ModelDial {
     integer: bool = false
 }
 priv fn model_dial(k: u64,slot: u64) -> ModelDial {
+    if model_points(k) && slot == SOURCE_SPACE {
+        return ModelDial { key: "source_space",label: "Source space",lo: 0.0,hi: 1.0,integer: true }
+    }
     if k == BEND {
         return match slot {
             9 => ModelDial { key: "plane",label: "Plane",lo: 0.0,hi: 5.0,integer: true }
@@ -325,7 +329,7 @@ priv fn tuned_link(k: u64,lane: u64) -> bool {
     lane >= 3 && lane <= 8 && lane != OUTLET && (k == BURST || model_inlet(k,lane))
 }
 priv fn model_choice(k: u64,slot: u64) -> bool {
-    (model_points(k) && slot == 10) || ((k == DISTRIBUTE_FACES || k == MESH_POINTS) && slot == 9) ||
+    (model_points(k) && (slot == 10 || slot == SOURCE_SPACE)) || ((k == DISTRIBUTE_FACES || k == MESH_POINTS) && slot == 9) ||
         (k == SUBDIVISION_SURFACE && slot == 9) || ((k == EXTRUDE_FACES || k == BEND) && (slot == 9 || slot == 10))
 }
 priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
@@ -352,6 +356,7 @@ priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
         if slot == 6 || slot == 8 { return amount.clone() }
         return "$amount%"
     }
+    if model_points(k) && slot == SOURCE_SPACE { return if value == 0.0 { "Display" } else { "Local" } }
     if model_points(k) && slot == 10 {
         let axis = if k == CURVE_POINTS { "tangent" } else { "normal" }
         return match value.to_u64() {
