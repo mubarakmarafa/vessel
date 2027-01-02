@@ -29,6 +29,16 @@ Use a one-time USD 19 product in Polar. Attach the verified DMG as a [File Downl
 
 Copy the reusable production [Checkout Link](https://polar.sh/docs/features/checkout/links) for that product. From the project root, run `pbpaste | node tools/site-checkout.mjs --enable`. This replaces the availability message with a plain HTML link. Review the diff, open the link to check the offer, then commit and publish. Use `node tools/site-checkout.mjs --pause` to restore the message. Only the public link belongs in the repo. Keep session URLs, API keys and customer details out of the site.
 
+### When a new Mac build ships
+
+Keep the checkout link and the existing **Vessel for Mac installer** benefit. In **Catalog → Benefits**, add the new signed, notarized DMG to that benefit. Check that it is active, compare its SHA-256 checksum with the local release, and verify the download before disabling the older file. Leave the previous upload available for rollback. [Existing customers can access newly enabled files](https://polar.sh/docs/features/benefits/file-downloads) through their Customer Portal.
+
+Update the version on the site to match the enabled installer. Publish the [Sparkle update](updates.md#publishing-a-release) from the same signed app. Updating the storefront alone does not update installed copies.
+
+### Domain checks
+
+Keep the explicit `vessel` CNAME pointing to the target recommended by Vercel. A [Polar verification record](https://polar.sh/docs/features/domains) at `_polar-challenge.vessel` creates a DNS name below `vessel`, which stops the parent wildcard from supplying the site's address. After a change, check both records against the authoritative servers and a public resolver before checking HTTPS. A cached IP can hide a broken record.
+
 ## Updating the site
 
 Vercel builds [vessel.mobys.world](https://vessel.mobys.world/) from `main` using [the static site build](../tools/site-build.sh). The build validates the boards, playground and checkout before copying only the public site assets into `.build/site/`. To reproduce it, run `sh tools/site-build.sh` from the repo root. The app, installer and updates use separate release paths. [GitHub Pages](https://mubarakmarafa.github.io/vessel/) still serves the full `docs/` tree, including the original trailer links.
