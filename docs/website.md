@@ -21,6 +21,14 @@ The site is static. The films and posters come from Vessel’s Metal renderer. A
 
 Web Audio analyzes a file selected on this device. MIDI listens only after you ask, and only to controller changes. Leaving the playground disconnects MIDI. Tool calls are simulated. The page has no agent connection, microphone or system audio capture. Reduced motion and data saver start with still images.
 
+## Mac installer
+
+The [price on the site](https://mubarakmarafa.github.io/vessel/#pricing) is for the signed Mac installer. The gallery and playground downloads are free. Existing users can [update within Vessel](updates.md). The site never hosts the disk image or asks for payment details.
+
+Use a one-time USD 19 product in Polar. Attach the verified DMG as a [File Downloads benefit](https://polar.sh/docs/features/benefits/file-downloads) and keep the standard confirmation page so buyers can retrieve it. Test the file and benefit in [sandbox](https://polar.sh/docs/integrate/sandbox) before launch. Check the product, delivery, price and [account review](https://polar.sh/docs/merchant-of-record/review-checklist) in production.
+
+Copy the reusable production [Checkout Link](https://polar.sh/docs/features/checkout/links) for that product. From the project root, run `pbpaste | node tools/site-checkout.mjs --enable`. This replaces the availability message with a plain HTML link. Review the diff, open the link to check the offer, then commit and publish. Use `node tools/site-checkout.mjs --pause` to restore the message. Only the public link belongs in the repo. Keep session URLs, API keys and customer details out of the site.
+
 ## Updating the site
 
 GitHub Pages serves `docs/` on `main`. After editing an example, refresh gallery copies with `tools/site-boards.sh --write` and regenerate playground variants with `node tools/site-patches.mjs --write`. Check the node IDs and port labels if a source board has changed. Update the matching silent MP4 and WebP previews when the art changes.
@@ -30,6 +38,7 @@ Run these checks from the project root before publishing.
 ```sh
 tools/site-boards.sh --check
 node tools/site-patches.mjs --check
+node tools/site-checkout.mjs --check
 ```
 
 The first check compares every gallery download with its source. The second checks the generated graphs and the scene, input and media references used at runtime. Open each changed download in Vessel and verify the input with a quiet and an active signal.
