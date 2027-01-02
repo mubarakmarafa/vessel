@@ -1,7 +1,7 @@
 namespace vessel
 
 pub fn main() -> u8 {
-    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, SaverMeterHost, Updates, Files, Documents, DataHost, Sound, MidiHost, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
+    provide { std.Unsafe, ui.WindowHost, ui.MacUnsafeHost, Metal, Gestures, Desktop, WallHost, MeterHost, SaverMeterHost, Updates, Files, Documents, DataHost, Sound, MidiHost, Microphone, Metrics, TypingHost, std.sys.Host, std.os.Libc, std.sys.FsSys } {
         let binary = runtime_path() ?? return 2
         if binary.ends_with(PLAYER_BINARY) { return play_wrapped(binary) }
         if std.sys.Env.arg(0) is .Some(command) && command == "wrap" { return wrap_cli(binary) }
@@ -37,6 +37,8 @@ pub fn main() -> u8 {
         defer end_links(move connections)
         let activity_bridge = McpBridge {}
         defer mcp_close(move activity_bridge)
+        let meter_status=SaverMailbox {}
+        defer saver_unlisten(mut meter_status,METER_STATUS)
         let relay = SaverMailbox {}
         defer saver_disconnect(mut relay,SAVER_REQUEST,SAVER_LEVELS)
         let music = SaverMailbox {}
@@ -50,6 +52,7 @@ pub fn main() -> u8 {
         let .Some(welcome) = preset(DEFAULT_EXAMPLE) else { return 2 }
         let app = State { gallery:Gallery { library:StudyLibrary { root:study_root(binary) } }, mcp_mode: 2,can_review: true,patch: move welcome, icons: load_icons(mut sh), viewport: point(1360.0,790.0) }
         app.has_saver = saver_engine(binary).is_some()
+        app.meters.available=app.has_saver && meter_installed(binary)
         app.reduced_motion = Gestures.reduced(Gestures.workspace(Gestures.workspaceClass()))
         projects_start(mut app)
         app.playback.mode=playback_start(app.projects.root)
@@ -127,6 +130,7 @@ pub fn main() -> u8 {
                 if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) }
                 else if app.io == ADD_MAC { mac_dialog(mut app) }
                 else if app.io == SAVE_PLAYER { player_dialog(mut app,binary) }
+                else if meter_action(app.io) { meter_dialog(mut app,binary) }
                 else if app.io == REVEAL_SAVER { reveal_saver(mut app) }
                 else if app.io == SHARE_SAVER || app.io == SHARE_MUSIC { confirm_saver_share(mut app) }
                 else { file_dialog(mut app) }
@@ -139,6 +143,7 @@ pub fn main() -> u8 {
             }
             let now = std.perf.now_ns()
             let dt = (now-last).to_f32()*0.000000001
+            if meter_tick(mut app,mut meter_status,now) { scene.invalidate() }
             if finder_tick(mut app,documents) { scene.invalidate() }
             if updates is .Some(menu) {
                 if menu.location != .Ready {

@@ -1,0 +1,263 @@
+namespace vessel
+
+priv const METER_MENU:u8=20
+priv const METER_MUSIC:u64=30
+priv const METER_AGENTS:u64=31
+priv const METER_CHECK:u64=32
+priv const METER_START:u64=33
+priv const METER_LOGIN:u64=34
+priv const METER_STOP:u64=35
+priv const METER_APPROVAL:i64=2
+priv const METER_REGISTERED:i64=1
+
+priv struct MeterSetup {
+    available:bool=false
+    back:u8=0
+    status:i64=0
+    prefs:MeterConsent=MeterConsent {}
+    health:Option<MeterHealth> = .None
+    heard:u64=0
+    poll_at:u64=0
+    opened:u64=0
+    retry:bool=false
+    played:bool=false
+    error:str=""
+    copied:u8=0
+}
+
+priv fn meter_action(id:u64) -> bool {id>=METER_MUSIC && id<=METER_STOP}
+
+priv fn meter_bundle(binary:str) -> Option<str> {
+    let suffix="/Contents/MacOS/vessel"
+    if !binary.starts_with("/") || !binary.ends_with(suffix) {return .None}
+    let parent=binary[0..binary.len-suffix.len]
+    if !parent.ends_with(".app") {return .None}
+    .Some("$parent$METER_COMPONENT")
+}
+
+priv fn meter_installed(binary:str) -> bool needs { std.sys.Fs } {
+    let .Some(bundle)=meter_bundle(binary) else {return false}
+    project_folder(bundle) && (std.sys.Fs.exists("$bundle/Contents/MacOS/VesselMeters") ?? false)
+}
+
+priv fn meter_confirm(music:bool) -> bool needs { DataHost,Metal,Files } {
+    let alert=Metal.newObject(DataHost.alertClass())
+    defer Metal.release(alert)
+    let title=if music {"Let screen savers follow music?"} else {"Show local agent activity while locked?"}
+    let body=if music {
+        "Vessel Meters checks system playback for 15 seconds now. After that it listens on request from a saver. It shares volume, bands, beats and tempo. It never records sound or uses your microphone."
+    } else {
+        "Vessel Meters listens for local Codex and Claude Code hooks, even when the editor is closed. It shares numeric work, tool, token and attention levels. No prompts, code or transcripts are shared."
+    }
+    DataHost.title(alert,wall_text(title))
+    DataHost.info(alert,wall_text("$body\n\nThis adds a menu bar app that starts at login. Apps in this login session can request the meters. People nearby can see the effect. Turn it off in Vessel → ☰ → Background meters."))
+    let _=DataHost.button(alert,wall_text(if music {"Enable Music"} else {"Enable Agents"}))
+    let _=DataHost.button(alert,wall_text("Cancel"))
+    Files.run(alert)==1000
+}
+
+priv fn meter_change(old:MeterConsent,action:u64,ms:u64) -> MeterConsent {
+    let p=old
+    if action==METER_STOP {return MeterConsent {}}
+    if action==METER_AGENTS { p.agents=!p.agents }
+    if action==METER_MUSIC { p.music=!p.music }
+    if action==METER_CHECK || action==METER_MUSIC { p.check_ms=if p.music {ms} else {0} }
+    p
+}
+
+priv fn meter_dialog(mut s:State,binary:str) needs { MeterHost,Gestures,DataHost,Metal,Metrics,Files,std.sys.Fs } {
+    let action=s.io
+    s.io=0
+    if s.menu!=METER_MENU || !s.meters.available || !meter_action(action) {return}
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    s.meters.error=""
+    s.meters.copied=0
+    if action==METER_LOGIN {MeterHost.settings(MeterHost.serviceClass());return}
+    let root=s.projects.root
+    let old=meter_read(root)
+    if (action==METER_MUSIC && !old.music) || (action==METER_AGENTS && !old.agents) {
+        if !meter_confirm(action==METER_MUSIC) {return}
+    }
+    if action==METER_CHECK && !old.music {return}
+    let p=meter_change(old,action,meter_now_ms())
+    let service=meter_service()
+    let status=MeterHost.status(service)
+    if action!=METER_START && !meter_save(root,p) {
+        s.meters.error="Couldn’t save settings. Check Application Support permissions."
+        return
+    }
+    s.meters.prefs=p
+    s.meters.health=.None
+    s.meters.poll_at=0
+    s.meters.heard=0
+    s.meters.opened=0
+    s.meters.retry=false
+    if action==METER_CHECK || action==METER_MUSIC || !p.music {s.meters.played=false}
+    if !meter_enabled(p) {
+        // Revoke both sources on disk before unregistering. A running copy
+        // will also observe the change if Service Management is unavailable.
+        if (status==METER_REGISTERED || status==METER_APPROVAL) && !MeterHost.unregister(service,0) {
+            s.meters.error="Meters are off. Remove Vessel Meters in Login Items."
+        }
+    } else if status==METER_REGISTERED {
+        // Allow an explicit restart after Quit Until Next Login. The normal
+        // path uses SMAppService exclusively, including initial registration.
+        if action==METER_START && !(meter_bundle(binary) is .Some(bundle) && meter_open(bundle)) {
+            s.meters.error="Couldn’t open Vessel Meters. Check Login Items."
+        }
+    } else if status==METER_APPROVAL {
+        MeterHost.settings(MeterHost.serviceClass())
+    } else if !MeterHost.register(service,0) {
+        let result=MeterHost.status(service)
+        if result!=METER_APPROVAL && result!=METER_REGISTERED {
+            // Do not leave a new, failed opt-in armed for a later launch.
+            if !meter_enabled(old) {let _=meter_save(root,old)}
+            s.meters.error="Move Vessel to Applications, reopen it and try again."
+        }
+    }
+    s.meters.status=MeterHost.status(service)
+}
+
+priv fn meter_feedback(mut m:MeterSetup,now:u64,message:Option<str>) -> bool {
+    let before=m.health
+    let again=m.retry
+    if message is .Some(text) && text.len<=160 && (try std.json.decode<MeterHealth>(text)) is .Ok(info) {
+        m.health=.Some(info)
+        m.heard=now
+        if m.prefs.music && (info.music==.Playing || info.music==.Sending) {m.played=true}
+    }
+    if !meter_recent(m.heard,now,2000000000) {m.health=.None}
+    m.retry=m.health.is_none() && meter_enabled(m.prefs) && std.u64.saturating_sub(now,m.opened)>=3000000000
+    before!=m.health || again!=m.retry
+}
+
+priv fn meter_tick(mut s:State,mut box:SaverMailbox,now:u64) -> bool needs { SaverMeterHost,MeterHost,Metal,Metrics,Documents,DataHost,Files,std.sys.Fs } {
+    if s.menu!=METER_MENU || !s.meters.available {
+        if box.owner.is_some() {saver_unlisten(mut box,METER_STATUS)}
+        return false
+    }
+    if now<s.meters.poll_at {return false}
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    let first=s.meters.opened==0
+    if first {s.meters.opened=now}
+    let prior=s.meters.status
+    let saved=s.meters.prefs
+    s.meters.poll_at=now+350000000
+    s.meters.status=MeterHost.status(meter_service())
+    s.meters.prefs=meter_read(s.projects.root)
+    let message:Option<str> = if meter_enabled(s.meters.prefs) {saver_poll(mut box,METER_STATUS_REQUEST,METER_STATUS,now)} else {.None}
+    meter_feedback(mut s.meters,now,message) || first || prior!=s.meters.status ||
+        saved.music!=s.meters.prefs.music || saved.agents!=s.meters.prefs.agents
+}
+
+priv fn meter_summary(m:MeterSetup) -> str {
+    if !m.available {return "App bundle required"}
+    if !meter_enabled(m.prefs) {return if m.status==METER_REGISTERED {"Turn off in Login Items"} else {"Off"}}
+    if m.status==METER_APPROVAL {return "Needs approval"}
+    if m.health is .Some(h) {return if h.paused {"Paused"} else if m.status==METER_REGISTERED {"Running  ·  Starts at login"} else {"Running"}}
+    if m.retry || m.status!=METER_REGISTERED {return "Stopped"}
+    "Connecting…"
+}
+
+priv fn meter_hint(m:MeterSetup,music:bool) -> str {
+    if music && !m.prefs.music { return "Uses Mac playback. Your microphone stays off." }
+    if !music && !m.prefs.agents { return "Uses Codex and Claude Code hooks on this Mac." }
+    if m.status==METER_APPROVAL {
+        return if music {"After approval, play a track and check music."} else {"After approval, run a task to test your hooks."}
+    }
+    let .Some(info)=m.health else { return if m.retry {"Start the helper or check Login Items."} else {"Waiting for Vessel Meters…"} }
+    if info.paused {return "Choose Resume Meters in the waveform menu."}
+    let state=if music {info.music} else {info.agents}
+    match state {
+        .Failed => if music {"Check System Audio Recording access."} else {"Can’t listen. Check the Caches folder."}
+        .Off => "Updating…"
+        .Ready => if m.played {"Check passed. Waiting for a saver."} else {"Ready. Play music and try Check music."}
+        .Silent => "Play music. If silent, check audio access."
+        .Playing => "Music detected. Try the saver preview."
+        .Listening => "Allow audio access if asked. Play music."
+        .Session => "A running app is sharing this input."
+        .Empty => "Listening. Start a new task to test your hooks."
+        .Active => "Event received. Try the saver preview."
+        .Sending => "Sending to a screen saver."
+    }
+}
+
+priv fn meter_setup_row(m:MeterSetup,music:bool,w:f32,h:f32,mut v:ui.View<Msg>) {
+    let on=if music {m.prefs.music} else {m.prefs.agents}
+    let action=if music {METER_MUSIC} else {METER_AGENTS}
+    let state:MeterState=if m.health is .Some(info) { if music {info.music} else {info.agents} } else {.Off}
+    let live=on && (state==.Playing || state==.Active || state==.Sending || state==.Ready || state==.Empty)
+    v.row(if music {"system"} else {"agents"},ui.Box {align:.Center,justify:.SpaceBetween}) { v =>
+        v.col("details",ui.Box {w:.Fixed(322.0),gap:4.0}) { v =>
+            heading(mut v,"name",if music {"System audio"} else {"Agent activity"},14.5)
+            label(mut v,"state",meter_hint(m,music),if live {rgb(157,215,189)} else {muted()},13.0)
+        }
+        let title=if on {"Turn off"} else if music {"Enable music…"} else {"Enable agents…"}
+        button(mut v,"toggle",title,142.0,.File(action,w,h),false)
+    }
+}
+
+priv fn meter_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
+    let m=s.meters
+    let on=meter_enabled(m.prefs)
+    let small=h<622.0
+    let shade=v.style(ui.Style {bg:.Some(rgb(6,6,7).with_alpha(0.7))})
+    let panel=v.style(ui.Style {bg:.Some(rgb(28,28,30)),border:.Some(rgb(72,72,76)),border_w:1.0})
+    v.col("background-meters",ui.Box {w:.Fixed(w),h:.Fixed(h),style:shade,align:.Center,justify:.Center}) { v =>
+        v.col("panel",ui.Box {w:.Fixed(536.0),h:.Hug,style:panel,pad:ui.Insets.all(if small {18.0} else {24.0}),gap:if small {9.0} else {14.0}}) { v =>
+            v.row("head",ui.Box {align:.Center,justify:.SpaceBetween}) {v =>
+                heading(mut v,"title","Background meters",18.0)
+                label(mut v,"status",meter_summary(m),if on && m.health.is_some() {ink()} else {muted()},13.0)
+            }
+            v.col("caption",ui.Box {gap:4.0}) {v =>
+                label(mut v,"what","Keep screen savers live after you quit Vessel and your wallpaper.",ink(),13.5)
+                label(mut v,"where","Use the waveform in the menu bar to pause or quit Vessel Meters.",muted(),13.0)
+            }
+            rule(mut v,"music-rule")
+            meter_setup_row(m,true,w,h,mut v)
+            if m.prefs.music {
+                v.row("check",ui.Box {align:.Center,justify:.SpaceBetween}) {v =>
+                    label(mut v,"when","Listens during a 15s check or on saver request.",muted(),13.0)
+                    if m.health is .Some(info) && !info.paused {
+                        button(mut v,"test","Check music",142.0,.File(METER_CHECK,w,h),false)
+                    }
+                }
+            }
+            rule(mut v,"agent-rule")
+            meter_setup_row(m,false,w,h,mut v)
+            if m.prefs.agents {
+                v.row("hooks",ui.Box {gap:8.0,align:.Center}) {v =>
+                    button(mut v,"codex","Copy Codex hooks",163.0,.CopyPrompt(4),false)
+                    button(mut v,"claude","Copy Claude Code hooks",198.0,.CopyPrompt(3),false)
+                }
+                let hint=if m.copied==3 {"Merge into .claude/settings.local.json and start a new task."}
+                    else if m.copied==4 {"Merge into .codex/hooks.json and review in /hooks."}
+                    else {"Already set up hooks? Just run a new task. Otherwise merge once."}
+                label(mut v,"how",hint,muted(),12.5)
+            }
+            rule(mut v,"privacy")
+            let advice=if !m.error.is_empty() {m.error.clone()}
+                else if m.status==METER_APPROVAL {"Open Login Items and allow Vessel Meters, then return here."}
+                else if m.prefs.music && m.health is .Some(info) && (info.music==.Failed || info.music==.Silent) {"Privacy & Security → Screen & System Audio Recording → Vessel Meters"}
+                else if on {"Test in System Settings → Wallpaper → Screen Saver → Preview."}
+                else {"Enable the inputs your saver uses. They’ll start at login."}
+            label(mut v,"tips",advice,ink(),13.0)
+            label(mut v,"scope","Only levels are shared in this login session. The effect is visible while locked.",muted(),12.5)
+            v.row("actions",ui.Box {align:.Center,justify:.SpaceBetween}) {v =>
+                v.row("left",ui.Box {gap:6.0}) {v =>
+                    button(mut v,"settings","Login Items…",108.0,.File(METER_LOGIN,w,h),false)
+                    if on && m.retry && m.status!=METER_APPROVAL {
+                        button(mut v,"start","Start",71.0,.File(METER_START,w,h),false)
+                    }
+                    if on || m.status==METER_REGISTERED || m.status==METER_APPROVAL {
+                        button(mut v,"stop","Turn off all",105.0,.File(METER_STOP,w,h),false)
+                    }
+                }
+                if m.back!=0 {button(mut v,"back","‹  Saver setup",128.0,.Menu(m.back),true)}
+                else {button(mut v,"done","Done",104.0,.Menu(METER_MENU),true)}
+            }
+        }
+    }
+}

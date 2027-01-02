@@ -1,0 +1,247 @@
+namespace vessel
+
+// A menu bar process with no document, renderer, microphone or MCP server.
+// Status is a closed set of states. Never display arbitrary notification text.
+@derive(Copy,Eq,std.Json)
+priv enum MeterState { Off, Ready, Listening, Silent, Playing, Empty, Failed, Session, Sending, Active }
+
+@derive(Copy,Eq,std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MeterHealth {
+    paused:bool=false
+    music:MeterState=.Off
+    agents:MeterState=.Off
+}
+
+@derive(Copy)
+priv struct MeterMenu {
+    status:Obj
+    music:Obj
+    agents:Obj
+    pause:Obj
+    selector:u64
+    previous:Option<MeterHealth> = .None
+}
+
+priv fn meter_menu(app:Obj) -> Option<MeterMenu> needs { WallHost,Documents,Metal } {
+    let sel=Documents.selector(c"vesselMetersItem:")
+    let cls=Documents.find(c"NSApplication")
+    if cls==0 || sel==0 || WallHost.install(cls,sel,WallHost.action(),c"v@:@")==0 { return .None }
+    let bar=WallHost.status(WallHost.statusClass())
+    let .Some(item)=WallHost.make(bar,-2.0) else {return .None}
+    let .Some(button)=WallHost.button(item) else { WallHost.remove(bar,item); return .None }
+    let title=wall_text("Vessel Meters")
+    if WallHost.symbol(WallHost.imageClass(),wall_text("waveform.circle"),title) is .Some(icon) {
+        WallHost.image(button,icon)
+    } else { WallHost.title(button,wall_text("V")) }
+    WallHost.tip(button,title)
+    let menu=Metal.newObject(WallHost.menuClass())
+    defer Metal.release(menu)
+    WallHost.automatic(menu,false)
+    let _=wall_entry(menu,app,sel,"Vessel Meters",0)
+    let music=wall_entry(menu,app,sel,"Music",0)
+    let agents=wall_entry(menu,app,sel,"Agents",0)
+    WallHost.add(menu,WallHost.separator(WallHost.itemClass()))
+    let pause=wall_entry(menu,app,sel,"Pause",1)
+    let _=wall_entry(menu,app,sel,"Open Vessel",2)
+    let _=wall_entry(menu,app,sel,"Login Items…",3)
+    WallHost.add(menu,WallHost.separator(WallHost.itemClass()))
+    let _=wall_entry(menu,app,sel,"Quit Until Next Login",4)
+    WallHost.menu(item,menu)
+    .Some(MeterMenu {status:Metal.retain(item),music,agents,pause,selector:sel})
+}
+
+priv fn meter_label(state:MeterState) -> str {
+    match state {
+        .Off => "Off", .Ready => "Waiting for a saver", .Session => "Shared by another app"
+        .Listening => "Checking audio…", .Silent => "No music playing", .Playing => "Music detected"
+        .Empty => "Waiting for a hook", .Active => "Activity detected"
+        .Sending => "Sending to a saver", .Failed => "Open Vessel to check setup"
+    }
+}
+
+priv fn meter_menu_update(mut menu:MeterMenu,info:MeterHealth) needs { WallHost,Metal } {
+    if menu.previous==.Some(info) {return}
+    menu.previous=.Some(info)
+    let m=meter_label(info.music)
+    let a=meter_label(info.agents)
+    WallHost.title(menu.music,wall_text(if info.paused {"Music    Paused"} else {"Music    $m"}))
+    WallHost.title(menu.agents,wall_text(if info.paused {"Agents    Paused"} else {"Agents    $a"}))
+    WallHost.title(menu.pause,wall_text(if info.paused {"Resume Meters"} else {"Pause Meters"}))
+}
+
+priv fn meter_poll(menu:MeterMenu,app:Obj,timeout:f64) -> i64 needs { MeterHost,WallHost,Metal,Files,Documents } {
+    let until=MeterHost.after(Files.dateClass(),timeout)
+    if MeterHost.next(app,0xffffffffffffffff,until,wall_text("kCFRunLoopDefaultMode"),true) is .Some(event) {
+        MeterHost.send(app,event)
+        MeterHost.update(app)
+    }
+    let item=Documents.pending(app.raw,menu.selector)
+    if item==0 {return 0}
+    let tag=WallHost.tag(Obj {raw:item})
+    Documents.associate(app.raw,menu.selector,0,1)
+    tag
+}
+
+priv struct MeterDemand {
+    reader:SaverMailbox=SaverMailbox {}
+    session:SaverMailbox=SaverMailbox {}
+    first:u64=0
+    session_active:bool=false
+    sending:bool=false
+}
+
+priv fn meter_end(mut d:MeterDemand,request:str,channel:str,levels:str) needs { SaverMeterHost,Metal } {
+    if d.sending { saver_post(levels,"[]") }
+    saver_unlisten(mut d.reader,request)
+    saver_unlisten(mut d.session,channel)
+    d=MeterDemand {}
+}
+
+priv fn meter_demand(mut d:MeterDemand,enabled:bool,request:str,channel:str,levels:str,now:u64) -> bool needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    if !enabled {
+        if d.reader.owner.is_some() {meter_end(mut d,request,channel,levels)}
+        return false
+    }
+    saver_listen(mut d.session,channel)
+    if saver_message(d.session)==.Some("sharing") {d.session.last=now}
+    let asked=saver_requested(mut d.reader,request,levels,true,now)
+    if !asked {d.first=0}
+    else if d.first==0 {d.first=now}
+    // Give an already running session a chance to answer before opening
+    // another process tap. Never clear the other publisher's readings.
+    d.session_active=asked && meter_recent(d.session.last,now,950000000)
+    d.sending=asked && std.u64.saturating_sub(now,d.first)>=180000000 && !d.session_active
+    d.sending
+}
+
+priv fn meter_music(mut tap:Tap,mut audio:AudioMonitor,demand:bool,reset:bool,now:u64,dt:f32) needs { Sound,Metal,Gestures,std.Unsafe } {
+    if reset || !demand {
+        if tap.cell!=0 {stop_audio(mut tap)}
+        if reset || (audio.source!=.Off && audio.phase!=.Failed) {audio=AudioMonitor {}}
+        if !demand {return}
+    }
+    if audio.phase==.Failed {return}
+    if tap.cell==0 {
+        audio=AudioMonitor {source:.System,share_savers:true,phase:.Waiting}
+        let error=start_audio(mut tap)
+        if !error.is_empty() {
+            stop_audio(mut tap)
+            audio.phase=.Failed
+        } else {tap.last=std.perf.now_ns()}
+        return
+    }
+    poll_meter(mut tap,mut audio,now,dt)
+}
+
+priv fn meter_health(p:MeterConsent,paused:bool,audio:AudioMonitor,agents:Activity,music:MeterDemand,activity:MeterDemand) -> MeterHealth {
+    if paused {return MeterHealth {paused:true}}
+    let m:MeterState=if !p.music {MeterState.Off}
+        else if audio.phase==.Failed {.Failed}
+        else if music.session_active {.Session}
+        else if audio.source==.Off {.Ready}
+        else if audio.phase==.Live {if music.sending {.Sending} else {.Playing}}
+        else if audio.phase==.Silent || audio.phase==.Stalled {.Silent}
+        else {.Listening}
+    let a:MeterState=if !p.agents {MeterState.Off}
+        else if !agents.enabled {.Failed}
+        else if activity.session_active {.Session}
+        else if agents.last_event==NONE {.Empty}
+        else if activity.sending {.Sending}
+        else {.Active}
+    MeterHealth {music:m,agents:a}
+}
+
+// SMAppService launches this executable from within the signed editor.
+// If the user opens a second copy, only the holder of the lease may listen.
+priv fn meter_parent(path:str) -> Option<str> {
+    let suffix="$METER_COMPONENT/Contents/MacOS/VesselMeters"
+    if !path.ends_with(suffix) || path.len<=suffix.len {return .None}
+    let parent=path[0..path.len-suffix.len]
+    if parent.starts_with("/") && parent.ends_with(".app") { .Some(parent.clone()) } else { .None }
+}
+
+pub fn meters_main() -> u8 needs {
+    std.Unsafe,std.sys.Fs,std.sys.Env,std.sys.Net,std.sys.Clock,std.sys.Unix,Sound,Metal,Files,DataHost,Metrics,
+    WallHost,Gestures,Updates,Documents,SaverMeterHost,MeterHost
+} {
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    let binary=runtime_path() ?? return 0
+    let parent=meter_parent(binary) ?? return 0
+    let home=std.sys.home_dir() ?? return 0
+    let root=std.path.join(home,"Library/Application Support/Vessel")
+    if !meter_enabled(meter_read(root)) {return 0}
+    let lock=std.sys.Fs.open("$root/Background Meters.lock",.ReadWriteCreateNoFollow) ?? return 0
+    defer std.sys.Fs.close_quiet(move lock)
+    if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)) is .Err {return 0}
+    let app=Gestures.app(Gestures.appClass())
+    MeterHost.finish(app)
+    let .Some(menu)=meter_menu(app) else {return 0}
+    defer {
+        WallHost.remove(WallHost.status(WallHost.statusClass()),menu.status)
+        Metal.release(menu.status)
+    }
+    let bridge=McpBridge {}
+    defer mcp_close(move bridge)
+    let agents=Activity {}
+    let tap=Tap {}
+    defer stop_audio(mut tap)
+    let audio=AudioMonitor {}
+    let music=MeterDemand {}
+    let activity=MeterDemand {}
+    defer meter_end(mut music,MUSIC_REQUEST,METER_FRONT_MUSIC,MUSIC_LEVELS)
+    defer meter_end(mut activity,SAVER_REQUEST,METER_FRONT_AGENTS,SAVER_LEVELS)
+    let health=SaverMailbox {}
+    defer saver_unlisten(mut health,METER_STATUS_REQUEST)
+    let p=MeterConsent {}
+    let paused=false
+    let prior:u64=0
+    let read_at:u64=0
+    let retry_at:u64=0
+    let refresh=false
+    while true {
+        let row=Metal.push()
+        defer Metal.pop(row)
+        let now=std.perf.now_ns()
+        let dt=clamp(std.u64.saturating_sub(now,prior).to_f32()*0.000000001,0.0,0.5)
+        prior=now
+        if now>=read_at {
+            let next=meter_read(root)
+            if !meter_enabled(next) {break}
+            refresh=refresh || next.music!=p.music || next.check_ms!=p.check_ms
+            if next.agents!=p.agents {retry_at=0}
+            p=next
+            read_at=now+500000000
+        }
+        let audio_check=!paused && meter_checking(p,meter_now_ms())
+        let requested=meter_demand(mut music,p.music && !paused,MUSIC_REQUEST,METER_FRONT_MUSIC,MUSIC_LEVELS,now)
+        let work=meter_demand(mut activity,p.agents && !paused,SAVER_REQUEST,METER_FRONT_AGENTS,SAVER_LEVELS,now)
+        agents.enabled=p.agents && !paused && now>=retry_at
+        let _=activity_listen(mut bridge,mut agents,now,dt,true)
+        if p.agents && !paused && !agents.enabled && now>=retry_at {retry_at=now+5000000000}
+        agents.share_savers=agents.enabled
+        if work && agents.enabled && now>=activity.reader.next {
+            saver_post(SAVER_LEVELS,saver_levels(agents,now))
+            activity.reader.next=now+100000000
+        }
+        meter_music(mut tap,mut audio,requested || audio_check,refresh,now,dt)
+        refresh=false
+        if requested {saver_music_send(mut music.reader,audio,now)}
+        let info=meter_health(p,paused,audio,agents,music,activity)
+        meter_menu_update(mut menu,info)
+        if saver_requested(mut health,METER_STATUS_REQUEST,METER_STATUS,true,now) && now>=health.next {
+            saver_post(METER_STATUS,std.json.encode(info))
+            health.next=now+300000000
+        }
+        let wait:f64=if requested || audio_check {0.04}
+            else if activity.reader.last!=0 || music.reader.last!=0 || agents.enabled {0.08}
+            else if health.last!=0 {0.25} else {0.5}
+        let action=meter_poll(menu,app,wait)
+        if action==1 {paused=!paused; refresh=true; retry_at=0}
+        if action==2 {let _=meter_open(parent)}
+        if action==3 {MeterHost.settings(MeterHost.serviceClass())}
+        if action==4 {break}
+    }
+    0
+}

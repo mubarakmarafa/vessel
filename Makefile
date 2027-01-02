@@ -6,6 +6,7 @@ SCREEN_SAVER ?= 1
 BUNDLE := $(if $(filter 1,$(UPDATES)),.build/dist/Vessel.app,Vessel.app)
 SIGN_FLAGS = $(if $(filter -,$(SIGN_IDENTITY)),,--options runtime --timestamp)
 MIN_OS := $(shell plutil -extract LSMinimumSystemVersion raw Info.plist)
+LOGIN_ITEM = $(BUNDLE)/Contents/Library/LoginItems/Vessel Meters.app
 ARCHIVE := Vessel-macOS-arm64.zip
 
 # Asset Catalogs preserve the layered icon on new macOS versions. Keep the
@@ -38,6 +39,17 @@ app: .build/Board.icns
 	fi
 	cp vessel $(BUNDLE)/Contents/MacOS/
 ifeq ($(SCREEN_SAVER),1)
+	mkdir -p "$(LOGIN_ITEM)/Contents/MacOS" "$(LOGIN_ITEM)/Contents/Resources"
+	cp tools/Meters.plist "$(LOGIN_ITEM)/Contents/Info.plist"
+	@set -e; for key in CFBundleShortVersionString CFBundleVersion LSMinimumSystemVersion; do \
+		plutil -insert "$$key" -string "$$(plutil -extract "$$key" raw Info.plist)" "$(LOGIN_ITEM)/Contents/Info.plist"; \
+	done
+	$(MAKE) .build/Meters.icns
+	cp .build/Meters.icns "$(LOGIN_ITEM)/Contents/Resources/AppIcon.icns"
+	tools/meters.sh "$(LOGIN_ITEM)/Contents/MacOS/VesselMeters"
+	# The helper has its own hardened runtime and receives Core Audio input from its playback tap.
+	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) --entitlements Vessel.entitlements "$(LOGIN_ITEM)"
+	codesign --verify --strict "$(LOGIN_ITEM)"
 	mkdir -p $(BUNDLE)/Contents/Helpers
 	tools/saver.sh --engine $(BUNDLE)/Contents/Helpers/VesselSaver
 	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) --identifier com.mubarakmarafa.vessel.saver-engine $(BUNDLE)/Contents/Helpers/VesselSaver
@@ -52,11 +64,14 @@ endif
 	mkdir -p .build
 	sips -s format png "$<" --out "$@" >/dev/null
 
+.build/Meters.icns: assets/AppIcon.png
+.build/Meters.icns: sizes = 16 32 128
+.build/AppIcon.icns .build/Board.icns: sizes = 16 32 128 256 512
 .build/AppIcon.icns: assets/AppIcon.png
 .build/Board.icns: .build/Board.png
-.build/AppIcon.icns .build/Board.icns:
+.build/AppIcon.icns .build/Board.icns .build/Meters.icns:
 	mkdir -p $(@:.icns=.iconset)
-	@set -e; for size in 16 32 128 256 512; do \
+	@set -e; for size in $(sizes); do \
 		sips -z $$size $$size "$<" --out "$(@:.icns=.iconset)"/icon_$${size}x$${size}.png >/dev/null; \
 		double=$$((size * 2)); \
 		sips -z $$double $$double "$<" --out "$(@:.icns=.iconset)"/icon_$${size}x$${size}@2x.png >/dev/null; \
@@ -78,7 +93,18 @@ package: app
 	ditto -x -k "$$stage/$(ARCHIVE)" "$$stage/Extracted Preview"; \
 	app="$$stage/Extracted Preview/Vessel.app"; bin="$$app/Contents/MacOS/vessel"; \
 	codesign --verify --deep --strict "$$app"; \
-	if test "$(SCREEN_SAVER)" = 1; then test -x "$$app/Contents/Helpers/VesselSaver"; fi; \
+	if test "$(SCREEN_SAVER)" = 1; then \
+	  test -x "$$app/Contents/Helpers/VesselSaver"; \
+	  login="$$app/Contents/Library/LoginItems/Vessel Meters.app"; \
+	  test -x "$$login/Contents/MacOS/VesselMeters"; \
+	  codesign --verify --strict "$$login"; \
+	  test "$$(codesign -d --xml --entitlements - "$$login" 2>/dev/null | plutil -convert json -o - -)" = '{"com.apple.security.device.audio-input":true}'; \
+	  test -n "$$(plutil -extract NSAudioCaptureUsageDescription raw "$$login/Contents/Info.plist")"; \
+	  if plutil -extract NSMicrophoneUsageDescription raw "$$login/Contents/Info.plist" >/dev/null 2>&1; then exit 1; fi; \
+	  test "$$(plutil -extract CFBundleIdentifier raw "$$login/Contents/Info.plist")" = com.mubarakmarafa.vessel.meters; \
+	  test "$$(plutil -extract CFBundleVersion raw "$$login/Contents/Info.plist")" = "$$(plutil -extract CFBundleVersion raw "$$app/Contents/Info.plist")"; \
+	  test "$$(otool -l "$$login/Contents/MacOS/VesselMeters" | awk '$$1=="minos" {print $$2}')" = "$(MIN_OS)"; \
+	fi; \
 	test -s "$$app/Contents/Resources/Board.icns"; \
 	if test "$(UPDATES)" = 1; then \
 	  test -s "$$app/Contents/Resources/Sparkle-LICENSE.txt"; \

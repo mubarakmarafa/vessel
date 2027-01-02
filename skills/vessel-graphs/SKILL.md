@@ -194,13 +194,17 @@ For a **screen saver**, start with **Night Watch** for agents or **Night Swim** 
 
 From Preview 28, export a new copy for sharper full-screen playback and board-specific thumbnail images. Check the crop on the target display. Full-size scenes can reach 2304 × 1440 at 15 fps. Low Power Mode keeps the smaller scene at 1 fps. Judge detail using the full-screen saver, since the Settings preview uses a smaller renderer. macOS may use a generic tile in the list. Choose a distinct name and keep the old copy until the new one is selected.
 
-Preview 27 and later savers can combine agent and system audio meters. Use a fresh export. Give the user setup steps for the inputs on this board, even when exporting from the command line. In builds with **Setup & live inputs**, the guide opens after saving and can be reopened under **Make a player… → Screen saver**.
+Preview 27 and later savers can combine agent and system audio meters. Use a fresh export. Give the user setup steps for the inputs on this board, even when exporting from the command line. In builds with **Setup & live inputs**, the guide opens after saving and can be reopened under **Make a player… → Screen saver**. Present one suitable route.
+
+If **☰ → Background meters…** is available, users can enable **music** and play a song for the 15-second access check, or enable **agents** and run a task with local hooks. Check the running status. Both Vessel and the wallpaper may quit. The waveform menu controls the optional login item. **Turn off all** unregisters it. Only the user should enable it. One hook pointed at the current Vessel executable can feed the editor, multiple players and the helper. Use the editor for remote Macs.
+
+For temporary sharing or older builds:
 
 - **Music** · Play a song on this Mac. In Vessel, choose **Audio → System audio**. Check for **Receiving audio**, then choose **Share with savers… → Share Meters**. Test bands and microphone input stay local.
 - **Agents** · Choose **☰ → Agent activity → Listen**. Check for an event from your agent, then choose **Share with savers… → Share Meters**. The demo stays local.
 - **With Vessel closed** · Open a wallpaper exported with the same inputs. Use its menu bar picture frame. Choose **Enable system audio → Share Music Meters with Savers… → Share Meters** for music or **Listen for agents → Share Agent Meters with Savers… → Share Meters** for agent activity. A covered wallpaper can supply music on demand with **Keep Audio Active When Covered** off.
 
-Keep one sender running and unpaused for each stream. Repeat the opt-in after relaunch. Verify the preview with and without input. Never set up hooks, share meters or lock the Mac as a side effect of making a saver.
+For session sharing, keep one sender running and unpaused for each stream. Repeat session opt-in after relaunch. Verify the preview with and without input. Never set up hooks, share meters or lock the Mac as a side effect of making a saver.
 
 Use **Make a player… → Screen saver** or the bundled executable with `wrap "Board.vessel" "/new/path/Scene.saver"`. Use a fresh destination on the intended Mac and verify with `codesign --verify --strict`. Omit app icon and wallpaper options. Send the editable board when sharing with another Mac. Installation and authentication are controlled by macOS.
 

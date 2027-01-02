@@ -20,7 +20,9 @@ A direct save uses the Output for its icon and signs the app ad hoc for this Mac
 
 **Make a player… → Screen saver** saves a copy for macOS to run. In an exported wallpaper, choose **Save Screen Saver…** from the picture frame in the menu bar. Open the saved file in Finder, install it, then choose it in System Settings. Export an older wallpaper again from its original board to get the new menu items.
 
-**Setup & live inputs** shows which signals your board uses and which ones are ready. To [share music with Vessel closed](screen-saver.md#follow-music), open your wallpaper's picture frame menu, choose **Enable system audio** and then **Share Music Meters with Savers… → Share Meters**. For [agents](screen-saver.md#show-agent-activity), choose **Listen for agents** and **Share Agent Meters with Savers… → Share Meters**. Keep the wallpaper running. Repeat after reopening it.
+**Setup & live inputs** shows which signals your board uses. If both the editor and the wallpaper should close, choose [Background meters](screen-saver.md#background-meters). Enable just the inputs you want. The waveform menu belongs to the optional login item.
+
+To [share music for one session](screen-saver.md#follow-music), choose **Wallpaper** in the guide. Open your wallpaper's picture frame menu, choose **Enable system audio** and then **Share Music Meters with Savers… → Share Meters**. For [agents](screen-saver.md#show-agent-activity), choose **Listen for agents** and **Share Agent Meters with Savers… → Share Meters**. Keep the wallpaper running. Repeat after reopening it.
 
 ## Play in a window
 

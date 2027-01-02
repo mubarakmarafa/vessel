@@ -9,6 +9,7 @@ priv const REVEAL_SAVER:u64 = 20
 priv struct SaverGuide {
     path: str = ""
     back: bool = false
+    source: u8 = 0
 }
 
 @derive(Copy,Eq)
@@ -71,6 +72,12 @@ priv fn wall_agent_step() -> str { "Listen for agents → Share Agent Meters wit
 // Keep the local wrap command and the instructions copied for agents in sync.
 priv fn saver_setup_text(inputs:SaverGuideInputs) -> str {
     let text = "Open the .saver in Finder, install it for your account and select it in System Settings → Wallpaper → Screen Saver."
+    if inputs.music || inputs.agents {
+        text = "$text\nChoose one sender. If ☰ → Background meters… is available, it works with both the editor and wallpaper closed."
+        if inputs.music {text="$text\nEnable music, allow playback access and play music during the 15-second check."}
+        if inputs.agents {text="$text\nEnable agents. Connect the local hooks once, then run a task and look for Event received."}
+        text = "$text\nLook for Running. Use the waveform in the menu bar to pause or quit. Turn off all removes the login item.\n\nFor temporary sharing from Vessel instead, follow these steps."
+    }
     if inputs.music {
         text = "$text\nMusic — Play music on this Mac. In Vessel choose Audio → System audio, allow access and check for Receiving audio. Choose Share with savers… → Share Meters."
     }
@@ -90,7 +97,7 @@ priv fn saver_setup_text(inputs:SaverGuideInputs) -> str {
 priv fn wallpaper_saver_steps(inputs:SaverGuideInputs) -> str {
     let text = "Open the .saver in Finder, install it for your account and select it in System Settings → Wallpaper → Screen Saver."
     if inputs.music || inputs.agents {
-        text = "$text\n\nIn the wallpaper’s picture frame menu, turn on any meters you want to share."
+        text = "$text\n\nFor sharing with both apps closed, use ☰ → Background meters… in a recent copy of Vessel. Enable the inputs you need and check for Running.\n\nFor this session instead, open the wallpaper’s picture frame menu."
         if inputs.music { text = "$text\n\n${wall_music_step()}" }
         if inputs.agents { text = "$text\n\n${wall_agent_step()}" }
         text = "$text\n\nKeep this wallpaper running. You can quit Vessel. Turn sharing on again after restarting the wallpaper."
@@ -114,11 +121,12 @@ priv fn saver_guide_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
     let saved = !s.saver_guide.path.is_empty()
     let inputs = saver_guide_inputs(s.patch)
     let relay = inputs.music || inputs.agents
-    let wall = s.menu == SAVER_WALL_GUIDE
+    let wall=s.menu==SAVER_WALL_GUIDE || (s.meters.available && s.saver_guide.source==2)
+    let background=s.meters.available && !wall && s.saver_guide.source==0
     let shade = v.style(ui.Style {bg:.Some(rgb(6,6,7).with_alpha(0.67))})
     let panel = v.style(ui.Style {bg:.Some(rgb(28,28,30)),border:.Some(rgb(72,72,76)),border_w:1.0})
     v.col("saver-guide",ui.Box {w:.Fixed(w),h:.Fixed(h),style:shade,align:.Center,justify:.Center}) { v =>
-        v.col("panel",ui.Box {w:.Fixed(536.0),h:.Hug,style:panel,pad:ui.Insets.all(24.0),gap:if h<592.0 {10.0} else {14.0}}) { v =>
+        v.col("panel",ui.Box {w:.Fixed(536.0),h:.Hug,style:panel,pad:ui.Insets.all(24.0),gap:if s.meters.available && h<614.0 {7.0} else if h<592.0 {10.0} else {14.0}}) { v =>
             v.row("head",ui.Box {align:.Center,justify:.SpaceBetween}) { v =>
                 heading(mut v,"title",if saved {"Screen saver saved"} else {"Screen saver setup"},18.0)
                 if saved { button(mut v,"reveal","Show in Finder",144.0,.File(REVEAL_SAVER,w,h),false) }
@@ -132,8 +140,25 @@ priv fn saver_guide_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
                 label(mut v,"file",if saved {"Open the .saver in Finder and install it for your account."} else {"Save a new .saver, then open it in Finder to install it."},ink(),13.5)
                 label(mut v,"select","Choose it in System Settings → Wallpaper → Screen Saver.",ink(),13.5)
             }
-            if relay {
-                rule(mut v,"inputs")
+            if relay && s.meters.available {
+                rule(mut v,"source-rule")
+                label(mut v,"share","Choose one way to send live inputs",muted(),13.0)
+                v.row("from",ui.Box {align:.Center,justify:.SpaceBetween}) {v =>
+                    button(mut v,"bg","Background",156.0,.SaverSource(0),background)
+                    button(mut v,"app","Vessel",156.0,.SaverSource(1),!background && !wall)
+                    button(mut v,"desktop","Wallpaper",156.0,.SaverSource(2),wall)
+                }
+            }
+            if relay && background {
+                v.col("steps",ui.Box {gap:5.0}) {v =>
+                    heading(mut v,"title","Keep it live with Vessel closed",14.5)
+                    if inputs.music {label(mut v,"music","Enable music, allow audio access and play a track to check.",ink(),13.0)}
+                    if inputs.agents {label(mut v,"agents","Enable agents, connect your local hooks and run a task.",ink(),13.0)}
+                    label(mut v,"info","Vessel Meters starts at login. No wallpaper needs to stay open.",muted(),13.0)
+                }
+                button(mut v,"configure","Background meters…",192.0,.Menu(METER_MENU),true)
+            } else if relay {
+                if !s.meters.available {rule(mut v,"inputs")}
                 if wall {
                     heading(mut v,"wall","Share from a wallpaper",14.0)
                     label(mut v,"create","Use ☰ → Make a player… → Wallpaper → Save Wallpaper App…",ink(),13.0)
@@ -153,8 +178,8 @@ priv fn saver_guide_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
                             label(mut v,"keep",if wall {"Keep the wallpaper running. Vessel can quit."} else {"Leave Vessel running while your Mac is locked."},muted(),13.0)
                             label(mut v,"reset",if wall {"Share again after restarting the wallpaper."} else {"Turn sharing on again after reopening Vessel."},muted(),13.0)
                         }
-                        if wall { button(mut v,"editor","‹  Vessel steps",144.0,.Menu(SAVER_GUIDE_MENU),false) }
-                        else { button(mut v,"wall","Wallpaper steps  ›",144.0,.Menu(SAVER_WALL_GUIDE),false) }
+                        if !s.meters.available && wall { button(mut v,"editor","‹  Vessel steps",144.0,.Menu(SAVER_GUIDE_MENU),false) }
+                        else if !s.meters.available { button(mut v,"wall","Wallpaper steps  ›",144.0,.Menu(SAVER_WALL_GUIDE),false) }
                     }
                 }
             } else {
@@ -165,7 +190,7 @@ priv fn saver_guide_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
             rule(mut v,"footer")
             v.row("end",ui.Box {align:.Center,justify:.SpaceBetween}) { v =>
                 label(mut v,"check",if inputs.music {"Preview it and pause the music to test the response."} else if inputs.agents {"Preview it while your agent runs a task."} else {"Check the preview before locking your Mac."},ink(),13.0)
-                if saved { button(mut v,"done","Done",118.0,.Menu(s.menu),true) }
+                if saved { button(mut v,"done","Done",118.0,.Menu(s.menu),!relay || !background) }
                 else { button(mut v,"back","‹  Back",118.0,.Purpose(.Saver),true) }
             }
         }

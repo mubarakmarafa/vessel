@@ -2,7 +2,13 @@
 
 Open [Beacon](../examples/archive/Beacon.vessel) with **⌘O**, then **☰ → Agent activity → Try demo**. The outer mechanism turns as sessions work. Tools and generated tokens move separate parts. The red center lights up when an agent needs attention. [Cardinal](../examples/Cardinal.vessel) makes a stream of particles react to tools. [Loom](../examples/archive/Loom.vessel) weaves work and token activity into waves.
 
-The demo runs on a repeatable eight-second clock. It opens no listener. To connect a real session choose **Listen → This Mac**, then use one of the methods below. The default is **Off**. The listener lasts until you turn it off or quit.
+The demo runs on a repeatable eight-second clock. It opens no listener. To connect a real session choose **Listen → This Mac**, then use one of the methods below. The default is **Off**. The editor’s listener lasts until you turn it off or quit.
+
+### Listen in more than one app
+
+Point each local hook at the **updated editor executable**. You need only one hook for each event. In the new build, the editor and up to eight new players can listen at the same time, with a separate slot for one older export. Starting or quitting one leaves the other listeners alone. If two older copies still conflict, export one of them again. Check hooks that call a renamed or moved app.
+
+For a saver that works with both apps closed, use [Background meters](screen-saver.md#background-meters). It listens for local hooks independently. The editor still owns remote links. Switch off each listener separately or remove the hook to stop the events at their source.
 
 ![Beacon receiving example events in the native Agent activity panel](agent-inputs.png)
 
@@ -88,7 +94,7 @@ This is a visual meter. It observes sessions that explicitly send events. It can
 
 ## Privacy
 
-Agent activity and [MCP editing](mcp.md) have independent switches. You can run Beacon with MCP off. The receiver accepts same-user connections on `~/Library/Caches/vessel-activity.sock`. The board gets an event type, host number, derived session identifier and counts. It receives no prompts, source text, tool arguments or transcripts. It has no background reader for your agent directories.
+Agent activity and [MCP editing](mcp.md) have independent switches. You can run Beacon with MCP off. New local listeners use private, same-user sockets under `~/Library/Caches/vessel-activity.sock.0` through `.8`. The optional login item owns `.bg`. The unsuffixed socket stays free for an old export. The board gets an event type, host number, derived session identifier and counts. It receives no prompts, source text, tool arguments or transcripts. It has no background reader for your agent directories.
 
 The list of SSH destinations lives on the receiver in `~/Library/Application Support/Vessel/Agent Macs`. The helper on each sender accepts the same narrow records over `vessel-activity.sock.out` and emits only a client number, event type, numeric session digest and optional token count. These events can reveal work patterns and when someone needs your attention. The link carries no graph commands. See the [sender](../activity_share.blood) and [link manager](../activity_links.blood).
 

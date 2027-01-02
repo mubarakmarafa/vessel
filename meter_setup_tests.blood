@@ -1,0 +1,125 @@
+namespace vessel
+
+test "meter consent defaults closed and the audio check expires without affecting local hooks" {
+    let p=MeterConsent {}
+    assert !meter_enabled(p) && !meter_checking(p,10)
+    p=meter_change(p,METER_AGENTS,21)
+    assert p.agents && !p.music && p.check_ms==0
+    p=meter_change(p,METER_CHECK,42)
+    assert !p.music && p.check_ms==0
+    p=meter_change(p,METER_MUSIC,1000)
+    assert p.music && p.agents
+    assert !meter_checking(p,999) && meter_checking(p,1000) && meter_checking(p,15999)
+    assert !meter_checking(p,16000)
+    p=meter_change(p,METER_AGENTS,17000)
+    assert p.music && !p.agents && !meter_checking(p,17000)
+    p=meter_change(p,METER_CHECK,20000)
+    assert meter_checking(p,20001)
+    p=meter_change(p,METER_MUSIC,22000)
+    assert !meter_enabled(p) && p.check_ms==0
+    assert !meter_enabled(meter_change(MeterConsent {music:true,agents:true},METER_STOP,30000))
+}
+
+test "background settings are private, bounded and fail closed on malformed or linked files" {
+    provide {std.sys.SystemFs,std.os.Libc} {
+        let dir=std.test.TempDir.new_in("/tmp","vessel-consent")?
+        defer dir.close_quiet()
+        let root=dir.path()
+        let file=dir.join(METER_FILE)?
+        assert !meter_enabled(meter_read(root))
+        assert meter_save(root,MeterConsent {agents:true})
+        assert std.sys.Fs.lstat(file)?.mode==0o100600
+        let read=meter_read(root)
+        assert read.agents && !read.music
+        assert project_write(file,r#"{"music":true,"agents":true,"command":"anything"}"#)
+        assert !meter_enabled(meter_read(root))
+        assert project_write(file,r#"{"music":true,"agents":"bad"}"#)
+        assert !meter_enabled(meter_read(root))
+        assert project_write(file,r#"{"music":true"#)
+        assert !meter_enabled(meter_read(root))
+        let other=dir.join("Other")?
+        assert project_write(other,std.json.encode(MeterConsent {music:true}))
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.symlink(other,file)?
+        assert !meter_enabled(meter_read(root))
+        assert !meter_save("",MeterConsent {agents:true})
+    }
+}
+
+test "meter health is advisory, bounded and expires without enabling or retaining a signal" {
+    let m=MeterSetup {available:true,opened:10,prefs:MeterConsent {music:true},status:METER_REGISTERED}
+    assert meter_feedback(mut m,30,.Some(std.json.encode(MeterHealth {music:.Playing,agents:.Active})))
+    assert m.played && !m.prefs.agents && m.prefs.check_ms==0
+    assert meter_hint(m,false).contains("hooks") && meter_summary(m).contains("Running")
+    assert !meter_feedback(mut m,31,.Some(r#"{"music":"malformed","enable":true}"#))
+    assert m.heard==30
+    assert meter_feedback(mut m,4000000000,.None)
+    assert m.retry && m.health.is_none() && meter_summary(m)=="Stopped"
+    assert meter_feedback(mut m,4000000001,.Some(std.json.encode(MeterHealth {paused:true})))
+    assert !m.retry && meter_summary(m)=="Paused" && meter_hint(m,true).contains("Resume")
+    m.status=METER_APPROVAL
+    assert meter_summary(m)=="Needs approval"
+    m.prefs=MeterConsent {}
+    assert !meter_enabled(m.prefs)
+}
+
+test "the first saver request does not claim another app is sharing without its heartbeat" {
+    let pending=MeterDemand {reader:SaverMailbox {last:9},first:9}
+    let shared=MeterDemand {session_active:true}
+    let p=MeterConsent {music:true,agents:true}
+    let a=Activity {enabled:true}
+    let before=meter_health(p,false,AudioMonitor {},a,pending,pending)
+    assert before.music==.Ready && before.agents==.Empty
+    let music=meter_health(p,false,AudioMonitor {},a,shared,pending)
+    assert music.music==.Session && music.agents==.Empty
+    let work=meter_health(p,false,AudioMonitor {},a,pending,shared)
+    assert work.music==.Ready && work.agents==.Session
+}
+
+test "meter setup is a reversible detour from saver instructions and never arms a board" {
+    let s=State {patch:night_swim(),has_saver:true,meters:MeterSetup {available:true},menu:SAVER_GUIDE_MENU,
+        saver_guide:SaverGuide {path:"/tmp/Moonlight.saver"}}
+    let before=encode_patch(s.patch)
+    for source in [2u8,1u8,0u8] {
+        let _=on(mut s,.SaverSource(source),ui.Cmds.new<Msg>())
+        assert s.menu==SAVER_GUIDE_MENU && s.saver_guide.source==source
+    }
+    for escape in [false,true] {
+        let _=on(mut s,.Menu(METER_MENU),ui.Cmds.new<Msg>())
+        assert s.menu==METER_MENU && s.meters.back==SAVER_GUIDE_MENU && s.io==0
+        assert !meter_enabled(s.meters.prefs) && !s.activity.enabled && !s.audio.share_savers
+        let _=on(mut s,.CopyPrompt(4),ui.Cmds.new<Msg>())
+        assert s.menu==METER_MENU && s.copy_prompt==4
+        s.copy_prompt=0
+        let _=on(mut s,.File(METER_MUSIC,960.0,540.0),ui.Cmds.new<Msg>())
+        assert s.menu==METER_MENU && s.io==METER_MUSIC
+        s.io=0
+        if escape {let _=on(mut s,.Escape,ui.Cmds.new<Msg>())}
+        else {let _=on(mut s,.Menu(SAVER_GUIDE_MENU),ui.Cmds.new<Msg>())}
+        assert s.saver_guide.path=="/tmp/Moonlight.saver" && s.menu==SAVER_GUIDE_MENU
+    }
+    assert encode_patch(s.patch)==before && s.undo.is_empty()
+    s.menu=4
+    let _=on(mut s,.Menu(METER_MENU),ui.Cmds.new<Msg>())
+    assert s.meters.back==0
+    let _=on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.menu==0 && s.io==0
+}
+
+test "meter helper always opens its enclosing app and refuses standalone binaries" {
+    let parent="/Applications/Vessel Beta.app"
+    let bundle=meter_bundle("$parent/Contents/MacOS/vessel") ?? ""
+    assert bundle=="$parent$METER_COMPONENT"
+    assert meter_parent("$bundle/Contents/MacOS/VesselMeters")==.Some(parent.clone())
+    assert meter_bundle("/tmp/vessel").is_none()
+    assert meter_parent("/tmp/VesselMeters").is_none()
+    assert meter_parent("/tmp/Contents/Library/LoginItems/Vessel Meters.app/Contents/MacOS/VesselMeters").is_none()
+}
+
+test "a screen saver prompt only describes the relevant background sources" {
+    let song=saver_setup_text(SaverGuideInputs {music:true})
+    let work=saver_setup_text(SaverGuideInputs {agents:true})
+    assert song.contains("Background meters") && song.contains("15-second") && !song.contains("Enable agents")
+    assert work.contains("Enable agents") && !work.contains("Enable music")
+    assert !saver_setup_text(SaverGuideInputs {}).contains("Background meters")
+}

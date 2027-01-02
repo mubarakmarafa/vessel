@@ -16,7 +16,13 @@ Press **Play music** on the [home page](https://vessel.mobys.world/) to stir Nig
 
 **Making a heavy scene?** Open the top-left menu and choose **Timing & quality**. Auto adjusts the live picture for smoother motion. Choose Full for the finest detail or Eco for 30 fps. [How playback works](docs/preview-20.md)
 
-## New in Preview 28 · Sharper screen savers
+## Next build · Screen savers with both apps closed
+
+In the packaged editor, open **☰ → Background meters…**. Enable **music** for Night Swim or **agents** for Night Watch. Play a track during the 15-second check or run an agent task with local hooks. When the panel says **Running**, quit Vessel and your wallpaper. The waveform menu controls the optional login item. [Setup, privacy and troubleshooting](docs/screen-saver.md#background-meters).
+
+One hook can feed the editor, multiple exported players and the helper at once. Old hooks should point to the updated Vessel executable. No board can turn these inputs on for you.
+
+## Preview 28 · Sharper screen savers
 
 Your Mac’s screen size now sets the render resolution. Large displays get up to four times the scene pixels of Preview 27. Low Power Mode keeps the smaller render. Each new export also includes two sizes of preview artwork drawn from the board.
 

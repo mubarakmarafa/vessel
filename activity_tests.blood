@@ -170,12 +170,14 @@ test "activity socket is separate, opt-in, private, one-way and revocable" {
         assert (try std.sys.Fs.lstat(path)) is .Err
         a.enabled = true
         assert activity_tick(mut bridge,mut a,0,0.0)
-        assert a.enabled && std.sys.Fs.lstat(path)?.mode == 0o140600
+        let inbox=activity_inbox(path,0)
+        assert a.enabled && std.sys.Fs.lstat(inbox)?.mode == 0o140600
         let other = McpBridge {}
         defer mcp_close(move other)
         let b = Activity { enabled: true }
-        assert activity_tick(mut other,mut b,0,0.0) && !b.enabled
-        let client = std.sys.Unix.connect(path)?
+        assert activity_tick(mut other,mut b,0,0.0) && b.enabled
+        assert other.path!=bridge.path
+        let client = std.sys.Unix.connect(inbox)?
         defer std.sys.Net.close_quiet(move client)
         assert mcp_peer_allowed(client)
         std.sys.Net.send(client,std.json.encode(batch))?
@@ -189,7 +191,7 @@ test "activity socket is separate, opt-in, private, one-way and revocable" {
         a.enabled = false
         assert activity_count(a,0,0) == 0 && activity_level(a,1,0) == 0.0
         assert activity_tick(mut bridge,mut a,2,0.016)
-        assert a.sessions.len() == 0 && bridge.listener.is_none() && (try std.sys.Fs.lstat(path)) is .Err
+        assert a.sessions.len() == 0 && bridge.listener.is_none() && (try std.sys.Fs.lstat(inbox)) is .Err
         activity_send(path,batch)
         assert !activity_tick(mut bridge,mut a,3,0.016)
     }
@@ -267,5 +269,56 @@ test "activity CLI streams skip oversized lines, accept final EOF and never echo
         assert std.sys.Stdio.Capture.stdout_text()? == "" && std.sys.Stdio.Capture.stderr_text()? == ""
         assert activity_tick(mut bridge,mut a,1,0.016)
         assert activity_count(a,0,0) == 0 && activity_count(a,1,2) == 37 && activity_count(a,1,1) == 0
+    }
+}
+
+@timeout(ms: 5000)
+test "one local hook feeds editor, two players, a legacy export and login item in either order" {
+    provide { std.sys.SystemFs,std.sys.Env.Test,std.sys.Clock.Test,std.sys.Unix.Live,std.sys.Net.Live,std.os.Libc } {
+        let dir=std.test.TempDir.new_in("/tmp","vessel")?
+        defer dir.close_quiet()
+        std.sys.Env.Test.set("HOME",dir.path())
+        std.sys.Fs.make_dir_all(dir.join("Library/Caches")?)?
+        let path=activity_endpoint() ?? ""
+        for first in [true,false] {
+            let old=McpBridge {}
+            let editor=McpBridge {}
+            let player=McpBridge {}
+            let wallpaper=McpBridge {}
+            let helper=McpBridge {}
+            defer mcp_close(move old)
+            defer mcp_close(move editor)
+            defer mcp_close(move player)
+            defer mcp_close(move wallpaper)
+            defer mcp_close(move helper)
+            if first { assert mcp_bind(mut old,path) }
+            let a=Activity {enabled:true}
+            let b=Activity {enabled:true}
+            let c=Activity {enabled:true}
+            let d=Activity {enabled:true}
+            let e=Activity {enabled:true}
+            assert activity_tick(mut editor,mut a,0,0.0)
+            assert activity_tick(mut player,mut b,0,0.0)
+            assert activity_tick(mut wallpaper,mut c,0,0.0)
+            assert activity_listen(mut helper,mut d,0,0.0,true)
+            if !first {assert mcp_bind(mut old,path)}
+            assert helper.path==meter_endpoint(path)
+            assert std.sys.Fs.lstat(helper.path)?.mode==0o140600
+            let batch:Vec<ActivitySample> = [ActivitySample {source:1,session:20,event:.Tool}]
+            activity_send(path,batch)
+            assert activity_tick(mut editor,mut a,1,0.01)
+            assert activity_tick(mut player,mut b,1,0.01)
+            assert activity_tick(mut wallpaper,mut c,1,0.01)
+            assert activity_listen(mut helper,mut d,1,0.01,true)
+            assert activity_tick(mut old,mut e,1,0.01)
+            assert activity_count(a,0,1)==1 && activity_count(b,0,1)==1 && activity_count(c,0,1)==1
+            assert activity_count(d,0,1)==1 && activity_count(e,0,1)==1
+            b.enabled=false
+            assert activity_tick(mut player,mut b,2,0.01)
+            activity_send(path,batch)
+            assert activity_listen(mut helper,mut d,3,0.01,true)
+            assert activity_tick(mut wallpaper,mut c,3,0.01)
+            assert activity_count(d,0,1)==2 && activity_count(c,0,1)==2 && b.sessions.is_empty()
+        }
     }
 }

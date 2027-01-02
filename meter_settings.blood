@@ -1,0 +1,83 @@
+namespace vessel
+
+// Only a deliberate click in the editor changes consent. No board, MCP
+// operation, saver request or menu bar notification can enable a source.
+priv const METER_ID:str="com.mubarakmarafa.vessel.meters"
+priv const METER_COMPONENT:str="/Contents/Library/LoginItems/Vessel Meters.app"
+priv const METER_STATUS_REQUEST:str="com.mubarakmarafa.vessel.meters.query.v1"
+priv const METER_STATUS:str="com.mubarakmarafa.vessel.meters.state.v1"
+priv const METER_FRONT_MUSIC:str="com.mubarakmarafa.vessel.meters.musicPublisher.v1"
+priv const METER_FRONT_AGENTS:str="com.mubarakmarafa.vessel.meters.agentPublisher.v1"
+priv const METER_FILE:str="Background Meters.json"
+priv const METER_PROBE_MS:u64=15000
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MeterConsent {
+    music:bool=false
+    agents:bool=false
+    // Wall time of an explicit, brief audio check. Never restart a check
+    // at every login or leave the tap open waiting for the first saver.
+    check_ms:u64=0
+}
+
+priv fn meter_enabled(p:MeterConsent) -> bool { p.music || p.agents }
+priv fn meter_checking(p:MeterConsent,ms:u64) -> bool {
+    p.music && p.check_ms!=0 && ms>=p.check_ms && ms-p.check_ms<METER_PROBE_MS
+}
+
+priv fn meter_read(root:str) -> MeterConsent needs { std.sys.Fs } {
+    if root=="" || !project_folder(root) { return MeterConsent {} }
+    let path="$root/$METER_FILE"
+    let st=std.sys.Fs.lstat(path) ?? return MeterConsent {}
+    if st.mode!=0o100600 { return MeterConsent {} }
+    let text=project_read(path,512) ?? return MeterConsent {}
+    std.json.decode<MeterConsent>(text) ?? MeterConsent {}
+}
+
+priv fn meter_save(root:str,p:MeterConsent) -> bool needs { std.sys.Fs } {
+    project_directory(root) && project_write("$root/$METER_FILE",std.json.encode(p))
+}
+
+// Voluntary session sharing by an editor or wallpaper has priority. An
+// editor can include remote machines. The login item is local only.
+// A heartbeat can only suppress redundant work, never start a capture.
+priv fn meter_foreground(mut box:SaverMailbox,channel:str,now:u64) needs { SaverMeterHost,Metal } {
+    if now>=box.announcement {
+        saver_post(channel,"sharing")
+        box.announcement=now+350000000
+    }
+}
+
+priv fn meter_recent(stamp:u64,now:u64,ttl:u64) -> bool {
+    stamp!=0 && now>=stamp && now-stamp<=ttl
+}
+
+priv fn meter_now_ms() -> u64 needs { MeterHost,Metrics,Files } {
+    (MeterHost.epoch(Metrics.date(Files.dateClass()))*1000.0).to_u64()
+}
+
+priv extern service MeterHost {
+    @objc_class("SMAppService") fn serviceClass() -> Obj
+    @objc("loginItemServiceWithIdentifier:") fn service(cls:Obj,name:Obj) -> Obj
+    @objc("status") fn status(service:Obj) -> i64
+    @objc("registerAndReturnError:") fn register(service:Obj,error:u64) -> bool
+    @objc("unregisterAndReturnError:") fn unregister(service:Obj,error:u64) -> bool
+    @objc("openSystemSettingsLoginItems") fn settings(cls:Obj)
+    @objc("openURL:") fn open(workspace:Obj,url:Obj) -> bool
+    @objc("timeIntervalSince1970") fn epoch(date:Obj) -> f64
+    @objc("dateWithTimeIntervalSinceNow:") fn after(cls:Obj,seconds:f64) -> Obj
+    @objc("finishLaunching") fn finish(app:Obj)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next(app:Obj,mask:u64,until:Obj,mode:Obj,dequeue:bool) -> Option<Obj>
+    @objc("sendEvent:") fn send(app:Obj,event:Obj)
+    @objc("updateWindows") fn update(app:Obj)
+}
+
+priv fn meter_service() -> Obj needs { Metal,MeterHost } {
+    MeterHost.service(MeterHost.serviceClass(),wall_text(METER_ID))
+}
+
+priv fn meter_open(path:str) -> bool needs { MeterHost,Gestures,Files,Metal } {
+    let .Some(url)=file_url(path) else {return false}
+    MeterHost.open(Gestures.workspace(Gestures.workspaceClass()),url)
+}

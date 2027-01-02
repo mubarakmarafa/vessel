@@ -1,0 +1,117 @@
+namespace vessel
+
+// Exercise the very same socket binding and event decoding as each editor
+// and exported player. Keep a listener using the pre-update address too.
+priv fn probe_listener(path:str,legacy:bool) -> u8 needs {std.sys.Net,std.sys.Unix,std.sys.Fs,std.sys.Env,std.sys.Clock} {
+    let bridge=McpBridge {}
+    defer mcp_close(move bridge)
+    if legacy && !mcp_bind(mut bridge,path) {return 40}
+    let a=Activity {enabled:true}
+    let start=std.perf.now_ns()
+    while std.perf.now_ns()-start<6000000000 {
+        let _=activity_tick(mut bridge,mut a,std.perf.now_ns(),0.01)
+        if !a.enabled {return 41}
+        if activity_count(a,1,1)==1 && activity_count(a,2,3)==1 && activity_count(a,0,1)==1 {return 0}
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    42
+}
+
+// A second process exercises the actual saver transport against a disposable
+// copy of the helper. The smoke script replaces only the Core Audio hardware
+// boundary and gives both processes their own notification namespace.
+pub fn main() -> u8 {
+    provide {std.Unsafe,std.sys.Host,Metal,Gestures,MeterHost,Documents,WallHost,Files,Metrics,DataHost,SaverMeterHost,Updates,std.os.Libc} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let home=std.sys.home_dir() ?? return 1
+        let root=std.path.join(home,"Library/Application Support/Vessel")
+        let path=activity_endpoint() ?? return 2
+        // Refuse to write anywhere except the disposable test directory.
+        if !home.starts_with("/tmp/vessel-meters.") || !home.ends_with("/home") {return 3}
+        if std.sys.Env.arg(0) is .Some(mode) {
+            if mode=="activity" {return activity_cli()}
+            if mode=="receiver" || mode=="legacy" {return probe_listener(path,mode=="legacy")}
+            return 4
+        }
+        let app=Gestures.app(Gestures.appClass())
+        MeterHost.finish(app)
+        let inbox=meter_endpoint(path)
+        let status=SaverMailbox {}
+        let relay=SaverMailbox {}
+        let music=SaverMailbox {}
+        defer saver_unlisten(mut status,METER_STATUS)
+        defer saver_unlisten(mut relay,SAVER_LEVELS)
+        defer saver_unlisten(mut music,MUSIC_LEVELS)
+        let live=Signals {}
+        let frame=MusicFrame {}
+        let readings=SaverReadings {}
+        let phase:u8=0
+        let start=std.perf.now_ns()
+        let since=start
+        let agent_seen=false
+        let state=MeterHealth {}
+        let result=0u8
+        let pulses:u64=0
+        let handoff:u64=0
+        while true {
+            let step=Metal.push()
+            defer Metal.pop(step)
+            let now=std.perf.now_ns()
+            let age=now-since
+            if now-start>24000000000 { return 10+phase }
+            let msg=saver_poll(mut status,METER_STATUS_REQUEST,METER_STATUS,now)
+            if msg is .Some(text) {
+                let info=std.json.decode<MeterHealth>(text) ?? return 31
+                state=info
+            }
+            if phase==0 {
+                // A request alone cannot start disabled music.
+                if saver_poll(mut music,MUSIC_REQUEST,MUSIC_LEVELS,now).is_some() {return 32}
+                if age>700000000 && state.agents==.Empty && state.music==.Off {
+                    activity_send(path,[ActivitySample {source:1,session:178,event:.Work}])
+                    since=now;phase=1
+                }
+            } else if phase==1 {
+                saver_receive(mut relay,mut readings,mut live,now)
+                if live.agents.enabled && live.agents.codex.work.level>0.01 && live.agents.claude.work.level==0.0 {
+                    agent_seen=true
+                    if !meter_save(root,MeterConsent {music:true}) {return 33}
+                    since=now;phase=2
+                }
+            } else if phase==2 {
+                // Drain the previous disabled request window. The tap must
+                // return to idle once the last request expires.
+                if (try std.sys.Fs.lstat(inbox)) is .Err && state.agents==.Off && state.music==.Ready && age>2800000000 {
+                    since=now;phase=3
+                }
+            } else if phase==3 || phase==4 || phase==5 {
+                if phase==4 && (handoff==0 || now-handoff>200000000) {
+                    saver_post(METER_FRONT_MUSIC,"sharing")
+                    handoff=now
+                }
+                let sample=saver_poll(mut music,MUSIC_REQUEST,MUSIC_LEVELS,now)
+                saver_music_frame(mut frame,mut live,now,sample)
+                if phase==3 && live.listening && live.audio>0.01 && live.bass>0.01 {
+                    pulses+=1
+                    if pulses>5 && state.music==.Sending {since=now;phase=4}
+                } else if phase==4 && age>1200000000 {
+                    if live.listening {return 34}
+                    if state.music==.Session {since=now;phase=5}
+                } else if phase==5 && live.listening && live.audio>0.01 && state.music==.Sending {
+                    since=now;phase=6
+                }
+            } else if phase==6 && state.music==.Ready && age>2500000000 {
+                if !meter_save(root,MeterConsent {}) {return 35}
+                if !agent_seen {return 36}
+                result=0
+                break
+            }
+            let until=MeterHost.after(Files.dateClass(),0.04)
+            if MeterHost.next(app,0xffffffffffffffff,until,wall_text("kCFRunLoopDefaultMode"),true) is .Some(event) {
+                MeterHost.send(app,event)
+            }
+        }
+        result
+    }
+}

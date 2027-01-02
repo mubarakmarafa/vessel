@@ -26,11 +26,29 @@ priv fn activity_endpoint() -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(home,"Library/Caches/vessel-activity.sock"))
 }
 
+// Keep the original endpoint free for an already exported player. New
+// receivers take the first available private lease. Bounded fan-out keeps
+// hooks fast even with abandoned sockets. This never changes MCP ownership.
+priv const ACTIVITY_RECEIVERS:u64 = 9
+
+priv fn activity_inbox(path:str,slot:u64) -> str { "$path.$slot" }
+priv fn meter_endpoint(path:str) -> str { "$path.bg" }
+
+priv fn activity_bind(mut bridge:McpBridge,path:str,background:bool) -> bool needs { std.sys.Unix,std.sys.Net,std.sys.Fs } {
+    if background { return mcp_bind(mut bridge,meter_endpoint(path)) }
+    for slot in 0..ACTIVITY_RECEIVERS {
+        if mcp_bind(mut bridge,activity_inbox(path,slot)) { return true }
+    }
+    false
+}
+
 priv fn activity_send(path: str, samples: Vec<ActivitySample>) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.os.Libc } {
     if samples.len() == 0 || samples.len() > ACTIVITY_BATCH { return }
-    // Local delivery and the optional SSH sender are independent. A link
-    // cannot feed events back into another link or see the MCP socket.
+    // The editor, background meters and optional SSH sender each own their
+    // socket. Send only the same typed projection, never the hook payload.
     activity_deliver(path,samples)
+    for slot in 0..ACTIVITY_RECEIVERS { activity_deliver(activity_inbox(path,slot),samples) }
+    activity_deliver(meter_endpoint(path),samples)
     activity_deliver(activity_outbox(path),samples)
 }
 
@@ -491,6 +509,10 @@ priv fn activity_read(fd: std.os.Fd, mut io: McpExchange, mut a: Activity, now: 
 }
 
 priv fn activity_tick(mut bridge: McpBridge, mut a: Activity, now: u64, dt: f32) -> bool needs { std.sys.Unix, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env } {
+    activity_listen(mut bridge,mut a,now,dt,false)
+}
+
+priv fn activity_listen(mut bridge: McpBridge, mut a: Activity, now: u64, dt: f32, background:bool) -> bool needs { std.sys.Unix, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env } {
     if !a.enabled {
         if bridge.listener.is_none() && a.sessions.len() == 0 && a.recent.len() == 0 { return false }
         mcp_close(std.mem.replace(mut bridge,McpBridge {}))
@@ -500,7 +522,7 @@ priv fn activity_tick(mut bridge: McpBridge, mut a: Activity, now: u64, dt: f32)
     let starting = bridge.listener.is_none()
     if starting {
         if !(activity_endpoint() is .Some(path) && (try std.path.parent(path)) is .Ok(dir) &&
-             (try std.sys.Fs.make_dir_all(dir)) is .Ok && mcp_bind(mut bridge,path)) {
+             (try std.sys.Fs.make_dir_all(dir)) is .Ok && activity_bind(mut bridge,path,background)) {
             reset_activity(mut a,false)
             return true
         }

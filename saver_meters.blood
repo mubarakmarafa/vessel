@@ -37,6 +37,7 @@ priv struct SaverMailbox {
     owner:Option<Obj> = .None
     last:u64=0
     next:u64=0
+    announcement:u64=0
 }
 
 priv fn saver_listen(mut box:SaverMailbox,name:str) needs { SaverMeterHost,Metal,Metrics } {
@@ -56,6 +57,7 @@ priv fn saver_unlisten(mut box:SaverMailbox,name:str) needs { SaverMeterHost,Met
     Metal.release(owner)
     box.last=0
     box.next=0
+    box.announcement=0
 }
 
 priv fn saver_message(box:SaverMailbox) -> Option<str> needs { Documents,DataHost,Files,Metal } {
@@ -167,6 +169,7 @@ priv fn saver_requested(mut box:SaverMailbox,request:str,levels:str,enabled:bool
 
 priv fn saver_publish(mut box:SaverMailbox,a:Activity,now:u64) needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
     if !saver_requested(mut box,SAVER_REQUEST,SAVER_LEVELS,a.enabled && a.share_savers,now) || now<box.next {return}
+    meter_foreground(mut box,METER_FRONT_AGENTS,now)
     saver_post(SAVER_LEVELS,saver_levels(a,now))
     box.next=now+100000000
 }

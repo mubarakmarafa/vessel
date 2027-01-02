@@ -522,6 +522,7 @@ priv struct State {
     prompt: PromptGoal = .Agent
     has_saver: bool = false
     saver_guide: SaverGuide = SaverGuide {}
+    meters: MeterSetup = MeterSetup {}
     agent: AgentChange = AgentChange {}
     agent_unavailable: bool = false
     agent_reverted: Option<u64> = .None
@@ -623,7 +624,7 @@ priv enum Msg {
     Amount(ValueAction),
     Art(ArtAction),OpenArt(u64),Lasso,
     CanvasOutput, PopOut, FloatViewer, Write(WriteNote), Proposal(ReviewAction), Draft(DraftAction), Fold(u16), EditPorts(u16), Ports(PortEdit), Menu(u8), Collection(bool), Browse(u64), GalleryHover(u64), GalleryDrag(ui.DragEvent), Flow, Clipboard(bool), Paste, Group(bool), AskAgent, RevertAgent(u64,u64), Purpose(PromptGoal), CopyPrompt(u8), Example(str,f32,f32), PromptExample(str,f32,f32), Home(u64), Hex(str), ApplyHex, RemoveStop(u64), Slider(u64,ui.DragEvent), CycleScene(u64), Pointer(ui.InputEvent,f32,f32), Toggle, Screen, SceneEditMode, GuideStep(bool), GuideTool(u64), FrameFit, Escape, Fit(f32, f32), Focus(f32,f32), Scale(f32),
-    Project(ProjectAction), Pin(u64), DismissPins, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Quality(DetailMode), Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ShareMusic, ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), StopMidi, CopySocket, AgentMode(u8), MacLink(MacAction), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
+    Project(ProjectAction), SaverSource(u8), Pin(u64), DismissPins, MovePins(Point,ui.DragEvent), Page(u64), Seek(ui.DragEvent), Loop, Period, Quality(DetailMode), Rewind, Trace, Arrange(f32,f32), New, File(u64,f32,f32), AudioMode(AudioSource), ShareMusic, ToggleMic, Response(ResponseControl,ui.DragEvent), StartTyping, StopTyping, CursorAccess(bool), SocketAccess(bool), StopMidi, CopySocket, AgentMode(u8), MacLink(MacAction), Undo, Redo, Duplicate, Delete, All, Add, Search(str), Insert(u64,f32,f32), Nodes(NodeAction), Choose(f32,f32)
 }
 
 priv fn screen(s: State, x: f32, y: f32) -> Point {
@@ -1474,8 +1475,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    let reveal = msg is .File(action,_,_) && action == REVEAL_SAVER
-    if !(reveal || msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .MacLink || msg is .Collection || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ShareMusic || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Quality || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    let reveal = (msg is .File(action,_,_) && (action==REVEAL_SAVER || (s.menu==METER_MENU && meter_action(action)))) ||
+        (s.menu==METER_MENU && msg is .CopyPrompt)
+    if !(reveal || msg is .SaverSource || msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .MacLink || msg is .Collection || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ShareMusic || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Quality || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Nodes || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -1514,8 +1516,15 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             reveal_example(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,gallery_count(s.gallery)),id)
         }
         .GalleryDrag(ev) => if s.menu == 1 { drag_gallery(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,gallery_count(s.gallery)),ev) }
+        .SaverSource(source) => if source<=2 && s.menu==SAVER_GUIDE_MENU && s.meters.available {
+            s.saver_guide.source=source
+        }
         .Menu(id) => {
-            if id == SAVER_GUIDE_MENU && !s.saver_guide.back && s.menu != SAVER_WALL_GUIDE { s.saver_guide = SaverGuide {} }
+            if id==METER_MENU && s.menu!=METER_MENU {
+                let back:u8=if s.menu==SAVER_GUIDE_MENU || s.menu==SAVER_WALL_GUIDE {s.menu} else {0}
+                s.meters=MeterSetup {available:s.meters.available,back}
+            }
+            if id == SAVER_GUIDE_MENU && !s.saver_guide.back && s.menu != SAVER_WALL_GUIDE && s.menu!=METER_MENU { s.saver_guide = SaverGuide {} }
             s.saver_guide.back = s.menu == SAVER_GUIDE_MENU && (id == 3 || id == 9)
             s.menu = if s.menu == id { 0 } else { id }
             if s.menu != 0 { s.controls = false }
@@ -1644,7 +1653,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if !was_open && s.palette { cmds.focus(query_id()) }
         }
         .Escape => {
-            if s.saver_guide.back { s.menu = SAVER_GUIDE_MENU; s.saver_guide.back = false }
+            if s.menu==METER_MENU && s.meters.back!=0 {s.menu=s.meters.back}
+            else if s.saver_guide.back { s.menu = SAVER_GUIDE_MENU; s.saver_guide.back = false }
             else if s.menu != 0 { s.menu = 0 }
             else if s.studio != NONE { s.studio = NONE }
             else if s.picker != NONE { s.picker = NONE }
