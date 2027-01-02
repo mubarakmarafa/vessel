@@ -4,13 +4,13 @@
 
 Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its native window, graph, audio analysis and renderer are written in [Blood](https://github.com/anomalyco/blood). You can make a patch by hand or give a reference image to an agent and review its work on the canvas.
 
-**[Try the playground](https://mubarakmarafa.github.io/vessel/#playground)** · [Explore the gallery](https://mubarakmarafa.github.io/vessel/#boards) · [Build from source](#build-from-source) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Release notes](https://github.com/mubarakmarafa/vessel/releases/latest)
+**[Try the playground](https://vessel.mobys.world/#playground)** · [Explore the gallery](https://vessel.mobys.world/#boards) · [Build from source](#build-from-source) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Release notes](https://github.com/mubarakmarafa/vessel/releases/latest)
 
 Drag **Tool calls** onto the mountains and watch the sun race over the peaks. Or choose **Lo-fi projector** and add a track from your device. **Save patch** gives you an editable `.vessel` file with the input connected. The browser uses [interactive previews of Vessel renders](docs/website.md). Your audio stays on your device.
 
 **Apple Silicon · macOS 15 or later.** Vessel includes 178 node types, 39 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
-[Build Vessel for free](#build-from-source) or [check availability of the official Mac installer](https://mubarakmarafa.github.io/vessel/#pricing). The US$19 one-time purchase covers a Developer ID signed, Apple-notarized build with in-app updates. The source and example boards remain free.
+[Build Vessel for free](#build-from-source) or [check availability of the official Mac installer](https://vessel.mobys.world/#pricing). The US$19 one-time purchase covers a Developer ID signed, Apple-notarized build with in-app updates. The source and example boards remain free.
 
 **Already have Vessel?** Choose **Vessel → Check for Updates…** in the Mac menu bar. If macOS says the app is still in Downloads even though you moved it, [repair the installation in Finder](docs/updates.md#finish-installing-vessel). Preview 12 and earlier need a [manual update](docs/updates.md#coming-from-an-earlier-build).
 
@@ -48,7 +48,7 @@ In the original moonlit board, drag through the water in Output, then lift your 
 
 [![Light reflected through water at three fader positions. A blue flower dissolves into a seven-point amber star.](docs/crossfade.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.22/Crossfade.mp4)
 
-[Watch the fader move](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.22/Crossfade.mp4) · [Download this board](https://mubarakmarafa.github.io/vessel/boards/Crossfade.vessel) · [Map a controller](docs/preview-22.md)
+[Watch the fader move](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.22/Crossfade.mp4) · [Download this board](https://vessel.mobys.world/boards/Crossfade.vessel) · [Map a controller](docs/preview-22.md)
 
 Open **Examples → Visuals → Crossfade**. Press **E** and slide **Crossfade** from Indigo to Ember. **Twist** turns the amber pattern. To play it with a MIDI controller, click **Learn** on the **MIDI CC** feeding Mixer, then move the fader. Learn a pad on **MIDI Note** and tap it to launch sparks over both scenes. Press **F** to present.
 

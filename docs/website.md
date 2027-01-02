@@ -1,10 +1,10 @@
 # From the playground to the Mac
 
-On [Vessel’s home page](https://mubarakmarafa.github.io/vessel/), drag through the water in Night Swim or choose another scene. **Add music** lets a local audio file drive the effects. Closing the music panel keeps the track playing. Reopen it to pause, change or remove the track.
+On [Vessel’s home page](https://vessel.mobys.world/), drag through the water in Night Swim or choose another scene. **Add music** lets a local audio file drive the effects. Closing the music panel keeps the track playing. Reopen it to pause, change or remove the track.
 
 ## Try the same scene with a different input
 
-In the [playground](https://mubarakmarafa.github.io/vessel/#playground), choose a use case. Click an input or drag a cable to the preview. **Save patch** downloads the current pairing. Open the file on a Mac with Vessel to edit the whole graph. The file contains the graph, without the track, live device data or a recording of the performance.
+In the [playground](https://vessel.mobys.world/#playground), choose a use case. Click an input or drag a cable to the preview. **Save patch** downloads the current pairing. Open the file on a Mac with Vessel to edit the whole graph. The file contains the graph, without the track, live device data or a recording of the performance.
 
 | Try | In the browser | In Vessel |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ In the [playground](https://mubarakmarafa.github.io/vessel/#playground), choose 
 | Lo-fi projector | Try the demo beat, add a track and expand After Hours. | Enable system audio and play music. Send the Output window to your projector. |
 | DJ set | Sweep Crossfade with the slider. In a browser with Web MIDI, choose **Use MIDI** and move one fader. | The mapped download remembers the controller number and channel. Use **Learn** on MIDI CC to change them. |
 
-The [gallery](https://mubarakmarafa.github.io/vessel/#boards) also offers the original example files. Open a scene to get its share link or a starting prompt for a remix.
+The [gallery](https://vessel.mobys.world/#boards) also offers the original example files. Open a scene to get its share link or a starting prompt for a remix.
 
 ## How the previews work
 
@@ -23,7 +23,7 @@ Web Audio analyzes a file selected on this device. MIDI listens only after you a
 
 ## Mac installer
 
-The [price on the site](https://mubarakmarafa.github.io/vessel/#pricing) is for the signed Mac installer. The gallery and playground downloads are free. Existing users can [update within Vessel](updates.md). The site never hosts the disk image or asks for payment details.
+The [price on the site](https://vessel.mobys.world/#pricing) is for the signed Mac installer. The gallery and playground downloads are free. Existing users can [update within Vessel](updates.md). The site never hosts the disk image or asks for payment details.
 
 Use a one-time USD 19 product in Polar. Attach the verified DMG as a [File Downloads benefit](https://polar.sh/docs/features/benefits/file-downloads) and keep the standard confirmation page so buyers can retrieve it. Test the file and benefit in [sandbox](https://polar.sh/docs/integrate/sandbox) before launch. Check the product, delivery, price and [account review](https://polar.sh/docs/merchant-of-record/review-checklist) in production.
 
@@ -31,7 +31,9 @@ Copy the reusable production [Checkout Link](https://polar.sh/docs/features/chec
 
 ## Updating the site
 
-GitHub Pages serves `docs/` on `main`. After editing an example, refresh gallery copies with `tools/site-boards.sh --write` and regenerate playground variants with `node tools/site-patches.mjs --write`. Check the node IDs and port labels if a source board has changed. Update the matching silent MP4 and WebP previews when the art changes.
+Vercel builds [vessel.mobys.world](https://vessel.mobys.world/) from `main` using [the static site build](../tools/site-build.sh). The build validates the boards, playground and checkout before copying only the public site assets into `.build/site/`. To reproduce it, run `sh tools/site-build.sh` from the repo root. The app, installer and updates use separate release paths. [GitHub Pages](https://mubarakmarafa.github.io/vessel/) still serves the full `docs/` tree, including the original trailer links.
+
+After editing an example, refresh gallery copies with `tools/site-boards.sh --write` and regenerate playground variants with `node tools/site-patches.mjs --write`. Check the node IDs and port labels if a source board has changed. Update the matching silent MP4 and WebP previews when the art changes.
 
 Run these checks from the project root before publishing.
 
