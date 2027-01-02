@@ -1,6 +1,7 @@
 namespace vessel
 
 priv const SHARE_SAVER:u64=18
+priv const SHARE_MUSIC:u64=19
 
 priv fn request_saver_share(mut s:State) {
     if !s.activity.enabled {return}
@@ -8,18 +9,38 @@ priv fn request_saver_share(mut s:State) {
     else {s.io=SHARE_SAVER}
 }
 
+priv fn can_share_music(s:State) -> bool {
+    s.has_saver && s.audio.source==.System && s.audio.phase!=.Failed && s.audio.phase!=.Permission
+}
+
+priv fn music_share_label(active:bool) -> str {
+    if active {"Stop sharing with savers"} else {"Share with savers…"}
+}
+
+priv fn request_music_share(mut s:State) {
+    if s.audio.share_savers {s.audio.share_savers=false}
+    else if can_share_music(s) {s.io=SHARE_MUSIC}
+}
+
 priv fn confirm_saver_share(mut s:State) needs { DataHost,Files,Metal } {
+    let music=s.io==SHARE_MUSIC
     s.io=0
-    if !s.activity.enabled {return}
+    if (music && !can_share_music(s)) || (!music && !s.activity.enabled) {return}
     let pool=Metal.push()
     defer Metal.pop(pool)
     let alert=Metal.newObject(DataHost.alertClass())
     defer Metal.release(alert)
-    DataHost.title(alert,wall_text("Show agent activity while locked?"))
-    DataHost.info(alert,wall_text("Anyone nearby could see your agent activity. Apps in this Mac login session can also read the work, tool, token and attention meters for each connected Mac.\n\nVessel sends only numeric levels and pulse ages. Prompts, code and machine names stay private. Sharing ends when you stop listening or quit."))
+    if music {
+        DataHost.title(alert,wall_text("Let screen savers react to system audio?"))
+        DataHost.info(alert,wall_text("Anyone nearby can see the effect while your Mac is locked. Apps in this login session can read volume, frequency levels, beats and tempo. No sound or microphone data is sent.\n\nKeep this app running. Sharing ends when you change audio sources, stop sharing or quit."))
+    } else {
+        DataHost.title(alert,wall_text("Show agent activity while locked?"))
+        DataHost.info(alert,wall_text("Anyone nearby could see your agent activity. Apps in this Mac login session can also read the work, tool, token and attention meters for each connected Mac.\n\nVessel sends only numeric levels and pulse ages. Prompts, code and machine names stay private. Sharing ends when you stop listening or quit."))
+    }
     let _=DataHost.button(alert,wall_text("Share Meters"))
     let _=DataHost.button(alert,wall_text("Cancel"))
-    s.activity.share_savers=Files.run(alert)==1000
+    let agreed=Files.run(alert)==1000
+    if music {s.audio.share_savers=agreed} else {s.activity.share_savers=agreed}
 }
 
 // Only take executable code from the same app. The user's board is a sealed
@@ -65,7 +86,7 @@ Make a local macOS screen saver from my Vessel board. Keep the board ($doc) and 
 Choose a short, descriptive filename using the preview or my brief. Create it in my home folder unless I requested another destination. Use a new name. Do not overwrite an existing file. Substitute an absolute path for the placeholder.
 $exe wrap $doc "PATH/Name.saver"
 
-Check it with /usr/bin/codesign --verify --strict. After verification, remove only the two temporary handoff files and their empty folder. Tell me where the .saver is and how to open it in Finder and select it in System Settings. Leave installation, locking the screen and all settings to me. Mention that the scene is visible to passersby. Mac meters work directly. For agent meters leave Vessel running with Agent activity → Listen → Share with savers enabled. Never enable it for me. Device capture stays off. A screen saver does not replace the password prompt.
+Check it with /usr/bin/codesign --verify --strict. After verification, remove only the two temporary handoff files and their empty folder. Tell me where the .saver is and how to open it in Finder and select it in System Settings. Leave installation, locking the screen and all settings to me. Mention that the scene is visible to passersby. Mac meters work directly. For music use Audio → System audio → Share with savers. For agent meters use Agent activity → Listen → Share with savers. Leave Vessel running. Never enable either for me. The saver does not capture audio or mic input. A screen saver does not replace the password prompt.
 """
 }
 

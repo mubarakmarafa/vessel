@@ -16,7 +16,13 @@ Drag **Tool calls** onto the mountains and watch the sun race over the peaks. Or
 
 **Making a heavy scene?** Open the top-left menu and choose **Timing & quality**. Auto adjusts the live picture for smoother motion. Choose Full for the finest detail or Eco for 30 fps. [How playback works](docs/preview-20.md)
 
-## New in Preview 26 · Night Watch
+## New in Preview 27 · Music for screen savers
+
+Open **Examples → Visuals → Night Swim** and play music on your Mac. In Vessel choose **Audio → System audio → Share with savers… → Share Meters**. Leave Vessel running. [Save and install a fresh screen saver](docs/screen-saver.md#follow-music) to see bass, mids and treble stir three separate wakes. The saver receives numbers only. The microphone stays private.
+
+Using an exported wallpaper instead? In its picture frame menu, choose **Enable system audio**. **Keep Audio Active When Covered** keeps tracking the beat while drawing pauses. **Share Music Meters with Savers…** wakes the analyzer on demand, so you can leave the first option off. Export older players and savers again to get the new controls.
+
+## Preview 26 · Night Watch
 
 ![Night Watch at sunrise](examples/previews/Night%20Watch.jpg)
 

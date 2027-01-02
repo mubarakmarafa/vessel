@@ -38,7 +38,9 @@ pub fn main() -> u8 {
         let activity_bridge = McpBridge {}
         defer mcp_close(move activity_bridge)
         let relay = SaverMailbox {}
-        defer saver_unlisten(mut relay,SAVER_REQUEST)
+        defer saver_disconnect(mut relay,SAVER_REQUEST,SAVER_LEVELS)
+        let music = SaverMailbox {}
+        defer saver_disconnect(mut music,MUSIC_REQUEST,MUSIC_LEVELS)
         let feeds = Feeds {}
         defer stop_feeds(mut feeds)
         let tap = Tap {}
@@ -125,7 +127,7 @@ pub fn main() -> u8 {
                 if app.io == 3 || app.io == 4 { feed_dialog(mut feeds,mut app) }
                 else if app.io == ADD_MAC { mac_dialog(mut app) }
                 else if app.io == SAVE_PLAYER { player_dialog(mut app,binary) }
-                else if app.io == SHARE_SAVER { confirm_saver_share(mut app) }
+                else if app.io == SHARE_SAVER || app.io == SHARE_MUSIC { confirm_saver_share(mut app) }
                 else { file_dialog(mut app) }
                 scene.invalidate()
                 last = std.perf.now_ns()
@@ -164,6 +166,9 @@ pub fn main() -> u8 {
             let mic_phase = app.mic.phase
             mic_tick(mut mic,mut app,now,dt)
             audio_tick(mut tap,mut app,now,dt)
+            if saver_music_requested(mut music,app.audio,app.paused,now) {
+                saver_music_send(mut music,app.audio,now)
+            }
             if !app.full && (phase != app.audio.phase || mic_phase != app.mic.phase ||
                 ((app.audio.phase == .Live || app.mic.phase == .Live) && (app.paused || empty_patch(app.patch)))) { scene.invalidate() }
             tick_scene(mut app,mut metrics,mut history,mut ram_history,now,last,dt)

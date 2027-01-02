@@ -59,6 +59,7 @@ priv struct WallClock {
     next:u64 = 0
     hidden: Option<u64> = .None
     sleeping: bool = false
+    music: bool = false
     active_until:u64 = 0
 }
 
@@ -241,6 +242,7 @@ priv fn wall_step(mut w:WallClock,now:u64,paused:bool,visible:bool,redraw:bool) 
 }
 
 priv fn wall_delay(w:WallClock,now:u64) -> u64 {
+    if w.music && w.hidden.is_some() {return 50}
     if w.sleeping { return 200 }
     if w.hidden.is_some() { return 80 }
     let delay = if w.next > now { (w.next-now+999999)/1000000 } else { 0u64 }
@@ -259,6 +261,8 @@ priv fn wait_wallpaper(mut w:Wallpaper,mut v:Viewer,mut app:State,mut events:[ui
     if action == 3 { return .Window }
     if action == 16 && app.has_saver {return .SaveSaver}
     if action == 17 && app.has_saver {request_saver_share(mut app)}
+    if action == 18 {request_music_share(mut app)}
+    if action == 19 && app.audio.source==.System {app.audio.keep_covered = !app.audio.keep_covered}
     if action == 1 { app.paused = !app.paused }
     if wall_input(action) is .Some(id) { player_switch(mut app,id) }
     if action == 1 || w.check == 0 { WallHost.title(w.menu.pause,wall_text(if app.paused {"Resume"} else {"Pause"})) }
@@ -291,11 +295,16 @@ priv fn wait_wallpaper(mut w:Wallpaper,mut v:Viewer,mut app:State,mut events:[ui
     let result = wall_step(mut w.clock,now,app.paused || !w.awake,visible,redraw)
     let pace=wall_pace(app.playback.mode,app.playback.low,w.battery,now<w.clock.active_until)
     update_wall_pace(mut w.menu,wall_status(pace,app.paused,w.awake,shown,visible))
-    update_wall_inputs(mut w.menu,app,w.clock.sleeping)
+    update_wall_inputs(mut w.menu,app,w.clock.sleeping,w.clock.music)
     // A display link can wake pkg/ui early. Avoid a busy loop while
     // occluded, leaving the menu and display changes responsive.
     if result == .Wait || result == .Sleep {
-        if w.clock.hidden.is_some() && now-start<50000000 {
+        if w.clock.music && w.clock.hidden.is_some() {
+            let elapsed=std.u64.saturating_sub(now,start)
+            // Round up. Waking just before the next 50 ms send would
+            // otherwise skip every other update from a covered player.
+            if elapsed<50000000 {std.sys.Clock.sleep(std.time.millis(((50000000-elapsed+999999)/1000000).to_i64()))}
+        } else if w.clock.hidden.is_some() && now-start<50000000 {
             std.sys.Clock.sleep(std.time.millis(if w.clock.sleeping {100} else {50}))
         }
         else if now-start<1000000 { std.sys.Clock.sleep(std.time.millis(2)) }
@@ -321,10 +330,18 @@ priv fn present_wallpaper(mut v:Viewer,gpu:Renderer,ratio:f32) -> bool needs { u
     true
 }
 
-priv fn idle_wallpaper(mut s:State,mut tap:Tap,mut mic:Tap,mut midi:MidiPort) needs { Sound,MidiHost } {
-    if tap.cell != 0 {
+priv fn wall_music(a:AudioMonitor,paused:bool,awake:bool,requested:bool) -> bool {
+    !paused && a.source==.System && a.phase!=.Failed && a.phase!=.Permission &&
+        ((a.keep_covered && awake) || (requested && saver_music_enabled(a)))
+}
+
+priv fn idle_wallpaper(mut s:State,mut tap:Tap,mut mic:Tap,mut midi:MidiPort,keep_music:bool=false) needs { Sound,MidiHost } {
+    if tap.cell != 0 && !keep_music {
         stop_audio(mut tap)
-        if s.audio.source == .System { s.audio.phase = .Start }
+        if s.audio.source == .System {
+            s.audio.phase = .Start
+            clear_audio(mut s.audio.levels)
+        }
     }
     if mic.device != 0 {
         stop_audio(mut mic)
@@ -355,13 +372,17 @@ priv fn reset_wall_meter(mut t:Tap,now:u64) needs { Sound } {
     t.displayed=[0.0;12]
 }
 
-priv fn resume_wall_inputs(mut s:State,mut tap:Tap,mut mic:Tap,mut midi:MidiPort,now:u64) needs { Sound } {
-    reset_wall_meter(mut tap,now)
+priv fn resume_wall_inputs(mut s:State,mut tap:Tap,mut mic:Tap,mut midi:MidiPort,now:u64,kept_music:bool=false) needs { Sound } {
+    let continuous=kept_music && s.audio.source==.System && tap.cell!=0
+    if !continuous {
+        reset_wall_meter(mut tap,now)
+        clear_audio(mut s.audio.levels)
+        if s.audio.phase==.Live { s.audio.phase=.Waiting }
+    }
     reset_wall_meter(mut mic,now)
-    clear_audio(mut s.audio.levels)
     clear_audio(mut s.mic.levels)
     clear_audio(mut s.live)
-    if s.audio.phase==.Live { s.audio.phase=.Waiting }
+    if continuous {route_levels(mut s.live,s.audio.levels,false)}
     if s.mic.phase==.Live { s.mic.phase=.Waiting }
     if s.mouse.enabled {
         s.mouse=CursorMeter { enabled:true }

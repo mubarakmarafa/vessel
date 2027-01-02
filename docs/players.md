@@ -18,7 +18,7 @@ A direct save uses the Output for its icon and signs the app ad hoc for this Mac
 
 ## Save a screen saver
 
-**Make a player… → Screen saver** saves a copy for macOS to run. In an exported wallpaper, choose **Save Screen Saver…** from the picture frame in the menu bar. Export an older wallpaper again from its original board to get the new menu item. See [screen savers and optional agent meters](screen-saver.md) for installation and supported inputs.
+**Make a player… → Screen saver** saves a copy for macOS to run. In an exported wallpaper, choose **Save Screen Saver…** from the picture frame in the menu bar. Export an older wallpaper again from its original board to get the new menu items. See [screen savers and optional music and agent meters](screen-saver.md) for installation and supported inputs.
 
 ## Play in a window
 
@@ -62,6 +62,11 @@ On battery, every mode tops out at 15 fps. Low Power Mode limits the wallpaper t
 Auto responds to activity such as live audio, a MIDI change, typing, cursor motion, agent events or incoming data. It holds the faster rate for two seconds after the last activity. A running clock, a silent audio feed or a connected but idle MIDI controller can stay at 24 fps.
 
 **When the desktop disappears**, the simulation freezes. After the initial frame, the player skips rendering when macOS reports the window hidden, fully covered, off the active Space or on a sleeping display. It keeps checking for a return and servicing the menu. It releases audio, microphone and MIDI inputs after 1.5 seconds under cover, or immediately on manual pause or display sleep. It resumes from the held scene without replaying the hidden time. A visible strip of desktop can be enough for [macOS to count the window as visible](https://developer.apple.com/documentation/appkit/nswindow/occlusionstate-swift.property).
+
+For music, start with **Enable system audio** in the picture frame menu. Preview 27 adds two independent options for the current session.
+
+- **Keep Audio Active When Covered** keeps the analyzer following system playback while the desktop is hidden. The scene holds its last frame and resumes with current levels. This uses more power than letting the analyzer sleep.
+- **Share Music Meters with Savers…** lets a [music screen saver](screen-saver.md#follow-music) request levels on demand. The analyzer can wake for a saver and go back to sleep when requests stop. You can leave **Keep Audio Active When Covered** off for this. Neither option keeps the microphone or MIDI active under cover. Pause suspends both.
 
 If you enable agent listening, a covered wallpaper continues receiving hook events even while rendering is paused. It can relay numerical meters to a screen saver when you opt in.
 

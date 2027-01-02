@@ -455,20 +455,32 @@ priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
                 _ => "Waiting for samples from macOS…"
             }
             let extra = mic_node(s.patch)
-            label(mut v,"message",message,ink(),12.5)
+            let share = can_share_music(s)
+            let sharing = s.audio.share_savers
+            // The dual-input panel has another slider and action. Leave
+            // room for both at minimum window height, preserving errors.
+            if !extra || !share || (phase != .Live && phase != .Silent) {
+                label(mut v,"message",message,ink(),12.5)
+            }
             let help = if extra && s.mic.phase == .Failed { s.mic.error.clone() }
+                else if sharing && s.paused { "Resume playback to share music levels." }
+                else if sharing && extra { "Sharing system levels only. The mic stays private." }
+                else if sharing { "Sharing music levels. Keep Vessel running." }
                 else if extra { "Playback drives the bands. Mic has its own node." }
                 else if s.paused && phase != .Failed { "Nodes paused. Resume Vessel to update them." }
                 else if phase == .Live || phase == .Start || phase == .Waiting { "Off stops listening for all audio nodes." }
                 else { "Check audio access in Privacy & Security." }
             label(mut v,"hint",help,muted(),12.5)
             v.row("actions",ui.Box { gap: 4.0 }) { v =>
-                button(mut v,"retry","Restart input",if extra { 146.0 } else { 308.0 },.AudioMode(.System),false)
+                button(mut v,"retry","Restart input",if extra {146.0} else if share {112.0} else {308.0},.AudioMode(.System),false)
                 if extra {
                     let mic = if !mic_selected(s) { "Add microphone…" } else if mic_failed(s) { "Retry mic" } else { "${audio_badge(s.mic)}  ×" }
                     button(mut v,"aux",mic,158.0,.ToggleMic,mic_selected(s))
+                } else if share {
+                    button(mut v,"music",music_share_label(sharing),192.0,.ShareMusic,sharing)
                 }
             }
+            if share && extra {button(mut v,"music",music_share_label(sharing),308.0,.ShareMusic,sharing)}
         }
     }
 }

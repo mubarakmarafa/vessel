@@ -72,6 +72,9 @@ priv struct WallInput {
 priv struct WallpaperMenu {
     inputs:Vec<WallInput> = []
     share:Option<Obj> = .None
+    keep:Option<Obj> = .None
+    music:Option<Obj> = .None
+    analyzing:bool = false
     quality:WallQuality
     pace:Option<WallPace> = .None
     last:PlayerStatus = PlayerStatus {}
@@ -173,17 +176,33 @@ priv fn wall_quality_menu(menu:Obj,delegate:Obj,sel:u64,mode:DetailMode,follow:b
     q
 }
 
-priv fn update_wall_inputs(mut menu:WallpaperMenu,app:State,sleeping:bool) needs { WallHost,Metal } {
+priv fn update_wall_inputs(mut menu:WallpaperMenu,app:State,sleeping:bool,analyzing:bool=false) needs { WallHost,Metal } {
     if menu.inputs.is_empty() { return }
     let t = player_status(app)
     if menu.share is .Some(item) && (menu.last.agents!=t.agents || menu.last.sharing!=t.sharing) {
         WallHost.enable(item,t.agents)
         WallHost.title(item,wall_text(saver_menu_title(t.sharing)))
     }
-    if t == menu.last && sleeping == menu.sleeping { return }
-    for row in menu.inputs { WallHost.title(row.item,wall_text(input_label(row.id,t,sleeping))) }
+    if t == menu.last && sleeping == menu.sleeping && analyzing==menu.analyzing { return }
+    if menu.keep is .Some(item) {
+        WallHost.enable(item,t.source==.System && t.system!=.Failed)
+        WallHost.state(item,if t.covered {1} else {0})
+    }
+    if menu.music is .Some(item) {
+        WallHost.enable(item,can_share_music(app))
+        WallHost.title(item,wall_text(wall_music_title(t.music)))
+    }
+    for row in menu.inputs {
+        let paused=sleeping && !(row.id==.System && analyzing)
+        WallHost.title(row.item,wall_text(input_label(row.id,t,paused)))
+    }
     menu.last = t
     menu.sleeping = sleeping
+    menu.analyzing = analyzing
+}
+
+priv fn wall_music_title(sharing:bool) -> str {
+    if sharing {"Stop Sharing Music Meters"} else {"Share Music Meters with Savers…"}
 }
 
 priv fn saver_menu_title(sharing:bool) -> str {
@@ -215,12 +234,27 @@ priv fn wallpaper_menu(name:str,app:State,follow:bool) -> Option<WallpaperMenu> 
     let sources = player_sources(app.patch)
     let inputs:Vec<WallInput> = []
     let last = player_status(app)
+    let keep:Option<Obj>=.None
+    let music:Option<Obj>=.None
     for tag in 5..16 {
         let .Some(id) = wall_input(tag.to_i64()) else { continue }
         if !sources.contains(id) { continue }
         if inputs.is_empty() { WallHost.add(menu,WallHost.separator(WallHost.itemClass())) }
         let entry = wall_entry(menu,delegate,sel,input_label(id,last,app.paused),tag.to_i64())
         inputs.push(WallInput { id,item:entry })
+        if id==.System {
+            let control=wall_entry(menu,delegate,sel,"Keep Audio Active When Covered",19)
+            WallHost.enable(control,last.source==.System && last.system!=.Failed)
+            WallHost.state(control,if last.covered {1} else {0})
+            WallHost.tip(control,wall_text("Keep following system playback while the desktop is hidden. Drawing can still pause."))
+            keep=.Some(control)
+            if app.has_saver {
+                let choice=wall_entry(menu,delegate,sel,wall_music_title(last.music),18)
+                WallHost.enable(choice,can_share_music(app))
+                WallHost.tip(choice,wall_text("Enable system audio first. Sharing works even when the wallpaper is covered."))
+                music=.Some(choice)
+            }
+        }
     }
     let share:Option<Obj>=.None
     if app.has_saver && sources.contains(.Agents) {
@@ -234,7 +268,7 @@ priv fn wallpaper_menu(name:str,app:State,follow:bool) -> Option<WallpaperMenu> 
     let _ = wall_entry(menu,delegate,sel,"Return to Window",3)
     let _ = wall_entry(menu,delegate,sel,"Quit $name",4)
     WallHost.menu(item,menu)
-    .Some(WallpaperMenu { status:Metal.retain(item),pause,quality,display,delegate,selector:sel,inputs:move inputs,share,last,sleeping:app.paused })
+    .Some(WallpaperMenu { status:Metal.retain(item),pause,quality,display,delegate,selector:sel,inputs:move inputs,share,keep,music,last,sleeping:app.paused })
 }
 
 priv fn wallpaper_action(menu:WallpaperMenu) -> i64 needs { WallHost,Documents } {

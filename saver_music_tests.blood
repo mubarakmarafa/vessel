@@ -1,0 +1,217 @@
+namespace vessel
+
+test "music sharing requires a separate decision and resets when the source changes" {
+    let s=State {patch:night_swim(),has_saver:true}
+    let saved=encode_patch(s.patch)
+    for mode in [AudioSource.Off,.Test,.Microphone] {
+        choose_audio(mut s,mode)
+        request_music_share(mut s)
+        assert s.io==0 && !s.audio.share_savers && !can_share_music(s)
+    }
+    choose_audio(mut s,.System)
+    s.has_saver=false
+    request_music_share(mut s)
+    assert s.io==0
+    s.has_saver=true
+    s.menu=3
+    let _=on(mut s,.ShareMusic,ui.Cmds.new<Msg>())
+    assert s.io==SHARE_MUSIC && !s.audio.share_savers && s.menu==3
+    s.io=0
+    s.audio.share_savers=true
+    s.activity.share_savers=true
+    s.audio.keep_covered=true
+    let _=on(mut s,.ShareMusic,ui.Cmds.new<Msg>())
+    assert s.io==0 && !s.audio.share_savers && s.audio.source==.System
+    assert s.activity.share_savers && s.audio.keep_covered
+    s.audio.share_savers=true
+    choose_audio(mut s,.Microphone)
+    assert !s.audio.share_savers && !s.audio.keep_covered && s.activity.share_savers
+    choose_audio(mut s,.System)
+    assert !s.audio.share_savers && encode_patch(s.patch)==saved && s.undo.is_empty()
+}
+
+test "savers subscribe only to meters used by their own board" {
+    provide {Metrics,Metal,SaverMeterHost} {
+        for k in [AUDIO,BASS,MID,TREBLE,BEAT,BAND,SPECTRUM,MICROPHONE,CPU,AGENT_TOOLS] {
+            let inputs=open_saver_inputs(Patch {nodes:[node(k,0.0,0.0)]})
+            assert inputs.music==(k!=MICROPHONE && k!=CPU && k!=AGENT_TOOLS)
+            assert inputs.agents==(k==AGENT_TOOLS)
+            close_saver_inputs(move inputs)
+        }
+        let both=open_saver_inputs(Patch {nodes:[node(AGENT_TOKENS,0.0,0.0),node(SPECTRUM,1.0,1.0)]})
+        assert both.agents && both.music && both.receiver.owner.is_none() && both.playback.owner.is_none()
+        close_saver_inputs(move both)
+    }
+}
+
+test "music sends only coarse system analysis and never routes an independent microphone" {
+    let now=4400000000u64
+    let m=AudioMonitor {source:.System,phase:.Live,share_savers:true,device_name:"private name"}
+    m.levels=Signals {listening:true,audio:0.25,bass:0.8,mid:0.6,treble:0.2,beat:1.0,beat_age:0.012,bpm:125.3,
+        spectrum:spectrum_snapshot([0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0,0.9,0.8,0.7,0.6])}
+    let clean=music_levels(m,now)
+    m.levels.microphone=0.871
+    m.levels.mic_ready=true
+    m.levels.typing=0.123
+    m.levels.cpu=0.472
+    assert clean==music_levels(m,now) && clean.len<144 && !clean.contains("private")
+    let frame=MusicFrame {}
+    let live=Signals {cpu:0.4}
+    live.agents.enabled=true
+    live.agents.both.tools.level=0.86
+    saver_music_frame(mut frame,mut live,now+30000000,.Some(clean.clone()))
+    assert live.listening && !live.mic_ready && !live.mic_bands && live.microphone==0.0
+    assert live.agents.enabled && live.agents.both.tools.level==0.86 && live.cpu==0.4
+    assert live.spectrum==m.levels.spectrum && (live.bpm-125.3).abs()<0.01
+    assert live.beat==1.0 && (live.beat_age-0.042).abs()<0.001
+    assert (live.audio-0.25).abs()<0.002 && (live.bass-0.8).abs()<0.002
+    assert (live.mid-0.6).abs()<0.002 && (live.treble-0.2).abs()<0.002
+    saver_music_frame(mut frame,mut live,now+100000000,.None)
+    assert (live.beat_age-0.112).abs()<0.001
+    for phase in [Capture.Start,.Permission,.Failed,.Stalled] {
+        m.phase=phase
+        assert music_levels(m,now)=="[]"
+    }
+    m.phase=.Live
+    m.levels.mic_bands=true
+    assert music_levels(m,now)=="[]"
+    m.levels.mic_bands=false
+    for source in [AudioSource.Off,.Test,.Microphone] {
+        m.source=source
+        assert music_levels(m,now)=="[]"
+    }
+    m.source=.System
+    m.share_savers=false
+    saver_music_frame(mut frame,mut live,now+120000000,.Some(music_levels(m,now)))
+    assert frame.stamp==0 && !live.listening && live.spectrum==Spectrum {} && live.beat_age==100.0
+    assert live.agents.both.tools.level==0.86 && live.cpu==0.4
+}
+
+test "stale and malformed playback updates cannot freeze or replace a live beat" {
+    let m=AudioMonitor {source:.System,phase:.Live,share_savers:true,levels:Signals {audio:1.0,beat:0.8,beat_age:0.01,listening:true}}
+    let t=9000000000u64
+    let f=MusicFrame {}
+    let l=Signals {}
+    saver_music_frame(mut f,mut l,t,.Some(music_levels(m,t)))
+    m.levels.audio=0.0
+    for bad in ["[1,2]","[[]]","[null]","[1.2,-1]","[1,",music_levels(m,t-1),music_levels(m,t+2),
+        "[9000000001,3001,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0]",
+        "[9000000001,0,100001,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0]",
+        "[9000000001,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,256]"] {
+        saver_music_frame(mut f,mut l,t+1,.Some(bad.clone()))
+        assert f.stamp==t && l.audio==1.0
+    }
+    saver_music_frame(mut f,mut l,t+MUSIC_EXPIRY+1,.Some(music_levels(m,t)))
+    assert !l.listening && l.audio==0.0 && l.beat==0.0 && l.beat_age==100.0 && f.stamp==0
+}
+
+test "music bridge follows actual analyzer tempo and bands then falls silent" {
+    provide {Sound,std.Unsafe} {
+        let t=Tap {cell:meter_cell(48000.0)}
+        assert t.cell!=0
+        defer stop_audio(mut t)
+        let s=State {audio:AudioMonitor {source:.System,share_savers:true}}
+        let frame=MusicFrame {}
+        let live=Signals {}
+        for i in 0..SPECTRUM_BINS {
+            let hz=std.f32.sqrt(band_edge(i)*band_edge(i+1))
+            let _=probe_pcm(mut t,mut s,48000,256,hz,0,18000)
+            saver_music_frame(mut frame,mut live,t.last,.Some(music_levels(s.audio,t.last)))
+            assert live.listening && spectrum_bin(live,i)>0.1 && live.spectrum==s.live.spectrum
+        }
+        let _=probe_pcm(mut t,mut s,48000,256,0.0,0,96000)
+        let _=probe_pcm(mut t,mut s,48000,128,80.0,24000,145500)
+        saver_music_frame(mut frame,mut live,t.last,.Some(music_levels(s.audio,t.last)))
+        assert live.beat>0.4 && live.bass>0.05 && live.beat_age<0.1 && (live.bpm-120.0).abs()<2.0
+        let _=probe_pcm(mut t,mut s,48000,256,0.0,0,96000)
+        saver_music_frame(mut frame,mut live,t.last,.Some(music_levels(s.audio,t.last)))
+        assert live.listening && live.beat==0.0 && live.audio==0.0 && live.bpm==0.0
+        assert live.bass==0.0 && live.mid==0.0 && live.treble==0.0 && live.spectrum==Spectrum {}
+    }
+}
+
+test "saver music wakes all three Night Swim currents alongside independent agent attention" {
+    let t=3700000000u64
+    let frame=MusicFrame {}
+    let live=Signals {}
+    let read=SaverReadings {}
+    let a=Activity {enabled:true,share_savers:true}
+    activity_apply(mut a,ActivitySample {source:2,session:311,event:.Wait},t)
+    let _=activity_update(mut a,t,0.5)
+    saver_frame_meters(mut read,mut live,t,.Some(saver_levels(a,t)))
+    let patch=night_swim()
+    let m=AudioMonitor {source:.System,phase:.Live,share_savers:true,levels:gallery_sample("Night Swim",gallery_time("Night Swim"))}
+    saver_music_frame(mut frame,mut live,t,.Some(music_levels(m,t)))
+    let result=live_plan(patch,2.28,live)
+    assert live.agents.both.attention.level>0.9 && result.warning.is_empty() && stacked_bays(result)==4
+    let mix=result.branches[1]
+    let .Some(bass)=mix.branches[0].branches[0].tide else {assert false;return}
+    let .Some(mids)=mix.branches[0].branches[1].tide else {assert false;return}
+    let .Some(highs)=mix.branches[1].tide else {assert false;return}
+    assert bass.strike>0.0 && mids.strike>0.0 && highs.strike>0.0
+    saver_frame_meters(mut read,mut live,t+1,.Some("[]"))
+    assert !live.agents.enabled && live.listening && live.bpm>0.0
+    saver_music_frame(mut frame,mut live,t+2,.Some("[]"))
+    assert !live.listening && stacked_bays(live_plan(patch,2.28,live))<4
+}
+
+test "covered music only keeps a shared or explicitly requested system analyzer alive" {
+    let a=AudioMonitor {source:.System,phase:.Live}
+    assert !wall_music(a,false,true,false)
+    assert !wall_music(a,false,true,true)
+    a.share_savers=true
+    assert !wall_music(a,false,true,false) && wall_music(a,false,true,true)
+    assert !wall_music(a,true,true,true)
+    a.share_savers=false
+    a.keep_covered=true
+    assert wall_music(a,false,true,false) && !wall_music(a,false,false,false)
+    assert !wall_music(a,true,true,false)
+    a.share_savers=true
+    for off in [AudioSource.Off,.Test,.Microphone] {
+        a.source=off
+        assert !wall_music(a,false,true,true)
+    }
+    let clock=WallClock {hidden:.Some(1000000000),music:true,sleeping:true}
+    assert wall_delay(clock,4000000000)==50
+    assert wall_step(mut clock,4000000000,false,false,true)==.Sleep
+    clock.music=false
+    assert wall_delay(clock,4000000000)==200
+}
+
+test "covered music resumes without dropping current levels and never holds a microphone" {
+    provide {Sound,MidiHost,std.Unsafe} {
+        let tap=Tap {cell:meter_cell(48000.0)}
+        let mic=Tap {}
+        let midi=MidiPort {}
+        defer midi_finish(move midi)
+        defer stop_audio(mut tap)
+        let s=State {audio:AudioMonitor {source:.System,phase:.Live,keep_covered:true}}
+        let _=probe_pcm(mut tap,mut s,48000,256,80.0,0,24000)
+        let bass=s.live.bass
+        assert bass>0.1
+        s.live.microphone=0.25
+        s.live.mic_ready=true
+        idle_wallpaper(mut s,mut tap,mut mic,mut midi,true)
+        assert tap.cell!=0 && s.audio.levels.bass==bass
+        resume_wall_inputs(mut s,mut tap,mut mic,mut midi,1000000000,true)
+        assert s.live.bass==bass && s.live.listening && !s.live.mic_ready && s.live.microphone==0.0
+        idle_wallpaper(mut s,mut tap,mut mic,mut midi,false)
+        assert tap.cell==0 && !s.audio.levels.listening && s.audio.levels.bass==0.0
+    }
+}
+
+test "saver music is discoverable in the player only after opting into system audio" {
+    let s=State {has_saver:true,patch:night_swim()}
+    let panel=RemotePanel {player:true,inputs:true,sources:player_sources(s.patch)}
+    player_switch(mut s,.ShareMusic)
+    assert s.io==0 && !panel.sources.contains(.ShareMusic)
+    player_switch(mut s,.System)
+    assert remote_refresh(mut panel,s) && panel.sources.contains(.ShareMusic)
+    player_switch(mut s,.ShareMusic)
+    assert s.io==SHARE_MUSIC && !s.audio.share_savers
+    s.io=0
+    s.audio.share_savers=true
+    assert remote_refresh(mut panel,s) && panel.status.music
+    player_switch(mut s,.Test)
+    assert remote_refresh(mut panel,s) && !panel.sources.contains(.ShareMusic) && !panel.status.music
+}

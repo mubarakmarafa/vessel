@@ -1,0 +1,74 @@
+namespace vessel
+
+// Use the same on-demand, session-local transport as agent activity, with
+// separate subscriptions. A board never grants access to either source.
+priv const MUSIC_REQUEST:str = "com.mubarakmarafa.vessel.saver.music.request.v1"
+priv const MUSIC_LEVELS:str = "com.mubarakmarafa.vessel.saver.music.levels.v1"
+priv const MUSIC_EXPIRY:u64 = 800000000
+
+priv fn saver_music_enabled(a:AudioMonitor) -> bool {
+    a.source==.System && a.share_savers && a.phase!=.Failed && a.phase!=.Permission
+}
+
+priv fn saver_music_requested(mut box:SaverMailbox,a:AudioMonitor,paused:bool,now:u64) -> bool needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    saver_requested(mut box,MUSIC_REQUEST,MUSIC_LEVELS,!paused && saver_music_enabled(a),now)
+}
+
+// Read only the system tap's display meters. The graph's live frame can
+// contain other sources, including a second, simultaneous microphone.
+priv fn music_levels(a:AudioMonitor,now:u64) -> str {
+    let m=a.levels
+    if !saver_music_enabled(a) || !m.listening || m.mic_bands || a.phase==.Start || a.phase==.Stalled {return "[]"}
+    let words:Vec<u64>=[now,(clamp(m.bpm,0.0,300.0)*10.0+0.5).to_u64(),(clamp(m.beat_age,0.0,100.0)*1000.0+0.5).to_u64()]
+    for level in [m.audio,m.bass,m.mid,m.treble,m.beat] {words.push(quantise(level).to_u64())}
+    for i in 0..SPECTRUM_BINS {words.push(quantise(spectrum_bin(m,i)).to_u64())}
+    std.json.encode(words)
+}
+
+priv fn saver_music_send(mut box:SaverMailbox,a:AudioMonitor,now:u64) needs { SaverMeterHost,Metal } {
+    if box.last==0 || now<box.next {return}
+    saver_post(MUSIC_LEVELS,music_levels(a,now))
+    // The saver presents at 15 Hz. Leave room for the two clocks to drift.
+    box.next=now+50000000
+}
+
+@derive(Copy)
+priv struct MusicFrame {
+    stamp:u64=0
+    age:f32=100.0
+}
+
+// No per-saver analyzer or extra smoothing. Preserve the editor's response
+// and advance the age of an onset between messages so it fires only once.
+priv fn saver_music_frame(mut frame:MusicFrame,mut live:Signals,now:u64,message:Option<str>) {
+    if message is .Some(text) {
+        if text=="[]" {
+            frame=MusicFrame {}
+            clear_audio(mut live)
+        } else if saver_words(text) is .Some(words) && words.len()==8+SPECTRUM_BINS {
+            let stamp=words[0]
+            let valid=stamp>frame.stamp && stamp<=now && now-stamp<=MUSIC_EXPIRY && words[1]<=3000 && words[2]<=100000
+            for i in 3..words.len() {if words[i]>255 {valid=false}}
+            if valid {
+                let bins:[f32;12]=[0.0;12]
+                for i in 0..SPECTRUM_BINS {bins[i]=words[8+i].to_f32()/255.0}
+                frame=MusicFrame {stamp,age:words[2].to_f32()*0.001}
+                live.listening=true
+                live.bpm=words[1].to_f32()*0.1
+                live.audio=words[3].to_f32()/255.0
+                live.bass=words[4].to_f32()/255.0
+                live.mid=words[5].to_f32()/255.0
+                live.treble=words[6].to_f32()/255.0
+                live.beat=words[7].to_f32()/255.0
+                live.spectrum=spectrum_snapshot(bins)
+            }
+        }
+    }
+    if frame.stamp==0 {return}
+    if now<frame.stamp || now-frame.stamp>MUSIC_EXPIRY {
+        clear_audio(mut live)
+        frame=MusicFrame {}
+    } else {
+        live.beat_age=clamp(frame.age+(now-frame.stamp).to_f32()*0.000000001,0.0,100.0)
+    }
+}

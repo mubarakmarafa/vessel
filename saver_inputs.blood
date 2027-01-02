@@ -6,6 +6,9 @@ priv struct SaverInputs {
     receiver:SaverMailbox = SaverMailbox {}
     readings:SaverReadings = SaverReadings {}
     agents: bool = false
+    music: bool = false
+    playback:SaverMailbox = SaverMailbox {}
+    frame:MusicFrame = MusicFrame {}
     system: bool = false
     gpu: bool = false
     space: bool = false
@@ -21,6 +24,7 @@ priv fn open_saver_inputs(p:Patch) -> SaverInputs needs { Metrics } {
     for n in p.nodes {
         let k=n.kind
         if agent_source(k) {inputs.agents=true}
+        if audio_source(k) || k==SPECTRUM {inputs.music=true}
         if k==CPU || k==RAM || k==HISTORY || k==RAM_HISTORY || k==TIME_OF_DAY || k==APPEARANCE {
             inputs.system=true
         }
@@ -30,10 +34,15 @@ priv fn open_saver_inputs(p:Patch) -> SaverInputs needs { Metrics } {
 
 priv fn close_saver_inputs(move inputs:SaverInputs) needs { SaverMeterHost,Metal } {
     saver_unlisten(mut inputs.receiver,SAVER_LEVELS)
+    saver_unlisten(mut inputs.playback,MUSIC_LEVELS)
 }
 
 priv fn saver_inputs(mut inputs:SaverInputs,p:Patch,mut live:Signals,now:u64,dt:f32) needs { Metrics,Metal,SaverMeterHost,Documents,DataHost,Files } {
     if inputs.agents {saver_receive(mut inputs.receiver,mut inputs.readings,mut live,now)}
+    if inputs.music {
+        let message=saver_poll(mut inputs.playback,MUSIC_REQUEST,MUSIC_LEVELS,now)
+        saver_music_frame(mut inputs.frame,mut live,now,message)
+    }
     if !inputs.system && !inputs.gpu && !inputs.space {return}
     // Discard the baseline across a screen sleep. Averaging sleep into the
     // first CPU reading would leave a spurious dip in every history graph.

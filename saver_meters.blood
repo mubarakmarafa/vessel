@@ -97,7 +97,7 @@ priv struct SaverReadings {
     meters:Vec<ActivityMeter>=[]
 }
 
-priv fn saver_decode(text:str,now:u64) -> Option<SaverReadings> {
+priv fn saver_words(text:str) -> Option<Vec<u64>> {
     if text.len<3 || text.len>SAVER_BYTES || !text.starts_with("[") || !text.ends_with("]") {return .None}
     // The wire format contains a single flat list of unsigned integers.
     // Reject nested values and other JSON before invoking the decoder.
@@ -105,7 +105,12 @@ priv fn saver_decode(text:str,now:u64) -> Option<SaverReadings> {
         let b=text.byte(i)
         if b!=',' && (b<'0' || b>'9') {return .None}
     }
-    let data=std.json.decode<Vec<u64>>(text) ?? return .None
+    let words=std.json.decode<Vec<u64>>(text) ?? return .None
+    .Some(move words)
+}
+
+priv fn saver_decode(text:str,now:u64) -> Option<SaverReadings> {
+    let data=saver_words(text) ?? return .None
     if data.len()<13 || data.len()>1+12*(2+MAC_LIMIT) || (data.len()-1)%12!=0 {return .None}
     let stamp=data[0]
     if stamp>now || now-stamp>SAVER_TTL {return .None}
@@ -139,27 +144,43 @@ priv fn saver_frame_meters(mut readings:SaverReadings,mut live:Signals,now:u64,m
     }
 }
 
-priv fn saver_publish(mut box:SaverMailbox,a:Activity,now:u64) needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
-    if !a.enabled || !a.share_savers {
-        if box.owner.is_some() {
-            if box.last!=0 {saver_post(SAVER_LEVELS,"[]")}
-            saver_unlisten(mut box,SAVER_REQUEST)
-        }
-        return
+// One demand channel per opt-in. A viewer that needs only one kind of
+// meter must never cause the other one to wake up or transmit.
+priv fn saver_disconnect(mut box:SaverMailbox,request:str,levels:str) needs { SaverMeterHost,Metal } {
+    if box.last!=0 {saver_post(levels,"[]")}
+    saver_unlisten(mut box,request)
+}
+
+priv fn saver_requested(mut box:SaverMailbox,request:str,levels:str,enabled:bool,now:u64) -> bool needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    if !enabled {
+        saver_disconnect(mut box,request,levels)
+        return false
     }
-    saver_listen(mut box,SAVER_REQUEST)
+    saver_listen(mut box,request)
     if saver_message(box)==.Some("meters") {box.last=now}
-    if box.last==0 || now<box.last || now-box.last>SAVER_TTL || now<box.next {return}
+    if box.last!=0 && (now<box.last || now-box.last>SAVER_TTL) {
+        box.last=0
+        box.next=0
+    }
+    box.last!=0
+}
+
+priv fn saver_publish(mut box:SaverMailbox,a:Activity,now:u64) needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    if !saver_requested(mut box,SAVER_REQUEST,SAVER_LEVELS,a.enabled && a.share_savers,now) || now<box.next {return}
     saver_post(SAVER_LEVELS,saver_levels(a,now))
     box.next=now+100000000
 }
 
-priv fn saver_receive(mut box:SaverMailbox,mut readings:SaverReadings,mut live:Signals,now:u64) needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
-    saver_listen(mut box,SAVER_LEVELS)
+priv fn saver_poll(mut box:SaverMailbox,request:str,levels:str,now:u64) -> Option<str> needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    saver_listen(mut box,levels)
     if now>=box.next || now<box.last {
-        saver_post(SAVER_REQUEST,"meters")
+        saver_post(request,"meters")
         box.next=now+800000000
     }
     box.last=now
-    saver_frame_meters(mut readings,mut live,now,saver_message(box))
+    saver_message(box)
+}
+
+priv fn saver_receive(mut box:SaverMailbox,mut readings:SaverReadings,mut live:Signals,now:u64) needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    saver_frame_meters(mut readings,mut live,now,saver_poll(mut box,SAVER_REQUEST,SAVER_LEVELS,now))
 }

@@ -3,7 +3,7 @@ namespace vessel
 // The player's only document is the board sealed into its own bundle.
 // No editor, autosave, recent projects or MCP server is started.
 @derive(Copy,Eq)
-priv enum PlayerInput { System, Test, Mic, Cursor, Typing, Socket, Midi, Data, GitHub, Agents, Demo }
+priv enum PlayerInput { System, Test, Mic, Cursor, Typing, Socket, Midi, Data, GitHub, Agents, Demo, ShareMusic }
 @derive(Copy,Eq)
 priv struct PlayerStatus {
     source: AudioSource = .Off
@@ -20,10 +20,12 @@ priv struct PlayerStatus {
     github: bool = false
     agents: bool = false
     sharing: bool = false
+    music: bool = false
+    covered: bool = false
     demo: bool = false
 }
 
-priv fn player_sources(p: Patch) -> Vec<PlayerInput> {
+priv fn player_sources(p: Patch,share_music:bool=false) -> Vec<PlayerInput> {
     let inputs: Vec<PlayerInput> = []
     let audio = false
     let agents = false
@@ -35,7 +37,11 @@ priv fn player_sources(p: Patch) -> Vec<PlayerInput> {
         if n.kind == GITHUB { github = true }
         if n.kind == DATA { data = true }
     }
-    if audio { inputs.push(.System); inputs.push(.Test) }
+    if audio {
+        inputs.push(.System)
+        if share_music { inputs.push(.ShareMusic) }
+        inputs.push(.Test)
+    }
     if mic_node(p,true) { inputs.push(.Mic) }
     if has_cursor(p) { inputs.push(.Cursor) }
     if has_typing(p) { inputs.push(.Typing) }
@@ -47,7 +53,7 @@ priv fn player_sources(p: Patch) -> Vec<PlayerInput> {
     move inputs
 }
 priv fn player_status(s: State) -> PlayerStatus {
-    PlayerStatus { source:s.audio.source,system:s.audio.phase,mic:mic_selected(s),
+    PlayerStatus { source:s.audio.source,system:s.audio.phase,mic:mic_selected(s),music:s.audio.share_savers,covered:s.audio.keep_covered,
         microphone:if s.audio.source == .Microphone { s.audio.phase } else { s.mic.phase },
         typing:s.keys.enabled,mouse:s.mouse.enabled,socket:s.socket.enabled,connected:s.socket.connected,midi:s.midi.enabled,midi_sources:s.midi.sources,
         data:s.live.has_data,github:s.live.has_github,agents:s.activity.enabled,sharing:s.activity.share_savers,demo:s.agent_demo }
@@ -72,6 +78,7 @@ priv fn player_capture_label(name:str,active:bool,phase:Capture,sleeping:bool) -
 priv fn input_label(id: PlayerInput,t: PlayerStatus,sleeping:bool = false) -> str {
     match id {
         .System => player_capture_label("system audio",t.source == .System,t.system,sleeping)
+        .ShareMusic => music_share_label(t.music)
         .Test => if t.source == .Test { "Stop test bands" } else { "Play test bands" }
         .Mic => player_capture_label("microphone",t.mic,t.microphone,sleeping)
         .Cursor => if t.mouse { "Stop cursor" } else { "Enable cursor" }
@@ -86,9 +93,10 @@ priv fn input_label(id: PlayerInput,t: PlayerStatus,sleeping:bool = false) -> st
 }
 
 priv fn player_switch(mut s: State,id: PlayerInput) {
-    if !player_sources(s.patch).contains(id) { return }
+    if !player_sources(s.patch,can_share_music(s)).contains(id) { return }
     match id {
         .System => choose_audio(mut s,if s.audio.source == .System && s.audio.phase != .Failed { .Off } else { .System })
+        .ShareMusic => request_music_share(mut s)
         .Test => choose_audio(mut s,if s.audio.source == .Test { .Off } else { .Test })
         .Mic => toggle_mic(mut s)
         .Cursor => choose_cursor(mut s,!s.mouse.enabled)
@@ -101,6 +109,15 @@ priv fn player_switch(mut s: State,id: PlayerInput) {
         .Demo => choose_activity(mut s,if s.agent_demo { 0 } else { 1 })
     }
     s.dirty = true
+}
+
+// A covered wallpaper has no scene frames to time its analyzer against.
+// Use one continuous clock for visible, occluded and windowed playback.
+priv fn player_music_tick(mut tap:Tap,mut s:State,mut music:SaverMailbox,requested:bool,now:u64,mut last:u64) needs { Sound,Metal,Gestures,std.Unsafe,SaverMeterHost } {
+    let dt=std.u64.saturating_sub(now,last).to_f32()*0.000000001
+    last=now
+    audio_tick(mut tap,mut s,now,clamp(dt,0.0,0.25))
+    if requested {saver_music_send(mut music,s.audio,now)}
 }
 
 priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,SaverMeterHost,std.sys.Process,ui.WindowHost,ui.MacUnsafeHost,Gestures,Desktop,
@@ -139,11 +156,14 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,S
     let activity = McpBridge {}
     defer mcp_close(move activity)
     let relay = SaverMailbox {}
-    defer saver_unlisten(mut relay,SAVER_REQUEST)
+    defer saver_disconnect(mut relay,SAVER_REQUEST,SAVER_LEVELS)
+    let music = SaverMailbox {}
+    defer saver_disconnect(mut music,MUSIC_REQUEST,MUSIC_LEVELS)
     let agent_last = std.perf.now_ns()
     let feeds = Feeds {}
     defer stop_feeds(mut feeds)
     let last = std.perf.now_ns()
+    let last_audio = last
     while s.popped {
         let pool = Metal.push()
         defer Metal.pop(pool)
@@ -161,13 +181,13 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,S
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,64)
             let held = w.clock.hidden.is_some()
             let step = wait_wallpaper(mut w,mut v,mut s,mut events,root)
-            if step==.SaveSaver || s.io==SHARE_SAVER {
+            if step==.SaveSaver || s.io==SHARE_SAVER || s.io==SHARE_MUSIC {
                 if step==.SaveSaver {wallpaper_saver(binary,s.patch,name)} else {confirm_saver_share(mut s)}
                 last=std.perf.now_ns()
             }
             if held && (step == .Frame || step == .Window) {
                 last = std.perf.now_ns()
-                resume_wall_inputs(mut s,mut tap,mut mic,mut midi,last)
+                resume_wall_inputs(mut s,mut tap,mut mic,mut midi,last,w.clock.music)
             }
             if step == .Window || step == .Quit {
                 end_wallpaper_menu(w.menu)
@@ -182,21 +202,26 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,S
                 s.dirty = true
                 continue
             }
+            let mark=std.perf.now_ns()
+            let requested=step!=.Frame && saver_music_requested(mut music,s.audio,s.paused,mark)
+            w.clock.music=w.clock.hidden.is_some() && wall_music(s.audio,s.paused,w.awake,requested)
             if step == .Sleep || step == .Present {
-                idle_wallpaper(mut s,mut tap,mut mic,mut midi)
+                idle_wallpaper(mut s,mut tap,mut mic,mut midi,w.clock.music)
                 if step == .Present && displayed_image(gpu).is_some() && !present_wallpaper(mut v,gpu,picture_ratio(s.patch)) {
                     end_wallpaper_menu(w.menu)
                     release_viewer(move v)
                     return 3
                 }
             }
+            if w.clock.music && step!=.Frame {
+                player_music_tick(mut tap,mut s,mut music,requested,mark,mut last_audio)
+            }
             wallpaper = .Some(move w)
             viewer = .Some(move v)
             if step != .Frame {
                 // A covered desktop can stop rendering without starving the
-                // hook socket or keeping audio, MIDI or the GPU running.
+                // hook socket. Only explicitly requested system levels run.
                 if s.activity.enabled || activity.listener.is_some() || relay.owner.is_some() {
-                    let mark=std.perf.now_ns()
                     let _=sample_agents(mut s,mut activity,mark,std.u64.saturating_sub(mark,agent_last).to_f32()*0.000000001)
                     agent_last=mark
                     saver_publish(mut relay,s.activity,mark)
@@ -204,6 +229,7 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,S
                 continue
             }
         }
+        if s.io == SHARE_MUSIC { confirm_saver_share(mut s); last=std.perf.now_ns() }
         if s.io == 3 || s.io == 4 { feed_dialog(mut feeds,mut s); last = std.perf.now_ns() }
         let now = std.perf.now_ns()
         if wallpaper is .Some(w) { last = wall_frame_start(w.clock,now,last) }
@@ -220,7 +246,8 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,S
         agent_last=now
         saver_publish(mut relay,s.activity,now)
         mic_tick(mut mic,mut s,now,dt)
-        audio_tick(mut tap,mut s,now,dt)
+        let requested=saver_music_requested(mut music,s.audio,s.paused,now)
+        player_music_tick(mut tap,mut s,mut music,requested,now,mut last_audio)
         tick_scene(mut s,mut metrics,mut history,mut ram,now,last,dt)
         last = now
         // The window stays in Auto. A wallpaper has its own local
