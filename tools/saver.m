@@ -6,7 +6,7 @@
 #import <dlfcn.h>
 #include "saver.h"
 
-static char sessionKey, imageKey;
+static char sessionKey, imageKey, pendingKey;
 // The system host can retain full-size views without calling stopAnimation.
 // A dismissal is only a stop hint. Never exit the host or act on its payload.
 static NSString *const dismissal = @"com.apple.screensaver.willstop";
@@ -32,10 +32,14 @@ static void parent(ScreenSaverView *view, SEL sel) {
     ((void (*)(id, SEL))method)(view, sel);
 }
 
-static void start(ScreenSaverView *view, SEL sel) {
-    if (session(view)) return;
+static void openSession(ScreenSaverView *view, BOOL lowPower) {
     const char *path = module().resourcePath.fileSystemRepresentation;
-    uint64_t width = 0, height = 0;
+    // Pass actual pixels, including Retina backing scale. Blood chooses
+    // the render budget and returns the bitmap size for this particular view.
+    NSSize size = [view convertRectToBacking:view.bounds].size;
+    BOOL full = !view.isPreview && !lowPower && view.window && size.width >= 1 && size.height >= 1
+        && size.width <= 16384 && size.height <= 16384;
+    uint64_t width = full ? llround(size.width) : 0, height = full ? llround(size.height) : 0;
     uint64_t handle = path ? vessel_saver_open(path, view.isPreview, &width, &height) : 0;
     if (handle) {
         NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
@@ -50,17 +54,28 @@ static void start(ScreenSaverView *view, SEL sel) {
         [image release];
     }
     if (!session(view)) { view.needsDisplay = YES; return; }
+}
+
+static void start(ScreenSaverView *view, SEL sel) {
+    if (session(view) || objc_getAssociatedObject(view, &pendingKey)) return;
+    BOOL lowPower = NSProcessInfo.processInfo.lowPowerModeEnabled;
+    // A host may start its timer before assigning the screen. Wait for
+    // backing pixels instead of locking the view to the small fallback.
+    if (!view.isPreview && !lowPower && (!view.window || NSIsEmptyRect(view.bounds)))
+        objc_setAssociatedObject(view, &pendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    else openSession(view, lowPower);
     if (!view.isPreview) [NSDistributedNotificationCenter.defaultCenter addObserver:view
         selector:sel_registerName("vesselDismissed:") name:dismissal object:nil
         suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
-    view.animationTimeInterval = NSProcessInfo.processInfo.lowPowerModeEnabled ? 1 : 1.0 / 15;
+    view.animationTimeInterval = lowPower ? 1 : 1.0 / 15;
     parent(view, sel);
 }
 
 static void stop(ScreenSaverView *view, SEL sel) {
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:view name:dismissal object:nil];
+    objc_setAssociatedObject(view, &pendingKey, nil, OBJC_ASSOCIATION_ASSIGN);
     uint64_t handle = session(view);
     if (handle) {
-        [NSDistributedNotificationCenter.defaultCenter removeObserver:view name:dismissal object:nil];
         objc_setAssociatedObject(view, &sessionKey, nil, OBJC_ASSOCIATION_ASSIGN);
         objc_setAssociatedObject(view, &imageKey, nil, OBJC_ASSOCIATION_ASSIGN);
         vessel_saver_close(handle);
@@ -69,6 +84,10 @@ static void stop(ScreenSaverView *view, SEL sel) {
 }
 
 static void animate(ScreenSaverView *view, SEL sel) {
+    if (objc_getAssociatedObject(view, &pendingKey) && view.window && !NSIsEmptyRect(view.bounds)) {
+        objc_setAssociatedObject(view, &pendingKey, nil, OBJC_ASSOCIATION_ASSIGN);
+        openSession(view, NO);
+    }
     uint64_t handle = session(view);
     if (!handle) return;
     @autoreleasepool {
@@ -82,6 +101,18 @@ static void animate(ScreenSaverView *view, SEL sel) {
 
 static void draw(ScreenSaverView *view, SEL sel, NSRect dirty) {
     NSBitmapImageRep *image = objc_getAssociatedObject(view, &imageKey);
+    // The preview host can ask for a still before starting its timer.
+    // The first completed Metal frame replaces the clear bitmap with
+    // opaque RGBA pixels. Resolve the poster from this plug-in's bundle.
+    if (view.isPreview && (!image || !image.bitmapData[3])) {
+        NSImage *poster = [module() imageForResource:@"thumbnail"];
+        if (poster) {
+            CGFloat fit = MAX(NSWidth(view.bounds) / poster.size.width, NSHeight(view.bounds) / poster.size.height);
+            NSRect frame = NSMakeRect(0, 0, fit * poster.size.width, fit * poster.size.height);
+            [poster drawInRect:SSCenteredRectInRect(frame, view.bounds)];
+            return;
+        }
+    }
     if (!image) {
         [NSColor.blackColor setFill];
         NSRectFill(dirty);

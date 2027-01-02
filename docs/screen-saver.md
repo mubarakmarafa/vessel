@@ -11,6 +11,14 @@ Apple documents [Lock Screen as one way to start a screen saver on macOS 27](htt
 
 Create the saver locally on the intended Apple Silicon Mac. It has a local ad hoc signature. For another Mac, send the editable `.vessel` project and export it there. The screen saver can display embedded artwork, labels and images to anyone nearby. Pick a scene you are comfortable showing in public.
 
+### Picture quality and thumbnails
+
+Preview 28 uses the display’s backing pixels to size the full-screen scene. The largest scene is 2304 × 1440, up from 1152 × 720. A 4K or 5K display still shows an enlarged picture. The small Settings preview and Low Power Mode keep their lighter settings.
+
+A new export includes standard and Retina thumbnails. Vessel renders a sample frame with simulated inputs. It never takes a screenshot or records your current audio or agent activity to make the image. The preview can show the still while it starts. Finder and some versions of System Settings can still show a generic icon in their lists. Use a distinct name for each board.
+
+If you update Vessel, repeat steps 2 and 3 to pick up the new engine and preview images. You can switch back to the old saver in System Settings.
+
 ### Follow music
 
 1. Update to Preview 27 or later. Open **Examples → Visuals → Night Swim**. Play music on this Mac. Choose **Audio → System audio**, allow capture if prompted and check that the meters move. Bass, mids and treble each drive a separate wake.
@@ -50,12 +58,12 @@ vessel=Vessel.app/Contents/MacOS/vessel
 tools/saver.sh --test "$run/Blue Hour.saver" "$run/Ember.saver"
 ```
 
-Use trusted, animated fixtures. The harness verifies signatures, loads the plug-ins into one process and runs both preview and full modes in hidden windows. It compares the view's own pixels before and after Apple's timer fires, then checks detachment, stop, a late tick and restart. A static board will fail the motion check. `blood test -k 'screen saver'` also checks the clock across simulated display sleep and suspension.
+Use trusted, animated fixtures. The harness verifies signatures, loads the plug-ins into one process and runs both preview and full modes in hidden windows. It checks the 90 × 58 and 180 × 116 thumbnails and draws the still before playback. It compares the view's pixels before and after Apple's timer fires, then checks detachment, stop, a late tick and a restart before a window is attached. A static board will fail the motion check. `blood test -k 'screen saver'` also checks the clock across simulated display sleep and suspension.
 
 ## How the bundle works
 
 [Apple's Screen Saver framework](https://developer.apple.com/documentation/screensaver) looks up a named Objective-C subclass of `ScreenSaverView` as the bundle loads. Blood's C exports need a caller. The small loader in `tools/saver.m` registers the subclass at load time and bridges the AppKit timer and bitmap. Each export uses a unique principal class and resolves its own resources. Two previews with the same class name can otherwise both show the first board.
 
-`screen_saver.blood` owns a separate renderer per view. It reads the bundled `Board.vessel`, evaluates the graph and uses the same Metal shaders as the player. It renders into a reusable target at up to 15 fps, or 1 fps when started in Low Power Mode. Frames stop advancing while the display is [inactive](https://developer.apple.com/documentation/coregraphics/cgdisplayisactive(_:)). The system controls display sleep.
+`screen_saver.blood` owns a separate renderer per view. It reads the bundled `Board.vessel`, evaluates the graph and uses the same Metal shaders as the player. It renders into a reusable target at up to 15 fps, or 1 fps when started in Low Power Mode. The last Metal pass crops to the board’s aspect ratio and fills the display without stretching. The readback bitmap can match up to 6144 × 3456 pixels without making every effect run at that resolution. An allocation failure retries with the earlier, smaller target. Frames stop advancing while the display is [inactive](https://developer.apple.com/documentation/coregraphics/cgdisplayisactive(_:)). The system controls display sleep.
 
 To rebuild only the arm64 bundle executable, run `tools/saver.sh --engine .build/lockscreen/VesselSaver` after the pinned Blood dependencies are cached. Blood 0.0.26 cannot embed framework link flags in a static archive. The builder stages the pinned Blood sources without the desktop window host, links the required Apple frameworks into the plug-in and checks its imports for unexpected device, network or window APIs.

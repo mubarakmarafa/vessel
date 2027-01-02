@@ -24,17 +24,41 @@ priv fn app_badge(original: image.Image) -> Option<image.Image> {
     .Some(image.Image { w:1024,h:1024,pixels:move out })
 }
 
-priv fn frame_icon(p: Patch) -> Option<image.Image> needs { Metal } {
-    let .Some(img) = snapshot_pixels(p,1.5,Signals { seconds:1.5 }) else { return .None }
+// Use the same centre fill as playback for square icons and wide saver
+// thumbnails. Never squeeze a portrait scene into a landscape thumbnail.
+priv fn player_crop(img:image.Image,wide:u64,tall:u64) -> image.Image {
     let w = img.w.to_u64()
     let h = img.h.to_u64()
-    let side = if w < h { w } else { h }
-    let square = std.Vec.filled<u8>(side*side*4,0)
-    for y in 0..side {
-        let src = ((y+(h-side)/2)*w+(w-side)/2)*4
-        for x in 0..side*4 { square[y*side*4+x] = img.pixels[src+x] }
+    let cw = if w*tall>h*wide {(h*wide+tall/2)/tall} else {w}
+    let ch = if w*tall<h*wide {(w*tall+wide/2)/wide} else {h}
+    let pixels = std.Vec.filled<u8>(cw*ch*4,0)
+    for y in 0..ch {
+        let src = ((y+(h-ch)/2)*w+(w-cw)/2)*4
+        for x in 0..cw*4 { pixels[y*cw*4+x] = img.pixels[src+x] }
     }
-    .Some(image.Image { w:side.to_u32(),h:side.to_u32(),pixels:move square })
+    image.Image { w:cw.to_u32(),h:ch.to_u32(),pixels:move pixels }
+}
+
+priv fn frame_icon(p: Patch) -> Option<image.Image> needs { Metal } {
+    let .Some(img) = snapshot_pixels(p,1.5,Signals { seconds:1.5 }) else { return .None }
+    .Some(player_crop(img,1,1))
+}
+
+// Render both ScreenSaver thumbnail scales from one isolated frame. The
+// export never samples the live desktop, music, or the user's agents.
+priv fn saver_art(stage:str,p:Patch) -> bool needs {std.sys.Fs,Metal} {
+    let time:f32 = 1.5
+    let live = Signals {seconds:time,local_seconds:63000,agents:demo_agents(time),cpu:0.38,gpu:0.42}
+    test_bands(mut live,6.08)
+    let .Some(img) = snapshot_pixels(p,time,live) else {return false}
+    let art = player_crop(img,90,58)
+    let resources = "$stage/Contents/Resources"
+    for scale in [1u32,2] {
+        let suffix = if scale==2 {"@2x"} else {""}
+        let thumb = image.resample(art,90*scale,58*scale,.Lanczos) ?? return false
+        if !player_png("$resources/thumbnail$suffix.png",thumb) {return false}
+    }
+    true
 }
 
 priv fn icon_art(path: str) -> Option<image.Image> needs { std.sys.Fs } {

@@ -1714,7 +1714,14 @@ kernel void finish(texture2d<float> src, texture2d<float> history,
         // The standard MCP proof uses exactly two source pixels per axis.
         float2 source=float2(src.get_width(),src.get_height());
         float2 target=float2(dst.get_width(),dst.get_height());
-        float stride=min(source.x/target.x,source.y/target.y);
+        // A saver can fill the backing bitmap in this pass. Crop to
+        // the board's authored frame before filling the display.
+        float2 frame=source;
+        if(params.strength>0.) {
+            frame.x=min(source.x,source.y*params.strength);
+            frame.y=frame.x/params.strength;
+        }
+        float stride=min(frame.x/target.x,frame.y/target.y);
         float2 at=source*.5+(p-target*.5)*stride;
         float3 rgb = saturate(src.sample(s,at).rgb);
         float3 srgb = select(1.055*pow(rgb,float3(1.0/2.4))-.055,12.92*rgb,rgb<=.0031308);

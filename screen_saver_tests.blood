@@ -1,5 +1,66 @@
 namespace vessel
 
+test "each saver fits Retina pixels without making every simulation layer display sized" {
+    let preview = saver_size(true,3024,1964,1.6)
+    assert preview.span==384 && preview.bitmap.width==384 && preview.bitmap.height==240
+    let saving = saver_size(false,0,0,1.6)
+    assert saving.span==1152 && saving.bitmap.width==1152 && saving.bitmap.height==720
+    let retina = saver_size(false,3024,1964,1.6)
+    assert retina.span==2304 && retina.bitmap.width==3024 && retina.bitmap.height==1964
+    let hd = saver_size(false,1920,1080,1.6)
+    assert hd.span==1920 && hd.bitmap.width==1920 && hd.bitmap.height==1080
+    let portrait = saver_size(false,1080,1920,format_ratio(6))
+    assert portrait.span==2304 && portrait.bitmap.width==1080 && portrait.bitmap.height==1920
+    assert portrait.framing==format_ratio(6)
+    let external = saver_size(false,6016,3384,format_ratio(2))
+    assert external.span==2304 && external.bitmap.width==6016 && external.bitmap.height==3384
+    let large = saver_size(false,7680,4320,format_ratio(2))
+    assert large.span==2304 && large.bitmap.width==2304 && large.bitmap.height==987 && large.framing==0.0
+    assert saver_size(false,16385,900,1.6).bitmap.width==1152
+    assert saver_size(false,320,0,1.6).bitmap.height==720
+}
+
+test "portrait and landscape saver posters keep the centre without distorting it" {
+    let tall = image.Image {w:90,h:120,pixels:std.Vec.filled<u8>(90*120*4,0)}
+    tall.pixels[(31*90+6)*4]=231
+    let wide = player_crop(tall,90,58)
+    assert wide.w==90 && wide.h==58 && wide.pixels[6*4]==231
+    let square = player_crop(wide,1,1)
+    assert square.w==58 && square.h==58 && square.pixels[0]==0
+    let strip = image.Image {w:120,h:58,pixels:std.Vec.filled<u8>(120*58*4,0)}
+    strip.pixels[(12*120+15)*4+1]=167
+    let poster = player_crop(strip,90,58)
+    assert poster.w==90 && poster.h==58 && poster.pixels[12*90*4+1]==167
+}
+
+@timeout(ms:30000)
+test "saver export writes real PNG thumbnails at both system scales from an isolated board" {
+    provide {std.sys.Host,Metal,std.mem.Arena} {
+        if !surface_test_device() {return}
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let contents = dir.join("Contents")?
+        std.sys.Fs.create_dir_mode(contents,0o700)?
+        std.sys.Fs.create_dir_mode("$contents/Resources",0o700)?
+        let p = lightwell()
+        let original = encode_patch(p)
+        assert saver_art(dir.path(),p)
+        assert encode_patch(p)==original
+        for scale in [1u32,2] {
+            let suffix = if scale==2 {"@2x"} else {""}
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$contents/Resources/thumbnail$suffix.png",200000)?
+            let img = image.decode(bytes.view_of(),image.Caps.default())?
+            assert img.w==90*scale && img.h==58*scale
+            let lit:u64=0
+            for i in 0..(img.pixels.len()/4) {
+                assert img.pixels[i*4+3]==255
+                if img.pixels[i*4]>20 || img.pixels[i*4+1]>20 || img.pixels[i*4+2]>20 {lit+=1}
+            }
+            assert lit>30
+        }
+    }
+}
+
 test "screen saver freezes on display sleep and never integrates a suspended host" {
     let clock = SaverClock {}
     assert saver_tick(mut clock,4000000000,true)==0
@@ -40,6 +101,21 @@ test "screen saver loads only a playable bundled board, checks buffers and retir
         assert pixels[3]==255
         saver_close(handle)
         assert !saver_frame(handle,true,mut pixels.slice_mut(0,size))
+        // Exercise both aligned and odd row strides, including the final
+        // byte, without allowing the renderer to write past the bitmap.
+        for w in [1280u64,997] {
+            width=w
+            height=701
+            let full=saver_open(path,false,mut width,mut height)
+            assert full!=0 && width==w && height==701
+            let length=width*height*4
+            let data=std.Vec.filled<u8>(length+1,37)
+            assert saver_frame(full,true,mut data.slice_mut(0,length))
+            assert data[3]==255 && data[length-1]==255 && data[length]==37
+            assert saver_frame(full,true,mut data.slice_mut(0,length))
+            assert data[length]==37
+            saver_close(full)
+        }
         assert project_read(board,PROJECT_LIMIT)==.Some(project.clone())
     }
 }

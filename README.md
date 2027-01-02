@@ -16,7 +16,13 @@ Drag **Tool calls** onto the mountains and watch the sun race over the peaks. Or
 
 **Making a heavy scene?** Open the top-left menu and choose **Timing & quality**. Auto adjusts the live picture for smoother motion. Choose Full for the finest detail or Eco for 30 fps. [How playback works](docs/preview-20.md)
 
-## New in Preview 27 · Music for screen savers
+## New in Preview 28 · Sharper screen savers
+
+Your Mac’s screen size now sets the render resolution. Large displays get up to four times the scene pixels of Preview 27. Low Power Mode keeps the smaller render. Each new export also includes two sizes of preview artwork drawn from the board.
+
+**Already have a saver?** Open the original board, choose **☰ → Make a player… → Screen saver → Save Screen Saver…** and give the new copy a different name. Open it in Finder and [select it in System Settings](docs/screen-saver.md#set-it-up). An existing saver keeps the engine it shipped with.
+
+## Preview 27 · Music for screen savers
 
 Open **Examples → Visuals → Night Swim** and play music on your Mac. In Vessel choose **Audio → System audio → Share with savers… → Share Meters**. Leave Vessel running. [Save and install a fresh screen saver](docs/screen-saver.md#follow-music) to see bass, mids and treble stir three separate wakes. The saver receives numbers only. The microphone stays private.
 

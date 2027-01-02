@@ -21,6 +21,18 @@ static size_t changed(NSData *a, NSData *b) {
     return count;
 }
 
+// Read each representation independently. NSImage normally combines the
+// two, which would mask an accidental copy of the 1x file at both scales.
+static BOOL artwork(NSBundle *bundle) {
+    for (int scale = 1; scale <= 2; ++scale) {
+        NSURL *url = [bundle URLForResource:(scale == 1 ? @"thumbnail" : @"thumbnail@2x") withExtension:@"png"];
+        NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
+        NSBitmapImageRep *bitmap = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
+        if (bitmap.pixelsWide != 90*scale || bitmap.pixelsHigh != 58*scale) return NO;
+    }
+    return YES;
+}
+
 static BOOL exercise(Class cls, BOOL preview) {
     NSRect frame = NSMakeRect(0, 0, 320, 200);
     NSWindow *window = [[NSWindow alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless
@@ -29,6 +41,10 @@ static BOOL exercise(Class cls, BOOL preview) {
     window.contentView = view;
     if (!view || !window.screen || view.isPreview != preview) return NO;
     NSData *empty = picture(view);
+    if (preview && !changed(empty, [NSMutableData dataWithLength:empty.length])) {
+        fprintf(stderr, "Missing still before the first preview frame.\n");
+        return NO;
+    }
     [view startAnimation];
     [view animateOneFrame];
     NSData *first = picture(view);
@@ -52,7 +68,13 @@ static BOOL exercise(Class cls, BOOL preview) {
     }
     [view animateOneFrame];
     if (view.isAnimating || changed(empty, picture(view))) return NO;
+    if (!preview) window.contentView = nil;
     [view startAnimation];
+    if (!preview) {
+        [view animateOneFrame];
+        if (changed(empty, picture(view))) return NO;
+        window.contentView = view;
+    }
     [view animateOneFrame];
     BOOL restarted = changed(empty, picture(view)) > 0;
     [view stopAnimation];
@@ -71,6 +93,10 @@ int main(int argc, char **argv) {
             if (![cls isSubclassOfClass:ScreenSaverView.class] ||
                 ![NSStringFromClass(cls) isEqual:[bundle objectForInfoDictionaryKey:@"NSPrincipalClass"]]) return 3;
             printf("%s\n", class_getName(cls));
+            if (!artwork(bundle)) {
+                fprintf(stderr, "Missing or incorrectly sized screen saver thumbnails.\n");
+                return 5;
+            }
             if (!exercise(cls, YES) || !exercise(cls, NO)) {
                 fprintf(stderr, "Expected an animated board, a clean stop and a successful restart.\n");
                 return 4;

@@ -47,14 +47,30 @@ priv fn captured_pixels(gpu:Renderer,plan:Plan,size:Size3) -> Option<image.Image
 // A screen saver keeps the target and encodes this pass in its existing
 // frame, avoiding a texture allocation and another GPU wait on every tick.
 @derive(Copy)
-priv struct CaptureTarget { size:Size3, rgba:Obj }
+priv struct CaptureTarget { size:Size3, rgba:Obj, framing:f32=0.0, mapped:u64=0 }
 
-priv fn capture_target(device:Obj,size:Size3) -> Option<CaptureTarget> needs {Metal} {
+// A full-screen saver reads this texture on every tick. Lay it out in
+// display order once so Metal doesn't have to untile megapixels per frame.
+priv fn linear_capture(device:Obj,desc:Obj,size:Size3,framing:f32) -> Option<CaptureTarget> needs {Metal} {
+    let alignment = Metal.rowAlignment(device,70)
+    let stride = size.width*4
+    if alignment==0 || stride%alignment!=0 {return .None}
+    let .Some(buffer) = Metal.scratch(device,stride*size.height,0) else {return .None}
+    defer Metal.release(buffer)
+    let .Some(rgba) = Metal.bufferTexture(buffer,desc,0,stride) else {return .None}
+    // The texture keeps its backing buffer alive until the target is freed.
+    .Some(CaptureTarget {size,rgba,framing,mapped:Metal.contents(buffer)})
+}
+
+priv fn capture_target(device:Obj,size:Size3,framing:f32=0.0) -> Option<CaptureTarget> needs {Metal} {
     let desc = Metal.descriptor(Metal.textureClass(),70,size.width,size.height,false) // RGBA8Unorm
     Metal.usage(desc,SHADER_WRITE)
     Metal.storage(desc,0)
+    if framing>0.0 && linear_capture(device,desc,size,framing) is .Some(target) {
+        return .Some(target)
+    }
     let .Some(rgba) = Metal.texture(device,desc) else { return .None }
-    .Some(CaptureTarget {size,rgba})
+    .Some(CaptureTarget {size,rgba,framing})
 }
 
 priv fn encode_capture(gpu:Renderer,cb:Obj,src:Obj,plan:Plan,target:CaptureTarget) needs {Metal} {
@@ -63,7 +79,7 @@ priv fn encode_capture(gpu:Renderer,cb:Obj,src:Obj,plan:Plan,target:CaptureTarge
     Metal.bind(c,src,0)
     Metal.bind(c,src,1)
     Metal.bind(c,target.rgba,2)
-    Metal.computeParams(c,Uniforms { operation: 99.0, ..plan.uniforms },48,0)
+    Metal.computeParams(c,Uniforms { operation: 99.0, strength: target.framing, ..plan.uniforms },48,0)
     Metal.computeParams(c,plan.uniforms,48,1)
     Metal.dispatch(c,target.size,Size3 { width: 16, height: 16 })
     Metal.end(c)
@@ -72,6 +88,10 @@ priv fn encode_capture(gpu:Renderer,cb:Obj,src:Obj,plan:Plan,target:CaptureTarge
 priv fn read_capture(target:CaptureTarget,mut pixels:[u8]) needs {Metal} {
     let size = target.size
     assert pixels.len()==size.width*size.height*4
+    if target.mapped!=0 {
+        let _=Metal.copyPixels(mut pixels,target.mapped,pixels.len())
+        return
+    }
     Metal.readback(target.rgba,mut pixels,size.width*4,Region { width: size.width,height: size.height },0)
 }
 

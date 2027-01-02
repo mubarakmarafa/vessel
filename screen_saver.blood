@@ -34,16 +34,50 @@ priv fn dispose_saver(move saver:Saver) needs {Metal,SaverMeterHost} {
     close_gpu(move gpu)
 }
 
+// Render the authored frame, then fill the display with a centred crop.
+// A 5K display must not allocate 5K copies of every intermediate layer.
+@derive(Copy)
+priv struct SaverSize { span:u64, bitmap:Size3, framing:f32=0.0 }
+
+priv fn saver_size(preview:bool,width:u64,height:u64,ratio:f32) -> SaverSize {
+    let span = if preview {MONITOR_GRID.width} else {1152u64}
+    if !preview && width>=320 && height>=200 && width<=16384 && height<=16384 {
+        let visible = viewer_size(width.to_f32(),height.to_f32(),true,ratio)
+        let sensor = source_size(visible.w,ratio)
+        span = clamp(std.f32.ceil(sensor.w/16.0)*16.0,1152.0,2304.0).to_u64()
+        // The final Metal pass handles scaling up to 6K. For larger
+        // surfaces leave the last stretch to AppKit and bound readback.
+        if width<=6144 && height<=6144 && width*height<=6144*3456 {
+            return SaverSize {span,bitmap:Size3 {width,height},framing:ratio}
+        }
+    }
+    let crop = viewer_size(span.to_f32(),(span*5/8).to_f32(),false,ratio)
+    SaverSize {span,bitmap:Size3 {width:(crop.w+0.5).to_u64(),height:(crop.h+0.5).to_u64()}}
+}
+
+priv linear struct SaverSurface {gpu:Renderer,output:CaptureTarget}
+
+priv fn saver_surface(base:Renderer,preview:bool,size:SaverSize) -> Option<SaverSurface> needs {Metal} {
+    let .Some(gpu) = monitor_gpu(base,!preview,size.span) else {return .None}
+    let .Some(output) = capture_target(gpu.device,size.bitmap,size.framing) else {close_gpu(move gpu);return .None}
+    .Some(SaverSurface {gpu:move gpu,output})
+}
+
 priv fn start_saver(resources:str,preview:bool,mut width:u64,mut height:u64) -> u64 needs {Metal,Metrics,SaverMeterHost,std.sys.Fs} {
     let .Some(board) = read_project("$resources/Board.vessel") else {return 0}
     if !playable(board) {return 0}
     let .Some(base) = open_gpu(if preview {1} else {2}) else {return 0}
     defer close_gpu(move base)
-    let .Some(gpu) = monitor_gpu(base,!preview,preview_width(3)) else {return 0}
-    let crop = viewer_size(gpu.grid.width.to_f32(),gpu.grid.height.to_f32(),false,picture_ratio(board))
-    width = (crop.w+0.5).to_u64()
-    height = (crop.h+0.5).to_u64()
-    let .Some(output) = capture_target(gpu.device,Size3 {width,height}) else {close_gpu(move gpu);return 0}
+    let ratio = picture_ratio(board)
+    let size = saver_size(preview,width,height,ratio)
+    let surface = if saver_surface(base,preview,size) is .Some(fitted) {move fitted} else {
+        if preview || (size.span==1152 && size.framing==0.0) {return 0}
+        size = saver_size(false,0,0,ratio)
+        saver_surface(base,false,size) ?? return 0
+    }
+    let SaverSurface {gpu,output} = move surface
+    width = size.bitmap.width
+    height = size.bitmap.height
     let inputs=open_saver_inputs(board)
     let saver = Saver {gpu:move gpu,output,board:move board,inputs:move inputs}
     match std.hot.try_box_new(move saver) {
