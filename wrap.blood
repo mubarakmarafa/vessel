@@ -88,12 +88,6 @@ priv fn playable(p: Patch) -> bool {
     plan.warning == ""
 }
 
-priv fn wrap_player(binary: str,source: str,dest: str,opts: WrapOptions) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Random,Documents,Metal } {
-    if !board_file(source) { return "Choose a saved .vessel file." }
-    let .Some(p) = read_project(source) else { return "Could not read a valid Vessel project." }
-    write_player(binary,p,dest,opts)
-}
-
 // Both the agent and the Save panel use exactly the same validation, bundle
 // layout, signing check and exclusive final rename. No player can overwrite a file.
 priv fn write_player(binary: str,p:Patch,dest:str,opts:WrapOptions) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Random,Documents,Metal } {
@@ -236,10 +230,12 @@ priv fn wrap_cli(binary: str) -> u8 needs { std.sys.Env,std.sys.Stdio,std.sys.Fs
     }
     let cwd = std.sys.cwd() ?? return 2
     let dest = if output.starts_with("/") { output.clone() } else { std.path.join(cwd,output) }
-    let issue = wrap_player(binary,source,dest,opts)
+    if !board_file(source) { std.sys.Stdio.write_out("Choose a saved .vessel file.\n") ?? (); return 3 }
+    let .Some(p) = read_project(source) else { std.sys.Stdio.write_out("Could not read a valid Vessel project.\n") ?? (); return 3 }
+    let issue = write_player(binary,p,dest,opts)
     if !issue.is_empty() { std.sys.Stdio.write_out("$issue\n") ?? (); return 3 }
     let signer = if opts.identity == "adhoc" { "Ad hoc" } else { "Apple Development" }
-    let hint = if dest.ends_with(".saver") { "Open the saver in Finder to install it. For live meters, choose Share with savers under Audio → System audio or Agent activity → Listen, then leave Vessel running." }
+    let hint = if dest.ends_with(".saver") { saver_setup_text(saver_guide_inputs(p)) }
         else if opts.wallpaper { "Use the picture frame in the menu bar for quality, inputs, pause, window or quit." } else { "Hover at top right for controls." }
     std.sys.Stdio.write_out("Created $dest for this Mac. $signer signature verified. $hint\n") ?? ()
     0

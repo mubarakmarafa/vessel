@@ -521,6 +521,7 @@ priv struct State {
     copy_prompt: u8 = 0
     prompt: PromptGoal = .Agent
     has_saver: bool = false
+    saver_guide: SaverGuide = SaverGuide {}
     agent: AgentChange = AgentChange {}
     agent_unavailable: bool = false
     agent_reverted: Option<u64> = .None
@@ -1364,6 +1365,8 @@ priv fn open_example(mut s: State,name: str,w: f32,h: f32,agent: bool) {
 }
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Only return to setup when it opened this particular input panel.
+    if s.menu != 3 && s.menu != 9 { s.saver_guide.back = false }
     if s.menu == VALUE_MENU {
         if !s.amount.remote || msg is .Escape {value_input(mut s,move msg)}
         return move cmds
@@ -1471,7 +1474,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     if !(msg is .Pointer) && !(msg is .Slider) && s.action != .Idle { cancel(mut s) }
     if !(msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) { s.picker = NONE }
     if !(msg is .Pointer || msg is .Escape) { s.studio = NONE; s.zoom_id = NONE }
-    if !(msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .MacLink || msg is .Collection || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ShareMusic || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Quality || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
+    let reveal = msg is .File(action,_,_) && action == REVEAL_SAVER
+    if !(reveal || msg is .Pointer || msg is .Menu || msg is .Ports || msg is .AgentMode || msg is .MacLink || msg is .Collection || msg is .Browse || msg is .GalleryHover || msg is .GalleryDrag || msg is .Purpose || msg is .AudioMode || msg is .ShareMusic || msg is .ToggleMic || msg is .Response || msg is .Flow || msg is .Scale || msg is .Seek || msg is .Period || msg is .Quality || msg is .Loop || msg is .Rewind || msg is .Escape) { s.menu = 0 }
     if !(msg is .Pointer) { s.note = ""; stop_flow(mut s); s.build = Assembly {} }
     if s.palette && !(msg is .Search || msg is .Choose || msg is .Nodes || msg is .Insert || msg is .Pointer || msg is .Escape || msg is .Hex || msg is .ApplyHex) {
         s.palette = false
@@ -1511,6 +1515,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         }
         .GalleryDrag(ev) => if s.menu == 1 { drag_gallery(mut s.gallery,gallery_box(s.viewport.x,s.viewport.y,gallery_count(s.gallery)),ev) }
         .Menu(id) => {
+            if id == SAVER_GUIDE_MENU && !s.saver_guide.back && s.menu != SAVER_WALL_GUIDE { s.saver_guide = SaverGuide {} }
+            s.saver_guide.back = s.menu == SAVER_GUIDE_MENU && (id == 3 || id == 9)
             s.menu = if s.menu == id { 0 } else { id }
             if s.menu != 0 { s.controls = false }
             if s.menu == PROJECTS_MENU { project_command(mut s,.Show(.Boards)) }
@@ -1638,7 +1644,8 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
             if !was_open && s.palette { cmds.focus(query_id()) }
         }
         .Escape => {
-            if s.menu != 0 { s.menu = 0 }
+            if s.saver_guide.back { s.menu = SAVER_GUIDE_MENU; s.saver_guide.back = false }
+            else if s.menu != 0 { s.menu = 0 }
             else if s.studio != NONE { s.studio = NONE }
             else if s.picker != NONE { s.picker = NONE }
             else if !was_idle && scene_enabled(s) { return move cmds }

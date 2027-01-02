@@ -4,10 +4,15 @@ Apple documents [Lock Screen as one way to start a screen saver on macOS 27](htt
 
 ## Set it up
 
+**Saving, installing and sharing are separate steps.** The file holds a copy of the graph. You choose whether the running app sends music or agent levels to the saver. The clock and built-in Mac meters work on their own.
+
 1. Open a playable board in Preview 26 or later. To try a quiet bay that lights up as your agents work, choose **Examples → Visuals → Night Watch**.
 2. Choose **☰ → Make a player… → Screen saver → Save Screen Saver…**. Give the export a new name. The file includes the current board, so later edits require another export.
 3. Open the saved `.saver` in Finder and install it for your account. On macOS 27 choose **System Settings → Wallpaper → Screen Saver → Custom**. Look under **Other** for the name you picked. On earlier versions, search System Settings for **Screen Saver**.
-4. Preview it first. With the display awake, choose **Apple menu → Lock Screen** to check how your Mac presents it. The saver cannot replace the login window, keep the display awake or change when your Mac requires a password.
+4. For a reactive board, [enable music](#follow-music) or [connect an agent](#show-agent-activity) below. For both, turn on each switch separately.
+5. Preview it first. With the display awake, choose **Apple menu → Lock Screen** to check how your Mac presents it. The saver cannot replace the login window, keep the display awake or change when your Mac requires a password.
+
+The new **Setup & live inputs** guide appears after export. Use **Show in Finder** to find the file. Reopen the guide from **☰ → Make a player… → Screen saver** with the original board open. Select **Audio** or **Agent activity** to change a setting, then **‹ Saver setup** to check the status. On builds through Preview 28, use the menus below directly.
 
 Create the saver locally on the intended Apple Silicon Mac. It has a local ad hoc signature. For another Mac, send the editable `.vessel` project and export it there. The screen saver can display embedded artwork, labels and images to anyone nearby. Pick a scene you are comfortable showing in public.
 
@@ -21,16 +26,31 @@ If you update Vessel, repeat steps 2 and 3 to pick up the new engine and preview
 
 ### Follow music
 
-1. Update to Preview 27 or later. Open **Examples → Visuals → Night Swim**. Play music on this Mac. Choose **Audio → System audio**, allow capture if prompted and check that the meters move. Bass, mids and treble each drive a separate wake.
-2. In that same Audio panel, choose **Share with savers… → Share Meters**. Leave Vessel running and playback unpaused. Only one app needs to share music.
-3. Follow [Set it up](#set-it-up) above to export a new copy of your music board, then preview it in System Settings. Each export carries its own engine. Updating Vessel leaves existing exports unchanged.
-4. For a standalone wallpaper, export it again with Preview 27 or later. You can quit the editor and use the wallpaper’s picture frame menu instead. Choose **Enable system audio → Share Music Meters with Savers… → Share Meters**. Leave the wallpaper running. It can supply the saver while the desktop is covered, even with **Keep Audio Active When Covered** off.
+Try **Examples → Visuals → Night Swim**. Bass, mids and treble each drive a separate wake. [Save and install](#set-it-up) a copy with Preview 27 or later, then choose **one** sender.
+
+**From Vessel**
+
+1. Play music on this Mac. In Vessel, open **Audio → System audio** and allow access if asked. Look for **Receiving audio** and moving meters.
+2. In the same Audio panel, choose **Share with savers… → Share Meters**. When the button says **Stop sharing with savers**, sharing is on.
+3. Keep Vessel open and unpaused. Preview the saver in System Settings. Pause the song and play it again. The three wakes should fade and return.
+
+**With Vessel closed**
+
+1. From the same board choose **☰ → Make a player… → Wallpaper → Save Wallpaper App…**. Open the exported application. You can now quit Vessel.
+2. Click the wallpaper's picture frame in the menu bar. Choose **Enable system audio**, grant access if asked and check for **Live** while a song plays.
+3. In that menu choose **Share Music Meters with Savers… → Share Meters**. Keep the wallpaper running. It can send levels on demand with **Keep Audio Active When Covered** off.
 
 The sender shares volume, bass, mids, treble, 12 frequency levels, beat strength, beat age and tempo with savers that ask for them. No sound, track information, microphone readings or simulated test bands are sent. Apps in this Mac login session can observe or imitate the numbers. Music and agent sharing have separate switches. A board can use both.
 
 **Stop sharing with savers** in the editor or **Stop Sharing Music Meters** in the wallpaper stops the relay. Pausing suspends sharing. Changing the audio source, restarting the input or quitting the sender resets it. If the sender disappears, readings clear in under a second of active playback. A wave already in motion can take longer to settle.
 
-If the water stays still, check for **Receiving audio** in Vessel or **Live** in the wallpaper. The audio app must keep playing when you lock the Mac. Check that the new saver is selected, the screen is awake and you enabled sharing in the running app.
+**If the water stays still**
+
+| What you see | What to check |
+| --- | --- |
+| No levels in the sender | Play music on this Mac. Use **System audio**. Check capture permission for the app you actually have open, then restart the input. |
+| Levels in the sender only | Confirm **Share Meters** in the same app after restarting the input or reopening the app. Select the newly exported saver. Updating Vessel does not update an installed saver. |
+| It works in preview only | Keep the display awake and check that the music app continues playing when locked. Use a player that keeps playing in the background. |
 
 ### Show agent activity
 

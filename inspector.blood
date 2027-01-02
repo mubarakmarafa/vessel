@@ -376,7 +376,9 @@ priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
     let levels = if source == .Test { s.live } else { s.audio.levels }
     v.col("monitor",ui.Box { w: .Fixed(320.0),pad: ui.Insets.all(6.0),gap: 8.0 }) { v =>
         v.row("header",ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
-            heading(mut v,"title","Audio input",15.0)
+            if s.saver_guide.back {
+                button(mut v,"back","‹  Saver setup",124.0,.Menu(SAVER_GUIDE_MENU),false)
+            } else { heading(mut v,"title","Audio input",15.0) }
             let status = if source == .Test { "Simulated" } else if source == .Off { "Off" } else {
                 match phase {
                     .Start | .Waiting => "Waiting for input"
@@ -421,8 +423,8 @@ priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
         }
         v.rect("line",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style { bg: .Some(rgb(72,72,74)) }) })
         if source == .Off {
-            label(mut v,"about","Use Mac playback or your default microphone.",ink(),12.5)
-            label(mut v,"hint","Test bands runs silently. No audio is saved.",muted(),12.5)
+            label(mut v,"about",if s.saver_guide.back {"Choose System audio and allow access."} else {"Use Mac playback or your default microphone."},ink(),12.5)
+            label(mut v,"hint",if s.saver_guide.back {"Then Share with savers… → Share Meters."} else {"Test bands runs silently. No audio is saved."},muted(),12.5)
         } else if source == .Test {
             label(mut v,"about","Silent demo   ·   Bass, mids, highs, then all",ink(),12.5)
             label(mut v,"hint",if s.paused { "Resume Vessel to run the demo." } else { "Choose a live input to follow sound." },muted(),12.5)
@@ -466,6 +468,7 @@ priv fn audio_panel(s: State, mut v: ui.View<Msg>) {
                 else if sharing && s.paused { "Resume playback to share music levels." }
                 else if sharing && extra { "Sharing system levels only. The mic stays private." }
                 else if sharing { "Sharing music levels. Keep Vessel running." }
+                else if share && s.saver_guide.back { "Select Share with savers… then Share Meters." }
                 else if extra { "Playback drives the bands. Mic has its own node." }
                 else if s.paused && phase != .Failed { "Nodes paused. Resume Vessel to update them." }
                 else if phase == .Live || phase == .Start || phase == .Waiting { "Off stops listening for all audio nodes." }
@@ -489,6 +492,7 @@ priv fn top_menu(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
     if s.menu == 1 { gallery(s,w,h,mut v); return }
     if s.menu==MAC_SCOPE_MENU {machine_menu(s,w,h,mut v);return}
     if s.menu == 9 { activity_panel(s,w,h,mut v); return }
+    if s.menu == SAVER_GUIDE_MENU || s.menu == SAVER_WALL_GUIDE { saver_guide_panel(s,w,h,mut v); return }
     if s.menu == 8 { group_sheet(s,w,h,mut v); return }
     let x = if s.menu == SOCKET_MENU || s.menu == 7 || s.menu==CURSOR_MENU { (w-316.0)*0.5 } else if s.menu >= 4 { 18.0 } else { w-358.0 }
     let panel = v.style(ui.Style { bg: .Some(rgb(35,35,36)), border: .Some(rgb(80,80,84)), border_w: 1.0 })

@@ -16,11 +16,9 @@ priv fn player_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
         if s.has_saver {button(mut v,"saver","Screen saver",120.0,.Purpose(.Saver),saver)}
     }
     if saver {
-        let sources=player_sources(s.patch)
-        let music=sources.contains(.System)
-        let agents=sources.contains(.Agents)
-        label(mut v,"scope",if music && agents {"Share from Audio and Agent activity."} else if music {"Audio → System audio → Share with savers…"} else {"Plays when macOS starts your screen saver."},ink(),12.5)
-        label(mut v,"duration",if music {"Keep Vessel running for live meters."} else if agents {"Share meters from Agent activity → Listen."} else {"Mac meters stay live. Capture stays off."},muted(),12.5)
+        let inputs = saver_guide_inputs(s.patch)
+        label(mut v,"scope",saver_overview(inputs),ink(),12.5)
+        button(mut v,"guide","Setup & live inputs  ›",308.0,.Menu(SAVER_GUIDE_MENU),false)
         button(mut v,"make","Save Screen Saver…",308.0,.File(SAVE_PLAYER,w,h),true)
         return
     }
@@ -51,8 +49,12 @@ priv fn save_player(mut s:State,binary:str,path:str) needs { std.sys.Fs,std.sys.
     let wall = s.prompt == .Wallpaper
     let issue = write_player(binary,s.patch,dest,WrapOptions {wallpaper:wall})
     if !issue.is_empty() { s.note = issue.clone(); return }
-    s.note = if saver { "Screen saver saved  ·  Open it to install" }
-        else if wall { "Wallpaper saved  ·  Open it to start" } else { "Player saved  ·  Open it to play" }
+    if saver {
+        s.saver_guide = SaverGuide { path:dest.clone() }
+        s.menu = SAVER_GUIDE_MENU
+        return
+    }
+    s.note = if wall { "Wallpaper saved  ·  Open it to start" } else { "Player saved  ·  Open it to play" }
 }
 
 priv fn player_destination(name:str,saver:bool) -> Option<str> needs { Files,DataHost,Metal } {

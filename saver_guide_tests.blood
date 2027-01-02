@@ -1,0 +1,87 @@
+namespace vessel
+
+test "saver setup follows the actual board inputs and distinguishes mic nodes from a band source" {
+    let swim = saver_guide_inputs(night_swim())
+    assert swim.music && !swim.agents && !swim.mic
+    let watch = saver_guide_inputs(night_watch())
+    assert watch.agents && !watch.music && !watch.mic
+    let plain = saver_guide_inputs(Patch {nodes:[node(CPU,0.0,0.0)]})
+    assert plain == SaverGuideInputs {}
+    assert !saver_setup_text(plain).contains("Share Meters")
+    assert !wallpaper_saver_steps(plain).contains("picture frame")
+    let local = saver_guide_inputs(Patch {nodes:[node(MICROPHONE,0.0,0.0),node(WEBSOCKET,0.0,0.0)]})
+    assert local.mic && local.other && !local.music && !local.agents
+    let text = saver_setup_text(local)
+    assert text.contains("Microphone") && text.contains("MIDI") && !text.contains("Share Meters")
+    let mixed = saver_guide_inputs(Patch {nodes:[node(SPECTRUM,0.0,0.0),node(AGENT_WORK,0.0,0.0)]})
+    assert mixed.music && mixed.agents && !mixed.mic && !mixed.other
+    let desktop = wallpaper_saver_steps(mixed)
+    assert desktop.contains(wall_music_title(false)) && desktop.contains(saver_menu_title(false))
+    assert desktop.contains("Share Meters") && desktop.contains("quit Vessel")
+    assert !wallpaper_saver_steps(watch).contains(wall_music_title(false))
+    assert !wallpaper_saver_steps(swim).contains(saver_menu_title(false))
+    let guide = saver_prompt("/tmp/Vessel.app/Contents/MacOS/vessel","/tmp/Swim",swim)
+    assert guide.contains("Audio → System audio") && guide.contains("Share with savers… → Share Meters")
+    assert !guide.contains("Listen for agents") && guide.contains("Never enable")
+}
+
+test "saver setup returns to the saved file without arming either sender or touching the board" {
+    let s = State {patch:night_swim(),has_saver:true,prompt:.Saver,menu:SAVER_GUIDE_MENU,
+        saver_guide:SaverGuide {path:"/tmp/Example.saver"}}
+    let saved = encode_patch(s.patch)
+    let _ = on(mut s,.Menu(SAVER_WALL_GUIDE),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Menu(SAVER_GUIDE_MENU),ui.Cmds.new<Msg>())
+    assert s.saver_guide.path=="/tmp/Example.saver" && !s.saver_guide.back
+    for menu in [3u8,9u8] {
+        let _ = on(mut s,.Menu(menu),ui.Cmds.new<Msg>())
+        assert s.menu==menu && s.saver_guide.back && s.io==0
+        let _ = on(mut s,.Menu(SAVER_GUIDE_MENU),ui.Cmds.new<Msg>())
+        assert s.menu==SAVER_GUIDE_MENU && !s.saver_guide.back
+        let _ = on(mut s,.Menu(menu),ui.Cmds.new<Msg>())
+        let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+        assert s.menu==SAVER_GUIDE_MENU && s.saver_guide.path=="/tmp/Example.saver"
+    }
+    let _ = on(mut s,.File(REVEAL_SAVER,960.0,540.0),ui.Cmds.new<Msg>())
+    assert s.menu==SAVER_GUIDE_MENU && s.io==REVEAL_SAVER
+    s.io=0
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.menu==0
+    let _ = on(mut s,.Menu(3),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Escape,ui.Cmds.new<Msg>())
+    assert s.menu==0 && !s.saver_guide.back
+    let _ = on(mut s,.Purpose(.Saver),ui.Cmds.new<Msg>())
+    let _ = on(mut s,.Menu(SAVER_GUIDE_MENU),ui.Cmds.new<Msg>())
+    assert s.menu==SAVER_GUIDE_MENU && s.saver_guide.path.is_empty()
+    assert s.audio.source==.Off && !s.activity.enabled && !s.activity.share_savers && !s.audio.share_savers
+    assert s.io==0 && encode_patch(s.patch)==saved && s.undo.is_empty()
+}
+
+test "saver setup distinguishes listening from sharing and handles quiet and paused sources" {
+    let s = State {patch:night_swim(),has_saver:true}
+    let both = SaverGuideInputs {music:true,agents:true}
+    assert saver_share_step(s,both).contains("each panel")
+    for mode in [AudioSource.Off,.Test,.Microphone] {
+        choose_audio(mut s,mode)
+        assert saver_audio_hint(s).contains("System audio")
+    }
+    choose_audio(mut s,.System)
+    s.audio.phase=.Live
+    assert saver_audio_hint(s).contains("still off")
+    s.audio.share_savers=true
+    assert saver_audio_hint(s).contains("Sharing on") && saver_share_step(s,both).contains("Agent activity")
+    assert saver_agent_hint(s).contains("Listen")
+    choose_activity(mut s,2)
+    assert saver_agent_hint(s).contains("still off")
+    s.activity.share_savers=true
+    assert saver_agent_hint(s).contains("Waiting for an agent")
+    assert !saver_share_step(s,both).contains("Share Meters")
+    s.audio.phase=.Silent
+    assert saver_audio_hint(s).contains("Play music")
+    s.paused=true
+    assert saver_audio_hint(s).contains("Resume")
+    s.paused=false
+    s.audio.phase=.Failed
+    assert saver_audio_hint(s).contains("access") && saver_share_step(s,both).contains("In Audio")
+    choose_audio(mut s,.Off)
+    assert s.activity.share_savers && !s.audio.share_savers
+}

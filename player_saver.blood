@@ -76,7 +76,7 @@ priv fn saver_manifest(name:str,id:str) -> str {
 """
 }
 
-priv fn saver_prompt(binary:str,folder:str) -> str {
+priv fn saver_prompt(binary:str,folder:str,inputs:SaverGuideInputs) -> str {
     let exe = shell_path(binary)
     let doc = shell_path("$folder/Board.vessel")
     let preview = shell_path("$folder/Preview.png")
@@ -86,7 +86,10 @@ Make a local macOS screen saver from my Vessel board. Keep the board ($doc) and 
 Choose a short, descriptive filename using the preview or my brief. Create it in my home folder unless I requested another destination. Use a new name. Do not overwrite an existing file. Substitute an absolute path for the placeholder.
 $exe wrap $doc "PATH/Name.saver"
 
-Check it with /usr/bin/codesign --verify --strict. After verification, remove only the two temporary handoff files and their empty folder. Tell me where the .saver is and how to open it in Finder and select it in System Settings. Leave installation, locking the screen and all settings to me. Mention that the scene is visible to passersby. Mac meters work directly. For music use Audio → System audio → Share with savers. For agent meters use Agent activity → Listen → Share with savers. Leave Vessel running. Never enable either for me. The saver does not capture audio or mic input. A screen saver does not replace the password prompt.
+Check it with /usr/bin/codesign --verify --strict. After verification, remove only the two temporary handoff files and their empty folder. Tell me where the .saver is. Leave installation, locking the screen and all settings to me. Never enable capture or sharing for me. Mention that the scene is visible to passersby. Mac meters work directly. A screen saver does not replace the password prompt.
+
+Give me the following setup instructions for this board.
+${saver_setup_text(inputs)}
 """
 }
 
@@ -99,7 +102,7 @@ priv fn wallpaper_saver(binary:str,p:Patch,name:str) needs { Files,DataHost,Meta
     defer Metal.release(alert)
     DataHost.title(alert,wall_text(if issue.is_empty() { "Screen saver saved" } else { "Couldn’t save screen saver" }))
     DataHost.info(alert,wall_text(if issue.is_empty() {
-        "Open the saved file to install it for your user. Choose it in System Settings.\n\n$path"
+        "${wallpaper_saver_steps(saver_guide_inputs(p))}\n\n$path"
     } else { issue.clone() }))
     let _ = DataHost.button(alert,wall_text("OK"))
     let _ = Files.run(alert)
