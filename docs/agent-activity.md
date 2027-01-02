@@ -6,7 +6,7 @@ The demo runs on a repeatable eight-second clock. It opens no listener. To conne
 
 ### Listen in more than one app
 
-Point each local hook at the **updated editor executable**. You need only one hook for each event. In the new build, the editor and up to eight new players can listen at the same time, with a separate slot for one older export. Starting or quitting one leaves the other listeners alone. If two older copies still conflict, export one of them again. Check hooks that call a renamed or moved app.
+Point each local hook at the **updated editor executable**. You need only one hook for each event. From Preview 29, the editor and up to eight new players can listen at the same time, with a separate slot for one older export. Starting or quitting one leaves the other listeners alone. If two older copies still conflict, export one of them again. Check hooks that call a renamed or moved app.
 
 For a saver that works with both apps closed, use [Background meters](screen-saver.md#background-meters). It listens for local hooks independently. The editor still owns remote links. Switch off each listener separately or remove the hook to stop the events at their source.
 

@@ -9,7 +9,7 @@ Apple documents [Lock Screen as one way to start a screen saver on macOS 27](htt
 1. Open a playable board in Preview 26 or later. To try a quiet bay that lights up as your agents work, choose **Examples → Visuals → Night Watch**.
 2. Choose **☰ → Make a player… → Screen saver → Save Screen Saver…**. Give the export a new name. The file includes the current board, so later edits require another export.
 3. Open the saved `.saver` in Finder and install it for your account. On macOS 27 choose **System Settings → Wallpaper → Screen Saver → Custom**. Look under **Other** for the name you picked. On earlier versions, search System Settings for **Screen Saver**.
-4. If you want music or agent activity, [set up Background meters](#background-meters) once in a build that includes it. You can also share [music](#follow-music) or [agent activity](#show-agent-activity) temporarily from a running app.
+4. In Preview 29 or later, [set up Background meters](#background-meters) once for music or local agent activity. You can also share [music](#follow-music) or [agent activity](#show-agent-activity) temporarily from a running app.
 5. Preview it first. With the display awake, choose **Apple menu → Lock Screen** to check how your Mac presents it. The saver cannot replace the login window, keep the display awake or change when your Mac requires a password.
 
 The new **Setup & live inputs** guide appears after export. Use **Show in Finder** to find the file. Reopen the guide from **☰ → Make a player… → Screen saver** with the original board open. Choose **Background**, **Vessel** or **Wallpaper**. These are alternatives. The guide shows the inputs this particular board uses. On builds through Preview 28, use the menus below directly.
@@ -26,7 +26,7 @@ If you update Vessel, repeat steps 2 and 3 to pick up the new engine and preview
 
 ### Background meters
 
-The new build includes **Vessel Meters**, a small menu bar app. It starts at login only after you enable an input. Neither the editor nor a wallpaper needs to be running. These settings apply to every compatible saver in this login session, across all projects.
+Preview 29 includes **Vessel Meters**, a small menu bar app. It starts at login only after you enable an input. Neither the editor nor a wallpaper needs to be running. These settings apply to every compatible saver in this login session, across all projects.
 
 1. Put the new **Vessel.app** in Applications and open **☰ → Background meters…**. You can also reach it from the setup guide after saving. If you don't see this command, open the packaged editor. Older versions and the bare command-line build don't include the helper.
 2. For **Night Swim**, play a song on this Mac. Choose **Enable music… → Enable Music** and allow system audio access. Look for **Music detected** during the 15-second check. **Check music** repeats it. The helper stops analyzing when the check ends unless a saver is requesting levels.
