@@ -125,9 +125,20 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
     } else if name == "Caldera" {
         live.cpu=0.72*ease(0.5-0.5*std.f32.cos(1.9*elapsed))
     } else if name == "Night Swim" {
+        // The full-band follower selects the musical scene. Keep a soft
+        // floor between beats so hovering never cuts back to an empty bay.
+        let beat=elapsed*1.8+0.14
         live.listening=true
-        live.bass=0.51*std.f32.pow(std.f32.max(0.0,std.f32.cos(elapsed*4.5)),7.0)
-        live.treble=0.16*(1.0+std.f32.sin(elapsed*7.0))
+        live.bpm=108.0
+        live.beat_age=(beat-std.f32.floor(beat))/1.8
+        live.beat=std.f32.exp(-live.beat_age*5.5)
+        let bass=0.12+0.50*live.beat
+        let mid=0.29+0.15*std.f32.cos(beat*3.1415926)
+        let high=0.24+0.15*std.f32.sin(beat*6.2831853)
+        live.bass=bass
+        live.mid=mid
+        live.treble=high
+        live.spectrum=spectrum_snapshot([bass,bass,bass,mid,mid,mid,mid,mid,mid,high,high,high])
     } else if name == "Crossfade" {
         live.midi=MidiFrame {ready:true,simulated:true}
         let mix=0.5-0.5*std.f32.cos(1.48*elapsed+1.34)
@@ -192,7 +203,7 @@ priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width
     let .Some(patch) = study_copy(name,library) else { return .None }
     let live = gallery_sample(name,time)
     let plan=live_plan(patch,time,live)
-    if plan.tide.is_some() {
+    if has_tide(plan) {
         let wake:Vec<LayerHistory>=[]
         defer release_layers(wake)
         if !gallery_water(mut gpu,mut wake,patch,plan,live) {return .None}
@@ -442,7 +453,7 @@ priv fn example_hint(name: str) -> str {
         "Loom" => "Agents"
         "Cardinal" => "Tool calls"
         "After Hours" => "SVG + audio"
-        "Night Swim" => "Touch + bass + treble"
+        "Night Swim" => "Music + touch + sky"
         "Ink Bloom" => "Bass + touch"
         "Incense" => "Typing + touch"
         "Caldera" => "CPU + touch"

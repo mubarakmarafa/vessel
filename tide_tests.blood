@@ -362,35 +362,56 @@ test "A file-mode still replays the wired sweep on a fresh GPU without inventing
     }
 }
 
-test "Night Swim fuses direct water stages and preserves their sockets, grouping and controls" {
+test "Night Swim keeps three musical currents separate from a fourth hand wake" {
     let .Some(p)=decode_patch(encode_patch(night_swim())) else {assert false;return}
-    assert p.nodes.len()==15 && p.groups.len()==2 && p.nodes[p.active].kind==OUTPUT
+    assert p.groups.len()==6 && p.nodes[p.active].kind==OUTPUT && p.nodes[p.active].src==47
+    let quiet=live_plan(p,2.28,Signals {})
+    let .Some(hand)=quiet.tide else {assert false;return}
+    assert quiet.warning.is_empty() && has_tide(quiet) && hand.node==92 && hand.sweep<0.0
+    assert (hand.sky_time-413.0/1440.0).abs()<0.0001 && hand.stars==0.0
+
+    let live=gallery_sample("Night Swim",gallery_time("Night Swim"))
+    let music=live_plan(p,2.28,live)
+    assert music.warning.is_empty() && has_tide(music) && stacked_bays(music)==4 && music.branches.len()==2
+    for elapsed in [0.5f32,1.82,3.1,5.7,7.82] {
+        let t=gallery_time("Night Swim")+elapsed
+        assert stacked_bays(live_plan(p,t,gallery_sample("Night Swim",t)))==4
+    }
+    apply_contact(mut music,TideTouch {source:92,serial:1,down:true})
+    let .Some(wake)=music.branches[0].tide else {assert false;return}
+    assert wake.touch.down && wake.node==hand.node && wake.pitch==hand.pitch && wake.yaw==hand.yaw
+    assert wake.stars>0.0 && wake.sky_time==hand.sky_time
+    let mix=music.branches[1]
+    let .Some(bass)=mix.branches[0].branches[0].tide else {assert false;return}
+    let .Some(mids)=mix.branches[0].branches[1].tide else {assert false;return}
+    let .Some(highs)=mix.branches[1].tide else {assert false;return}
+    assert bass.node==11 && mids.node==29 && highs.node==38
+    for swimmer in [bass.clone(),mids.clone(),highs.clone()] {
+        assert !swimmer.touch.down && swimmer.sweep>=0.0 && swimmer.strike>0.0 && swimmer.shimmer>0.0
+        assert swimmer.sky_time==wake.sky_time && swimmer.stars==wake.stars
+        assert swimmer.pitch==wake.pitch && swimmer.yaw==wake.yaw
+    }
+}
+
+test "Night Swim's bass branch exposes each fused water stage as its own texture" {
+    let p=night_swim()
     let chain=[2u64,3,7,8,11]
+    let live=Signals {listening:true,bass:0.5}
     for i in 0..chain.len {
         let id=chain[i]
-        let node=p.nodes[id]
-        assert water_kind(node.kind) && output_type(node.kind)==.Texture
-        assert mcp_kind(title(node.kind))==node.kind
-        assert compatible(p,id,p.active,0)
-        if i>0 {assert node.src==chain[i-1] && compatible(p,chain[i-1],id,0)}
-        if i<4 {assert node.signal!=NONE && p.nodes[node.signal].pinned && compatible(p,node.signal,id,2)}
+        let n=p.nodes[id]
+        assert water_kind(n.kind) && output_type(n.kind)==.Texture
+        assert mcp_kind(title(n.kind))==n.kind && compatible(p,id,p.active,0)
+        if i>0 {assert n.src==chain[i-1] && compatible(p,chain[i-1],id,0)}
+        assert n.signal!=NONE && compatible(p,n.signal,id,2)
+        p.nodes[p.active].src=id
+        let view=live_plan(p,1.5,live)
+        let .Some(t)=view.tide else {assert false;return}
+        assert view.warning.is_empty() && t.node==id && t.stage==n.kind
+        assert view.branches.is_empty() && view.passes.is_empty()
+        assert t.sweep>0.0 && t.strike>0.0 && (t.shimmer>0.0)==(i>=3)
     }
     assert !compatible(p,1,3,0) && !compatible(p,1,7,1) && !compatible(p,7,8,1)
-    let a=live_plan(p,1.5,Signals {listening:true,bass:0.5,treble:0.3})
-    assert a.warning.is_empty() && a.branches.len()==0 && a.passes.len()==0
-    let .Some(program)=a.tide else {assert false;return}
-    assert program.stage==PLANKTON && program.sweep>0.0 && program.strike>0.8 && program.shimmer>0.5
-    assert (program.force-0.9984).abs()<0.002 && (program.sensitivity-0.992).abs()<0.002
-    assert (program.afterglow-1.02).abs()<0.002 && (program.density-1.0044).abs()<0.002
-    // Cutting the observation point back to any individual stage gives a
-    // usable texture, including a sparkle-only pass without the coastline.
-    for id in chain {
-        p.nodes[p.active].src=id
-        let view=live_plan(p,1.5,Signals {})
-        let .Some(t)=view.tide else {assert false;return}
-        assert view.warning.is_empty() && t.node==id && t.stage==p.nodes[id].kind
-        assert t.sweep>0.0 && t.strike==0.0 && t.shimmer==0.0
-    }
 }
 
 test "Plankton manual input gives a released wake 105 fixed steps before the sweep resumes" {

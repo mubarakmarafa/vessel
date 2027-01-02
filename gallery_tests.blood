@@ -124,15 +124,20 @@ test "the featured boards keep captions clear of every other card" {
         let .Some(p) = preset(name) else { assert false; return }
         let s = State { patch: move p }
         fit(mut s,1360.0,790.0)
-        // Preserve a legible full card in the default window, with
-        // at least 44.8pt horizontally or 32pt vertically between cards.
+        // The six rows of the authored Night Swim board still show the
+        // full controls on a 1360pt window. Check the larger view as well.
+        assert on_board(s) && s.scale >= OVERVIEW_ZOOM
+        if name=="Night Swim" {
+            assert s.scale>=0.35
+            fit(mut s,1512.0,900.0)
+        }
         assert on_board(s) && s.scale >= 0.40
         let captions: u64 = 0
         for i in 0..s.patch.nodes.len() {
             let .Some(a) = visible_rect(s,i) else { continue }
             if s.patch.nodes[i].kind == NOTE {
                 let note = note_at(s.patch,i)
-                assert !note.title.is_empty() && !note.text.is_empty() && note.text.len <= 105
+                assert !note.title.is_empty() && !note.text.is_empty() && board_copy(s,i).is_empty()
                 captions += 1
             }
             for j in 0..i {
@@ -141,6 +146,41 @@ test "the featured boards keep captions clear of every other card" {
             }
         }
         assert captions == 2
+    }
+}
+
+// Check the four lines that readers see at fit, including font-size
+// rounding. A byte limit alone can miss a clipped last word.
+priv fn check_gallery_notes(s: State,mut v:ui.View<Msg>) {
+    let count=0u64
+    for i in 0..s.patch.nodes.len() {
+        if s.patch.nodes[i].kind!=NOTE {continue}
+        let note=note_at(s.patch,i)
+        let (_,rows)=note_text(mut v,note.text,s.scale,(NOTE_W-34.0)*s.scale,4)
+        assert rows.len()>0 && !rows[rows.len()-1].ends_with("…")
+        count+=1
+    }
+    assert count==2
+}
+
+test "featured notes fit in full on the initial board" {
+    provide { Metal, ui.WindowHost, ui.MacUnsafeHost } {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() { return }
+        let shell=ui.Window.open(480.0,270.0,"Vessel",.Dark,.Headless {scale:.Retina2x})
+        defer shell.close()
+        assert shell.is_open()
+        for name in preset_names() {
+            let .Some(p)=preset(name) else { assert false; return }
+            let s=State {patch:move p}
+            for size in [point(1360.0,790.0),point(1512.0,900.0)] {
+                fit(mut s,size.x,size.y)
+                let scene=ui.Scene.open<Msg>(64,480.0,270.0)
+                defer scene.close()
+                let _=scene.step_host_with(s,mut shell,check_gallery_notes)
+            }
+        }
     }
 }
 

@@ -121,7 +121,7 @@ For example, on a Glacier draft with Output 15, use a separate `vessel_preview_p
 }
 ```
 
-Keep **Night Swim** freely rotatable. For the time-driven sky regression, leave the Switcher views in place and try Output `rx=-14.275`, `ry=-14.425` at 18:27 and midnight (`simulate.hour` 18.45 and 0). Expect one shoreline, the sun moving with the hills and a reflection broken up by waves. Drag sky to orbit and water to stir. A flat sunset and tint card once left a rectangle and second horizon even with the stars off.
+Keep **Night Swim** freely rotatable. Preview 25 opens at 06:53. In a test copy, set Time of Day to Live (`value=1440`) before varying `simulate.hour`. For the time-driven sky regression, leave the Switcher views in place and try Output `rx=-14.275`, `ry=-14.425` at 18:27 and midnight (`simulate.hour` 18.45 and 0). Expect one shoreline, the sun moving with the hills and a reflection broken up by waves. Drag sky to orbit and water to stir. A flat sunset and tint card once left a rectangle and second horizon even with the stars off.
 
 ### Lock framing for a deliberate single view
 
@@ -225,7 +225,9 @@ Ask `vessel_get_guide` for `{"topic":"fluids"}`. Its operations build a pool wit
 
 ## Stir a wake and switch its source
 
-Start with [Night Swim](../examples/Night%20Swim.vessel) or connect Plankton straight to Output. In the example, follow Fluid Flow → Agitation → Bioluminescence → Particle Advection → Plankton. The first four nodes have transparent outputs for compositing. A direct wire between water stages passes the simulation settings too. Keep effects after the last water node on a branch. See [controls and limits](preview-23.md).
+Start with [Night Swim](../examples/Night%20Swim.vessel). Its three musical wakes share a sky with a fourth wake for touch. A full-range Frequency Band fades in the music layers. With no music, drag through the water to stir it. Use **Audio → Test bands** to try the musical layers without capture. Press **E** for the five pinned controls.
+
+For a simpler cove, connect Plankton straight to Output. For more control, follow Fluid Flow → Agitation → Bioluminescence → Particle Advection → Plankton. The first four nodes have transparent outputs for compositing. A direct wire between water stages passes the simulation settings too. Keep effects after the last water node on a branch. See [controls and limits](preview-23.md).
 
 In Preview 24, a stronger Strike also carries a moving Sweep farther from the rock. To keep the waves rolling between songs, leave Plankton connected and drive Fluid Flow’s Force from the music through a Control with Rest level at zero.
 

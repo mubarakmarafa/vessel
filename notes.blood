@@ -154,13 +154,26 @@ priv fn note_lines(mut v: ui.View<Msg>,text: str,font: ui.Font,width: f32,limit:
     }
     move rows
 }
+// Fit boosts small type for reading. If the larger text costs the last
+// words of a caption, try the unboosted size before showing an ellipsis.
+priv fn note_text(mut v:ui.View<Msg>,text:str,z:f32,width:f32,limit:u64) -> (ui.Font,Vec<str>) {
+    let size=clamp(type_scale(z),z,1.21*z)
+    let font=ui.Font {size_pt:font_stop(15.5*size)}
+    let rows=note_lines(mut v,text,font,width,limit)
+    if size>z && rows.len()==limit && rows[limit-1].ends_with("…") {
+        let smaller=ui.Font {size_pt:font_stop(15.5*z)}
+        let fit=note_lines(mut v,text,smaller,width,limit)
+        if fit.len()<limit || !fit[limit-1].ends_with("…") {return (smaller,move fit)}
+    }
+    (font,move rows)
+}
+
 priv fn note_body(mut v: ui.View<Msg>,note: Note,z: f32) {
     let size = clamp(type_scale(z),z,1.21*z)
     let title_style = ui.Font { size_pt: font_stop(17.0*size),face: ui.FACE_SEMIBOLD }
-    let font = ui.Font { size_pt: font_stop(15.5*size) }
     let width = (NOTE_W-34.0)*z
     let head = note_lines(mut v,note.title,title_style,width,1)
-    let text = note_lines(mut v,note.text,font,width,if head.len() == 0 { 5 } else { 4 })
+    let (font,text) = note_text(mut v,note.text,z,width,if head.len() == 0 { 5 } else { 4 })
     if head.len() > 0 {
         v.row("cap",ui.Box { h: .Fixed(25.0*z),align: .Center }) { v =>
             v.text("title",head[0],v.style(ui.Style { font: title_style,color: .Some(rgb(233,233,234)) }))

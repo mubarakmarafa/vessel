@@ -215,7 +215,7 @@ For complex or interactive work, use `vessel_get_guide` with topic `performance`
 2. Repeat for every Switcher scene in its captured view. Try silence, a strong signal and a relevant live interaction where available. For a deliberately locked view, verify blocked gestures and live controls. Report which checks were simulated, live or untested.
 3. Use separate `vessel_preview_patch` requests for test angles. Branch from the clean candidate each time. Return to the intended pose and re-preview the clean candidate before committing. Keep test changes out of the user's undo history.
 
-Keep **Night Swim** freely rotatable. For the time-driven sky regression, preserve the Switcher views and try Output `rx=-14.275`, `ry=-14.425` at 18:27 and midnight (`simulate.hour` 18.45 and 0). Expect one shoreline, a sun that moves with the hills and a reflection that breaks up with the waves. A flat sunset and tint card once produced a second horizon even with stars off. Drag sky to orbit and water to stir a wake.
+Keep **Night Swim** freely rotatable. Preview 25 opens at 06:53. In a test copy, set Time of Day to Live (`value=1440`) before varying `simulate.hour`. For the time-driven sky regression, preserve the Switcher views and try Output `rx=-14.275`, `ry=-14.425` at 18:27 and midnight (`simulate.hour` 18.45 and 0). Expect one shoreline, a sun that moves with the hills and a reflection that breaks up with the waves. A flat sunset and tint card once produced a second horizon even with stars off. Drag sky to orbit and water to stir a wake.
 
 ## Iterate and hand over
 

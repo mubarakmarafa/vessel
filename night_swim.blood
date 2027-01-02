@@ -1,32 +1,120 @@
 namespace vessel
 
-// A sweep that plays even in a silent room. A finger takes over from the
-// oscillator. Bass disturbs the surface, treble catches on living cells.
+// Night Swim Horizon. Preserve the artist's original node IDs and folded
+// groups so a saved example and an MCP load address the same controls.
 priv fn night_swim() -> Patch {
-    let p=Patch {}
-    let sweep=put(mut p,Node {value:19,detail:2,..node(LFO,0.0,66.0)})
-    let bass=put(mut p,Node {value:165,..node(BASS,0.0,392.0)})
-    let flow=put(mut p,Node {src:sweep,field:bass,..node(FLUID_FLOW,0.0,0.0)})
-    let movement=put(mut p,Node {src:flow,..node(AGITATION,0.0,0.0)})
-    section(mut p,"Current",[flow,movement],[
-        port(flow,"Sweep",0),port(flow,"Strike",1),port(flow,"Force"),port(movement,"Sensitivity"),
-        port(movement,"Activity",OUTLET)])
-    fader(mut p,flow,"Force",64,156)
-    fader(mut p,movement,"Sensitivity",62,160)
+    let p = Patch { active: 12, nodes: std.Vec.filled<Node>(100,node(NONE,0.0,0.0)) }
 
-    let treble=put(mut p,Node {value:190,..node(TREBLE,472.0,668.0)})
-    let light=put(mut p,Node {src:movement,..node(BIOLUMINESCENCE,0.0,0.0)})
-    let cells=put(mut p,Node {src:light,field:treble,..node(PARTICLE_ADVECTION,0.0,0.0)})
-    section(mut p,"Living light",[light,cells],[
-        port(light,"Activity",0),port(cells,"Shimmer",1),port(light,"Afterglow"),port(cells,"Sparks"),
-        port(cells,"Water",OUTLET)])
-    fader(mut p,light,"Afterglow",60,170)
-    fader(mut p,cells,"Sparks",62,162)
+    // Bass, mids and treble each have their own sweep, strike and light.
+    p.nodes[1] = Node { kind:BASS,x:40.0,y: -230.0,value:226 }
+    p.nodes[4] = Node { kind:CONTROL,x: -796.0,y: -626.0,value:95,src:1,group:1,pinned:true }
+    store_note(mut p,4,Note { title:"Bass" })
+    p.nodes[15] = Node { kind:SMOOTH,x: -426.0,y: -276.0,value:300,src:4,group:1 }
+    p.nodes[18] = Node { kind:SIGNAL_RANGE,x: -56.0,y: -276.0,value:67,detail:3,src:15,group:1 }
+    p.nodes[48] = Node { kind:SIGNAL_RANGE,x: -56.0,y: -626.0,value:74,detail:9,src:4,group:1 }
+    p.nodes[89] = Node { kind:LFO,x: -56.0,y: -976.0,value:12,detail:2,group:1 }
+    p.nodes[2] = Node { kind:FLUID_FLOW,x:314.0,y: -626.0,value:143,src:89,field:48,signal:18,group:1 }
+    p.nodes[5] = Node { kind:CONTROL,x:314.0,y: -276.0,value:82,detail:60,group:1 }
+    store_note(mut p,5,Note { title:"Sensitivity" })
+    p.nodes[3] = Node { kind:AGITATION,x:684.0,y: -626.0,value:132,src:2,signal:5,group:1 }
+    p.nodes[9] = Node { kind:CONTROL,x:684.0,y: -276.0,value:60,detail:60,group:1 }
+    store_note(mut p,9,Note { title:"Afterglow" })
+    p.nodes[7] = Node { kind:BIOLUMINESCENCE,x:1054.0,y: -626.0,value:86,src:3,signal:9,group:1 }
+    p.nodes[10] = Node { kind:CONTROL,x:1054.0,y: -276.0,value:83,detail:60,group:1 }
+    store_note(mut p,10,Note { title:"Sparks" })
+    p.nodes[8] = Node { kind:PARTICLE_ADVECTION,x:1424.0,y: -626.0,value:52,src:7,field:18,signal:10,group:1 }
+    p.nodes[16] = Node { kind:CONTROL,x:314.0,y:74.0,value:100,detail:79,src:18,group:1 }
+    store_note(mut p,16,Note { title:"Bass glow" })
+    p.groups.push(NodeGroup { id:1,name:"Bass current",collapsed:true,offset_x:126.0,offset_y:232.5,ports:[
+        port(4,"Level",0),port(4,"Bass"),port(8,"Current",OUTLET),port(16,"Glow",OUTLET) ] })
 
-    let bay=put(mut p,Node {src:cells,..node(PLANKTON,1416.0,300.0)})
-    p.active=put(mut p,Node {src:bay,..node(OUTPUT,0.0,0.0)})
-    monitor(mut p,1860.0,46.0,1016)
-    caption(mut p,0.0,690.0,"Listen to the tide","Bass makes rings. Treble lights the sparks. Unplug the LFO to stop the swimmer.")
-    caption(mut p,1380.0,650.0,"Stir the water","Tap or drag the water in Output. Lift your finger and watch the blue wake drift past the rocks.")
-    position_groups("",move p,[point(472.0,180.0),point(944.0,278.0)])
+    p.nodes[19] = Node { kind:MID,x:40.0,y:102.0,value:248 }
+    p.nodes[24] = Node { kind:CONTROL,x: -670.0,y: -27.5,value:93,src:19,group:3,pinned:true }
+    store_note(mut p,24,Note { title:"Mids" })
+    p.nodes[20] = Node { kind:SMOOTH,x: -300.0,y:322.5,value:245,src:24,group:3 }
+    p.nodes[23] = Node { kind:SIGNAL_RANGE,x:70.0,y:322.5,value:50,detail:2,src:20,group:3 }
+    p.nodes[49] = Node { kind:SIGNAL_RANGE,x:70.0,y: -27.5,value:58,detail:8,src:24,group:3 }
+    p.nodes[90] = Node { kind:LFO,x: -670.0,y: -377.5,value:10,group:3 }
+    p.nodes[21] = Node { kind:SIGNAL_RANGE,x: -300.0,y: -377.5,value:0,detail:100,src:90,group:3 }
+    p.nodes[95] = Node { kind:CONTROL,x:70.0,y: -377.5,value:65,detail:5,src:21,group:3 }
+    store_note(mut p,95,Note { title:"Mid arc" })
+    p.nodes[25] = Node { kind:FLUID_FLOW,x:440.0,y: -27.5,value:95,src:95,field:49,signal:23,group:3 }
+    p.nodes[26] = Node { kind:AGITATION,x:810.0,y: -27.5,value:99,src:25,group:3 }
+    p.nodes[27] = Node { kind:BIOLUMINESCENCE,x:1180.0,y: -27.5,value:53,src:26,group:3 }
+    p.nodes[28] = Node { kind:PARTICLE_ADVECTION,x:1550.0,y: -27.5,value:65,src:27,field:23,group:3 }
+    p.nodes[22] = Node { kind:CONTROL,x:440.0,y:322.5,value:100,detail:52,src:23,group:3 }
+    store_note(mut p,22,Note { title:"Mid glow" })
+    p.groups.push(NodeGroup { id:3,name:"Mids current",collapsed:true,offset_x:0.0,offset_y:126.0,ports:[
+        port(24,"Level",0),port(24,"Mids"),port(28,"Current",OUTLET),port(22,"Glow",OUTLET) ] })
+
+    p.nodes[6] = Node { kind:TREBLE,x:40.0,y:434.0,value:224 }
+    p.nodes[33] = Node { kind:CONTROL,x: -976.0,y:484.5,value:95,src:6,group:5,pinned:true }
+    store_note(mut p,33,Note { title:"Treble" })
+    p.nodes[30] = Node { kind:SMOOTH,x: -606.0,y:834.5,value:168,src:33,group:5 }
+    p.nodes[32] = Node { kind:SIGNAL_RANGE,x: -236.0,y:834.5,value:42,detail:2,src:30,group:5 }
+    p.nodes[50] = Node { kind:SIGNAL_RANGE,x: -236.0,y:484.5,value:49,detail:6,src:33,group:5 }
+    p.nodes[91] = Node { kind:LFO,x: -606.0,y:134.5,value:13,group:5 }
+    p.nodes[96] = Node { kind:CONTROL,x: -236.0,y:134.5,value:99,detail:27,src:91,group:5 }
+    store_note(mut p,96,Note { title:"Treble arc" })
+    p.nodes[34] = Node { kind:FLUID_FLOW,x:134.0,y:484.5,value:81,src:96,field:50,signal:32,group:5 }
+    p.nodes[35] = Node { kind:AGITATION,x:504.0,y:484.5,value:96,src:34,group:5 }
+    p.nodes[36] = Node { kind:BIOLUMINESCENCE,x:874.0,y:484.5,value:32,src:35,group:5 }
+    p.nodes[37] = Node { kind:PARTICLE_ADVECTION,x:1244.0,y:484.5,value:116,src:36,field:32,group:5 }
+    p.nodes[31] = Node { kind:CONTROL,x:134.0,y:834.5,value:100,detail:44,src:32,group:5 }
+    store_note(mut p,31,Note { title:"Treble glow" })
+    p.groups.push(NodeGroup { id:5,name:"Treble current",collapsed:true,offset_x:306.0,offset_y: -54.0,ports:[
+        port(33,"Level",0),port(33,"Treble"),port(37,"Current",OUTLET),port(31,"Glow",OUTLET) ] })
+
+    p.nodes[53] = Node { kind:BEAT,x:40.0,y:759.0,value:100 }
+    p.nodes[54] = Node { kind:ENVELOPE,x:255.0,y:736.5,value:390,detail:30,src:53,group:8 }
+    p.nodes[99] = Node { kind:CONTROL,x:625.0,y:736.5,value:100,src:54,group:8 }
+    store_note(mut p,99,Note { title:"Star pulse" })
+    p.groups.push(NodeGroup { id:8,name:"Star pulse",collapsed:true,ports:[
+        port(54,"Beat",0),port(99,"Pulse",OUTLET) ] })
+
+    p.nodes[41] = Node { kind:BAND,x:40.0,y:1020.0,value:20000,detail:20 }
+    p.nodes[83] = Node { kind:CONTROL,x:70.0,y:991.5,value:100,src:41,group:10 }
+    store_note(mut p,83,Note { title:"Sound level" })
+    p.nodes[42] = Node { kind:SMOOTH,x:440.0,y:991.5,value:800,src:83,group:10 }
+    p.nodes[43] = Node { kind:SIGNAL_RANGE,x:810.0,y:816.5,value:13,detail:1,src:42,group:10 }
+    p.nodes[44] = Node { kind:SIGNAL_RANGE,x:810.0,y:1166.5,value:1,detail:1,src:42,group:10 }
+    p.groups.push(NodeGroup { id:10,name:"Wake mix",collapsed:true,ports:[
+        port(83,"Sound",0),port(43,"Wakes",OUTLET),port(44,"Play",OUTLET) ] })
+
+    // The pinned sky opens at 06:53. All four layers share its time and star pulse.
+    p.nodes[63] = Node { kind:TIME_OF_DAY,x:440.0,y:1290.0,value:413,pinned:true }
+    p.nodes[11] = Node { kind:PLANKTON,x:498.0,y: -86.5,value:117,src:8,signal:16,group:7,rotation:packed(63),selection:packed(99) }
+    p.nodes[29] = Node { kind:PLANKTON,x:498.0,y:263.5,value:101,src:28,signal:22,group:7,rotation:packed(63),selection:packed(99) }
+    p.nodes[38] = Node { kind:PLANKTON,x:868.0,y:613.5,value:105,src:37,signal:31,group:7,rotation:packed(63),selection:packed(99) }
+    p.nodes[39] = Node { kind:COMPOSITE,x:868.0,y:71.0,value:48,detail:5,src:11,field:29,group:7 }
+    p.nodes[40] = Node { kind:COMPOSITE,x:1238.0,y:263.5,value:30,detail:5,src:39,field:38,group:7 }
+
+    // Both slots keep the hand wake. The full-band input brings in the
+    // other three currents when music starts without changing the view.
+    p.nodes[93] = Node { kind:CONTROL,x: -242.0,y:963.5,value:100,detail:60,group:7,pinned:true }
+    store_note(mut p,93,Note { title:"Splash" })
+    p.nodes[94] = Node { kind:FLUID_FLOW,x:128.0,y:963.5,value:188,signal:93,group:7 }
+    p.nodes[98] = Node { kind:CONTROL,x:128.0,y:1313.5,value:100,detail:41,src:43,group:7 }
+    store_note(mut p,98,Note { title:"Stroke light" })
+    p.nodes[92] = Node { kind:PLANKTON,x:498.0,y:963.5,value:216,src:94,signal:98,group:7,rotation:packed(63),selection:packed(99) }
+    p.nodes[46] = Node { kind:COMPOSITE,x:1608.0,y:613.5,value:72,detail:5,src:92,field:40,signal:43,group:7 }
+    p.nodes[47] = Node { kind:SWITCHER,x:1978.0,y:613.5,value:1,signal:44,group:7 }
+    plug(mut p,92,47,0,false)
+    plug(mut p,46,47,1,false)
+    let _ = restore_views(mut p,47,[SceneView { slot:0,rx: -1.975,ry:2.225 },
+        SceneView { slot:1,rx: -1.9749999,ry:2.225 }])
+    p.groups.push(NodeGroup { id:7,name:"Night Swim",collapsed:true,offset_x:126.0,offset_y: -162.0,ports:[
+        port(11,"Bass",0),port(29,"Mids",0),port(38,"Treble",0),port(92,"Stars",4),
+        port(46,"Wakes"),port(47,"Play"),port(92,"Sky time",3),port(93,"Splash"),
+        port(47,"Scene",OUTLET) ] })
+
+    p.nodes[12] = Node { kind:OUTPUT,x:1425.0,y:120.0,value:100,src:47,preview:1016 }
+    set_extra(mut p,12,Settings { x: -0.01170617,y:0.030774087,z:0.18338378,rx: -0.0811564,ry: -7.819326 })
+    p.nodes[13] = Node { kind:NOTE,x:1425.0,y: -137.0,value:0 }
+    store_note(mut p,13,Note { title:"Stir the water",
+        text:"Tap or drag across the water. Drag the sky to orbit. Splash sets the strength. The waves keep rolling between songs." })
+    p.nodes[14] = Node { kind:NOTE,x:1425.0,y:970.0,value:0 }
+    store_note(mut p,14,Note { title:"Living horizon",
+        text:"The sun follows local time. Beat lights the stars. All four water layers share the same horizon." })
+    move p
 }

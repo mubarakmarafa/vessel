@@ -12,7 +12,15 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **Making a heavy scene?** Open the top-left menu and choose **Timing & quality**. Auto adjusts the live picture for smoother motion. Choose Full for the finest detail or Eco for 30 fps. [How playback works](docs/preview-20.md)
 
-## New in Preview 24 · Currents
+## New in Preview 25 · Night Swim
+
+[![Three blue wakes curl around a rock in the first light of dawn.](docs/night-swim-horizon.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.25/Night-Swim.vessel)
+
+Open **Examples → Visuals → Night Swim**. Drag through the water to leave a trail of light. Choose **Audio → System audio** while music plays, or try **Test bands**. Bass, mids and treble send three more wakes around the rocks. Watch the stars pulse on the beat.
+
+Press **E** to adjust **Bass**, **Mids**, **Treble**, **Time of Day** and **Splash**. The board opens at 06:53. Click **Go live** on the Time of Day node to follow your Mac’s clock. [Download the editable board](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.25/Night-Swim.vessel) or [explore the water nodes](docs/mcp.md#make-it-rain).
+
+## Preview 24 · Currents
 
 [![Two streams of blue and copper ink fold into each other.](docs/ink-bloom.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.24/Currents.mp4)
 
@@ -20,15 +28,15 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 Open **Examples → Visuals → Ink Bloom**. Drag across the point where the two colours meet. Lift your finger and watch a filament of blue curl back into the copper. Press **E** to change the jet pressure and curl, or choose **Test bands** to let simulated bass push the jets together.
 
-**Night Swim** can now follow the time of day. Connect **Time of Day** to **Sky time** on Plankton. The sun and its reflection stay with the landscape when you orbit. You can stir one layer while bass, mids and treble drive three others. For a fixed composition, hover over Output and choose [Lock framing](docs/outputs.md).
+Connect **Time of Day** to **Sky time** on Plankton. The sun and its reflection stay with the landscape when you orbit. For a fixed composition, hover over Output and choose [Lock framing](docs/outputs.md).
 
 ## Preview 23 · Night Swim
 
 [![A wake of luminous blue plankton circles a rock in a moonlit cove.](docs/night-swim.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.mp4)
 
-[Watch 15 seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.mp4) · [Download Night Swim](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.vessel) · [How the water works](docs/preview-23.md)
+[Watch 15 seconds](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.mp4) · [Download the original moonlit board](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Night-Swim.vessel) · [How the water works](docs/preview-23.md)
 
-Open **Examples → Visuals → Night Swim**. Drag through the water in Output, then lift your finger. The current carries the light around the rock. Bass makes rings and treble lights individual sparks. Press **E** to tune the wake. Adapted from [Glowing Plankton](https://github.com/Aureliengmz/Glowing-plankton) by Lumaris.
+In the original moonlit board, drag through the water in Output, then lift your finger. The current carries the light around the rock. Bass makes rings and treble lights individual sparks. Press **E** to tune the wake. Adapted from [Glowing Plankton](https://github.com/Aureliengmz/Glowing-plankton) by Lumaris.
 
 **Two Macs, one tide.** Open [Relay](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.23/Relay.vessel) and choose **☰ → Agent activity → Try demo**. One Mac sends a ripple for each tool call. The other lights the sparks with output tokens. For live activity, [connect your Macs](docs/agent-activity.md#connect-another-mac) and pick a machine on each node. Only the receiving Mac needs a board open.
 
@@ -170,7 +178,7 @@ Click **Examples**. Choose **Visuals** for 25 visualizers or **[Modelling](examp
 | [Moonwater](examples/Moonwater.vessel) | Draw along the river. Raise treble to light up the current. |
 | [Incense](examples/Incense.vessel) | Turn on Typing and use a few keystrokes to bend the plume. |
 | [Caldera](examples/Caldera.vessel) | Watch CPU load feed the vent. Turn Heat down and let the crust close over it. |
-| [Night Swim](examples/Night%20Swim.vessel) | Stir the water with your pointer or send a beat into a glowing wake. |
+| [Night Swim](examples/Night%20Swim.vessel) | Stir the water at dawn. Follow three glowing wakes through the bass, mids and treble. |
 | [Crossfade](examples/Crossfade.vessel) | Mix indigo and amber light with a fader, turn the amber pattern with a knob and launch sparks with a pad. |
 | [Spectrum](examples/Spectrum.vessel) | Press **E** to tune Bass lift, Mid lift, High scatter and Settle together. |
 | [Fireworks](examples/Fireworks.vessel) | Change Tempo and Delay in Cues. Use Reflection in Lake to take the ripples from a faint glint to a second show on the water. |

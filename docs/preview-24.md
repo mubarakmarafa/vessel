@@ -34,7 +34,7 @@ For an agent-built version, ask for [the fluids guide](mcp.md#make-it-rain). It 
 
 ## Turn toward the sunset
 
-[Visuals → Night Swim](../examples/Night%20Swim.vessel) still opens under the stars. Connect **Time of Day** to **Sky time** on Plankton for a sunset, and **Beat** to **Stars** for extra light. When layering several coves, feed each the same sky signals. The low sun sits behind the hills and the water breaks up its reflection as the camera turns.
+[Night Swim in Preview 24](https://github.com/mubarakmarafa/vessel/blob/v0.1.0-preview.24/examples/Night%20Swim.vessel) opens under the stars. [The current board](../examples/Night%20Swim.vessel) opens at dawn with the sky and music already wired. Connect **Time of Day** to **Sky time** on Plankton for a sunset, and **Beat** to **Stars** for extra light. When layering several coves, feed each the same sky signals. The low sun sits behind the hills and the water breaks up its reflection as the camera turns.
 
 Drag water to stir. Drag sky to orbit. On a Switcher, the saved view of the active scene determines where the pointer hits. On a composite, the visible background takes the stroke while the other currents keep responding to their own signals. Strong strikes widen the swimmers' paths. A warp, an Alpha Over stack or a full cut to the foreground can obscure that mapping, so Vessel skips water gestures there.
 
