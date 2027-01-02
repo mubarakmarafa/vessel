@@ -111,11 +111,27 @@ async function snapshot(api, {benefit, organization}) {
   requireOK(b.id === benefit && b.organization_id === organization && !b.is_deleted
     && b.type === 'downloadables' && b.description === 'Vessel for Mac installer',
     'Expected the existing Vessel installer benefit.')
-  const files = await list(api, route + '/files')
+  // Polar lists enabled downloads here. The benefit also keeps IDs for
+  // disabled versions, which are still available in the organization library.
+  const listed = await list(api, route + '/files')
   const {files: ids, archived} = b.properties
-  requireOK(ids.length === files.length && new Set(ids).size === ids.length
-    && files.every(f => ids.includes(f.id) && f.organization_id === organization && filename.test(f.name)),
-    'Unexpected benefit contents. Review before making changes.')
+  const unexpected = 'Unexpected benefit contents. Review before making changes.'
+  const byID = new Map(listed.map(f => [f.id, f]))
+  requireOK(new Set(ids).size === ids.length && ids.every(id => uuid.test(id))
+    && byID.size === listed.length && listed.every(f => ids.includes(f.id))
+    && Object.entries(archived).every(([id, flag]) => ids.includes(id) && typeof flag === 'boolean'), unexpected)
+  const missing = ids.filter(id => !byID.has(id))
+  requireOK(missing.every(id => archived[id] === true), unexpected)
+  if (missing.length) {
+    for (const f of await list(api, 'files/')) {
+      if (!missing.includes(f.id)) continue
+      requireOK(!byID.has(f.id), unexpected)
+      byID.set(f.id, f)
+    }
+  }
+  const files = ids.map(id => byID.get(id))
+  requireOK(files.every(f => f && f.organization_id === organization && f.service === 'downloadable'
+    && filename.test(f.name)), unexpected)
   const active = files.filter(f => !archived[f.id])
   requireOK(active.length === 1 && active[0].is_uploaded === true && active[0].flagged_malicious_at === null,
     'Expected one complete, unflagged active installer. Check Polar.')

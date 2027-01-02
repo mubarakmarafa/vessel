@@ -16,7 +16,7 @@ function uploaded(local) {
     checksum_sha256_hex: local.checksum, flagged_malicious_at: null, is_uploaded: true}
 }
 const page = items => ({items, pagination: {total_count: items.length, max_page: 1}})
-function fixture() {
+function fixture({includeDisabled = false} = {}) {
   const old = uploaded(installer(24)), active = uploaded(current), candidate = uploaded(next)
   const record = {id: config.benefit, type: 'downloadables', organization_id: config.organization,
     description: 'Vessel for Mac installer', properties: {files: [active.id, old.id], archived: {[old.id]: true}}}
@@ -32,7 +32,8 @@ function fixture() {
     }
     assert.equal(method, 'GET')
     if (path === route) return structuredClone(record)
-    if (path.startsWith(route + '/files?')) return page(files.filter(f => record.properties.files.includes(f.id)))
+    if (path.startsWith(route + '/files?')) return page(files.filter(f => record.properties.files.includes(f.id)
+      && (includeDisabled || !record.properties.archived[f.id])))
     if (path.startsWith('files/?ids=')) return page(files.filter(f => path.endsWith(f.id)))
     if (path.startsWith('files/?limit=')) return page(files)
     assert.fail('Unexpected route')
@@ -64,12 +65,40 @@ test('status and upload readback never change a benefit, switching is reversible
   const result = await release(f.api, config, 'activate', current, next)
   assert.equal(result.active.id, f.candidate.id)
   assert.deepEqual(f.writes, ['PATCH'])
+  assert.deepEqual(result.files.map(f => f.name), [next.name,current.name,f.old.name])
   assert.deepEqual(result.properties.files, [f.candidate.id,f.active.id,f.old.id])
   const rollback = await release(f.api, config, 'activate', next, current)
   assert.equal(rollback.active.id, f.active.id)
   assert.equal(rollback.properties.archived[f.old.id], true)
   assert.equal(rollback.properties.archived[f.candidate.id], true)
   assert.deepEqual(f.writes,['PATCH','PATCH'])
+})
+
+test('status cross-checks disabled versions without treating a missing active file as archived', async () => {
+  for (const includeDisabled of [true, false]) {
+    const f = fixture({includeDisabled})
+    const state = await release(f.api, config, 'status', current)
+    assert.deepEqual(state.files.map(file => file.id), [f.active.id, f.old.id])
+    assert.deepEqual(f.writes, [])
+  }
+  for (const change of [
+    f => f.files.shift(),
+    f => f.files.push({...f.old}),
+    f => f.old.organization_id = randomUUID(),
+    f => f.old.service = 'product_media',
+    f => f.record.properties.archived[f.old.id] = 'false'
+  ]) {
+    const f = fixture()
+    change(f)
+    await assert.rejects(release(f.api, config, 'activate', current, next), /Unexpected benefit/)
+    assert.deepEqual(f.writes, [])
+  }
+  for (const visible of [[], ['candidate'], ['active', 'active']]) {
+    const f = fixture()
+    const api = (...args) => args[0].includes('/files?') ? page(visible.map(name => f[name])) : f.api(...args)
+    await assert.rejects(release(api, config, 'activate', current, next), /Unexpected benefit/)
+    assert.deepEqual(f.writes, [])
+  }
 })
 
 test('missing or ambiguous candidates, incomplete or flagged uploads, wrong checksums and stale state fail before activation', async () => {
