@@ -212,13 +212,20 @@ function patchStudio(root, cable, auto, reduced) {
   function caption() {
     const saver = {
       clock: 'Install your saved .saver file. The scene follows your Mac’s clock while you’re away.',
-      tools: 'Share agent activity to see each tool call light up your locked screen.',
-      audio: 'Share music meters from Vessel or a wallpaper app to see the beat on your locked screen.',
+      tools: 'Share agent activity to light up your locked screen with each tool call.',
+      audio: 'Send music levels to your saver from Vessel or a wallpaper app.',
       midi: 'Use a second display for live MIDI. Screen savers can follow music, time and agent activity.'
     }
     info.textContent = output === 'saver' ? saver[source] :
       output === 'display' ? 'Pop out your scene to a projector or second monitor. Keep editing on your Mac.' :
       'Save a wallpaper app. Open it once and your scene runs even with Vessel closed.'
+    if (output === 'saver' && (source === 'audio' || source === 'tools')) {
+      const guide = document.createElement('a')
+      guide.href = 'https://github.com/mubarakmarafa/vessel/blob/main/docs/screen-saver.md#' +
+        (source === 'audio' ? 'follow-music' : 'show-agent-activity')
+      guide.textContent = 'Setup guide'
+      info.append(' ', guide)
+    }
   }
   function pop() {
     transition?.cancel()
@@ -388,7 +395,7 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
       source: 'clock',
       clock: $('#story').textContent,
       tools: 'Give your agent a whole sky. Each tool call sends the sun racing over the peaks.',
-      audio: 'Make the sun dance to the bass. Play a local track to see your sky move with the music.',
+      audio: 'The bass lifts the sun. Play the demo or choose a track to paint your own sunrise.',
       midi: 'Ride the fader from midnight to noon and back. Stop anywhere to hold the light.'
     },
     cardinal: {
@@ -424,6 +431,7 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
   const preview = patchPreview($('#picture'), () => play(false))
   const midi = window.vesselMidi?.($('#midi-in'), $('#midi-status'), fader, $('#patch-link'))
   let scene, input, playing = auto(), visible = false, big = false, raf, idle
+  let firstVisit = true
   let live = false, t = 0, last = 0, lastFlash = -1, beat = 0, lastBeat = 0
   // The accelerated day arrives at golden hour as the walkthrough ends.
   let hour = playing ? 748 : +time.value, event = '', firstCall = 0
@@ -436,11 +444,15 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
     cable.pulse()
   }
   function controlVolume() {
-    $('#band').title = ''
-    $('#band').textContent = track?.loaded ? 'Your music' : 'Demo beat'
-    $('#unplug').hidden = !track?.loaded
-    $('#pick').textContent = track?.loaded ? 'Change' : 'Add music'
+    $('#music-status').hidden = true
+    $('#band').textContent = track?.local ? 'Your music' : track?.loaded ? 'Undertow' : track ? 'Demo track' : 'Demo beat'
+    $('#sample').hidden = !track
+    $('#sample').textContent = track?.playing ? (track.loading ? 'Cancel' : 'Pause music') : 'Play music'
+    if (track) $('#sample').setAttribute('aria-label', track.action)
+    $('#unplug').hidden = !track?.loaded || track.loading
+    $('#pick').textContent = track?.local ? 'Change' : 'Use file'
     $('#pick').hidden = !track
+    if (input === 'audio') $('#wire-tip').textContent = 'Your music stays on this device.'
     beat = lastBeat = 0
   }
   function updateClock() {
@@ -520,7 +532,7 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
     if (document.hidden || !active()) midi?.stop()
     preview.run(running())
     if (running()) raf = requestAnimationFrame(tick)
-    setIcon(toggle, playing ? 'pause' : 'play', (playing ? 'Pause ' : 'Play ') + 'preview')
+    setIcon(toggle, playing ? 'pause' : 'play', (playing ? 'Pause ' : 'Play ') + (input === 'audio' && track?.enabled ? 'music and preview' : 'preview'))
   }
   function play(on) {
     playing = on
@@ -537,6 +549,7 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
   }
   function connect(key, initial = false) {
     midi?.reset()
+    $('#music-status').hidden = true
     input = key
     t = 0
     firstCall = 0
@@ -553,8 +566,8 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
     link.title = 'Download '+link.download
     link.setAttribute('aria-label', 'Get .vessel board · '+file)
     $('#story').textContent = presets[scene][key]
-    $('#mapping').textContent = key === 'audio' ? 'Audio stays on this device.' : 'Open the saved board in Vessel for Mac.'
-    $('#wire-tip').textContent = key === 'audio' ? 'Your music stays on this device.' : 'Pick a scene. Tap or drag an input.'
+    $('#mapping').textContent = key === 'audio' ? 'In Vessel, choose Audio → System audio.' : 'Open the saved board in Vessel for Mac.'
+    if (key !== 'audio') $('#wire-tip').textContent = 'Pick a scene. Tap or drag an input.'
     $('#connection').textContent = file+' connected.'
     if (key === 'clock') updateClock()
     studio.patch(scene, key)
@@ -580,7 +593,8 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
     for (const el of uses) el.setAttribute('aria-pressed', String(el.dataset.use === scene))
     $('#scene-title').textContent = work.name
     preview.reset(work, next)
-    connect(presets[id].source, initial)
+    // Let a visitor compare all four scenes against the same playing track.
+    connect(input === 'audio' && track?.enabled ? 'audio' : presets[id].source, initial)
   }
   uses.forEach(btn => btn.addEventListener('click', () => use(btn.dataset.use)))
   fader.addEventListener('input', () => {
@@ -607,6 +621,7 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
     }
     play(!playing)
   })
+  $('#sample').addEventListener('click', () => track?.toggleMusic())
   $('#pick').addEventListener('click', () => track?.choose())
   $('#unplug').addEventListener('click', () => {
     track.remove()
@@ -655,6 +670,12 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
     if (visible && !navigator.connection?.saveData) {
       for (const id of Object.keys(presets)) preview.poster(board(id))
     }
+    // Carry music down from the stage once. Subsequent visits preserve
+    // whichever input was last patched by hand.
+    if (visible && firstVisit) {
+      firstVisit = false
+      if (track?.enabled && active()) { connect('audio'); return }
+    }
     sync()
     changed()
   }, {threshold: .1}).observe($('#picture'))
@@ -672,9 +693,20 @@ window.vesselPlayground = ({auto, reduced, track, board, setIcon, changed, block
     get active() { return active() },
     get listening() { return running() && input === 'audio' },
     get hasMusic() { return active() && input === 'audio' },
-    music(on) { controlVolume(); play(on) },
-    warn(message) { $('#band').textContent = message; $('#band').title = message },
-    cleared: controlVolume,
+    music() {
+      // The controls can be below the monitor on a small phone. Bring the
+      // preview back into view before the visibility check resumes audio.
+      if (!active()) $('#picture').scrollIntoView({block:'start', behavior:'instant'})
+      if (input === 'audio') play(true)
+      else connect('audio')
+    },
+    warn(message) {
+      // Keep the error with the player, even when the preview fills the screen.
+      const status = $('#music-status')
+      status.textContent = message
+      status.hidden = false
+    },
+    trackChanged() { controlVolume(); if (input === 'audio') sync() },
     pulse(low, mid, high) {
       beat = Math.min(1, scene === 'after-hours' ? low*.8 + high*.55 : low*1.28)
       if (beat > .42 && lastBeat < .42) flash()

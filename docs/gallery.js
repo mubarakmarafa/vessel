@@ -68,14 +68,19 @@
   const running = () => playing && visible && !document.hidden && !detail.open && !lab?.active
   const artwork = () => art ??= window.vesselTouch?.($('.instrument'), () => plate)
   const track = window.vesselTrack?.({
-    playStage() { if (lab?.hasMusic) lab.music(true); else { playing = true; syncStage() } },
-    pauseStage() { if (lab?.hasMusic) lab.music(false); else { playing = false; syncStage() } },
+    playStage(playground) {
+      if (playground || lab?.active) lab.music()
+      else { playing = true; syncStage() }
+    },
     warn(message) {
       if (!lab?.hasMusic) return false
       lab.warn(message)
       return true
     },
-    cleared() { lab?.cleared(); motion.setAttribute('aria-label', playing ? 'Pause animation' : 'Play animation') },
+    changed() {
+      lab?.trackChanged()
+      motion.setAttribute('aria-label', (playing ? 'Pause ' : 'Play ') + (track.enabled ? 'music and animation' : 'animation'))
+    },
     pulse(bass, mid, high, time) {
       if (lab?.listening) lab.pulse(bass, mid, high)
       else if (Math.max(bass, mid, high) > .018 && performance.now() >= soundAfter && !plate.classList.contains('entering')) {
@@ -90,7 +95,7 @@
     clearTimeout(advance)
     const video = $('video', plate)
     track?.sync(running() || Boolean(lab?.listening))
-    const media = track?.loaded ? 'music and animation' : 'animation'
+    const media = track?.enabled ? 'music and animation' : 'animation'
     setIcon(motion, playing ? 'pause' : 'play', (playing ? 'Pause ' : 'Play ') + media)
     if (!running()) {
       video.pause()
