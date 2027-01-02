@@ -82,6 +82,15 @@ assert.equal(Number(collect(/id="total">(\d+)</g)[0]), boards.length)
 assert.deepEqual(collect(/class="save" href="boards\/([^"]+)\.vessel"/g).map(s => slug(decodeURIComponent(s))), boards)
 assert.deepEqual(collect(/data-input="([\w-]+)"/g), Object.keys(inputs))
 assert.deepEqual(uses, outputs.map(([name]) => slug(name)))
+// The mock Mac can demonstrate three destinations. Only the two saved
+// formats belong in its export sheet. The browser delivers the board.
+assert.deepEqual(collect(/data-show="([\w-]+)"/g), ['wallpaper','saver','display'])
+assert.deepEqual(collect(/data-dest="([\w-]+)"/g), ['wallpaper','saver'])
+assert.deepEqual(collect(/data-control="([\w-]+)"/g), Object.keys(inputs))
+assert.deepEqual(collect(/data-use="[^"]+"[^>]*>\s*<img [^>]*src="play\/([\w-]+)\.webp"/g), uses)
+const [download] = collect(/id="patch-link" [^>]*href="([^"]+)"/g)
+assert(patches.includes('docs/'+download), 'The initial studio download must be a .vessel board')
+
 assert.deepEqual(readdirSync('docs/play').filter(f => f.endsWith('.vessel')).map(f => 'docs/play/'+f).sort(), patches.sort())
 for (const id of [...scenes, ...uses]) assert(boards.includes(id), 'Missing gallery entry for ' + id)
 for (const [folder, ids, types] of [

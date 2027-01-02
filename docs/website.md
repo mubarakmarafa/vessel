@@ -4,7 +4,13 @@ On [Vessel’s home page](https://vessel.mobys.world/), drag through the water i
 
 ## Try the same scene with a different input
 
-In the [playground](https://vessel.mobys.world/#playground), choose a use case. Click an input or drag a cable to the preview. **Save patch** downloads the current pairing. Open the file on a Mac with Vessel to edit the whole graph. The file contains the graph, without the track, live device data or a recording of the performance.
+In the [playground](https://vessel.mobys.world/#playground), choose a scene on the laptop. Tap an input or drag a cable between sockets. The monitor shows your patch running as a **Wallpaper**, **Screen saver** or on a **Second display**. You can interrupt the walkthrough at any point.
+
+**Make a player** demonstrates the Mac menu. To use your design, choose **Get .vessel** and open the downloaded board on a Mac with Vessel. It includes the connected graph. Your audio, activity and performance stay on your device.
+
+- For a desktop, [save a wallpaper app](players.md#run-behind-finder-icons) in Vessel and open the app.
+- For the lock screen, [export a screen saver](screen-saver.md#set-it-up), install the file, then select it in System Settings. Enable sharing from Vessel or a wallpaper for music and agent meters. The screen saver cannot read a live MIDI controller.
+- For live visuals, choose **Pop out** on the Output node. Drag that window to another display or projector.
 
 | Try | In the browser | In Vessel |
 | --- | --- | --- |
@@ -73,5 +79,7 @@ node tools/site-checkout.mjs --check
 ```
 
 The first check compares every gallery download with its source. The second checks the generated graphs and the scene, input and media references used at runtime. Open each changed download in Vessel and verify the input with a quiet and an active signal.
+
+In the playground, scroll in while the walkthrough is running and check that the pointer touches the sockets and Save button. Switch destinations without resetting the input, download all four scenes with each of the four inputs, and test the cables in both directions. With Reduce Motion on, check that the graph starts ready for manual use.
 
 On a phone, expand a scene and wait for the controls to fade. Tap where a thumbnail or the download button used to be. The first tap should reveal the controls and the second should activate the choice. On a keyboard, Tab and Shift-Tab should cycle through the expanded view, and Escape should return focus to the expand button.

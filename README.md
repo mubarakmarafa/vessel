@@ -6,7 +6,7 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 **[Try the playground](https://vessel.mobys.world/#playground)** · [Explore the gallery](https://vessel.mobys.world/#boards) · [Build from source](#build-from-source) · [Watch the trailer](https://mubarakmarafa.github.io/vessel/trailer.mp4) · [Release notes](https://github.com/mubarakmarafa/vessel/releases/latest)
 
-Drag **Tool calls** onto the mountains and watch the sun race over the peaks. Or choose **Lo-fi projector** and add a track from your device. **Save patch** gives you an editable `.vessel` file with the input connected. The browser uses [interactive previews of Vessel renders](docs/website.md). Your audio stays on your device.
+Connect **Tool calls** to the mountains and watch the sun race over the peaks. Pick **Screen saver** to preview it on a locked Mac, or try **Music** on a **Second display**. **Get .vessel** downloads an editable board with your input connected. The browser uses [interactive previews of Vessel renders](docs/website.md). Your audio stays on your device.
 
 **Apple Silicon · macOS 15 or later.** Vessel includes 178 node types, 40 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
