@@ -209,6 +209,13 @@
   stage.addEventListener('pointermove', () => { if (expanded && !drawing) wake() })
   stage.addEventListener('focusin', wake)
   stage.addEventListener('pointerdown', wake)
+  // Touch browsers can retarget the synthetic click to the control that
+  // just appeared under a finger. The artwork already used the pointer.
+  stage.addEventListener('touchend', e => {
+    if (!expanded || !e.cancelable) return
+    const control = e.target.closest('button, a, input, label')
+    if (!control || control === surface) e.preventDefault()
+  }, {passive: false})
   $('.deck').hidden = false
   $('.instrument').hidden = false
   new IntersectionObserver(([entry]) => {
@@ -526,10 +533,16 @@
       if (e.key === 'Escape') { track.close(); return }
       if (e.key.startsWith('Arrow')) return
     }
-    if (expanded && !detail.open && e.key === 'Tab' &&
-      (e.shiftKey ? document.activeElement === surface : document.activeElement === expand)) {
+    if (expanded && !detail.open && e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      // Safari can leave focus on the page after a mouse click. Keep a
+      // visible keyboard path through the artwork and the open controls.
       e.preventDefault()
-      ;(e.shiftKey ? expand : surface).focus({preventScroll: true})
+      wake()
+      const items = all('#surface, .deck :is(button:enabled, a[href])', stage)
+        .filter(el => el.getClientRects().length)
+      const i = items.indexOf(document.activeElement)
+      const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length
+      items[next]?.focus({preventScroll: true})
       return
     }
     if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return

@@ -12,7 +12,7 @@ window.vesselTrack = ({playStage, pauseStage, cleared, warn: localWarning, pulse
   const bars = [...button.querySelectorAll('i')]
   const emptyTitle = title.textContent, hint = help.textContent
   const descriptions = {
-    'night-swim': 'Bass, mids and treble each leave a trail of blue light.',
+    'night-swim': 'Bass, mids and treble draw blue trails.',
     'ink-bloom': 'Bass pushes the blue current. Higher notes pull orange through it.',
     'after-rain': 'Bass makes broad ripples. Higher notes scatter smaller drops.',
     'caldera': 'Bass opens the crust. High notes light up the cracks.',
@@ -109,7 +109,7 @@ window.vesselTrack = ({playStage, pauseStage, cleared, warn: localWarning, pulse
         warn('Press Play to start your track.')
       } else {
         remove()
-        warn('This file won’t play here. Try an MP3 or WAV file.')
+        warn('Can’t play this track. Try an MP3 or WAV.')
       }
     })
   }
@@ -128,7 +128,7 @@ window.vesselTrack = ({playStage, pauseStage, cleared, warn: localWarning, pulse
       context.createMediaElementSource(audio).connect(analyser).connect(context.destination)
       audio.onerror = () => {
         remove()
-        warn('This file won’t play here. Try an MP3 or WAV file.')
+        warn('Can’t play this track. Try an MP3 or WAV.')
       }
       audio.onended = remove
       audio.src = url

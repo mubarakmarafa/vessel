@@ -33,3 +33,5 @@ node tools/site-patches.mjs --check
 ```
 
 The first check compares every gallery download with its source. The second checks the generated graphs and the scene, input and media references used at runtime. Open each changed download in Vessel and verify the input with a quiet and an active signal.
+
+On a phone, expand a scene and wait for the controls to fade. Tap where a thumbnail or the download button used to be. The first tap should reveal the controls and the second should activate the choice. On a keyboard, Tab and Shift-Tab should cycle through the expanded view, and Escape should return focus to the expand button.
