@@ -13,7 +13,7 @@ If music is playing on your first visit to the playground, it connects to the sc
 **Make a player** demonstrates the Mac menu. To use your design, choose **Get .vessel** and open the downloaded board on a Mac with Vessel. It includes the connected graph. For a music board, play your own track and choose **Audio → System audio**. The demo soundtrack stays on the site.
 
 - For a desktop, [save a wallpaper app](players.md#run-behind-finder-icons) in Vessel and open the app.
-- For the lock screen, [export a screen saver](screen-saver.md#set-it-up), install the file, then select it in System Settings. Enable sharing from Vessel or a wallpaper for music and agent meters. The screen saver cannot read a live MIDI controller.
+- For the lock screen, [export a screen saver](screen-saver.md#set-it-up), install the file, then select it in System Settings. In Preview 29, [Background meters](screen-saver.md#background-meters) can send music and local agent activity after you quit Vessel. You can also share from an open editor or wallpaper. The screen saver cannot read a live MIDI controller.
 - For live visuals, choose **Pop out** on the Output node. Drag that window to another display or projector.
 
 | Try | In the browser | In Vessel |

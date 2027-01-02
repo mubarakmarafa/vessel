@@ -212,8 +212,8 @@ function patchStudio(root, cable, auto, reduced) {
   function caption() {
     const saver = {
       clock: 'Install your saved .saver file. The scene follows your Mac’s clock while you’re away.',
-      tools: 'Share agent activity to light up your locked screen with each tool call.',
-      audio: 'Send music levels to your saver from Vessel or a wallpaper app.',
+      tools: 'Enable agents in Background meters. Each local tool call lights up your saver, even with Vessel closed.',
+      audio: 'Enable music in Background meters. Your saver follows the beat even with Vessel closed.',
       midi: 'Use a second display for live MIDI. Screen savers can follow music, time and agent activity.'
     }
     info.textContent = output === 'saver' ? saver[source] :
