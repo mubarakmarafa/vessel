@@ -19,6 +19,7 @@ priv struct PlayerStatus {
     data: bool = false
     github: bool = false
     agents: bool = false
+    sharing: bool = false
     demo: bool = false
 }
 
@@ -49,7 +50,7 @@ priv fn player_status(s: State) -> PlayerStatus {
     PlayerStatus { source:s.audio.source,system:s.audio.phase,mic:mic_selected(s),
         microphone:if s.audio.source == .Microphone { s.audio.phase } else { s.mic.phase },
         typing:s.keys.enabled,mouse:s.mouse.enabled,socket:s.socket.enabled,connected:s.socket.connected,midi:s.midi.enabled,midi_sources:s.midi.sources,
-        data:s.live.has_data,github:s.live.has_github,agents:s.activity.enabled,demo:s.agent_demo }
+        data:s.live.has_data,github:s.live.has_github,agents:s.activity.enabled,sharing:s.activity.share_savers,demo:s.agent_demo }
 }
 
 priv fn player_capture_label(name:str,active:bool,phase:Capture,sleeping:bool) -> str {
@@ -102,14 +103,14 @@ priv fn player_switch(mut s: State,id: PlayerInput) {
     s.dirty = true
 }
 
-priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,ui.WindowHost,ui.MacUnsafeHost,Gestures,Desktop,
+priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,SaverMeterHost,std.sys.Process,ui.WindowHost,ui.MacUnsafeHost,Gestures,Desktop,
     MidiHost,Sound,TypingHost,DataHost,Metrics,Microphone,std.Unsafe,std.sys.Fs,std.sys.Net,std.sys.Random,
     std.sys.Clock,std.sys.Env,std.sys.Unix,std.os.Libc } {
     let path = "${binary[0..binary.len-PLAYER_BINARY.len]}/Contents/Resources"
     let .Some(board) = read_project("$path/Board.vessel") else { return 2 }
     let .Some(name) = project_read("$path/Title.txt",192) else { return 2 }
     if name.is_empty() || project_title(name) != name || !playable(board) {return 2}
-    let s = State { patch:move board,popped:true,dirty:true }
+    let s = State { patch:move board,popped:true,dirty:true,has_saver:saver_engine(binary).is_some() }
     let .Some(gpu) = open_gpu() else { return 3 }
     defer close_gpu(move gpu)
     gpu.measured_ns=.Some(0)
@@ -137,6 +138,9 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
     defer socket_close(move socket)
     let activity = McpBridge {}
     defer mcp_close(move activity)
+    let relay = SaverMailbox {}
+    defer saver_unlisten(mut relay,SAVER_REQUEST)
+    let agent_last = std.perf.now_ns()
     let feeds = Feeds {}
     defer stop_feeds(mut feeds)
     let last = std.perf.now_ns()
@@ -157,6 +161,10 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,64)
             let held = w.clock.hidden.is_some()
             let step = wait_wallpaper(mut w,mut v,mut s,mut events,root)
+            if step==.SaveSaver || s.io==SHARE_SAVER {
+                if step==.SaveSaver {wallpaper_saver(binary,s.patch,name)} else {confirm_saver_share(mut s)}
+                last=std.perf.now_ns()
+            }
             if held && (step == .Frame || step == .Window) {
                 last = std.perf.now_ns()
                 resume_wall_inputs(mut s,mut tap,mut mic,mut midi,last)
@@ -184,7 +192,17 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
             }
             wallpaper = .Some(move w)
             viewer = .Some(move v)
-            if step != .Frame { continue }
+            if step != .Frame {
+                // A covered desktop can stop rendering without starving the
+                // hook socket or keeping audio, MIDI or the GPU running.
+                if s.activity.enabled || activity.listener.is_some() || relay.owner.is_some() {
+                    let mark=std.perf.now_ns()
+                    let _=sample_agents(mut s,mut activity,mark,std.u64.saturating_sub(mark,agent_last).to_f32()*0.000000001)
+                    agent_last=mark
+                    saver_publish(mut relay,s.activity,mark)
+                }
+                continue
+            }
         }
         if s.io == 3 || s.io == 4 { feed_dialog(mut feeds,mut s); last = std.perf.now_ns() }
         let now = std.perf.now_ns()
@@ -198,7 +216,9 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
         feed_tick(mut feeds,mut s,now,dt)
         typing_tick(mut s,dt)
         cursor_tick(mut s,dt)
-        let agents_changed = sample_agents(mut s,mut activity,now,dt)
+        let agents_changed = sample_agents(mut s,mut activity,now,std.u64.saturating_sub(now,agent_last).to_f32()*0.000000001)
+        agent_last=now
+        saver_publish(mut relay,s.activity,now)
         mic_tick(mut mic,mut s,now,dt)
         audio_tick(mut tap,mut s,now,dt)
         tick_scene(mut s,mut metrics,mut history,mut ram,now,last,dt)

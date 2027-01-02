@@ -68,11 +68,18 @@ priv fn agent_channels(m:ActivityMeter,source:u16,now:u64) -> AgentChannels {
 
 priv fn agent_frame(a:Activity,now:u64) -> AgentFrame {
     if !a.enabled {return AgentFrame {}}
-    let all=a.meters[0]
+    frame_from_meters(a.meters,now)
+}
+
+// A viewer can replay the same meter sample at a different display rate.
+// Always calculate pulse ages at draw time, including between meter updates.
+priv fn frame_from_meters(meters:Vec<ActivityMeter>,now:u64) -> AgentFrame {
+    if meters.is_empty() {return AgentFrame {}}
+    let all=meters[0]
     let frame=AgentFrame {enabled:true,both:agent_channels(all,0,now),
         codex:agent_channels(all,1,now),claude:agent_channels(all,2,now)}
-    for i in 1..a.meters.len() {
-        let m=a.meters[i]
+    for i in 1..meters.len() {
+        let m=meters[i]
         frame.devices.push(AgentDevice {both:agent_channels(m,0,now),codex:agent_channels(m,1,now),claude:agent_channels(m,2,now)})
     }
     move frame

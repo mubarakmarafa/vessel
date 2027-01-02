@@ -11,10 +11,14 @@ Open [Blue Hour](reference/Blue-Hour.vessel) with **⌘O**. It's a remix of Afte
 | ![A sunset behind the record player](reference/Blue-Hour-Light.png) | ![A crescent moon over the city lights](reference/Blue-Hour-Dark.png) |
 
 1. Open the project menu at the upper left and choose **Make a player…**.
-2. Pick **Window** or **Live wallpaper** and use the Save button. Choose a fresh name, for example *Blue Hour*. Existing apps stay intact.
+2. Pick **Window** or **Wallpaper** and use the Save button. Choose a fresh name, for example *Blue Hour*. Existing apps stay intact.
 3. Open the resulting `.app` in Finder. You can quit the editor.
 
 A direct save uses the Output for its icon and signs the app ad hoc for this Mac. It takes a snapshot of your current board, including unsaved edits. It neither changes the project's Save destination nor updates an earlier player. Keep a `.vessel` copy for future edits. Make another player to pick up later changes.
+
+## Save a screen saver
+
+**Make a player… → Screen saver** saves a copy for macOS to run. In an exported wallpaper, choose **Save Screen Saver…** from the picture frame in the menu bar. Export an older wallpaper again from its original board to get the new menu item. See [screen savers and optional agent meters](screen-saver.md) for installation and supported inputs.
 
 ## Play in a window
 
@@ -58,6 +62,8 @@ On battery, every mode tops out at 15 fps. Low Power Mode limits the wallpaper t
 Auto responds to activity such as live audio, a MIDI change, typing, cursor motion, agent events or incoming data. It holds the faster rate for two seconds after the last activity. A running clock, a silent audio feed or a connected but idle MIDI controller can stay at 24 fps.
 
 **When the desktop disappears**, the simulation freezes. After the initial frame, the player skips rendering when macOS reports the window hidden, fully covered, off the active Space or on a sleeping display. It keeps checking for a return and servicing the menu. It releases audio, microphone and MIDI inputs after 1.5 seconds under cover, or immediately on manual pause or display sleep. It resumes from the held scene without replaying the hidden time. A visible strip of desktop can be enough for [macOS to count the window as visible](https://developer.apple.com/documentation/appkit/nswindow/occlusionstate-swift.property).
+
+If you enable agent listening, a covered wallpaper continues receiving hook events even while rendering is paused. It can relay numerical meters to a screen saver when you opt in.
 
 **With multiple displays**, enable **Quality → Pause When Pointer Leaves Display** to pause after the pointer spends a second on another screen. Bring it back to resume. This option checks which display contains the pointer without sending positions to the graph. It starts off so a projector can keep running while you work on your laptop. **Move to Next Display** moves the wallpaper itself. If you disconnect that display the player falls back to the main one.
 

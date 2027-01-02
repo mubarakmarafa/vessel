@@ -1,0 +1,165 @@
+namespace vessel
+
+// NSDistributedNotificationCenter is scoped to one Mac login session.
+// Treat its contents as public and untrusted. A viewer can only ask whether
+// meters are available. No document, path, hook payload or command crosses
+// this boundary. An unsolicited message cannot enable a source or the relay.
+priv const SAVER_REQUEST:str = "com.mubarakmarafa.vessel.saver.meters.request.v1"
+priv const SAVER_LEVELS:str = "com.mubarakmarafa.vessel.saver.meters.levels.v1"
+priv const SAVER_TTL:u64 = 2200000000
+priv const SAVER_BYTES:u64 = 1536
+
+priv extern service SaverMeterHost {
+    fn center() -> u64 = "CFNotificationCenterGetDistributedCenter"
+    @c_symbol("vessel_saver_meter_notice") fn callback() -> std.ffi.CFn<fn(u64,u64,u64,u64,u64) -> ()>
+    fn listen(center:u64,owner:u64,callback:std.ffi.CFn<fn(u64,u64,u64,u64,u64) -> ()>,name:Obj,object:u64,policy:i64) = "CFNotificationCenterAddObserver"
+    fn remove(center:u64,owner:u64,name:Obj,object:u64) = "CFNotificationCenterRemoveObserver"
+    fn send(center:u64,name:Obj,object:Obj,info:u64,immediate:u8) = "CFNotificationCenterPostNotification"
+}
+
+// Apple delivers these callbacks on the main run loop. Keep at most one
+// bounded string, then read it in the normal tick outside the callback.
+@c_fn("vessel_saver_meter_notice")
+pub fn saver_meter_notice(center:u64,owner:u64,name:u64,payload:u64,info:u64) {
+    let _ = center
+    let _ = name
+    let _ = info
+    if owner==0 || payload==0 { return }
+    provide { Documents,Updates,Metal,Files } {
+        let text=Obj {raw:payload}
+        if Updates.kind(text,Metal.stringClass()) && Files.length(text)<=SAVER_BYTES {
+            Documents.associate(owner,owner,payload,1)
+        }
+    }
+}
+
+priv struct SaverMailbox {
+    owner:Option<Obj> = .None
+    last:u64=0
+    next:u64=0
+}
+
+priv fn saver_listen(mut box:SaverMailbox,name:str) needs { SaverMeterHost,Metal,Metrics } {
+    if box.owner.is_some() {return}
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    let owner=Metal.newObject(Metrics.arrayClass())
+    SaverMeterHost.listen(SaverMeterHost.center(),owner.raw,SaverMeterHost.callback(),wall_text(name),0,4)
+    box.owner=.Some(owner)
+}
+
+priv fn saver_unlisten(mut box:SaverMailbox,name:str) needs { SaverMeterHost,Metal } {
+    let .Some(owner)=box.owner.take() else {return}
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    SaverMeterHost.remove(SaverMeterHost.center(),owner.raw,wall_text(name),0)
+    Metal.release(owner)
+    box.last=0
+    box.next=0
+}
+
+priv fn saver_message(box:SaverMailbox) -> Option<str> needs { Documents,DataHost,Files,Metal } {
+    let .Some(owner)=box.owner else {return .None}
+    let raw=Documents.pending(owner.raw,owner.raw)
+    if raw==0 {return .None}
+    defer Documents.associate(owner.raw,owner.raw,0,1)
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    let .Some(bytes)=DataHost.utf8(Obj {raw},4) else {return .None}
+    data_string(bytes,SAVER_BYTES)
+}
+
+priv fn saver_post(name:str,content:str) needs { SaverMeterHost,Metal } {
+    let pool=Metal.push()
+    defer Metal.pop(pool)
+    SaverMeterHost.send(SaverMeterHost.center(),wall_text(name),wall_text(content),0,1)
+}
+
+// An ordered block of 12 meters per slot (All Macs, This Mac, A through H).
+// Each word holds the strength in 1/255 steps and trigger age in centiseconds.
+// Do not serialize the Activity, its sessions, exact counts or machine names.
+priv fn saver_levels(a:Activity,now:u64) -> str {
+    if !a.enabled || !a.share_savers {return "[]"}
+    let data:Vec<u64>=[now]
+    for meter in a.meters {
+        for i in 0..12 {
+            let stamp=meter.triggered[i]
+            let age=if stamp==NONE || stamp>now || now-stamp>=100000000000 {10000u64} else {(now-stamp)/10000000}
+            let value=(clamp(meter.levels[i],0.0,1.0)*255.0+0.5).to_u64()
+            data.push(age*256+value)
+        }
+    }
+    std.json.encode(data)
+}
+
+priv struct SaverReadings {
+    stamp:u64=0
+    meters:Vec<ActivityMeter>=[]
+}
+
+priv fn saver_decode(text:str,now:u64) -> Option<SaverReadings> {
+    if text.len<3 || text.len>SAVER_BYTES || !text.starts_with("[") || !text.ends_with("]") {return .None}
+    // The wire format contains a single flat list of unsigned integers.
+    // Reject nested values and other JSON before invoking the decoder.
+    for i in 1..(text.len-1) {
+        let b=text.byte(i)
+        if b!=',' && (b<'0' || b>'9') {return .None}
+    }
+    let data=std.json.decode<Vec<u64>>(text) ?? return .None
+    if data.len()<13 || data.len()>1+12*(2+MAC_LIMIT) || (data.len()-1)%12!=0 {return .None}
+    let stamp=data[0]
+    if stamp>now || now-stamp>SAVER_TTL {return .None}
+    let readings=SaverReadings {stamp}
+    for j in 0..((data.len()-1)/12) {
+        let meter=ActivityMeter {}
+        for i in 0..12 {
+            let value=data[1+12*j+i]
+            let age=value/256
+            if age>10000 {return .None}
+            meter.levels[i]=(value%256).to_f32()/255.0
+            if age<10000 {meter.triggered[i]=std.u64.saturating_sub(stamp,age*10000000)}
+        }
+        readings.meters.push(move meter)
+    }
+    .Some(move readings)
+}
+
+priv fn saver_frame_meters(mut readings:SaverReadings,mut live:Signals,now:u64,message:Option<str>) {
+    if message is .Some(text) {
+        if text=="[]" {readings=SaverReadings {}}
+        else if saver_decode(text,now) is .Some(fresh) && fresh.stamp>readings.stamp {
+            readings=move fresh
+        }
+    }
+    if readings.stamp>now || (readings.stamp!=0 && now-readings.stamp>SAVER_TTL) {
+        readings=SaverReadings {}
+    }
+    if live.agents.enabled || !readings.meters.is_empty() {
+        live.agents=frame_from_meters(readings.meters,now)
+    }
+}
+
+priv fn saver_publish(mut box:SaverMailbox,a:Activity,now:u64) needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    if !a.enabled || !a.share_savers {
+        if box.owner.is_some() {
+            if box.last!=0 {saver_post(SAVER_LEVELS,"[]")}
+            saver_unlisten(mut box,SAVER_REQUEST)
+        }
+        return
+    }
+    saver_listen(mut box,SAVER_REQUEST)
+    if saver_message(box)==.Some("meters") {box.last=now}
+    if box.last==0 || now<box.last || now-box.last>SAVER_TTL || now<box.next {return}
+    saver_post(SAVER_LEVELS,saver_levels(a,now))
+    box.next=now+100000000
+}
+
+priv fn saver_receive(mut box:SaverMailbox,mut readings:SaverReadings,mut live:Signals,now:u64) needs { SaverMeterHost,Metal,Metrics,Documents,DataHost,Files } {
+    saver_listen(mut box,SAVER_LEVELS)
+    if now>=box.next || now<box.last {
+        saver_post(SAVER_REQUEST,"meters")
+        box.next=now+800000000
+    }
+    box.last=now
+    saver_frame_meters(mut readings,mut live,now,saver_message(box))
+}

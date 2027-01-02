@@ -1,0 +1,45 @@
+namespace vessel
+
+test "screen saver freezes on display sleep and never integrates a suspended host" {
+    let clock = SaverClock {}
+    assert saver_tick(mut clock,4000000000,true)==0
+    assert saver_tick(mut clock,4100000000,true)==100000000
+    assert saver_tick(mut clock,4200000000,false)==0
+    assert saver_tick(mut clock,4300000000,true)==0
+    // Low Power Mode intentionally delivers one frame per second.
+    assert saver_tick(mut clock,5300000000,true)==1000000000
+    assert saver_tick(mut clock,9000000000,true)==0
+    assert clock.elapsed==1100000000
+}
+
+@timeout(ms:30000)
+test "screen saver loads only a playable bundled board, checks buffers and retires its renderer" {
+    provide {std.sys.Host,Metal,std.mem.Arena} {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = std.ffi.CStr.from_str(dir.path())?
+        let board = dir.join("Board.vessel")?
+        let width:u64=0
+        let height:u64=0
+        assert saver_open(path,true,mut width,mut height)==0
+        std.sys.write_text(board,encode_patch(Patch {}))?
+        assert saver_open(path,true,mut width,mut height)==0
+        if !surface_test_device() {return}
+        let pool = Metal.push()
+        defer Metal.pop(pool)
+        let project = encode_patch(lightwell())
+        std.sys.write_text(board,project)?
+        let handle = saver_open(path,true,mut width,mut height)
+        assert handle!=0 && width==MONITOR_GRID.width && height==MONITOR_GRID.height
+        let size = width*height*4
+        let pixels = std.Vec.filled<u8>(size,0)
+        assert !saver_frame(handle,false,mut pixels.slice_mut(0,size))
+        assert !saver_frame(handle,true,mut pixels.slice_mut(0,size-1))
+        assert pixels[3]==0
+        assert saver_frame(handle,true,mut pixels.slice_mut(0,size))
+        assert pixels[3]==255
+        saver_close(handle)
+        assert !saver_frame(handle,true,mut pixels.slice_mut(0,size))
+        assert project_read(board,PROJECT_LIMIT)==.Some(project.clone())
+    }
+}

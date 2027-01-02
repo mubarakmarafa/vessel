@@ -1,0 +1,51 @@
+namespace vessel
+
+// Run only the passive sampling path. Nothing here starts a player, connects
+// to MCP, handles keyboard events or requests access to a capture device.
+priv struct SaverInputs {
+    receiver:SaverMailbox = SaverMailbox {}
+    readings:SaverReadings = SaverReadings {}
+    agents: bool = false
+    system: bool = false
+    gpu: bool = false
+    space: bool = false
+    metrics: Sampler
+    cpu: buf<f32> = std.buf.filled<f32>(1024,0.0)
+    ram: buf<f32> = std.buf.filled<f32>(1024,0.0)
+}
+
+// A screen saver's graph cannot change during playback. Inspect it once
+// and avoid polling for readings a board never uses.
+priv fn open_saver_inputs(p:Patch) -> SaverInputs needs { Metrics } {
+    let inputs=SaverInputs {metrics:sampler(),gpu:wants_gpu(p),space:space_needed(p)}
+    for n in p.nodes {
+        let k=n.kind
+        if agent_source(k) {inputs.agents=true}
+        if k==CPU || k==RAM || k==HISTORY || k==RAM_HISTORY || k==TIME_OF_DAY || k==APPEARANCE {
+            inputs.system=true
+        }
+    }
+    move inputs
+}
+
+priv fn close_saver_inputs(move inputs:SaverInputs) needs { SaverMeterHost,Metal } {
+    saver_unlisten(mut inputs.receiver,SAVER_LEVELS)
+}
+
+priv fn saver_inputs(mut inputs:SaverInputs,p:Patch,mut live:Signals,now:u64,dt:f32) needs { Metrics,Metal,SaverMeterHost,Documents,DataHost,Files } {
+    if inputs.agents {saver_receive(mut inputs.receiver,mut inputs.readings,mut live,now)}
+    if !inputs.system && !inputs.gpu && !inputs.space {return}
+    // Discard the baseline across a screen sleep. Averaging sleep into the
+    // first CPU reading would leave a spurious dip in every history graph.
+    if dt<=0.0 || now<inputs.metrics.last { inputs.metrics.last=0 }
+    let previous = inputs.metrics.last
+    if previous==0 || now-previous>=250000000 {
+        if inputs.gpu { live.gpu = gpu_load() }
+        if inputs.space { live.space = update_space(mut inputs.metrics.disk,p,now) }
+    }
+    sample(mut inputs.metrics,mut live,now,dt)
+    if previous!=0 && previous!=inputs.metrics.last {
+        record_cpu(mut inputs.cpu,inputs.metrics.target.cpu)
+        record_ram(mut inputs.ram,inputs.metrics.target.ram)
+    }
+}

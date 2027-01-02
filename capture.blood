@@ -31,28 +31,48 @@ priv fn snapshot_pixels(p: Patch, time: f32, live: Signals) -> Option<image.Imag
 // be observable without advancing its history or redrawing the scene.
 priv fn captured_pixels(gpu:Renderer,plan:Plan,size:Size3) -> Option<image.Image> needs {Metal} {
     let .Some(src) = gpu.previous else { return .None }
-    let desc = Metal.descriptor(Metal.textureClass(),70,size.width,size.height,false) // RGBA8Unorm
-    Metal.usage(desc,SHADER_WRITE)
-    Metal.storage(desc,0)
-    let .Some(dst) = Metal.texture(gpu.device,desc) else { return .None }
-    defer Metal.release(dst)
+    let .Some(target) = capture_target(gpu.device,size) else {return .None}
+    defer Metal.release(target.rgba)
     let cb = Metal.buffer(gpu.queue)
-    let c = Metal.compute(cb)
-    Metal.setCompute(c,gpu.post)
-    Metal.bind(c,src,0)
-    Metal.bind(c,src,1)
-    Metal.bind(c,dst,2)
-    Metal.computeParams(c,Uniforms { operation: 99.0, ..plan.uniforms },48,0)
-    Metal.computeParams(c,plan.uniforms,48,1)
-    Metal.dispatch(c,size,Size3 { width: 16, height: 16 })
-    Metal.end(c)
+    encode_capture(gpu,cb,src,plan,target)
     Metal.commit(cb)
     Metal.wait(cb)
     if Metal.status(cb) != 4 { return .None }
     let length = size.width*size.height*4
     let pixels = std.Vec.filled<u8>(length,0)
-    Metal.readback(dst,mut pixels.slice_mut(0,length),size.width*4,Region { width: size.width,height: size.height },0)
+    read_capture(target,mut pixels.slice_mut(0,length))
     .Some(image.Image { w: size.width.to_u32(), h: size.height.to_u32(), pixels: move pixels })
+}
+
+// A screen saver keeps the target and encodes this pass in its existing
+// frame, avoiding a texture allocation and another GPU wait on every tick.
+@derive(Copy)
+priv struct CaptureTarget { size:Size3, rgba:Obj }
+
+priv fn capture_target(device:Obj,size:Size3) -> Option<CaptureTarget> needs {Metal} {
+    let desc = Metal.descriptor(Metal.textureClass(),70,size.width,size.height,false) // RGBA8Unorm
+    Metal.usage(desc,SHADER_WRITE)
+    Metal.storage(desc,0)
+    let .Some(rgba) = Metal.texture(device,desc) else { return .None }
+    .Some(CaptureTarget {size,rgba})
+}
+
+priv fn encode_capture(gpu:Renderer,cb:Obj,src:Obj,plan:Plan,target:CaptureTarget) needs {Metal} {
+    let c = Metal.compute(cb)
+    Metal.setCompute(c,gpu.post)
+    Metal.bind(c,src,0)
+    Metal.bind(c,src,1)
+    Metal.bind(c,target.rgba,2)
+    Metal.computeParams(c,Uniforms { operation: 99.0, ..plan.uniforms },48,0)
+    Metal.computeParams(c,plan.uniforms,48,1)
+    Metal.dispatch(c,target.size,Size3 { width: 16, height: 16 })
+    Metal.end(c)
+}
+
+priv fn read_capture(target:CaptureTarget,mut pixels:[u8]) needs {Metal} {
+    let size = target.size
+    assert pixels.len()==size.width*size.height*4
+    Metal.readback(target.rgba,mut pixels,size.width*4,Region { width: size.width,height: size.height },0)
 }
 
 priv fn mcp_image(p: Patch, time: f32, live: Signals) -> Option<str> needs { Metal } {

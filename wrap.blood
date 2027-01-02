@@ -7,12 +7,15 @@ priv const PLAYER_BINARY: str = "/Contents/MacOS/VesselPlayer"
 priv const PLAYER_ID_PREFIX: str = "com.mubarakmarafa.vessel.player."
 priv const WRAP_HELP: str = """
 vessel wrap Board.vessel "My player.app" [--icon ART.png|frame|vessel] [--sign development|FINGERPRINT|adhoc] [--wallpaper]
+vessel wrap Board.vessel "My scene.saver" [--sign development|FINGERPRINT|adhoc]
 vessel wrap --identities
 
 For local playback only. The destination must be new. The default icon comes from the active Output.
 For custom art supply a full-bleed square PNG, 512–4096 px and up to 16 MiB.
 Default signing is ad hoc. Use development for a single Apple Development identity, or its full fingerprint.
 Use --wallpaper to open at desktop level, with a menu bar control to return or quit.
+Use a .saver destination with a saver-enabled Vessel.app. Mac meters are live. Agent levels require opt-in.
+Install and choose the saver yourself in macOS. Nothing changes the password or login screen.
 Signing is local. No uploads, notarization or login items.
 """
 priv fn runtime_path() -> Option<str> needs { Sound,DataHost,Files,Metal } {
@@ -24,10 +27,14 @@ priv fn runtime_path() -> Option<str> needs { Sound,DataHost,Files,Metal } {
 }
 
 priv fn player_name(path: str) -> Option<str> {
-    if !path.ends_with(".app") { return .None }
+    bundle_title(path,".app")
+}
+
+priv fn bundle_title(path: str,extension:str) -> Option<str> {
+    if !path.ends_with(extension) { return .None }
     let leaf = std.path.file_name(path) ?? return .None
     if leaf.starts_with(".") || leaf.contains(":") { return .None }
-    let name = leaf[0..leaf.len-4]
+    let name = leaf[0..leaf.len-extension.len]
     if name.is_empty() || project_title(name) != name { return .None }
     .Some(name.clone())
 }
@@ -90,10 +97,15 @@ priv fn wrap_player(binary: str,source: str,dest: str,opts: WrapOptions) -> str 
 // Both the agent and the Save panel use exactly the same validation, bundle
 // layout, signing check and exclusive final rename. No player can overwrite a file.
 priv fn write_player(binary: str,p:Patch,dest:str,opts:WrapOptions) -> str needs { std.sys.Fs,std.sys.Process,std.sys.Random,Documents,Metal } {
-    let .Some(name) = player_name(dest) else { return "Choose a .app name of up to 48 characters." }
-    if !dest.starts_with("/") || dest.contains(".app/") || (std.sys.Fs.exists(dest) ?? true) {
-        return "Choose a new destination outside an app. Existing files are never replaced."
+    let saver = dest.ends_with(".saver")
+    let ext = if saver { ".saver" } else { ".app" }
+    let .Some(name) = bundle_title(dest,ext) else { return "Choose a name of up to 48 characters ending in $ext." }
+    if !dest.starts_with("/") || dest.contains(".app/") || dest.contains(".saver/") || (std.sys.Fs.exists(dest) ?? true) {
+        return "Choose a new destination outside an app or saver. Existing files are never replaced."
     }
+    if saver && opts.wallpaper { return "Use --wallpaper with a .app destination." }
+    let engine = saver_engine(binary)
+    if saver && engine.is_none() { return "Use a copy of Vessel.app built with screen saver support." }
     if !playable(p) { return "Connect a working image to the active Output before wrapping." }
     let signer = "-"
     if opts.identity != "adhoc" {
@@ -112,7 +124,7 @@ priv fn write_player(binary: str,p:Patch,dest:str,opts:WrapOptions) -> str needs
     let root = if bundled { std.path.join(std.path.parent(dir) ?? return "Missing bundle.","Resources") } else { dir.clone() }
     let docs = if bundled { root.clone() } else { std.path.join(root,"docs") }
     let id = std.Uuid.v4() ?? return "Could not create a player identifier."
-    let stage = std.path.join(parent,".vessel-${id.text()}.app")
+    let stage = std.path.join(parent,".vessel-${id.text()}$ext")
     std.sys.Fs.create_dir_mode(stage,0o700) ?? return "Could not create the player beside the destination."
     let contents = "$stage/Contents"
     let resources = "$contents/Resources"
@@ -121,7 +133,6 @@ priv fn write_player(binary: str,p:Patch,dest:str,opts:WrapOptions) -> str needs
     std.sys.Fs.create_dir_mode(contents,0o755) ?? return "Could not create the bundle."
     std.sys.Fs.create_dir_mode("$contents/MacOS",0o755) ?? return "Could not create the executable folder."
     std.sys.Fs.create_dir_mode(resources,0o755) ?? return "Could not create the resources folder."
-    if !player_copy(binary,"$stage$PLAYER_BINARY") { return "Could not copy the Vessel runtime." }
     if !player_copy("$root/LICENSE","$resources/LICENSE") ||
        !player_copy("$docs/central-licence.md","$resources/central-licence.md") ||
        !player_copy("$docs/plankton-license.txt","$resources/plankton-license.txt") ||
@@ -130,6 +141,29 @@ priv fn write_player(binary: str,p:Patch,dest:str,opts:WrapOptions) -> str needs
     }
     let manifest = if bundled { "$root/PrivacyInfo.xcprivacy" } else { "$root/assets/PrivacyInfo.xcprivacy" }
     if !player_copy(manifest,"$resources/PrivacyInfo.xcprivacy") { return "Missing privacy manifest." }
+    std.sys.write_text("$resources/Board.vessel",board) ?? return "Could not write the board."
+    if saver {
+        let .Some(runtime) = engine else { return "Missing screen saver runtime." }
+        if !player_copy(runtime,"$contents/MacOS/VesselSaver") { return "Could not copy the saver." }
+        std.sys.write_text("$contents/Info.plist",saver_manifest(name,id.text())) ?? return "Could not write Info.plist."
+    } else {
+        let issue = player_files(binary,p,opts,stage,root,bundled,name,id.text(),engine)
+        if !issue.is_empty() { return issue.clone() }
+    }
+    if !player_sign(stage,signer,!saver && mic_node(p,true)) { return "Could not sign or verify this export. Check access to the selected signing identity." }
+    installed = player_publish(stage,dest)
+    if !installed { return "Could not publish the player. Choose a different destination." }
+    ""
+}
+
+priv fn player_files(binary:str,p:Patch,opts:WrapOptions,stage:str,root:str,bundled:bool,name:str,id:str,engine:Option<str>) -> str needs { std.sys.Fs,std.sys.Process,Metal } {
+    let contents = "$stage/Contents"
+    let resources = "$contents/Resources"
+    if !player_copy(binary,"$stage$PLAYER_BINARY") { return "Could not copy the Vessel runtime." }
+    if engine is .Some(runtime) {
+        std.sys.Fs.create_dir_mode("$contents/Helpers",0o755) ?? return "Could not create the helpers folder."
+        if !player_copy(runtime,"$contents/Helpers/VesselSaver") { return "Could not copy the saver." }
+    }
     let icon = if bundled { "$root/AppIcon.icns" } else { "$root/.build/AppIcon.icns" }
     if opts.icon == "vessel" {
         if !player_copy(icon,"$resources/AppIcon.icns") { return "No bundled icon. Use --icon frame or supply square PNG artwork." }
@@ -140,13 +174,9 @@ priv fn write_player(binary: str,p:Patch,dest:str,opts:WrapOptions) -> str needs
         }
         if !make_icns(stage,art) { return "Could not build the Mac icon." }
     }
-    std.sys.write_text("$resources/Board.vessel",board) ?? return "Could not write the board."
     std.sys.write_text("$resources/Title.txt",name) ?? return "Could not write the player name."
     if opts.wallpaper { std.sys.write_text("$resources/Presentation","wallpaper") ?? return "Could not set desktop mode." }
-    std.sys.write_text("$contents/Info.plist",player_manifest(name,id.text(),true,opts.wallpaper)) ?? return "Could not write Info.plist."
-    if !player_sign(stage,signer,mic_node(p,true)) { return "Could not sign or verify this app. Check access to the selected signing identity." }
-    installed = player_publish(stage,dest)
-    if !installed { return "Could not publish the player. Choose a different destination." }
+    std.sys.write_text("$contents/Info.plist",player_manifest(name,id,true,opts.wallpaper)) ?? return "Could not write Info.plist."
     ""
 }
 
@@ -199,12 +229,17 @@ priv fn wrap_cli(binary: str) -> u8 needs { std.sys.Env,std.sys.Stdio,std.sys.Fs
     let args: Vec<str> = []
     while std.sys.Env.arg(3+args.len()) is .Some(arg) { args.push(arg.clone()) }
     let .Some(opts) = wrap_options(args) else { std.sys.Stdio.write_out(WRAP_HELP) ?? (); return 2 }
+    if output.ends_with(".saver") && (opts.wallpaper || args.contains("--icon")) {
+        std.sys.Stdio.write_out("Screen savers do not take --wallpaper or --icon.\n") ?? ()
+        return 2
+    }
     let cwd = std.sys.cwd() ?? return 2
     let dest = if output.starts_with("/") { output.clone() } else { std.path.join(cwd,output) }
     let issue = wrap_player(binary,source,dest,opts)
     if !issue.is_empty() { std.sys.Stdio.write_out("$issue\n") ?? (); return 3 }
     let signer = if opts.identity == "adhoc" { "Ad hoc" } else { "Apple Development" }
-    let hint = if opts.wallpaper { "Use the picture frame in the menu bar for quality, inputs, pause, window or quit." } else { "Hover at top right for controls." }
+    let hint = if dest.ends_with(".saver") { "Open the saver in Finder to install it. Enable optional agent meters under Agent activity → Listen." }
+        else if opts.wallpaper { "Use the picture frame in the menu bar for quality, inputs, pause, window or quit." } else { "Hover at top right for controls." }
     std.sys.Stdio.write_out("Created $dest for this Mac. $signer signature verified. $hint\n") ?? ()
     0
 }

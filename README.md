@@ -8,7 +8,7 @@ Vessel is an open-source motion graphics editor for Apple Silicon Macs. Its nati
 
 Drag **Tool calls** onto the mountains and watch the sun race over the peaks. Or choose **Lo-fi projector** and add a track from your device. **Save patch** gives you an editable `.vessel` file with the input connected. The browser uses [interactive previews of Vessel renders](docs/website.md). Your audio stays on your device.
 
-**Apple Silicon · macOS 15 or later.** Vessel includes 178 node types, 39 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
+**Apple Silicon · macOS 15 or later.** Vessel includes 178 node types, 40 editable examples, ten MCP tools and the [Vessel Graphs companion skill](skills/vessel-graphs/SKILL.md).
 
 [Build Vessel for free](#build-from-source) or [check availability of the official Mac installer](https://vessel.mobys.world/#pricing). The US$19 one-time purchase covers a Developer ID signed, Apple-notarized build with in-app updates. The source and example boards remain free.
 
@@ -16,7 +16,15 @@ Drag **Tool calls** onto the mountains and watch the sun race over the peaks. Or
 
 **Making a heavy scene?** Open the top-left menu and choose **Timing & quality**. Auto adjusts the live picture for smoother motion. Choose Full for the finest detail or Eco for 30 fps. [How playback works](docs/preview-20.md)
 
-## New in Preview 25 · Night Swim
+## New in Preview 26 · Night Watch
+
+![Night Watch at sunrise](examples/previews/Night%20Watch.jpg)
+
+Open **Examples → Visuals → Night Watch**. Work stirs the sea, tool calls send waves across it and output tokens light up the stars. When an agent needs input, the horizon turns pink. Try **☰ → Agent activity → Try demo** first.
+
+Use **Make a player… → Screen saver** to save a local copy of any playable board. Open the saved file in Finder and select it in System Settings. A saver can read local Mac meters on its own. To show live agent activity while the screen is locked, [opt in to sharing](docs/screen-saver.md#show-agent-activity) from the editor or an exported wallpaper. Anyone nearby may see the scene. macOS controls the lock screen, password prompt and display sleep.
+
+## Preview 25 · Night Swim
 
 [![Three blue wakes curl around a rock in the first light of dawn.](docs/night-swim-horizon.jpg)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.25/Night-Swim.vessel)
 
@@ -184,6 +192,7 @@ Click **Examples**. Choose **Visuals** for 25 visualizers or **[Modelling](examp
 | [Moonwater](examples/Moonwater.vessel) | Draw along the river. Raise treble to light up the current. |
 | [Incense](examples/Incense.vessel) | Turn on Typing and use a few keystrokes to bend the plume. |
 | [Caldera](examples/Caldera.vessel) | Watch CPU load feed the vent. Turn Heat down and let the crust close over it. |
+| [Night Watch](examples/Night%20Watch.vessel) | Watch an agent stir the sea. Dawn means it needs your attention. |
 | [Night Swim](examples/Night%20Swim.vessel) | Stir the water at dawn. Follow three glowing wakes through the bass, mids and treble. |
 | [Crossfade](examples/Crossfade.vessel) | Mix indigo and amber light with a fader, turn the amber pattern with a knob and launch sparks with a pad. |
 | [Spectrum](examples/Spectrum.vessel) | Press **E** to tune Bass lift, Mid lift, High scatter and Settle together. |
@@ -306,7 +315,7 @@ Ask the agent to benchmark complex drafts before applying them. It can compare t
 ## Under the hood
 
 - **178 node types** cover cloth, water, particles, geometry, fields, volumes, materials, 3D models, animation, lighting, signals, illustrations, compositing and notes. [Render](scene.blood) bridges geometry to textures. Instances share a prototype. Metal evaluates fields for drawing. Blood builds and caches edited mesh topology on the CPU. [Creative benchmarks](docs/benchmarks.md) show what the current model can express.
-- The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. There is no separate native shim. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
+- The app uses Blood’s native UI package and calls [Metal](metal.blood) through Blood interop. [Metal shader source](shader.blood) is embedded in Blood. The optional [screen saver](docs/screen-saver.md#how-the-bundle-works) uses a small [Objective-C loader](tools/saver.m) to register the class macOS looks up before Blood can run. Rendering and inputs stay in Blood. To omit this export, build with `make app SCREEN_SAVER=0`. Release builds include [Sparkle](https://sparkle-project.org/) for signed updates. Local builds need no update framework.
 - Full-size scenes composite at 1728 × 1080 with [4× multisampling](coverage.blood) for 3D surfaces where supported and filtered 4096² shadows. [Multi-Output boards](docs/outputs.md) use smaller targets for small cards. The detached window shares the render and feedback history. Larger displays upscale the picture. See [Alpenglow timings](docs/preview-5.md#frame-timing), [Preview 4 frame timings](docs/preview-4.md#frame-timing), the [shadow tests](docs/preview-3.md#metal-and-image-quality) and [how the examples were graded](docs/colour.md).
 - A scene supports eight Render layers, 24 illustration layers, 64 draws, 12 million submitted vertex or index entries, 16 deformations per draw, 32 nodes per field chain and 32 post passes (12 for MCP edits). One Output is active, with up to 32 additional visible previews. This preview focuses on live visuals. It has no general mesh editor, video export panel or custom code loader.
 

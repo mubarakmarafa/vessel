@@ -6,6 +6,10 @@ The demo runs on a repeatable eight-second clock. It opens no listener. To conne
 
 ![Beacon receiving example events in the native Agent activity panel](agent-inputs.png)
 
+## Watch from a screen saver
+
+**Examples → Visuals → Night Watch** uses all four meters. A pink horizon means an agent needs input. Choose **Listen**, verify a real event reaches the editor, then choose **Share with savers…** if you want these signals visible while locked. This is separate from configuring hooks. [Set up a screen saver and check its privacy limits](screen-saver.md#show-agent-activity).
+
 ## Connect another Mac
 
 Run the board on just one Mac. For example, let a MacBook draw the water while a Mac mini runs Codex. Both need Vessel Preview 23 or later. On the mini you can quit the editor after setup. A small command inside Vessel handles the events while the link is open.

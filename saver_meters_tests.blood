@@ -1,0 +1,142 @@
+namespace vessel
+
+test "screen saver packaging separates identities, names and player modes" {
+    assert player_goal(.Saver) && player_suggestion("Salt / Foam.vessel",true)=="Salt - Foam.saver"
+    assert player_suggestion("Glass.saver",true)=="Glass.saver"
+    assert bundle_title("/tmp/Snow.app",".saver").is_none()
+    assert bundle_title("/tmp/.private.saver",".saver").is_none()
+    assert bundle_title("/tmp/night:saver.saver",".saver").is_none()
+    let id="09c7ed45-37b5-4d63-8aeb-166c432a1951"
+    let xml=saver_manifest("Fire & <Ice>",id)
+    assert xml.contains("Fire &amp; &lt;Ice&gt;") && xml.contains("BNDL")
+    assert xml.contains("VesselScreenSaverView_09c7ed4537b54d638aeb166c432a1951")
+    assert xml.contains("com.mubarakmarafa.vessel.saver.$id")
+    assert !xml.contains("Microphone") && !xml.contains("AudioCapture") && !xml.contains("VesselPlayer")
+    let prompt=saver_prompt("/tmp/Vessel.app/Contents/MacOS/vessel","/tmp/Mist")
+    assert prompt.contains("Name.saver") && prompt.contains("Board.vessel") && !prompt.contains("--icon")
+    assert wall_input(15)==.Some(.Agents) && wall_input(16).is_none() && wall_input(17).is_none()
+    assert wall_quality(15).is_none() && wall_quality(16).is_none()
+}
+
+test "screen saver meter sharing is explicit, transient and separate from listening" {
+    let s=State {patch:lightwell(),has_saver:true}
+    let original=encode_patch(s.patch)
+    request_saver_share(mut s)
+    assert !s.activity.share_savers && s.io==0
+    choose_activity(mut s,2)
+    assert !s.activity.share_savers && s.activity.enabled
+    request_saver_share(mut s)
+    assert s.io==SHARE_SAVER && !s.activity.share_savers
+    s.io=0
+    s.activity.share_savers=true
+    request_saver_share(mut s)
+    assert !s.activity.share_savers && s.activity.enabled && s.io==0
+    s.activity.share_savers=true
+    choose_activity(mut s,1)
+    assert !s.activity.share_savers && !s.activity.enabled
+    choose_activity(mut s,2)
+    assert !s.activity.share_savers && encode_patch(s.patch)==original && s.undo.is_empty()
+}
+
+test "screen saver meters bound their messages and preserve separate machines without identifiers" {
+    let a=Activity {enabled:true}
+    let stamp=6000000000u64
+    let event=ActivitySample {source:1,session:12345678901234,event:.Tool}
+    activity_apply(mut a,event,stamp)
+    activity_apply(mut a,ActivitySample {event:.Output,tokens:38765,..event},stamp)
+    activity_apply(mut a,ActivitySample {source:2,session:12345678901235,event:.Wait},stamp,2)
+    let now=stamp+50000000
+    let _=activity_update(mut a,now,0.4)
+    assert saver_levels(a,now)=="[]"
+    a.share_savers=true
+    let text=saver_levels(a,now)
+    assert !text.contains("session") && !text.contains("1234567890123") && !text.contains("38765")
+    assert text.len<SAVER_BYTES
+    let .Some(readings)=saver_decode(text,now+30000000) else {assert false;return}
+    let frame=frame_from_meters(readings.meters,now+30000000)
+    assert frame.enabled && frame.devices.len()>=2
+    assert frame.devices[0].codex.tools.level>0.5 && frame.devices[0].claude.tools.level==0.0
+    assert frame.devices[0].codex.tokens.level>0.5 && frame.devices[1].claude.attention.level>0.9
+    assert frame.devices[1].codex.work.level==0.0
+    assert std.f32.abs(frame.both.tools.age-0.08)<0.001 && frame.both.attention.level>0.9
+    assert saver_decode(text,now+SAVER_TTL+1).is_none() && saver_decode(text,now-1).is_none()
+    let max=Activity {enabled:true,share_savers:true,meters:[]}
+    for _ in 0..MAC_LIMIT+2 {max.meters.push(ActivityMeter {})}
+    let full=saver_levels(max,now)
+    assert full.len<SAVER_BYTES && saver_decode(full,now).is_some()
+    max.meters.push(ActivityMeter {})
+    assert saver_decode(saver_levels(max,now),now).is_none()
+    for bad in ["", "[]","{\"cmd\":\"oops\"}","[3,0,1]","[3,0,0,0,0,0,0,0,0,0,0,0,-1]",
+                "[3,0,0,0,0,0,0,0,0,0,0,0,99999999]"] {
+        assert saver_decode(bad,4).is_none()
+    }
+}
+
+test "saver envelopes keep moving between deliveries and old packets cannot renew a signal" {
+    let a=Activity {enabled:true,share_savers:true}
+    let start=2500000000u64
+    let stale=saver_levels(a,start-1)
+    activity_apply(mut a,ActivitySample {source:1,session:1,event:.Tool},start)
+    let _=activity_update(mut a,start,0.2)
+    let data=saver_levels(a,start)
+    let r=SaverReadings {}
+    let live=Signals {}
+    saver_frame_meters(mut r,mut live,start,.Some(data.clone()))
+    assert live.agents.enabled && live.agents.both.tools.age==0.0
+    saver_frame_meters(mut r,mut live,start+500000000,.None)
+    assert std.f32.abs(live.agents.both.tools.age-0.5)<0.001
+    saver_frame_meters(mut r,mut live,start+600000000,.Some(move stale))
+    assert live.agents.both.tools.level>0.7
+    saver_frame_meters(mut r,mut live,start+SAVER_TTL,.Some(data.clone()))
+    saver_frame_meters(mut r,mut live,start+SAVER_TTL+1,.None)
+    assert !live.agents.enabled && r.meters.is_empty()
+    saver_frame_meters(mut r,mut live,start,.Some(move data))
+    saver_frame_meters(mut r,mut live,start+1,.Some("[]"))
+    assert !live.agents.enabled
+}
+
+test "screen saver passive inputs follow local time and sleep boundaries without activating devices" {
+    provide {Metrics,Metal,SaverMeterHost,Documents,Files,DataHost} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        let p=Patch {nodes:[node(TIME_OF_DAY,0.0,0.0),node(HISTORY,0.0,0.0),node(RAM_HISTORY,0.0,0.0),
+                            node(MICROPHONE,0.0,0.0),node(TYPING,0.0,0.0),node(AUDIO,0.0,0.0)]}
+        let inputs=open_saver_inputs(p)
+        defer close_saver_inputs(move inputs)
+        let live=Signals {local_seconds:99999}
+        saver_inputs(mut inputs,p,mut live,1000000000,0.0)
+        assert live.local_seconds<86400 && inputs.metrics.last==1000000000
+        assert inputs.system && !inputs.agents && inputs.receiver.owner.is_none()
+        saver_inputs(mut inputs,p,mut live,1100000000,0.1)
+        assert inputs.metrics.last==1000000000
+        saver_inputs(mut inputs,p,mut live,1300000000,0.2)
+        assert inputs.metrics.last==1300000000 && live.cpu>=0.0 && live.cpu<=1.0 && live.ram>=0.0 && live.ram<=1.0
+        let ram=inputs.ram[0]
+        saver_inputs(mut inputs,p,mut live,5300000000,0.0)
+        assert inputs.ram[0]==ram && inputs.metrics.last==5300000000
+        assert !live.listening && !live.mic_ready && !live.typing_ready && !live.agents.enabled && !live.mouse.ready
+    }
+}
+
+test "Night Watch separates a busy sea from a waiting horizon with no capture sources" {
+    let .Some(p)=preset("Night Watch") else {assert false;return}
+    let inputs=player_sources(p)
+    assert inputs.len()==2 && inputs.contains(.Agents) && inputs.contains(.Demo)
+    let quiet=live_plan(p,2.1,Signals {})
+    assert quiet.warning.is_empty() && quiet.branches.is_empty()
+    let .Some(night)=quiet.tide else {assert false;return}
+    assert night.force==0.0 && night.strike==0.0 && night.stars==0.0 && night.sky_time==0.0
+    let live=Signals {}
+    live.agents.enabled=true
+    live.agents.both.work.level=0.333
+    let .Some(working)=live_plan(p,2.1,live).tide else {assert false;return}
+    assert working.force>0.5 && working.strike==0.0 && working.sky_time==0.0
+    live.agents.both.tools.level=0.65
+    live.agents.both.tokens.level=0.3
+    let .Some(wake)=live_plan(p,2.1,live).tide else {assert false;return}
+    assert wake.strike>0.5 && wake.shimmer>0.5 && wake.stars>0.5 && wake.sky_time==0.0
+    live.agents.both=AgentChannels {}
+    live.agents.both.attention.level=1.0
+    let .Some(dawn)=live_plan(p,2.1,live).tide else {assert false;return}
+    assert dawn.sky_time>0.27 && dawn.sky_time<0.31 && dawn.force==0.0 && dawn.strike==0.0
+}

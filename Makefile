@@ -1,6 +1,7 @@
 .PHONY: app run check package
 SIGN_IDENTITY ?= -
 UPDATES ?= 0
+SCREEN_SAVER ?= 1
 # Keep the framework symlinks outside Blood’s package scan.
 BUNDLE := $(if $(filter 1,$(UPDATES)),.build/dist/Vessel.app,Vessel.app)
 SIGN_FLAGS = $(if $(filter -,$(SIGN_IDENTITY)),,--options runtime --timestamp)
@@ -36,6 +37,11 @@ app: .build/Board.icns
 	  $(MAKE) .build/AppIcon.icns && cp .build/AppIcon.icns $(BUNDLE)/Contents/Resources/; \
 	fi
 	cp vessel $(BUNDLE)/Contents/MacOS/
+ifeq ($(SCREEN_SAVER),1)
+	mkdir -p $(BUNDLE)/Contents/Helpers
+	tools/saver.sh --engine $(BUNDLE)/Contents/Helpers/VesselSaver
+	codesign --force --sign "$(SIGN_IDENTITY)" $(SIGN_FLAGS) --identifier com.mubarakmarafa.vessel.saver-engine $(BUNDLE)/Contents/Helpers/VesselSaver
+endif
 ifeq ($(UPDATES),1)
 	tools/embed-updates.sh $(BUNDLE) "$(SIGN_IDENTITY)"
 endif
@@ -72,6 +78,7 @@ package: app
 	ditto -x -k "$$stage/$(ARCHIVE)" "$$stage/Extracted Preview"; \
 	app="$$stage/Extracted Preview/Vessel.app"; bin="$$app/Contents/MacOS/vessel"; \
 	codesign --verify --deep --strict "$$app"; \
+	if test "$(SCREEN_SAVER)" = 1; then test -x "$$app/Contents/Helpers/VesselSaver"; fi; \
 	test -s "$$app/Contents/Resources/Board.icns"; \
 	if test "$(UPDATES)" = 1; then \
 	  test -s "$$app/Contents/Resources/Sparkle-LICENSE.txt"; \

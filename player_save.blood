@@ -3,15 +3,23 @@ namespace vessel
 priv const SAVE_PLAYER:u64 = 16
 
 priv fn player_goal(goal: PromptGoal) -> bool {
-    goal == .App || goal == .Wallpaper
+    goal == .App || goal == .Wallpaper || goal == .Saver
 }
 
 priv fn player_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
     let wall = s.prompt == .Wallpaper
-    heading(mut v,"title","Standalone player",15.0)
+    let saver = s.prompt == .Saver
+    heading(mut v,"title","Make a player",15.0)
     v.row("mode",ui.Box { gap:4.0 }) { v =>
-        button(mut v,"window","Window",152.0,.Purpose(.App),!wall)
-        button(mut v,"wallpaper","Live wallpaper",152.0,.Purpose(.Wallpaper),wall)
+        button(mut v,"window","Window",if s.has_saver {82.0} else {152.0},.Purpose(.App),!wall && !saver)
+        button(mut v,"wallpaper",if s.has_saver {"Wallpaper"} else {"Live wallpaper"},if s.has_saver {98.0} else {152.0},.Purpose(.Wallpaper),wall)
+        if s.has_saver {button(mut v,"saver","Screen saver",120.0,.Purpose(.Saver),saver)}
+    }
+    if saver {
+        label(mut v,"scope","Plays when macOS starts your screen saver.",ink(),12.5)
+        label(mut v,"duration",if player_sources(s.patch).contains(.Agents) {"Share meters from Agent activity → Listen."} else {"Mac meters stay live. Capture stays off."},muted(),12.5)
+        button(mut v,"make","Save Screen Saver…",308.0,.File(SAVE_PLAYER,w,h),true)
+        return
     }
     label(mut v,"scope",if wall { "Behind desktop icons. Quit from the menu bar." } else { "A separate window with your pinned controls." },ink(),12.5)
     let devices = player_sources(s.patch)
@@ -22,37 +30,52 @@ priv fn player_panel(s:State,w:f32,h:f32,mut v:ui.View<Msg>) {
     button(mut v,"make",if wall { "Save Wallpaper App…" } else { "Save Player App…" },308.0,.File(SAVE_PLAYER,w,h),true)
 }
 
-priv fn player_suggestion(raw:str) -> str {
+priv fn player_suggestion(raw:str,saver:bool=false) -> str {
     let stem = raw.replace("/","-").replace(":","-").trim()
     let name = if board_file(stem) { stem[0..stem.len-7].clone() } else { stem.clone() }
+    if saver {
+        let filename = if name.ends_with(".saver") { name.clone() } else { "$name.saver" }
+        return if bundle_title(filename,".saver").is_some() {filename.clone()} else {"My Scene.saver"}
+    }
     let leaf = if name.ends_with(".app") { name.clone() } else { "$name.app" }
     if player_name(leaf).is_some() && leaf != "Vessel.app" { leaf.clone() } else { "My Player.app" }
 }
 
 priv fn save_player(mut s:State,binary:str,path:str) needs { std.sys.Fs,std.sys.Process,std.sys.Random,Documents,Metal } {
-    let dest = if path.ends_with(".app") { path.clone() } else { "$path.app" }
+    let saver = s.prompt==.Saver
+    let ext = if saver {".saver"} else {".app"}
+    let dest = if path.ends_with(ext) { path.clone() } else { "$path$ext" }
     let wall = s.prompt == .Wallpaper
     let issue = write_player(binary,s.patch,dest,WrapOptions {wallpaper:wall})
     if !issue.is_empty() { s.note = issue.clone(); return }
-    s.note = if wall { "Wallpaper saved  ·  Open it to start" } else { "Player saved  ·  Open it to play" }
+    s.note = if saver { "Screen saver saved  ·  Open it to install" }
+        else if wall { "Wallpaper saved  ·  Open it to start" } else { "Player saved  ·  Open it to play" }
 }
 
-// This is an app export. It never changes the project's Save destination
-// or identity, and never launches a player, captures input or changes a Space.
-priv fn player_dialog(mut s:State,binary:str) needs { Files,DataHost,Metal,Documents,std.sys.Fs,std.sys.Process,std.sys.Random } {
-    s.io = 0
-    if !playable(s.patch) { s.note = "Connect a working scene to Output first"; return }
+priv fn player_destination(name:str,saver:bool) -> Option<str> needs { Files,DataHost,Metal } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let panel = Files.save(Files.saveClass())
-    if Files.fileType(Files.typeClass(),Metal.string(Metal.stringClass(),c"app")) is .Some(kind) {
+    let ext = if saver {"saver"} else {"app"}
+    if Files.fileType(Files.typeClass(),wall_text(ext)) is .Some(kind) {
         Files.types(panel,Files.array(Files.arrayClass(),kind))
         Files.otherTypes(panel,false)
     }
-    Files.message(panel,wall_text("Save a separate app for this Mac. Choose a new name to keep existing apps intact."))
-    Files.name(panel,wall_text(player_suggestion(working_project(s.projects).title)))
-    if Files.run(panel) != 1 { return }
-    let .Some(url) = Files.url(panel) else { return }
-    let .Some(path) = project_path(url) else { s.note = "Choose a local folder"; return }
+    let hint = if saver { "The scene and its live meters may be visible while your Mac is locked. Save a new copy, then open it to install." }
+        else { "Save a separate app for this Mac. Choose a new name to keep existing apps intact." }
+    Files.message(panel,wall_text(hint))
+    Files.name(panel,wall_text(player_suggestion(name,saver)))
+    if Files.run(panel) != 1 { return .None }
+    let .Some(url) = Files.url(panel) else { return .None }
+    let .Some(path) = project_path(url) else { return .None }
+    if path.ends_with(".$ext") { .Some(path.clone()) } else { .Some("$path.$ext") }
+}
+
+// An export never changes the project's Save destination or identity, and
+// never launches a player, installs a module, captures input or changes a Space.
+priv fn player_dialog(mut s:State,binary:str) needs { Files,DataHost,Metal,Documents,std.sys.Fs,std.sys.Process,std.sys.Random } {
+    s.io = 0
+    if !playable(s.patch) { s.note = "Connect a working scene to Output first"; return }
+    let .Some(path) = player_destination(working_project(s.projects).title,s.prompt==.Saver) else { return }
     save_player(mut s,binary,path)
 }

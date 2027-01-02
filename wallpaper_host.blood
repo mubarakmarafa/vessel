@@ -71,6 +71,7 @@ priv struct WallInput {
 }
 priv struct WallpaperMenu {
     inputs:Vec<WallInput> = []
+    share:Option<Obj> = .None
     quality:WallQuality
     pace:Option<WallPace> = .None
     last:PlayerStatus = PlayerStatus {}
@@ -101,7 +102,7 @@ priv fn wall_entry(menu:Obj,delegate:Obj,sel:u64,name:str,id:i64) -> Obj needs {
 priv fn wall_input(tag:i64) -> Option<PlayerInput> {
     match tag {
         5 => .Some(.System), 6 => .Some(.Test), 7 => .Some(.Mic), 8 => .Some(.Midi)
-        9 => .Some(.Cursor), 10 => .Some(.Typing), _ => .None
+        9 => .Some(.Cursor), 10 => .Some(.Typing), 15 => .Some(.Agents), _ => .None
     }
 }
 
@@ -175,10 +176,18 @@ priv fn wall_quality_menu(menu:Obj,delegate:Obj,sel:u64,mode:DetailMode,follow:b
 priv fn update_wall_inputs(mut menu:WallpaperMenu,app:State,sleeping:bool) needs { WallHost,Metal } {
     if menu.inputs.is_empty() { return }
     let t = player_status(app)
+    if menu.share is .Some(item) && (menu.last.agents!=t.agents || menu.last.sharing!=t.sharing) {
+        WallHost.enable(item,t.agents)
+        WallHost.title(item,wall_text(saver_menu_title(t.sharing)))
+    }
     if t == menu.last && sleeping == menu.sleeping { return }
     for row in menu.inputs { WallHost.title(row.item,wall_text(input_label(row.id,t,sleeping))) }
     menu.last = t
     menu.sleeping = sleeping
+}
+
+priv fn saver_menu_title(sharing:bool) -> str {
+    if sharing {"Stop Sharing Agent Meters"} else {"Share Agent Meters with Savers…"}
 }
 
 priv fn wallpaper_menu(name:str,app:State,follow:bool) -> Option<WallpaperMenu> needs { WallHost,Gestures,Documents,Metal } {
@@ -206,19 +215,26 @@ priv fn wallpaper_menu(name:str,app:State,follow:bool) -> Option<WallpaperMenu> 
     let sources = player_sources(app.patch)
     let inputs:Vec<WallInput> = []
     let last = player_status(app)
-    for tag in 5..11 {
+    for tag in 5..16 {
         let .Some(id) = wall_input(tag.to_i64()) else { continue }
         if !sources.contains(id) { continue }
         if inputs.is_empty() { WallHost.add(menu,WallHost.separator(WallHost.itemClass())) }
         let entry = wall_entry(menu,delegate,sel,input_label(id,last,app.paused),tag.to_i64())
         inputs.push(WallInput { id,item:entry })
     }
+    let share:Option<Obj>=.None
+    if app.has_saver && sources.contains(.Agents) {
+        let choice=wall_entry(menu,delegate,sel,saver_menu_title(last.sharing),17)
+        WallHost.enable(choice,last.agents)
+        share=.Some(choice)
+    }
     if !inputs.is_empty() { WallHost.add(menu,WallHost.separator(WallHost.itemClass())) }
+    if app.has_saver {let _ = wall_entry(menu,delegate,sel,"Save Screen Saver…",16)}
     let display = wall_entry(menu,delegate,sel,"Move to Next Display",2)
     let _ = wall_entry(menu,delegate,sel,"Return to Window",3)
     let _ = wall_entry(menu,delegate,sel,"Quit $name",4)
     WallHost.menu(item,menu)
-    .Some(WallpaperMenu { status:Metal.retain(item),pause,quality,display,delegate,selector:sel,inputs:move inputs,last,sleeping:app.paused })
+    .Some(WallpaperMenu { status:Metal.retain(item),pause,quality,display,delegate,selector:sel,inputs:move inputs,share,last,sleeping:app.paused })
 }
 
 priv fn wallpaper_action(menu:WallpaperMenu) -> i64 needs { WallHost,Documents } {

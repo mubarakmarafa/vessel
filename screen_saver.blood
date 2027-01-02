@@ -1,0 +1,95 @@
+namespace vessel
+
+// The screen saver host may own a preview and multiple displays at once.
+// Each view has a renderer and its own time base, never an editor or player.
+@derive(Copy)
+priv struct SaverClock {
+    elapsed:u64 = 0
+    last:u64 = 0
+}
+
+priv fn saver_tick(mut clock:SaverClock,now:u64,awake:bool) -> u64 {
+    // Display sleep may suspend the entire host, including the sleep tick.
+    let delta = std.u64.saturating_sub(now,clock.last)
+    let step = if awake && clock.last!=0 && delta<=1250000000 {delta} else {0u64}
+    clock.last = if awake {now} else {0}
+    clock.elapsed += step
+    step
+}
+
+priv linear struct Saver {
+    gpu:Renderer
+    output:CaptureTarget
+    board:Patch
+    clock:SaverClock = SaverClock {}
+    curves:CurveClock = CurveClock {}
+    live:Signals = Signals {}
+    inputs:SaverInputs
+}
+
+priv fn dispose_saver(move saver:Saver) needs {Metal,SaverMeterHost} {
+    let Saver {gpu,output,board:_,clock:_,curves:_,live:_,inputs} = saver
+    close_saver_inputs(move inputs)
+    Metal.release(output.rgba)
+    close_gpu(move gpu)
+}
+
+priv fn start_saver(resources:str,preview:bool,mut width:u64,mut height:u64) -> u64 needs {Metal,Metrics,SaverMeterHost,std.sys.Fs} {
+    let .Some(board) = read_project("$resources/Board.vessel") else {return 0}
+    if !playable(board) {return 0}
+    let .Some(base) = open_gpu(if preview {1} else {2}) else {return 0}
+    defer close_gpu(move base)
+    let .Some(gpu) = monitor_gpu(base,!preview,preview_width(3)) else {return 0}
+    let crop = viewer_size(gpu.grid.width.to_f32(),gpu.grid.height.to_f32(),false,picture_ratio(board))
+    width = (crop.w+0.5).to_u64()
+    height = (crop.h+0.5).to_u64()
+    let .Some(output) = capture_target(gpu.device,Size3 {width,height}) else {close_gpu(move gpu);return 0}
+    let inputs=open_saver_inputs(board)
+    let saver = Saver {gpu:move gpu,output,board:move board,inputs:move inputs}
+    match std.hot.try_box_new(move saver) {
+        .Ok(handle) => handle
+        .Err(orphan) => {dispose_saver(move orphan); 0}
+    }
+}
+
+priv fn render_saver(mut saver:Saver,now:u64,awake:bool,mut pixels:[u8]) -> bool needs {Metal,Metrics,SaverMeterHost,Documents,DataHost,Files} {
+    let step = saver_tick(mut saver.clock,now,awake)
+    if !awake || pixels.len()!=saver.output.size.width*saver.output.size.height*4 {return false}
+    saver.live.seconds = saver.clock.elapsed.to_f32()*0.000000001
+    saver_inputs(mut saver.inputs,saver.board,mut saver.live,now,step.to_f32()*0.000000001)
+    update_events(saver.board,mut saver.live,mut saver.curves.events)
+    advance_curves(mut saver.curves,saver.board,saver.clock.elapsed,saver.live,0)
+    let plan = live_plan(saver.board,saver.live.seconds,saver.live,saver.curves)
+    cache_meshes(mut saver.curves,plan)
+    let reset = saver.gpu.previous.is_none()
+    if frame(mut saver.gpu,plan,saver.inputs.cpu,saver.inputs.ram,reset,0,saver.board.art,.Some(saver.output))==0 {return false}
+    read_capture(saver.output,mut pixels)
+    true
+}
+
+// AppKit drives all three calls on the main thread. A late callback after
+// stop or a nested call during drawing cannot claim an invalid or busy box.
+@export("vessel_saver_open")
+pub fn saver_open(path:std.ffi.CStr,preview:bool,mut width:u64,mut height:u64) -> u64 {
+    provide {Metal,Metrics,SaverMeterHost,std.sys.SystemFs} {start_saver(path.to_str() ?? return 0,preview,mut width,mut height)}
+}
+
+@export("vessel_saver_frame")
+pub fn saver_frame(handle:u64,awake:bool,mut pixels:[u8]) -> bool {
+    provide {Metal,Metrics,SaverMeterHost,Documents,DataHost,Files} {
+        let .Some(saver) = std.hot.try_box_take<Saver>(handle) else {return false}
+        let done = render_saver(mut saver,std.perf.now_ns(),awake,mut pixels)
+        if std.hot.try_box_put(handle,move saver) is .Some(orphan) {
+            dispose_saver(move orphan)
+            return false
+        }
+        done
+    }
+}
+
+@export("vessel_saver_close")
+pub fn saver_close(handle:u64) {
+    provide {Metal,SaverMeterHost} {
+        if std.hot.try_box_into_inner<Saver>(handle) is .Some(saver) {dispose_saver(move saver)}
+    }
+}
