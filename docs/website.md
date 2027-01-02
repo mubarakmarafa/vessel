@@ -1,0 +1,35 @@
+# From the playground to the Mac
+
+On [Vessel’s home page](https://mubarakmarafa.github.io/vessel/), drag through the water in Night Swim or choose another scene. **Add music** lets a local audio file drive the effects. Closing the music panel keeps the track playing. Reopen it to pause, change or remove the track.
+
+## Try the same scene with a different input
+
+In the [playground](https://mubarakmarafa.github.io/vessel/#playground), choose a use case. Click an input or drag a cable to the preview. **Save patch** downloads the current pairing. Open the file on a Mac with Vessel to edit the whole graph. The file contains the graph, without the track, live device data or a recording of the performance.
+
+| Try | In the browser | In Vessel |
+| --- | --- | --- |
+| Wallpaper | Scrub through a day on Alpenglow. Choose **Now** to follow local time. | Use **Go live** on Time of Day. [Make a wallpaper](players.md#run-behind-finder-icons) to run it independently. |
+| Agents | Fire sample calls and watch Cardinal flare. | Open **Agent activity** to [connect an agent](agent-activity.md) or try the demo. |
+| Lo-fi projector | Try the demo beat, add a track and expand After Hours. | Enable system audio and play music. Send the Output window to your projector. |
+| DJ set | Sweep Crossfade with the slider. In a browser with Web MIDI, choose **Use MIDI** and move one fader. | The mapped download remembers the controller number and channel. Use **Learn** on MIDI CC to change them. |
+
+The [gallery](https://mubarakmarafa.github.io/vessel/#boards) also offers the original example files. Open a scene to get its share link or a starting prompt for a remix.
+
+## How the previews work
+
+The site is static. The films and posters come from Vessel’s Metal renderer. A browser shader simulates local wakes, flow and light on the opening scenes. A 2D canvas provides simpler trails if WebGL 2 is unavailable. The playground seeks through 288 time samples for Alpenglow. For each of the other scenes it mixes two synchronized captures from one video. The full simulation runs on your Mac, so the live result can differ from the preview.
+
+Web Audio analyzes a file selected on this device. MIDI listens only after you ask, and only to controller changes. Leaving the playground disconnects MIDI. Tool calls are simulated. The page has no agent connection, microphone or system audio capture. Reduced motion and data saver start with still images.
+
+## Updating the site
+
+GitHub Pages serves `docs/` on `main`. After editing an example, refresh gallery copies with `tools/site-boards.sh --write` and regenerate playground variants with `node tools/site-patches.mjs --write`. Check the node IDs and port labels if a source board has changed. Update the matching silent MP4 and WebP previews when the art changes.
+
+Run these checks from the project root before publishing.
+
+```sh
+tools/site-boards.sh --check
+node tools/site-patches.mjs --check
+```
+
+The first check compares every gallery download with its source. The second checks the generated graphs and the scene, input and media references used at runtime. Open each changed download in Vessel and verify the input with a quiet and an active signal.
