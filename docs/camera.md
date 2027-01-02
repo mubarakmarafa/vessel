@@ -31,3 +31,9 @@ The default eye is at (0, 0, 4.5) looking down −Z. A cable scales the signed s
 Connect Camera to Render lane 1. For the turn axis set `detail` to 0 for yaw, 1 for pitch or 2 for roll. The graph stores the rig and its connections. Live playback integrates the changing speed over time and eases through changes. A fixed-time render uses the requested signal level throughout that interval. Reopening a project starts a new performance.
 
 Camera acts on world geometry, 3D stars and volumes. Screen-space effects and illustrations stay on the image plane. An unwired Render keeps its original view.
+
+## Check the view
+
+Design for free orbit by default. Share a viewpoint and projection across layers. Use world directions for the sky and reflected rays for water. A flat sunset card can reveal its corners or a second horizon when you turn. Keep labels, borders and final colour effects in screen space.
+
+Check [every angle on Output](mcp.md#check-the-camera-before-delivery) before delivery, including the views captured in a Switcher. For a deliberately single-view piece, [Lock framing](outputs.md#lock-framing) keeps the viewer from moving the shot while authored Camera motion continues.

@@ -1,0 +1,139 @@
+namespace vessel
+
+// Low-frequency pressure, high-frequency colour. Transient textures are
+// shared in encoder order. Only the projected field, warm pressure and
+// transported material survive a frame, one set per source node.
+priv const JET_GRID:Size3=Size3 {width:384,height:240}
+priv const DYE_GRID:Size3=Size3 {width:1024,height:640}
+priv struct PigmentGPU {
+    owns:Vec<Obj>
+    pipes:Vec<Obj>
+    predicted:Obj, dilatation:Obj, solve:Obj, midway:Obj
+}
+
+priv struct PigmentPool {
+    owns:Vec<Obj>
+    session:u64, stage:u64
+    current:Obj, pressure:Obj, ink:Obj, other:Obj
+    clock:TideClock=TideClock {}
+}
+
+priv fn pigment_open(device:Obj) -> Option<PigmentGPU> needs {Metal} {
+    let owned:Vec<Obj>=[]
+    defer tide_free(owned)
+    let .Some(lib)=water_library(device,pigment_shader()) else {return .None}
+    defer Metal.release(lib)
+    let pipes:Vec<Obj>=[]
+    for name in [c"jetClear",c"jetMove",c"jetDiv",c"jetPressure",c"jetProject",c"jetForward",c"jetCorrect",c"jetColour",c"jetStone"] {
+        let .Some(pipe)=tide_keep(mut owned,compute_pipeline(device,lib,name)) else {return .None}
+        pipes.push(pipe)
+    }
+    let .Some(predicted)=tide_keep(mut owned,tide_image(device,JET_GRID,false,65)) else {return .None}
+    let .Some(dilatation)=tide_keep(mut owned,tide_image(device,JET_GRID,false,25)) else {return .None}
+    let .Some(solve)=tide_keep(mut owned,tide_image(device,JET_GRID,false,25)) else {return .None}
+    let .Some(midway)=tide_keep(mut owned,tide_image(device,DYE_GRID,true)) else {return .None}
+    .Some(PigmentGPU {owns:std.mem.replace(mut owned,[]),pipes:move pipes,predicted,dilatation,solve,midway})
+}
+priv fn pigment_pool(device:Obj,session:u64,stage:u64) -> Option<PigmentPool> needs {Metal} {
+    let owned:Vec<Obj>=[]
+    defer tide_free(owned)
+    let .Some(current)=tide_keep(mut owned,tide_image(device,JET_GRID,false,65)) else {return .None}
+    let .Some(pressure)=tide_keep(mut owned,tide_image(device,JET_GRID,false,25)) else {return .None}
+    let .Some(other)=tide_keep(mut owned,tide_image(device,DYE_GRID)) else {return .None}
+    let .Some(ink)=tide_keep(mut owned,tide_image(device,DYE_GRID)) else {return .None}
+    .Some(PigmentPool {owns:std.mem.replace(mut owned,[]),session,stage,current,pressure,ink,other})
+}
+priv fn take_jet(mut layers:Vec<LayerHistory>,program:TideProgram,session:u64) -> Option<PigmentPool> {
+    for i in 0..layers.len() {
+        if layers[i].slot==program.node && layers[i].pigment is .Some(pool) &&
+            pool.session==session && pool.stage==program.stage {return layers[i].pigment.take()}
+    }
+    .None
+}
+priv fn store_jet(mut layers:Vec<LayerHistory>,move pool:PigmentPool) needs {Metal} {
+    let slot=pool.clock.id
+    let texture=Metal.retain(pool.ink)
+    layers.push(LayerHistory {path:0,slot,texture,pigment:.Some(move pool)})
+}
+
+priv fn jet_grid(o:PigmentGPU,cb:Obj,which:u64,params:buf<f32>,size:Size3,slots:Vec<Obj>) needs {Metal} {
+    let e=Metal.compute(cb)
+    Metal.setCompute(e,o.pipes[which])
+    Metal.computeValues(e,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    for i in 0..slots.len() {Metal.bind(e,slots[i],i)}
+    Metal.dispatch(e,size,TIDE_GROUP)
+    Metal.end(e)
+}
+
+priv fn pigment_tick(o:PigmentGPU,mut pool:PigmentPool,cb:Obj,params:buf<f32>) needs {Metal} {
+    jet_grid(o,cb,1,params,JET_GRID,[pool.current,pool.ink,o.predicted])
+    jet_grid(o,cb,2,params,JET_GRID,[o.predicted,o.dilatation])
+    for _ in 0..7 {
+        jet_grid(o,cb,3,params,JET_GRID,[pool.pressure,o.dilatation,o.solve])
+        jet_grid(o,cb,3,params,JET_GRID,[o.solve,o.dilatation,pool.pressure])
+    }
+    jet_grid(o,cb,4,params,JET_GRID,[o.predicted,pool.pressure,pool.current])
+    jet_grid(o,cb,5,params,DYE_GRID,[pool.current,pool.ink,o.midway])
+    jet_grid(o,cb,6,params,DYE_GRID,[pool.current,pool.ink,o.midway,pool.other])
+    let prior=pool.ink
+    pool.ink=pool.other
+    pool.other=prior
+}
+
+priv fn pigment_run(o:PigmentGPU,mut pool:PigmentPool,cb:Obj,t:TideProgram,mut params:buf<f32>,reset:bool) needs {Metal} {
+    tide_view(t,mut params)
+    let tick=(t.time*60.0+0.5).to_u64()
+    let fresh=(reset && t.time<=0.0) || pool.clock.id!=t.node || tick<pool.clock.tick || tick>pool.clock.tick+16
+    if fresh {
+        let serial=if t.touch.down {0u32} else {pool.clock.serial}
+        pool.clock=TideClock {id:t.node,tick,serial}
+        jet_grid(o,cb,0,params,DYE_GRID,[pool.current,pool.pressure,pool.ink])
+    }
+    let advance=if fresh {1} else {tick-pool.clock.tick}
+    for _ in 0..advance {
+        if !fresh {pool.clock.tick+=1}
+        tide_step(mut pool.clock,t,mut params,fresh)
+        pigment_tick(o,mut pool,cb,params)
+    }
+    tide_put(mut params,0,t.time,t.gain,(tick%65536).to_f32(),0.0)
+}
+
+priv fn warm_pigment(mut gpu:Renderer,mut saved:Vec<LayerHistory>,p:Patch,scene:TideProgram,snapshot:Signals,first:u64,end:u64) -> bool needs {Metal} {
+    if gpu.pigment.is_none() {gpu.pigment=pigment_open(gpu.device)}
+    let .Some(o)=gpu.pigment else {return false}
+    let .Some(pool)=pigment_pool(gpu.device,gpu.dynamics.session,scene.stage) else {return false}
+    let live=snapshot.clone()
+    let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    let cb=Metal.buffer(gpu.queue)
+    for j in first..end {
+        live.seconds=j.to_f32()/60.0
+        let t=tide_program(p,scene.node,live,Settings {})
+        pigment_run(o,mut pool,cb,t,mut params,j==first)
+        if j+1==end || (j+1-first)%12==0 {
+            Metal.commit(cb)
+            Metal.wait(cb)
+            if Metal.status(cb)!=4 {tide_free(pool.owns);return false}
+            if j+1<end {cb=Metal.buffer(gpu.queue)}
+        }
+    }
+    store_jet(mut saved,move pool)
+    true
+}
+priv fn encode_pigment(mut gpu:Renderer,cb:Obj,t:TideProgram,dst:Obj,reset:bool,mut layers:Vec<LayerHistory>) -> bool needs {Metal} {
+    if gpu.pigment.is_none() {gpu.pigment=pigment_open(gpu.device)}
+    let .Some(o)=gpu.pigment else {return false}
+    let session=gpu.dynamics.session
+    let existing=take_jet(mut layers,t,session)
+    if existing.is_none() {existing=take_jet(mut gpu.trails,t,session)}
+    if existing.is_none() {existing=pigment_pool(gpu.device,session,t.stage)}
+    let .Some(pool)=move existing else {return false}
+    let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    pigment_run(o,mut pool,cb,t,mut params,reset)
+    if t.stage==LAVA_FLOW {
+        jet_grid(o,cb,8,params,DYE_GRID,[pool.ink,pool.current,o.midway])
+        tide_mips(cb,o.midway)
+    }
+    jet_grid(o,cb,7,params,gpu.grid,[pool.ink,pool.current,dst,o.midway])
+    store_jet(mut layers,move pool)
+    true
+}

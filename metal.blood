@@ -69,6 +69,7 @@ priv shareable extern service Metal {
     @objc("setRgbBlendOperation:") fn rgbOperation(color: Obj, operation: u64)
     @objc("setAlphaBlendOperation:") fn alphaOperation(color: Obj, operation: u64)
     @objc("setBlendingEnabled:") fn blend(color: Obj, enabled: bool)
+    @objc("setSourceRGBBlendFactor:") fn source(color: Obj, factor: u64)
     @objc("setDestinationRGBBlendFactor:") fn destination(color: Obj, factor: u64)
     @objc("newRenderPipelineStateWithDescriptor:error:") fn renderPipeline(device: Obj, desc: Obj, mut error: u64) -> Option<Obj>
     @objc("newComputePipelineStateWithFunction:error:") fn computePipeline(device: Obj, f: Obj, mut error: u64) -> Option<Obj>
@@ -133,6 +134,8 @@ priv linear struct Renderer {
     spacing: Option<Obj> = .None
     models: Option<ModelPipelines> = .None
     sea:Option<TideGPU> = .None
+    cove_layers:u64 = 0
+    pigment:Option<PigmentGPU> = .None
     caustics: Option<CausticGPU> = .None
     art: Illustrator = Illustrator {}
     paint:PaintPipes = PaintPipes {}
@@ -377,7 +380,7 @@ priv fn open_gpu(preferred: u64 = 4) -> Option<Renderer> needs { Metal } {
 }
 
 priv fn close_gpu(move gpu: Renderer) needs { Metal } {
-    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, marks, dynamics, face_scan, spacing, models, sea, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
+    let Renderer { routes: _,grid: _,paint, library, follower, skinner, peeler, liquid, marks, dynamics, face_scan, spacing, models, sea, pigment, caustics, art, maps, weather, media, device, queue, vein_pipe, wake_pipe, coverage, shadow_pipe, shadow_map, solids, textured, scatter, lattice, depth, state, additive, points, post, bloom, focus, field, ping, pong, bevel, previous, trails, shown, shown_width: _, measured_ns: _ } = gpu
     if paint.plain is .Some(pipe) {Metal.release(pipe)}
     if paint.placed is .Some(pipe) {Metal.release(pipe)}
     if skinner is .Some(pipe) {Metal.release(pipe)}
@@ -390,6 +393,7 @@ priv fn close_gpu(move gpu: Renderer) needs { Metal } {
     if spacing is .Some(pipe) { Metal.release(pipe) }
     if models is .Some(m) { close_models(m) }
     if sea is .Some(ocean) {tide_close(ocean)}
+    if pigment is .Some(ink) {tide_free(ink.owns)}
     if caustics is .Some(optics) { close_caustics(optics) }
     close_illustrator(art)
     if maps is .Some(m) { close_maps(m) }
@@ -616,10 +620,12 @@ priv struct LayerHistory {
     placements: Vec<PlacementStamp> = []
     sim:Option<Progression> = .None
     water:Option<TidePool> = .None
+    pigment:Option<PigmentPool> = .None
 }
 priv fn release_layers(images: Vec<LayerHistory>) needs { Metal } {
     for entry in images {
         if entry.water is .Some(pool) {tide_free(pool.owns)}
+        if entry.pigment is .Some(jet) {tide_free(jet.owns)}
         Metal.release(entry.texture)
     }
 }
@@ -762,6 +768,7 @@ priv fn frame(mut gpu: Renderer, plan: Plan, history: buf<f32>, ram: buf<f32>, r
     let pool = Metal.push()
     defer Metal.pop(pool)
     trim_illustrator(mut gpu.art)
+    gpu.cove_layers=if gpu.grid.width<=BOARD_GRID.width && !plan.branches.is_empty() {stacked_bays(plan)} else {0}
     // The UI queue may still be sampling an earlier frame. Never overwrite it.
     let .Some(image) = sized_texture(gpu.device, SHADER_READ | SHADER_WRITE,gpu.grid) else { return 0 }
     let cb = Metal.buffer(gpu.queue)

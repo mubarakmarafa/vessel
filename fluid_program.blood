@@ -1,0 +1,237 @@
+namespace vessel
+
+// Uniforms shared by the shallow-water and transported pigment solvers.
+// No mutation of a patch is needed to animate, seek or replay a snapshot.
+priv struct Jet {
+    strength:f32=1.0, feed:f32=1.0
+    x:f32=0.37, y:f32=0.72, radius:f32=1.0
+    angle:f32=0.59, wander:f32=0.54
+    density:f32=1.0, curl:f32=0.95, rise:f32=0.65, persist:f32=0.95
+    bias:f32=177.0, sheen:f32=1.0, ground:f32=0.0
+    tint:HSV=HSV {hue:0.55,saturation:0.94,brightness:1.0}
+}
+
+@derive(Copy)
+priv struct ContactBody {
+    radius:f32=0.0, push:f32=0.0
+    x:f32=0.0, z:f32= -4.6, height:f32=0.0
+    style:f32=0.0, heading:f32=0.0
+    tint:HSV=HSV {hue:0.094,saturation:0.78,brightness:1.0}
+}
+@derive(Copy)
+priv struct Shower {
+    rate:f32=0.0, strength:f32=0.0, radius:f32=0.054
+    accent:f32=0.0, seed:u32=8
+    x:f32=0.5, z:f32=0.5, spread:f32=1.0
+}
+priv struct Basin {
+    mode:u64=0, day:f32=0.60, heading:f32=32.0, seed:f32=8.0
+    width:f32=1.0, bend:f32=1.0, relief:f32=1.0, speed:f32=1.0
+    x:f32=0.5, z:f32=0.5, reach:f32=1.0, caustics:f32=1.0
+    power:f32=0.0, bloom:f32=1.0
+    lamp:HSV=HSV {hue:0.508,saturation:0.73,brightness:1.0}
+    water:HSV=HSV {hue:0.526,saturation:0.88,brightness:0.84}
+    depth:f32=1.0, waves:f32=0.76, rough:f32=0.16, mirror:f32=1.0, ripple:f32=1.0
+    living:bool=false, cells:bool=false
+}
+
+priv fn fluid_defaults(mut t:TideProgram) {
+    if t.stage==SMOKE_PLUME {
+        t.jet=Jet {x:0.42,y:0.99,angle:0.209,wander:0.28,radius:1.8,strength:1.25,feed:0.6}
+    } else if t.stage==LAVA_FLOW {
+        t.jet=Jet {x:0.1,y:0.0,angle:2.339,wander:0.22,radius:1.75,strength:0.91,feed:1.21}
+    } else if t.stage==INK_DIFFUSION {
+        t.jet=Jet {x:0.06,y:0.4,angle:1.92,wander:0.4,radius:1.27,strength:1.36,feed:0.8}
+    } else if t.stage==OBJECT_WAKE || t.stage==UNDERWATER_LIGHT {t.basin.mode=1}
+    else if t.stage==RAINFALL {t.basin.mode=3}
+}
+
+// Keep input hits and rain in the projected grid used by waterPoint.
+// The low puddle camera sees a wider span at the far side of the road.
+priv fn basin_coord(mode:u64,uv:Point) -> Point {
+    let a=uv.x-0.5
+    let b=uv.y-0.5
+    if mode==3 {return point(a*3.9*(1.0-0.67*b),b*6.55-4.6)}
+    point(a*6.4,b*4.0-4.6)
+}
+
+priv fn fluid_read(mut t:TideProgram,p:Patch,id:u64,live:Signals,value:f32) {
+    let n=p.nodes[id]
+    let k=n.kind
+    let tune=tuning(p,id)
+    let a=rig_amount(p,id,tune,1,live)
+    let b=rig_amount(p,id,tune,3,live)
+    let c=rig_amount(p,id,tune,4,live)
+    let d=rig_amount(p,id,tune,6,live)
+    if k==OBJECT_WAKE {
+        let handle=unpack(tune.links[7])
+        let pivot=if handle<p.nodes.len() {v_mul(object_pivot(p,handle,live,live.seconds) ?? V3 {},tune.values[7]*0.01)} else {V3 {}}
+        // Local X,Z use the same aspect and units as the touch projection.
+        let style=tune.values[10]
+        let radius=a
+        let heading=0.0
+        if style==4.0 {
+            style=1.0
+            if handle<p.nodes.len() {
+                let branch=unwrap_geometry(p,Branch {id:handle},live.seconds,live)
+                if branch.id<p.nodes.len() {
+                    let leaf=p.nodes[branch.id]
+                    if leaf.kind==CUBE {style=3.0} else if leaf.kind==TORUS {style=2.0}
+                    if leaf.kind==CUBE || leaf.kind==ICO {radius*=driven(p,leaf,live)*0.01}
+                }
+                let axis=branch.pose.right
+                radius=clamp(radius*v_length(axis),0.0,1.25)
+                heading=std.f32.atan2(axis.z,axis.x+0.000001)
+            }
+        }
+        let pos=basin_coord(t.basin.mode,point(b*0.01,c*0.01))
+        t.body=ContactBody {radius,push:value,x:pos.x+pivot.x,z:pos.y+pivot.z,
+            height:d+pivot.y,tint:colour_of(n),style,heading}
+    } else if k==RAINFALL {
+        t.rain=Shower {rate:value*100.0,strength:a*0.01,radius:b,seed:tune.values[9].to_u32(),
+            spread:d*0.01,x:rig_amount(p,id,tune,7,live)*0.01,z:rig_amount(p,id,tune,8,live)*0.01,
+            accent:if unpack(tune.links[4])==NONE {0.0} else {c*0.01}}
+    } else if k==WATER_ENVIRONMENT {
+        t.basin.mode=tune.values[10].to_u64()
+        t.basin.day=value
+        t.basin.width=a*0.01
+        t.basin.bend=b*0.01
+        t.basin.relief=c*0.01
+        t.basin.heading=d
+        t.basin.seed=tune.values[9]
+    } else if k==UNDERWATER_LIGHT {
+        t.basin.power=value
+        t.basin.caustics=a*0.01
+        t.basin.x=b*0.01
+        t.basin.z=c*0.01
+        t.basin.reach=d*0.01
+        t.basin.bloom=rig_amount(p,id,tune,7,live)*0.01
+        t.basin.lamp=colour_of(n)
+    } else if k==WATER_MATERIAL {
+        t.basin.water=colour_of(n)
+        t.basin.waves=value
+        t.basin.depth=a*0.01
+        t.basin.rough=b*0.01
+        t.basin.mirror=c*0.01
+        t.basin.ripple=d*0.01
+        t.basin.speed=rig_amount(p,id,tune,7,live)*0.01
+    } else if k==FLUID_EMITTER {
+        t.jet.strength=value
+        t.jet.radius=a*0.01
+        t.jet.x=b*0.01
+        t.jet.y=c*0.01
+        t.jet.angle=d*RAD
+        t.jet.wander=rig_amount(p,id,tune,7,live)*0.01
+        t.jet.feed=rig_amount(p,id,tune,8,live)*0.01
+    } else {
+        t.jet.density=value
+        t.jet.curl=a*0.01
+        t.jet.rise=b*0.01
+        t.jet.persist=c*0.01
+        t.jet.bias=d
+        t.jet.sheen=rig_amount(p,id,tune,7,live)*0.01
+        t.jet.ground=if k==LAVA_FLOW {0.0} else {tune.values[10]}
+        t.jet.tint=colour_of(n)
+    }
+}
+priv fn fluid_colour(mut out:buf<f32>,slot:u64,c:HSV,w:f32) {
+    tide_put(mut out,slot,c.hue,c.saturation,c.brightness,w)
+}
+priv fn fluid_view(t:TideProgram,mut out:buf<f32>) {
+    let j=t.jet
+    let b=t.basin
+    let mode=if t.stage==LAVA_FLOW {2.0} else if t.stage==SMOKE_PLUME {1.0} else {0.0}
+    tide_put(mut out,16,j.x,j.y,j.strength,j.feed)
+    tide_put(mut out,17,j.radius,j.angle,j.wander,mode)
+    tide_put(mut out,18,j.density,j.curl,j.rise,j.persist)
+    tide_put(mut out,19,j.bias,j.sheen,j.ground,t.time)
+    fluid_colour(mut out,20,j.tint,1.0)
+    fluid_colour(mut out,23,t.body.tint,t.body.style)
+    tide_put(mut out,29,b.mode.to_f32(),b.day,b.heading*RAD,b.seed)
+    tide_put(mut out,30,b.width,b.bend,b.relief,b.speed)
+    tide_put(mut out,31,b.x,b.z,b.caustics,b.reach)
+    fluid_colour(mut out,32,b.lamp,b.power)
+    fluid_colour(mut out,33,b.water,b.depth)
+    tide_put(mut out,34,b.waves,b.rough,b.mirror,b.ripple)
+    tide_put(mut out,35,if b.living {b.bloom} else {0.0},if b.cells {t.density} else {0.0},t.rain.rate,t.rain.strength)
+}
+
+// Distinct from a hand or automated sweep. Dragging can cross a moving
+// object without taking over its velocity or interrupting the rain.
+priv fn fluid_contact(mut clock:TideClock,t:TideProgram,mut out:buf<f32>,fresh:bool) {
+    let q=t.body
+    let now=point(q.x,q.z)
+    let prev=if fresh || !clock.body_seen {now} else {clock.body_at}
+    let sub=if q.radius>0.001 {q.push*clamp(1.0-(q.height/q.radius).abs(),0.0,1.0)} else {0.0}
+    let was=if fresh {sub} else {clock.wet}
+    tide_put(mut out,21,prev.x,prev.y,now.x,now.y)
+    tide_put(mut out,22,q.radius,was,sub,q.height)
+    let r0=if fresh {q.radius} else {clock.last_radius}
+    let angle=if fresh {q.heading} else {clock.heading}
+    tide_put(mut out,36,r0,angle,q.heading,clock.phase)
+    if (sub>0.0 || was>0.0) && ((prev.x-now.x).abs()+(prev.y-now.y).abs()>0.00001 || sub!=was ||
+       (r0-q.radius).abs()>0.00001 || (q.style==3.0 && (q.heading-angle).abs()>0.00001)) {
+        clock.disturbed=true
+        clock.since=clock.tick
+    }
+    if t.basin.mode==1 && (sub>0.0 || was>0.0) {
+        if fresh || (now.x-prev.x).abs()+(now.y-prev.y).abs()>0.56 {
+            clock.shoulders.clear()
+            clock.next_shoulder=0
+        }
+        // Twenty samples per second are enough to fit the outer wavefront.
+        if clock.tick%3==0 || clock.shoulders.is_empty() {
+            let crest=TideRing {at:now,born:clock.tick.to_f32()/60.0,strength:sub}
+            if clock.shoulders.len()<18 {clock.shoulders.push(crest)}
+            else {clock.shoulders[clock.next_shoulder]=crest}
+            clock.next_shoulder=(clock.next_shoulder+1)%18
+        }
+    } else {
+        clock.shoulders.clear()
+        clock.next_shoulder=0
+    }
+    clock.last_radius=q.radius
+    clock.heading=q.heading
+    clock.body_at=now
+    clock.wet=sub
+    clock.body_seen=q.radius>0.0
+    let rain=t.rain
+    let beat=rain.accent>=0.45 && !clock.raining
+    if rain.accent>=0.45 {clock.raining=true} else if rain.accent<0.17 {clock.raining=false}
+    clock.fraction+=rain.rate/60.0
+    let count=clock.fraction.to_u64()
+    clock.fraction-=count.to_f32()
+    let amount=count+if beat {1u64} else {0u64}
+    if rain.strength>0.0 && amount>0 {
+        clock.since=clock.tick
+        clock.disturbed=true
+    }
+    // 200 impacts/s gives at most four per tick, plus one beat.
+    for i in 0..5 {
+        if i>=amount {tide_put(mut out,24+i,0.0,0.0,0.0,0.0);continue}
+        let seed=((clock.tick%100000000)*32+i*4).to_u32()
+        let x=trim_random(seed,rain.seed)
+        let y=trim_random(seed+1,rain.seed)
+        let v=0.65+trim_random(seed+2,rain.seed)*0.7
+        let strength=rain.strength*if i==count {1.8*rain.accent} else {v}
+        let u=rain.x+(x-0.5)*rain.spread*0.96875
+        let v0=rain.z+(y-0.5)*rain.spread
+        let pos=basin_coord(t.basin.mode,point(u,v0))
+        if t.basin.mode==3 && strength>0.0 {
+            let splash=TideRing {at:pos,born:clock.tick.to_f32()/60.0,strength:strength*rain.radius/0.05}
+            if clock.splashes.len()<8 {clock.splashes.push(splash)}
+            else {clock.splashes[clock.next_splash]=splash}
+            clock.next_splash=(clock.next_splash+1)%8
+        }
+        tide_put(mut out,24+i,pos.x,pos.y,rain.radius*v,0.032*strength)
+    }
+}
+
+// Paused renders still need the sphere and the phase at the last tick.
+// Reading a snapshot must not restart the rain or inject another impulse.
+priv fn fluid_contact_snapshot(clock:TideClock,t:TideProgram,mut out:buf<f32>) {
+    let q=t.body
+    tide_put(mut out,21,q.x,q.z,q.x,q.z)
+    tide_put(mut out,22,q.radius,clock.wet,clock.wet,q.height)
+    tide_put(mut out,36,q.radius,q.heading,q.heading,clock.phase)
+}

@@ -1,0 +1,706 @@
+namespace vessel
+
+// Velocities are in frame heights/second. Anisotropy enters only at the
+// UV boundary, so the projection, curl and brush all use square cells.
+priv fn pigment_shader() -> str {
+    """
+${tide_common()}
+
+constant float2 frameScale(1.6,1.);
+float2 velocityUV(float2 a) {return a/frameScale;}
+float2 direction(float a) {return float2(sin(a),-cos(a));}
+float2 turn90(float2 v) {return float2(-v.y,v.x);}
+float2 safeUnit(float2 v) {return v*rsqrt(max(1.e-8f,dot(v,v)));}
+float2 sampleV(texture2d<float> field,float2 uv) {return field.sample(edge,uv,level(0)).xy;}
+
+struct Source {
+    float2 q, axis;
+    float width, speed, feed;
+};
+Source nozzleAt(constant Sea& f, bool other) {
+    float t=f.frame.x;
+    bool smoke=f.jet.w==1, lava=f.jet.w==2;
+    float a=f.jet.y;
+    float w=f.jet.z;
+    float wiggle=sin(t*1.3)+.4*sin(2.1*t+.5)+.32*cos(t*3.78+.1);
+    float2 uv=f.nozzle.xy;
+    if(other) {uv=1.-uv; a+=3.14;}
+    float r=smoke?.013:lava?.085:.077;
+    float strength=smoke?.57:lava?.52:1.0;
+    if(smoke) {
+        a+=.22*w*wiggle;
+        uv.x+=.033*w*sin(t*1.7);
+    } else if(lava) {
+        a+=.24*w*wiggle;
+        uv+=.05*w*float2(sin(t*1.001),cos(t*.93));
+    } else {
+        float tilt=other?sin(t*1.47+.81)+.54*cos(t*2.3+.2):wiggle;
+        a+=w*(other?-.76:.79)*tilt;
+        uv+=w*float2(.071*sin(t*1.04+.7),.19*sin(t*(other?1.14:1.29)+(other?1.44:0.)));
+    }
+    float pulse=smoke?1.:.80+.20*cos((other?2.9:2.5)*t);
+    float feed=f.nozzle.w*f.medium.x;
+    return {uv,direction(a),r*f.jet.x,strength*f.nozzle.z*pulse,feed*pulse};
+}
+float inject(Source s,float2 uv) {
+    if(s.width<=0.) return 0.;
+    float2 d=(uv-s.q)*frameScale/s.width;
+    float2 qp=float2(dot(d,turn90(s.axis)),dot(d,s.axis)*.72);
+    return exp(-l2(qp)*1.5f);
+}
+float2 addJet(float2 v, Source s,float2 uv) {
+    return mix(v,s.axis*s.speed,inject(s,uv)*.85);
+}
+float2 stirJet(float2 v,float2 uv,float2 prev,float2 now,float r,float power,float dt) {
+    float2 dir=(now-prev)*frameScale;
+    float2 x=(uv-prev)*frameScale;
+    float2 d=x-dir*saturate(dot(x,dir)/max(l2(dir),1.e-8f));
+    float k=exp(-l2(d)/max(1.e-6f,r*r));
+    return mix(v,dir*min(1./dt,2.15/max(length(dir),.0001)),saturate(k*power));
+}
+
+// Project onto a winding fall line. The channel keeps its banks, while
+// pressure and the transported surface respond to heat, slope and touch.
+struct Fall { float s, across, breadth; float2 along; };
+Fall hillside(float2 uv,constant Sea& f) {
+    float2 v=direction(f.jet.y), n=turn90(v);
+    float2 d=(uv-f.nozzle.xy)*frameScale;
+    float t=dot(d,v);
+    float bend=-.087*t+.061*cos(t*8.09)-.015*cos(t*15.4)-.046;
+    float slope=-.087-.49349*sin(t*8.09)+.231*sin(t*15.4);
+    float ramp=saturate((t-.08)*.71);
+    float width=max(.002f,(.054+.087*ramp*ramp*(3.-2.*ramp)+.009*sin(t*14.8-.58)+.006*cos(t*23.))*f.jet.x);
+    float across=dot(d,n)-bend;
+    float spread=f.jet.x*(.371*ramp*(1.-ramp)+.133*cos(t*14.8-.58)-.138*sin(t*23.));
+    return {t,across,width,v+n*(slope+spread*clamp(across/width,-1.,1.))};
+}
+float hotChannel(Fall r,float2 uv) {
+    float a=(r.across+.028*(n2(uv*17.)-.5)+.013*(n2(uv*36.)-.5))/r.breadth;
+    return (1.-smoothstep(.51,1.12,abs(a)))*smoothstep(-.105,-.011,r.s);
+}
+float descent(constant Sea& f) {
+    return .094*f.nozzle.z+.181*f.medium.z;
+}
+float mantle(Fall r) {
+    return 1.29+.426*clamp(r.across/r.breadth,-1.35,1.35);
+}
+// Lava leaves a guard band outside the parallax crop. Its final row of
+// material coordinates carries a short list of floating crust fragments.
+// The two heat channels are live over the entire grid.
+constant uint crustCount=10;
+// Each record holds centre relative to the bend, oriented half-length,
+// downhill and angular velocity, and a birth seed and solid fraction.
+constant uint crustStride=4;
+constant float firstCrust=.24, lastCrust=1.59;
+float2 crustPart(texture2d<float> field,uint id,uint k) {
+    return field.read(uint2(id*crustStride+k,field.get_height()-1)).zw;
+}
+float2 crustPosition(float s,float u,constant Sea& f) {
+    float2 v=direction(f.jet.y),n=turn90(v);
+    Fall bed=hillside(f.nozzle.xy+velocityUV(v*s),f);
+    return v*s+n*(bed.breadth*u-bed.across);
+}
+float crustLane(uint id,uint seed) {
+    return (id%2==0?.266:-.326)+.164*(rnd(127u*seed+261u)-.5);
+}
+float2 crustAxis(float s,float2 v,uint id,float width) {
+    float span=.046+.071*rnd(317u*id+134u);
+    float rise=smoothstep(firstCrust,firstCrust+.453,s);
+    float exit=1.-smoothstep(lastCrust-.44,lastCrust,s);
+    return v*min(span,.751*width)*rise*exit;
+}
+float2 seedCrust(uint id,uint k,constant Sea& f) {
+    float s=mix(firstCrust,lastCrust,(float(id/2)+.313+.45*rnd(824u*id+519u))*(2./crustCount));
+    float2 pos=crustPosition(s,crustLane(id,id),f);
+    Fall bed=hillside(f.nozzle.xy+velocityUV(pos),f);
+    if(k==0) return pos-.84*direction(f.jet.y);
+    if(k==1) return crustAxis(s,safeUnit(bed.along),id,bed.breadth);
+    if(k==2) return float2(descent(f),0.);
+    return float2(float(id)/1024.,.6);
+}
+
+// A fragment takes up the current at its centre. Its mass delays both
+// translation and rotation. The bank can catch the slower leading edge
+// while hotter liquid passes below it.
+float2 driftCrust(texture2d<float> field,texture2d<float> mid,uint id,uint k,constant Sea& f) {
+    float t=f.frame.x, dt=f.forward.w;
+    float2 v=direction(f.jet.y),n=turn90(v);
+    float2 pos=crustPart(field,id,0)+.84*v;
+    float2 axis=crustPart(field,id,1);
+    float2 motion=crustPart(field,id,2);
+    float2 state=crustPart(field,id,3);
+    uint seed=uint(state.x*1024.);
+    float2 probe=f.nozzle.xy+velocityUV(pos);
+    Fall bed=hillside(probe,f);
+    float u=bed.across/bed.breadth;
+    float2 rate=-frameScale/(float2(mid.get_width(),mid.get_height())*max(dt,.00001f));
+    float2 flow=on(probe)?mid.sample(edge,probe,level(0)).zw*rate:bed.along*descent(f);
+    float lane=crustLane(id,seed);
+    float s=bed.s;
+    float jam=gauss((s-.943)/.196)*smoothstep(.043,.348,u);
+    float speed=max(.19*descent(f),dot(v,flow)*(.97+.13*rnd(seed+87))*(1.-.34*jam));
+    // Pressure between two converging fronts deflects each slab
+    // toward its own bank. Measure clearance normal to the local flow.
+    float2 tangent=safeUnit(bed.along);
+    float side=lane>0.?1.:-1.;
+    float crowd=0.;
+    float radius=length(axis);
+    float bend=smoothstep(.606,.846,s)*(1.-smoothstep(1.133,1.337,s));
+    for(uint j=1-id%2;j<crustCount;j+=2) {
+        float2 delta=pos-crustPart(field,j,0)-.84*v;
+        float width=length(crustPart(field,j,1));
+        float fore=abs(dot(delta,tangent));
+        float space=side*dot(delta,turn90(tangent));
+        float reach=radius+width;
+        float overlap=1.-smoothstep(.17*reach,.94*reach+.012,fore);
+        float need=.52*reach+.036;
+        crowd=max(crowd,overlap*saturate((need-space)/.093)*smoothstep(.003,.034,width));
+    }
+    lane+=side*bend*(.037+.266*crowd);
+    uint next=(id+2)%crustCount;
+    float2 ahead=crustPart(field,next,0)+.84*v;
+    float gap=dot(ahead-pos,tangent);
+    float span=radius+length(crustPart(field,next,1));
+    if(gap>0.) speed*=.22+.78*smoothstep(.55*span+.034,span+.045,gap);
+    float2 lava=field.sample(edge,probe,level(0)).xy;
+    float melt=smoothstep(.41,1.39,.36*lava.x+.93*lava.y);
+    float solid=saturate(.89*f.medium.w-.41*melt-.18*abs(motion.y));
+    state.y=mix(state.y,solid,1.-exp(-dt*1.9));
+    float mass=.9+.58*rnd(seed+184u);
+    motion.x=mix(motion.x,speed,1.-exp(-dt*5.3/mass));
+    float2 leading=crustPosition(s+.031,u,f);
+    float2 along=safeUnit(leading-pos);
+    float2 face=l2(axis)>.000001?safeUnit(axis):along;
+    float aim=dot(turn90(face),along);
+    float twist=sin(2.71*t+float(seed)*2.1)*f.medium.y;
+    // The edge exposed to the faster central current pulls ahead.
+    float skew=sin(2.14*t+float(seed)*1.83);
+    float torque=84.*aim+12.*twist-11.3*jam;
+    torque+=bend*(11.6*skew*f.medium.y+side*7.8*crowd);
+    motion.y+=dt*(torque/mass-10.93*motion.y);
+    motion.y=clamp(motion.y,-2.8,2.8);
+    face=safeUnit(face+turn90(face)*motion.y*dt);
+    float slip=dot(n,flow-bed.along*dot(v,flow));
+    float pivot=dot(turn90(face),along)*.22;
+    u+=dt*((lane-u)*4.83+clamp(slip/bed.breadth,-2.,2.)+.59*twist+pivot);
+    u=clamp(u,-.81,.82);
+    s+=motion.x*dt;
+    if(s>=lastCrust) {
+        seed=uint(1024.*rnd(329u*id+uint(60.*t)));
+        state=float2(float(seed)/1024.,.13);
+        s=firstCrust;
+        u=crustLane(id,seed);
+        motion=float2(descent(f),0.);
+    }
+    if(k==0) return crustPosition(s,u,f)-.84*v;
+    if(k==1) return crustAxis(s,face,seed,bed.breadth);
+    if(k==2) return motion;
+    return state;
+}
+
+kernel void jetClear(WRITE(flow,0),WRITE(pressure,1),WRITE(ink,2),SEA,CELL) {
+    if(p.x<flow.get_width() && p.y<flow.get_height()){
+        flow.write(float4(0),p); pressure.write(float4(0),p);
+    }
+    float4 initial=0.;
+    if(f.jet.w==2 && f.jet.x>0.) {
+        float2 uv=(float2(p)+.5)/float2(dim);
+        Fall r=hillside(uv,f);
+        float heat=hotChannel(r,uv)*min(2.f,f.medium.x*f.nozzle.w);
+        float angle=1.80*r.s;
+        initial=float4(heat*.96,heat*.5,mantle(r)*float2(cos(angle),sin(angle)));
+    }
+    if(f.jet.w==2 && p.y+1==dim.y && p.x<crustCount*crustStride)
+        initial.zw=seedCrust(p.x/crustStride,p.x%crustStride,f);
+    ink.write(initial,p);
+}
+
+float spinAt(texture2d<float> flow,float2 pos,float2 dp) {
+    return .5*(sampleV(flow,pos+X*dp).y-sampleV(flow,pos-X*dp).y-
+               sampleV(flow,pos+Y*dp).x+sampleV(flow,pos-Y*dp).x);
+}
+
+// Analytic curl of a smoothly interpolated scalar potential. The local
+// rotation adds rolls at the edge of a plume without creating new mass.
+float2 eddy(float2 p) {
+    int2 i=int2(floor(p));
+    uint seed=uint(i.x)+uint(i.y)*17389u;
+    float a=rnd(seed), b=rnd(seed+1), c=rnd(seed+17389u), d=rnd(seed+17390u);
+    float2 uv=fract(p), v=uv*uv*(3.-2.*uv);
+    float2 grad=float2(b-a,c-a)+(a-b+d-c)*v.yx;
+    return turn90(grad*6.*uv*(1.-uv));
+}
+kernel void jetMove(READ(flow,0),READ(ink,1),WRITE(dst,2),SEA,CELL) {
+    float dt=f.forward.w, t=f.frame.x;
+    float2 dp=1./float2(dim);
+    float2 uv=(float2(p)+.5)*dp;
+    float2 prev=uv-.5*dt*velocityUV(flow.read(p).xy);
+    float2 from=uv-dt*velocityUV(sampleV(flow,prev));
+    float2 v=sampleV(flow,from);
+    bool smoke=f.jet.w==1, lava=f.jet.w==2;
+
+    float spin=spinAt(flow,uv,dp);
+    float2 g=float2(abs(spinAt(flow,uv+dp*X,dp))-abs(spinAt(flow,uv-dp*X,dp)),
+                    abs(spinAt(flow,uv+dp*Y,dp))-abs(spinAt(flow,uv-dp*Y,dp)));
+    v+=float2(g.y,-g.x)*(spin*(lava?.024:smoke?.036:.242)*f.medium.y/(length(g)+.00015));
+    float4 liquid=ink.sample(edge,uv,level(0));
+    float k=sin(t*1.41+uv.y*7.)+.63*cos(t*2.5-uv.x*12.);
+    if(smoke) {
+        v*=exp(-1.45*dt);
+        // A hot, narrow column accelerates and entrains colder air.
+        v.y-=dt*f.medium.z*(1.45*liquid.y+.16*liquid.x+.116);
+        v.x+=dt*(.0047*f.detail.x+(.024+.081*(1.-uv.y))*k*f.medium.y);
+        v+=dt*.69*f.medium.y*(1.-smoothstep(.39,.96,uv.y))*float2(sin(uv.y*10.+t*2.34),.36*cos(uv.x*13.-t*1.46));
+        float2 roll=(uv-f.nozzle.xy)*frameScale-float2(.32+.11*sin(t*.93),-.70+.057*cos(t*1.46));
+        v-=dt*f.medium.y*turn90(roll)*(2.76*exp(-l2(roll)/.055));
+        v.y+=dt*.26*(1.-smoothstep(.11,.48,uv.y))*sin(12.*uv.x-t*1.18);
+        v+=dt*f.medium.y*.38*eddy(uv*frameScale*4.7+t*float2(-.42,.68))*smoothstep(.04,.53,f.nozzle.y-uv.y);
+    } else if(lava) {
+        Fall r=hillside(uv,f);
+        float hot=hotChannel(r,uv);
+        float slope=(.062+.31*hot+.118*liquid.x)*f.medium.z;
+        float2 pull=r.along*min(.75f,slope);
+        float2 stones=float2(n2(uv*17.+22.),n2(uv*21.-12.))-.5;
+        v=mix(v,pull,min(.35f,dt*(4.3-1.25*hot)));
+        v+=dt*stones*2.*f.medium.y;
+        // A moving slab pulls the adjacent melt with it. Hot liquid
+        // diverts to either side through the projected pressure field.
+        if(hot>.019) {
+            float2 pos=(uv-f.nozzle.xy)*frameScale-.84*direction(f.jet.y);
+            for(uint i=0;i<crustCount;i++) {
+                float2 local=pos-crustPart(ink,i,0);
+                if(l2(local)>.026)continue;
+                float2 along=crustPart(ink,i,1);
+                float2 x=float2(dot(local,along),dot(local,turn90(along)))/max(.0000001f,l2(along));
+                float coupling=exp(-.99*x.x*x.x-4.*x.y*x.y)*smoothstep(.0001,.001,l2(along));
+                float2 motion=crustPart(ink,i,2);
+                float2 wall=r.along*motion.x+motion.y*turn90(local);
+                v=mix(v,wall,coupling*(1.-exp(-13.*dt)));
+            }
+        }
+    } else {
+        v*=exp(-.96*dt);
+        v.y+=dt*f.medium.z*(1.18*liquid.x-.96*liquid.y+.93*liquid.z-.66*liquid.w);
+        v+=dt*.58*f.medium.y*float2(sin(uv.y*17.-t*2.3),.93*cos(uv.x*21.+t*2.3));
+        v+=dt*f.medium.y*.19*float2(k,sin(t*1.7+uv.x*9.));
+        float2 curl=eddy(uv*frameScale*11.+float2(.49,-.66)*t);
+        v+=dt*f.medium.y*(.93*curl+.51*eddy(uv*frameScale*24.+float2(-.36,.73)*t));
+    }
+    float2 wind=turn90(safeUnit(v));
+    float lobe=n2(uv*18.-t*.31)-.5;
+    if(!smoke&&!lava) lobe+=.48*(n2(uv*46.+t*.7)-.5);
+    v+=(1.-step(1.5,f.jet.w))*wind*(lobe*(smoke?.006:.031)*f.medium.y);
+    v=addJet(v,nozzleAt(f,false),uv);
+    if(!smoke&&!lava) v=addJet(v,nozzleAt(f,true),uv);
+    if(f.pen.w>0.) v=stirJet(v,uv,jetCoord(f.wake.xy),jetCoord(f.wake.zw),f.pen.x*(lava?.24:.4),f.pen.w*(lava?.65:1.),dt);
+    if(f.body.z>0.) v=stirJet(v,uv,jetCoord(f.bodyPath.xy),jetCoord(f.bodyPath.zw),f.body.x*.28,f.body.z,dt);
+    if(f.impact.w>0.) {
+        float2 d=(uv-jetCoord(f.impact.xy))*frameScale;
+        v+=d*(f.impact.w*253.*exp(-l2(d)*130.));
+    }
+    float edgeDrag=boundary(uv,.018);
+    if(smoke) edgeDrag=max(edgeDrag,1.-smoothstep(.024,.12,uv.y));
+    v*=mix(.76,1.,edgeDrag);
+    dst.write(float4(clamp(v,-2.1,2.1),0,0),p);
+}
+uint2 baseCell(uint2 p) {return max(p,1u)-1u;}
+kernel void jetDiv(READ(flow,0),WRITE(dst,1),CELL) {
+    uint2 lo=baseCell(p),hi=min(p+1,dim-1);
+    float d=flow.read(uint2(hi.x,p.y)).x-flow.read(uint2(lo.x,p.y)).x
+           +flow.read(uint2(p.x,hi.y)).y-flow.read(uint2(p.x,lo.y)).y;
+    dst.write(float4(.5*d,0,0,1),p);
+}
+kernel void jetPressure(READ(pressure,0),READ(div,1),WRITE(dst,2),CELL) {
+    uint2 lo=baseCell(p),hi=min(p+1,dim-1);
+    float sum=pressure.read(uint2(hi.x,p.y)).x+pressure.read(uint2(lo.x,p.y)).x
+             +pressure.read(uint2(p.x,hi.y)).x+pressure.read(uint2(p.x,lo.y)).x;
+    dst.write(float4((sum-div.read(p).x)*.25,0,0,1),p);
+}
+kernel void jetProject(READ(flow,0),READ(pressure,1),WRITE(dst,2),CELL) {
+    uint2 lo=baseCell(p),hi=min(p+1,dim-1);
+    float2 g=float2(pressure.read(uint2(hi.x,p.y)).x-pressure.read(uint2(lo.x,p.y)).x,
+                    pressure.read(uint2(p.x,hi.y)).x-pressure.read(uint2(p.x,lo.y)).x);
+    dst.write(float4(clamp(flow.read(p).xy-.5*g,-2.1,2.1),0,1),p);
+}
+
+// Cubic B-spline sampling gives the fine dye grid a continuous velocity
+// gradient between the more widely spaced pressure samples.
+float2 smoothCurrent(texture2d<float> flow,float2 uv) {
+    float2 size=float2(flow.get_width(),flow.get_height());
+    float2 cell=uv*size-.5;
+    float2 t=fract(cell), q=1.-t;
+    float2 a=q*q*q/6., d=t*t*t/6.;
+    float2 b=(4.-6.*t*t+3.*t*t*t)/6.;
+    float2 k=a+b;
+    float2 lo=(floor(cell)-.5+b/k)/size;
+    float2 hi=(floor(cell)+1.5+d/(1.-k))/size;
+    return mix(mix(sampleV(flow,hi),sampleV(flow,float2(lo.x,hi.y)),k.x),
+               mix(sampleV(flow,float2(hi.x,lo.y)),sampleV(flow,lo),k.x),k.y);
+}
+float2 traceJet(texture2d<float> flow,float2 uv,float dt,bool ink) {
+    float2 middle=uv-.5*dt*velocityUV(sampleV(flow,uv));
+    return uv-dt*velocityUV(ink?smoothCurrent(flow,middle):sampleV(flow,middle));
+}
+// The two lighter fractions enter at the speed of their own nozzles.
+// Their residual momentum lets them slip past the collision of the main
+// currents. Gravity then separates the warm and cool suspensions.
+float2 wispTrace(float2 drift,float2 uv,constant Sea& f) {
+    float2 delta=drift-uv;
+    float t=f.frame.x;
+    float wiggle=sin(dot(uv,float2(14.,18.))+t*2.)+.46*cos(uv.y*31.-t*1.3);
+    if(f.jet.w==1.) {
+        float2 v=delta*.116+turn90(delta)*(.302*wiggle);
+        v+=f.forward.w*.053*velocityUV(eddy(uv*frameScale*5.8+float2(-.36,.77)*t));
+        v+=f.forward.w*X*(.021+.027*cos(t*1.77)+.04*sin(uv.y*9.-t*1.98));
+        return v*smoothstep(.052,.29,abs(uv.y-f.nozzle.y))*min(1.35,f.medium.y);
+    }
+    float2 axis=direction(f.jet.y-.16+.21*f.jet.z*sin(.93*t));
+    float2 n=turn90(axis);
+    float reach=.271*f.nozzle.z;
+    float arc=sin(dot((uv-.5)*frameScale,axis)*6.4+t*1.68)+.7*cos(dot(uv,float2(6.,7.))+t*1.15);
+    float2 stir=eddy(uv*frameScale*8.3-t*float2(.76,.54));
+    stir+=.47*eddy(uv*frameScale*28.+t*float2(1.06,.65));
+    stir+=.17*eddy(uv*frameScale*54.+t*float2(-1.,1.15));
+    float2 p=(uv-.5)*frameScale;
+    float2 a=p+.16*float2(sin(t*1.4+.8),cos(.83*t));
+    float2 b=p-.27*float2(cos(1.12*t+.36),sin(.73*t));
+    float2 swirl=turn90(a)*(.054/(.012+l2(a)))-turn90(b)*(.042/(.009+l2(b)));
+    float2 slip=axis*reach+(n*(.11*arc+.092*wiggle)+.31*stir+swirl)*f.medium.y+Y*(.035*f.medium.z);
+    // A thin, unstable shear layer curls up just after each nozzle.
+    float lateral=smoothstep(.18,.65,abs(dot(p,axis)));
+    float2 roll=eddy(uv*frameScale*5.1+t*float2(.41,-.72));
+    float2 pinch=eddy(uv*frameScale*17.8+t*float2(1.49,.57));
+    slip+=f.medium.y*lateral*(.279*roll+.11*pinch);
+    float flank=dot(p,axis);
+    float lift=sin(flank*18.-3.24*t)+.79*cos(flank*35.+t*4.7)+.51*sin(flank*51.-2.13*t);
+    slip+=f.medium.y*lateral*n*.27*lift;
+    // Fine eddies bend the two sheaths near the point where one
+    // dye catches its neighbour. The central current stays broad.
+    float2 flutter=eddy(uv*frameScale*14.71+t*float2(.94,-.57));
+    float bend=1.-smoothstep(.33,.77,abs(flank));
+    slip+=bend*f.medium.y*(.272*flutter);
+    return -f.forward.w*velocityUV(slip);
+}
+
+float2 plumeCentre(float t) {
+    return float2(.291+.103*sin(t*.84-.36)+.039*cos(t*.39),-.658+.058*cos(t));
+}
+float2 smokeTrace(float2 uv,float2 from,constant Sea& f) {
+    // Expand the hot jet near its throat. Leave the upper edge
+    // open so the spent vapour exits instead of piling up.
+    Source s=nozzleAt(f,false);
+    float2 d=(uv-s.q)*frameScale, n=turn90(s.axis);
+    float rise=dot(d,s.axis), side=dot(d,n);
+    float spread=8.2*side*exp(-l2(d)*19.-square(side/.159))*smoothstep(.012,.065,rise);
+    float t=f.frame.x;
+    float2 roll=d-plumeCentre(t);
+    // The roll broadens as the rising column entrains still air.
+    roll.x*=.8;
+    float rr=length(roll);
+    float swirl=1.-smoothstep(.181,.505,rr);
+    float speed=.51+.096*sin(t*1.32);
+    float2 vortex=-(turn90(roll)*speed+roll*.128)*rsqrt(.013+l2(roll));
+    vortex.x*=1.25;
+    float2 carrier=uv-f.forward.w*velocityUV(vortex);
+    float gust=.88+.079*sin(.73*t+.32)+.064*cos(1.32*t);
+    if(f.pen.w>0.) swirl*=1.-.86*exp(-l2((uv-jetCoord(f.wake.zw))*frameScale)/.021);
+    from=mix(from,carrier,saturate(gust*swirl*f.medium.y));
+    float exit=1.-smoothstep(.01,.21,uv.y+.041*sin(11.*uv.x+1.5*t));
+    float crosswind=.081*gauss((rise-.114)/.124)*f.medium.y*(.76+.23*sin(1.49*t));
+    float lift=.214*f.medium.z*smoothstep(.028,.193,abs(side))*exp(-l2(d)*5.1);
+    from-=f.forward.w*velocityUV(n*(spread*s.speed-crosswind)-Y*(exit*(.29+.26*f.medium.z)+lift));
+    from.x+=f.forward.w*.22*(smoothstep(.83,.99,uv.x)+smoothstep(.01,.17,uv.x)-1.);
+    return from;
+}
+
+// Keeping displacement in cells preserves sub-texel precision in the
+// half-float intermediate, even at the far corner of the texture.
+kernel void jetForward(READ(flow,0),READ(ink,1),WRITE(dst,2),SEA,CELL) {
+    float2 size=float2(ink.get_width(),ink.get_height());
+    float2 uv=(float2(p)+.5)/size;
+    float2 from=traceJet(flow,uv,f.forward.w,f.jet.w==0.);
+    float2 slip=0.;
+    if(f.jet.w<1.5) {
+        if(f.jet.w==1.) from=smokeTrace(uv,from,f);
+        slip=wispTrace(from,uv,f);
+    } else {
+        // The bed constrains the free surface more than the deep flow.
+        // Keep a fraction of the projected current for eddies and contact.
+        Fall bed=hillside(uv,f);
+        float u=bed.across/bed.breadth;
+        float2 v=sampleV(flow,(uv+from)*.5);
+        // Fast hot liquid slips below a viscous skin. Drag along each
+        // bank and the change of slope stagger the movement of slabs.
+        float t=f.frame.x, s=bed.s;
+        float wall=smoothstep(.32,1.18,abs(u));
+        float bend=smoothstep(.674,.875,s)*(1.-smoothstep(1.069,1.27,s));
+        float hitch=.73+.18*sin(2.357*t+.38)+.09*cos(3.28*t-.266);
+        float wave=sin(12.1*s-2.36*t+u*2.21)+.56*cos(19.1*s+2.73*u-1.83*t);
+        float bulk=1.11-.42*wall+.061*wave*f.medium.y;
+        float ledge=smoothstep(-.144,.276,u-.061*wave);
+        float skin=1.02-.2*wall+.11*wave*f.medium.y;
+        float loaded=1.03-.19*wall-.58*ledge*hitch+.092*wave*f.medium.y;
+        skin=mix(skin,loaded,bend);
+        // On the steeper run-out the mass falls together. Release the drag
+        // gradually so the transported grain does not fold back on itself.
+        float release=smoothstep(.986,1.206,s);
+        skin=mix(skin,1.-.14*wall+.051*wave*f.medium.y,.79*release);
+        skin=clamp(skin,.18,1.46);
+        float surge=smoothstep(.34,1.16,length(v));
+        float2 downhill=bed.along*descent(f);
+        float2 current=mix(downhill*bulk,v,.14+.34*surge);
+        float2 surface=mix(downhill*skin,v,(.13+.34*surge)*(1.-.49*release));
+        float crossflow=(.021*bend+.007)*f.medium.y*(1.-wall);
+        surface+=crossflow*turn90(direction(f.jet.y))*sin(17.*s-3.74*t+u);
+        float2 pivot=float2(s-.94,bed.across-.068);
+        float rate=(1.27*sin(2.43*t-.55)+.47*cos(4.17*t))*.68*f.medium.y;
+        surface+=(turn90(direction(f.jet.y))*pivot.x-direction(f.jet.y)*pivot.y)*rate*bend*ledge*(1.-wall);
+        from=uv-f.forward.w*velocityUV(current);
+        slip=-f.forward.w*velocityUV(surface);
+    }
+    dst.write(float4((from-uv)*size,slip*size),p);
+}
+
+// Shape-preserving cubic reconstruction in the departure cell. Combining
+// the two central weights per axis lets the sampler do the interpolation.
+float4 carry(texture2d<float> ink,float2 size,float2 cell) {
+    float2 i=floor(cell), u=cell-i;
+    float2 a=-.5*u*(1.-u)*(1.-u), c=-.5*u*u*(1.-u);
+    float2 b=1.-a-c;
+    float2 l=(i-.5)/size, m=(i+.5+(u+a-2.*c)/b)/size, r=(i+2.5)/size;
+    float4 value=
+        a.y*(a.x*ink.sample(edge,l,level(0))+b.x*ink.sample(edge,float2(m.x,l.y),level(0))+c.x*ink.sample(edge,float2(r.x,l.y),level(0)))+
+        b.y*(a.x*ink.sample(edge,float2(l.x,m.y),level(0))+b.x*ink.sample(edge,m,level(0))+c.x*ink.sample(edge,float2(r.x,m.y),level(0)))+
+        c.y*(a.x*ink.sample(edge,float2(l.x,r.y),level(0))+b.x*ink.sample(edge,float2(m.x,r.y),level(0))+c.x*ink.sample(edge,r,level(0)));
+    uint2 lo=uint2(clamp(i,float2(0),size-1.)),hi=uint2(clamp(i+1.,float2(0),size-1.));
+    float4 p=ink.read(lo),q=ink.read(uint2(hi.x,lo.y)),s=ink.read(uint2(lo.x,hi.y)),t=ink.read(hi);
+    return clamp(value,min(min(p,q),min(s,t)),max(max(p,q),max(s,t)));
+}
+
+// A short footprint along a fast characteristic absorbs the repeated
+// imprint of discrete injection without diffusing across the strand.
+float4 transport(texture2d<float> ink,float2 size,float2 uv,float2 cell,float2 offset,float spread=1.) {
+    float4 q=carry(ink,size,cell+offset);
+    float2 d=offset/size;
+    float4 ends=ink.sample(edge,uv+d*.63,level(0))+ink.sample(edge,uv+d*1.37,level(0));
+    float4 near=ink.sample(edge,uv+d*.825,level(0))+ink.sample(edge,uv+d*1.175,level(0));
+    return mix(q,.18*ends+.32*near,.61*spread*smoothstep(2.15,6.7,length(offset)));
+}
+
+float outerSmoke(texture2d<float> ink,float2 uv,float2 outer,float2 size,constant Sea& f) {
+    // The coolest part of a puff lags behind the core, diffusing
+    // into a wider veil as it is drawn around the outside of a roll.
+    float rise=f.nozzle.y-uv.y;
+    float bloom=smoothstep(.036,.4,rise);
+    float2 margin=(uv-f.nozzle.xy)*frameScale-float2(.31,-.69);
+    float lift=smoothstep(.38,.79,rise);
+    float2 drift=(margin*(.27-.38*lift)-turn90(margin)*.325)*exp(-l2(margin)/.38)-X*.124*lift;
+    // Cooler air returning outside the main roll takes hold of its tail.
+    float2 side=margin+float2(.446+.085*sin(f.frame.x*1.41),.029);
+    drift-=turn90(side)*(.73*sin(1.49*f.frame.x)*exp(-l2(side)/.089));
+    drift+=.052*eddy(uv*frameScale*4.58+f.frame.x*float2(-.53,.78));
+    // Cooler vapour flares around the outside of the vortex and
+    // disperses rapidly in the rising warm air near its eye.
+    float2 eye=(uv-nozzleAt(f,false).q)*frameScale-plumeCentre(f.frame.x);
+    eye.x*=.8;
+    float clearing=exp(-l2(eye)/.0163);
+    drift+=(1.24*eye-.57*turn90(eye))*clearing;
+    outer-=velocityUV(drift)*size*f.forward.w*bloom*f.medium.y;
+    float2 at=uv+outer/size;
+    float fan=smoothstep(.048,.221,rise)*(1.-smoothstep(.362,.56,rise));
+    float2 stepUV=(.73+.73*bloom+.214*fan+1.47*clearing)/size;
+    float spread=ink.sample(edge,at+stepUV*X,level(0)).w+ink.sample(edge,at-stepUV*X,level(0)).w
+                +ink.sample(edge,at+stepUV*Y,level(0)).w+ink.sample(edge,at-stepUV*Y,level(0)).w;
+    float silk=carry(ink,size,at*size-.5).w;
+    float cool=mix(silk,.25*spread,(.085+.092*exp(-12.*silk)+.029*fan+.24*clearing)*bloom);
+    return cool*exp(-f.forward.w*4.24*clearing*f.medium.y);
+}
+
+float4 coolLava(texture2d<float> flow,texture2d<float> ink,float2 uv,uint2 p,
+                float4 q,float mask,float hand,constant Sea& f) {
+    Fall channel=hillside(uv,f);
+    float t=f.frame.x, dt=f.forward.w;
+    float wet=hotChannel(channel,uv);
+    float2 dp=1./float2(flow.get_width(),flow.get_height());
+    float shear=abs(spinAt(flow,uv,dp))*66.;
+    float stretch=saturate((shear+.64*length(sampleV(flow,uv)))*f.detail.x*.01);
+    // Heat is advected downstream. The surface cools faster than the
+    // interior and is opened to it by tension, shear and touch.
+    q.x*=exp(-dt*(.026+.019*f.medium.w+.56*(1.-wet)));
+    q.y*=exp(-dt*(.15+1.31*f.medium.w));
+    q.y=mix(q.y,q.x,saturate(dt*stretch*(1.42+2.4*wet)));
+    float hot=max(.64*mask,wet*(1.-smoothstep(.06,.19,channel.s)));
+    float lane=clamp(channel.across/channel.breadth,-1.,1.);
+    float flux=.927+.065*sin(.84*t+2.9*lane)+.056*cos(t*1.66-lane);
+    // A hot vein threads under the skin, widening and narrowing as
+    // unevenly heated liquid arrives at the vent.
+    float core=.22*sin(t*2.3)+.17*cos(t*1.17+.9);
+    float spill=.096+.042*sin(2.61*t+.52);
+    flux+=(.255+.123*cos(t*2.85))*gauss((lane-core)/spill)*gauss(channel.s/.046);
+    float load=f.jet.x>0.?min(2.2,f.medium.x*f.nozzle.w)*hot*flux:0.;
+    q.xy=max(q.xy,float2(load,load*.61)+float2(.96,1.78)*hand);
+    // Material coordinates ride the current. Store the across-stream
+    // coordinate as a radius and the downstream position as an angle
+    // so an endless supply can emerge from the vent without a UV seam.
+    float radius=mantle(channel);
+    float2 old=ink.read(p).zw;
+    float pulse=sin(.49*t-1.36*lane)+.77*cos(1.19*t+lane*3.4);
+    float step=1.8*dt*descent(f)*(1.+.19*f.medium.y*pulse);
+    float2 fresh=old*cos(step)-turn90(old)*sin(step);
+    float inlet=1.-smoothstep(.025,.094,channel.s);
+    q.zw=mix(q.zw,fresh,inlet);
+    radius+=inlet*.037*sin(1.32*t-3.7*lane)*f.medium.y;
+    float size=length(q.zw);
+    float2 angle=size<.01?float2(cos(channel.s*1.8),sin(channel.s*1.8)):q.zw/max(.01f,size);
+    // The skin resists differential stretching as it cools. Transfer
+    // angular strain between neighbouring strips, including downstream
+    // once they leave the bend.
+    float settle=smoothstep(.77,1.16,channel.s);
+    float2 across=velocityUV(turn90(direction(f.jet.y))*channel.breadth*.143);
+    float2 along=velocityUV(direction(f.jet.y)*.029);
+    float2 hi=float2(1.,1.-1.55/float(ink.get_height()));
+    float2 c0=ink.sample(edge,min(uv-across,hi),level(0)).zw;
+    float2 c1=ink.sample(edge,min(uv+across,hi),level(0)).zw;
+    float2 c2=ink.sample(edge,min(uv-along,hi),level(0)).zw;
+    float2 c3=ink.sample(edge,min(uv+along,hi),level(0)).zw;
+    float2 neighbours=safeUnit(c0+c1+settle*(c2+c3));
+    float cooling=clamp(f.medium.w,0.f,1.7f);
+    float force=(1.2+3.39*settle)*cooling;
+    angle=safeUnit(mix(angle,neighbours,saturate(dt*force)));
+    float2 near=uv-velocityUV(turn90(direction(f.jet.y))*channel.across*.76);
+    float2 spine=safeUnit(ink.sample(edge,min(near,hi),level(0)).zw);
+    angle=safeUnit(mix(angle,spine,dt*cooling*(.39+.38*settle)));
+    q.zw=angle*mix(size,radius,saturate(inlet+dt*(.72+.87*settle+2.*(1.-wet))));
+    return q;
+}
+
+kernel void jetCorrect(READ(flow,0),READ(ink,1),READ(mid,2),WRITE(dst,3),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float dt=f.forward.w, t=f.frame.x;
+    float4 offset=mid.read(p);
+    bool lava=f.jet.w==2.;
+    // Keep the cubic footprint of the material map clear of the row of fragments.
+    if(lava) {
+        float margin=float(dim.y)-4.-float(p.y);
+        offset.w=min(offset.w,margin/(margin<0.?.63:1.37));
+    }
+    float4 q=transport(ink,float2(dim),uv,float2(p),lava?offset.zw:offset.xy,f.jet.w==0?1.347:1.);
+    if(lava) {
+        float2 d=offset.xy/float2(dim);
+        q.xy=ink.sample(edge,uv+d,level(0)).xy;
+    }
+    if(f.jet.w<1.5) {
+        float2 film=offset.xy*(f.jet.w==1?1.:.69);
+        if(f.jet.w==0) {
+            float4 dye=ink.read(p);
+            float2 core=dye.yx+.414*dye.wz;
+            float2 overlap=smoothstep(.046,.36,core);
+            // Relative momentum decays as droplets enter the opposite
+            // jet. Thin trails fold back into the faster suspension.
+            float2 catchBlue=overlap.x*(.22*offset.xy-.34*offset.zw);
+            float2 catchRed=overlap.y*(.22*offset.xy+.34*offset.zw);
+            film+=.5*(catchBlue+catchRed);
+            offset.zw+=.5*(catchBlue-catchRed);
+            float2 fine=eddy(uv*frameScale*21.9+t*float2(.74,-.93));
+            float2 roll=eddy(uv*frameScale*11.1+t*float2(-1.64,.83));
+            float2 curl=-dt*velocityUV((.392*fine+.52*roll)*f.medium.y)*float2(dim);
+            film+=.5*curl*(overlap.x+overlap.y);
+            offset.zw+=.5*curl*(overlap.x-overlap.y);
+        }
+        q.z=transport(ink,float2(dim),uv,float2(p),film+offset.zw,f.jet.w==1?1.:1.03).z;
+        if(f.jet.w==1) {
+            float rise=f.nozzle.y-uv.y;
+            float taper=smoothstep(.049,.26,rise)*(1.-smoothstep(.36,.65,rise));
+            float2 at=uv+(film+offset.zw)/float2(dim);
+            float2 axis=turn90(safeUnit(film+offset.zw));
+            float2 d=axis*2.12/float2(dim);
+            float fanned=.5*(ink.sample(edge,at+d,level(0)).z+ink.sample(edge,at-d,level(0)).z);
+            q.z=mix(q.z,fanned,(.007+.096*smoothstep(.278,.467,rise))*taper);
+        }
+        float2 outer=film-offset.zw*(f.jet.w==1?.716:1.);
+        q.w=f.jet.w==1. ? outerSmoke(ink,uv,outer,float2(dim),f)
+                        : transport(ink,float2(dim),uv,float2(p),outer,1.03).w;
+    }
+    Source a=nozzleAt(f,false);
+    float mask=inject(a,uv);
+    float fade=1./(.23+.77*f.medium.w);
+    float2 local=(uv-a.q)*frameScale;
+    float r=dot(local,turn90(a.axis))/max(.0001f,a.width);
+    float finger=0.;
+    if(f.pen.w>0.) {
+        float2 d=(uv-jetCoord(f.wake.zw))*frameScale;
+        finger=exp(-l2(d)/.00085)*saturate(length(f.wake.zw-f.wake.xy)*30.)*f.pen.w;
+    }
+    float flash=f.impact.w*17.*exp(-l2((uv-jetCoord(f.impact.xy))*frameScale)/.003);
+    if(f.jet.w==2) {
+        q=coolLava(flow,ink,uv,p,q,mask,finger+flash,f);
+        if(p.y+1==dim.y && p.x<crustCount*crustStride) {
+            q.zw=driftCrust(ink,mid,p.x/crustStride,p.x%crustStride,f);
+            dst.write(float4(clamp(q.xy,0.,3.),q.zw),p);
+            return;
+        }
+    } else if(f.jet.w==1) {
+        float exit=1.-smoothstep(.018,.26,min(uv.y,1.46*min(uv.x,1.-uv.x)));
+        // Let incoming characteristics fade over one travel distance.
+        // The core grows continuously as it clears a boundary emitter.
+        float2 prev=float2(p)+.5+offset.xy;
+        float2 margin=min(prev,float2(dim)-prev);
+        float2 span=.8+.79*abs(offset.xy);
+        float2 entrance=smoothstep(-span,span,margin);
+        q.xzw*=entrance.x*entrance.y;
+        float outlying=smoothstep(.29,.57,abs(dot(local,turn90(a.axis))));
+        q*=exp(-dt*(float4(.54*fade,1.19,.52*fade,.48*fade+1.84*outlying)+3.41*exit));
+        float core=gauss(r/.207);
+        float veil=gauss((r+.073*sin(t*2.74))/.173);
+        float wisps=.59*gauss((r-.11*cos(t*2.17))/.312);
+        wisps+=.62*gauss((r+.214*sin(1.3*t+.5))/.094);
+        q+=dt*mask*a.feed*float4(23.*core,32.,25.*veil,19.*wisps);
+        q.xz+=.45*flash;
+    } else {
+        Source b=nozzleAt(f,true);
+        float opposite=inject(b,uv);
+        float j1=mask*a.feed, j2=opposite*b.feed;
+        float lane=dot((uv-b.q)*frameScale,turn90(b.axis))/max(.0001f,b.width);
+        float grain=n2(float2(lane*4.+17.,t*1.37));
+        float fibre=n2(float2(r*4.3,t*1.47));
+        float strand=n2(float2(r*14.73,t*1.68));
+        float ember=n2(float2(lane*15.71,t*1.28));
+        // Fade the tail before a turn at an edge could pull a clamped
+        // texel back through the frame as a straight streak.
+        float drain=(1.-boundary(uv,.062))*square(1.-max(mask,opposite));
+        q*=exp(-dt*(float4(1.66,1.72,1.23,1.16)*fade+12.9*drain));
+        // The two suspensions exchange momentum at their interface.
+        // Filaments shed from a thin edge follow the projected current.
+        float2 edgeMass=(q.zw-float2(.166,.153))/.041;
+        float2 sweep=(q.zw-ink.read(p).zw)/.041;
+        float2 centre=edgeMass-.44*sweep;
+        float2 span=1.+.18*sweep*sweep;
+        float2 crease=exp(-centre*centre/span)*rsqrt(span);
+        float2 strain=smoothstep(.012,.214,q.yx+.49*q.wz);
+        q.zw*=exp(-dt*4.1*smoothstep(.09,.437,q.yx+.47*q.wz));
+        q.xy+=dt*strain*crease*(.682+1.04*f.medium.y);
+        float narrow=exp(-square((r+.36*sin(t*4.))/.2));
+        float narrowB=exp(-square((lane-.52*cos(t*3.9)-.12*sin(t*6.21))/.25));
+        // Stagger thin parcels along either side of the jet. A parcel
+        // can peel away from the broad sheet under transverse shear.
+        float silk=exp(-square((r+.46*cos(t*2.64)+.16*sin(t*7.))/.112));
+        float gold=exp(-square((lane-.68*sin(t*3.11)-.23*cos(t*6.4))/.118));
+        float loose=exp(-square((r-.61*cos(t*2.62+.71)-.13*sin(t*6.1))/.065));
+        float looseB=exp(-square((lane+.42*sin(t*4.13)-.17*cos(t*5.3))/.069));
+        float bluePulse=.65+.35*sin(4.76*t);
+        float redPulse=.68+.32*cos(3.91*t+.12);
+        loose*=.52+.48*cos(t*8.29+.81);
+        looseB*=.53+.47*sin(t*8.62);
+        q+=dt*float4(j1*(1.56+narrow*8.),j2*(1.63+narrowB*7.),
+                     j1*(.74+7.4*fibre*fibre+7.66*silk*bluePulse+5.*pow(strand,5.)+8.2*loose),
+                     j2*(.71+8.31*grain*grain+12.7*gold*redPulse+7.*pow(ember,5.)+8.36*looseB));
+        float2 drawn=float2(.062,.085)*finger+float2(.22,.33)*flash;
+        q.xz+=drawn*saturate(1.-q.xz*1.72);
+    }
+    if(f.jet.w!=2.) q*=mix(.985,1.,boundary(uv,.012));
+    dst.write(clamp(q,f.jet.w==2?float4(0,0,-2,-2):float4(0),float4(3)),p);
+}
+${lava()}
+${pigment_finish()}
+"""
+}

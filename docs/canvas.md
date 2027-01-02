@@ -13,7 +13,7 @@ Press **⌘0** to see the whole graph. Point at a small card to read its name, t
 | Work at 100% | Press **⌘1**. A selection becomes the center of the view. With no selection, the center stays fixed. |
 | Frame selected nodes | Select one or more nodes and press **⌘2**. |
 
-Dragging inside the active Output picture orbits its camera. Shift-drag pans the camera, and a pinch or wheel zooms the picture. To move the board over the picture, hold Space and drag.
+With free framing, dragging inside the active Output picture orbits its camera. Shift-drag pans the camera, and a pinch or wheel zooms the picture. To hold a shot, hover over Output and choose [Lock framing](outputs.md#lock-framing) beneath the picture. To move the board over the picture, hold Space and drag.
 
 At small scales, point at a value to see its full name and amount. The smallest Transform rows use **−.04** for **−0.04** and a single **°** beside the three rotations. Drag an axis to adjust it, double-click to reset it, or press **Esc** during a drag to restore it. Pause over a note to read its full-size preview.
 

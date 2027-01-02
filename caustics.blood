@@ -37,7 +37,7 @@ priv struct CausticGPU {
     normals: Obj, fog: Obj, facets: Obj
 }
 
-priv fn caustic_pass(device: Obj,lib: Obj,vs: std.ffi.CStr,fs: std.ffi.CStr) -> Option<Obj> needs { Metal } {
+priv fn caustic_pass(device: Obj,lib: Obj,vs: std.ffi.CStr,fs: std.ffi.CStr,mask:bool=false) -> Option<Obj> needs { Metal } {
     let strings = Metal.stringClass()
     let .Some(v) = Metal.function(lib,Metal.string(strings,vs)) else { return .None }
     defer Metal.release(v)
@@ -50,12 +50,27 @@ priv fn caustic_pass(device: Obj,lib: Obj,vs: std.ffi.CStr,fs: std.ffi.CStr) -> 
     let color = Metal.item(Metal.colors(desc),0)
     Metal.format(color,RGBA16_FLOAT)
     Metal.blend(color,true)
+    if mask {Metal.source(color,8)} // MTLBlendFactorDestinationAlpha
     Metal.destination(color,1)
     Metal.alphaDestination(color,1)
     let error: u64 = 0
     let result = Metal.renderPipeline(device,desc,mut error)
     if result.is_none() && error != 0 { Metal.report(error) }
     result
+}
+
+priv fn light_grid(device:Obj,side:u64) -> Option<Obj> needs {Metal} {
+    if side<2 || side>256 {return .None}
+    let indices = std.Vec.with_capacity<u16>((side-1)*(side-1)*6)
+    for y in 0..(side-1) {
+        for x in 0..(side-1) {
+            let a = x+y*side
+            for j in [0u64,1,3,0,3,2] {
+                indices.push((a+j%2+side*(j/2)).to_u16())
+            }
+        }
+    }
+    Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0)
 }
 
 priv fn open_caustics(device: Obj,lib: Obj,shafts: Size3 = SHAFTS) -> Option<CausticGPU> needs { Metal } {
@@ -70,17 +85,8 @@ priv fn open_caustics(device: Obj,lib: Obj,shafts: Size3 = SHAFTS) -> Option<Cau
     let .Some(normals) = sized_texture(device,SHADER_READ | SHADER_WRITE,WATER) else { return .None }
     defer Metal.release(normals)
     let .Some(fog) = sized_texture(device,SHADER_READ | RENDER_TARGET,shafts) else { return .None }
-    let indices = std.Vec.with_capacity<u16>((LIGHT_SIDE-1)*(LIGHT_SIDE-1)*6)
-    for y in 0..(LIGHT_SIDE-1) {
-        for x in 0..(LIGHT_SIDE-1) {
-            let a = x+y*LIGHT_SIDE
-            for j in [0u64,1,3,0,3,2] {
-                indices.push((a+j%2+LIGHT_SIDE*(j/2)).to_u16())
-            }
-        }
-    }
     defer Metal.release(fog)
-    let .Some(facets) = Metal.indexBuffer(device,indices.items.slice(0,indices.len()),indices.len()*2,0) else { return .None }
+    let .Some(facets) = light_grid(device,LIGHT_SIDE) else {return .None}
     .Some(CausticGPU {
         surface: Metal.retain(surface),receiver: Metal.retain(receiver),beams: Metal.retain(beams),
         resolve: Metal.retain(resolve),normals: Metal.retain(normals),fog: Metal.retain(fog),facets

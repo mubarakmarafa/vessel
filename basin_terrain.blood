@@ -1,0 +1,239 @@
+namespace vessel
+
+priv fn basin_terrain() -> str {
+    """
+// A projected grid with increasing relief nearer the camera. The same
+// ground function places the forest and the channel, so editing a bend
+// also clears a way through the trees.
+float4 valleyGround(float x,float step,constant Sea& f) {
+    float seed=fmod(f.sky.w,751.);
+    float summit=.24;
+    float h=0.;
+    float d=1.;
+    float y;
+    float z;
+    if(step<summit) {
+        float v=step/summit;
+        y=.257+.078*v;
+        float2 p=float2(x,v*.52);
+        float elbow=abs(x-.494+.047*sin(v*11.));
+        float mass=smoothstep(.0,.325,elbow);
+        float spire=gauss((x-.876)/.076)*gauss((v-.46)/.30)+gauss((x-.19)/.052)*gauss((v-.44)/.31);
+        float base=.028+.141*mass+.069*spire;
+        float2 s=(p+.016*seed)*float2(10.5,7.1);
+        s.x+=.71*v*sign(x-.51);
+        float amp=.615;
+        float amplitude=0.;
+        float ridge=0.;
+        float weight=1.;
+        for(int i=0;i<7;i++) {
+            float g=1.-abs(2.*n2(s)-1.);
+            ridge+=g*g*amp*weight;
+            weight=saturate(.26+1.31*g);
+            amplitude+=amp;
+            s=spin2(s*2.10,.56)+.907;
+            amp*=.54;
+        }
+        h=(base+(.22+.78*mass)*.105*(ridge/amplitude-.22))*f.banks.z;
+        h*=smoothstep(0.,.24,v)*(1.-smoothstep(.45,1.,v));
+        z=-1.+v;
+    } else {
+        z=(step-summit)*1.942;
+        y=riverHead+z*(1.-riverHead);
+        float3 path=riverCourse(y,f);
+        float2 q=float2(x*1.6,z*.84)+float2(.135,.063)*seed;
+        float meander=(clouds(q*15.7)-.49);
+        float detail=(clouds(q*62.3)-.49);
+        float wobble=(.016*meander+.019*detail)*(.19+z);
+        d=abs(x-path.x)-path.y+wobble;
+        float side=abs(x-.5);
+        float bank=max(d,0.);
+        float2 p=q*float2(4.,3.6);
+        p.y+=side*2.;
+        float rough=clouds(p+meander*.46);
+        float peaks=pow(rough,1.8)*(.18+.33*side);
+        float edge=smoothstep(.0,.039+z*.032,bank);
+        float rise=(.22+.64*rough+.23*meander)*bank;
+        float rim=smoothstep(.0,.061+z*.07,bank);
+        h=(.25+.75*smoothstep(.0,.225,z))*(min(.36f,rise*.64)+edge*(.006+.014*detail+.012*meander)+
+              peaks*rim*smoothstep(.015,.33,side))*f.banks.z;
+        // Forested buttresses rise behind opposite bends. Planting and
+        // the valley share the same surface so trees follow every seed.
+        float treeline=.224*gauss((z-.173+sin(8.1*x+.03*seed)*.063)/.061)
+                        +.126*gauss((z-.334-.067*sin(10.3*x-.27*seed))/.064)
+                        +.166*gauss((z-.525-.048*sin(9.2*x+.36*seed))/.051);
+        float spur=.64+.29*meander+.16*detail;
+        h+=f.banks.z*spur*treeline*smoothstep(.0,.115,bank)*(.24+1.00*rough);
+        // A near hillside hides a short reach of the channel.
+        float abut=gauss((z-.272)/.059)*gauss((x-.44)/.16);
+        h+=.083*abut*smoothstep(.001,.056,bank)*f.banks.z;
+        h*=smoothstep(.0,.037,z)*(1.-smoothstep(1.04,1.46,z));
+        h=max(0.f,h);
+    }
+    return float4(y,h,z,d);
+}
+struct ValleyVertex {
+    float4 position [[position]];
+    float4 terrain;
+    float3 world;
+};
+vertex ValleyVertex valleyVertex(uint id [[vertex_id]],uint part [[instance_id]],SEA) {
+    float2 local=float2(id%256,id/256);
+    float2 tileOffset=float2(part%2,part/2);
+    float2 uv=(local+255.*tileOffset)/float2(510.,765.);
+    float4 t=valleyGround(uv.x,uv.y,f);
+    float y=t.x-t.y;
+    float depth=.947-.90*uv.y;
+    return {float4(2.*uv.x-1.,1.-2.*y,depth,1.),t,float3(1.6*uv.x,t.y,uv.y)};
+}
+float3 valleyLight(float3 n,float2 p,float h) {
+    float3 L=normalize(float3(-.73,.3,-.51));
+
+    float facing=dot(n,L);
+    float frost=clouds(p*float2(67.,127.));
+    float striation=clouds(float2(p.x*.68+p.y*.51,p.y)*float2(169.,239.));
+    float lit=saturate(.28+.89*facing+.14*frost);
+    float bright=pow(lit,2.);
+    float mask=smoothstep(.43,.81,n.y*.64+.31*frost+.18*striation+1.06*h-.09);
+    float ice=saturate(.62*frost+.52*striation);
+    float3 slate=float3(.002,.004,.008)+float3(.015,.033,.059)*bright*(.5+striation);
+    float3 snow=float3(.015,.033,.066)+float3(.145,.266,.37)*bright*(.64+.51*ice);
+    return mix(slate,snow,mask);
+}
+fragment half4 valleyColour(ValleyVertex v [[stage_in]],SEA) {
+    float3 normal=normalize(cross(dfdy(v.world),dfdx(v.world)));
+    float y=v.terrain.x;
+    float h=v.terrain.y;
+    float z=v.terrain.z;
+    float d=v.terrain.w;
+    float2 uv=float2(v.world.x*.625,y);
+    float seed=fmod(f.sky.w,751.);
+    float2 p=float2(uv.x*1.6,y)+seed*.27;
+    float3 c;
+    float signedDepth;
+    if(z<0.) {
+        float valley=abs(uv.x-.48);
+        float fog=.21+.71*(1.-smoothstep(.01,.29,valley))+.28*(1.-smoothstep(.016,.053,h));
+        float3 surface=valleyLight(normal,p+.74*h,h);
+        c=mix(surface,float3(.017,.044,.086),saturate(fog-.19+.19*smoothstep(.2,.55,valley)));
+        signedDepth=.022+.083*(1.+z);
+    } else {
+        float shore=smoothstep(.0001,.027+.084*z,d);
+        float bark=clouds(p*float2(207.,84.));
+        float rough=clouds(p*48.);
+        float light=saturate(.18+.23*normal.y-.5*normal.x);
+        float3 stone=float3(.0024,.0039,.007);
+        stone+=float3(.027,.057,.086)*pow(light,1.67)*(.27+.43*bark+.39*rough);
+        float3 pine=float3(.001,.003,.005)*(.47+rough);
+        pine+=float3(.006,.023,.013)*light*bark*bark;
+        c=mix(stone,pine,shore);
+        c+=float3(.012,.029,.057)*exp(-4.9*z)+float3(.003,.008,.012)*gauss((z-.284)/.074);
+        signedDepth=.106+.71*z;
+        float coverage=1.-smoothstep(-.001,.00067,d);
+        if(coverage>.0002)signedDepth=-coverage;
+    }
+    float haze=1.-smoothstep(.0,.066,abs(z));
+    c=mix(c,float3(.021,.045,.080),haze);
+    return half4(half3(c),half(signedDepth));
+}
+struct Spruce {
+    float4 clip [[position]];
+    float2 q;
+    float2 origin;
+    float size;
+    float seed;
+    float z;
+};
+vertex Spruce firVertex(uint i [[vertex_id]],uint instance [[instance_id]],SEA) {
+    uint h=instance*7177u+uint(f.sky.w)*7933u;
+    // Cluster sunken boulders along the changing riverbanks. A few sit
+    // just inside a bend rather than cutting a perfect outline.
+    if(instance>=19712u) {
+        float z=.044+.992*rnd(h+771u);
+        float y=riverHead+(1.-riverHead)*z;
+        float3 path=riverCourse(y,f);
+        float side=rnd(h+473u)<.5?1.:-1.;
+        float depth=rnd(h+97u);
+        float x=path.x+(path.y+(depth-.36)*(.013+.087*z))*side;
+        float step=.24+z/1.942;
+        float4 t=valleyGround(x,step,f);
+        float scatter=clouds(float2(6.3*side,18.9*z)+f.sky.w);
+        float size=(.00067+.011*z*z)*(.31+1.63*pow(rnd(h+69u),6.));
+        size*=.36+1.24*smoothstep(.23,.71,scatter);
+        size*=saturate(.78+f.banks.z*.31);
+        if(t.w<-.007) size=0.;
+        if(t.w>.004+.052*z || z<.14) size=0.;
+        float2 origin=float2(x,t.x-t.y);
+        float2 q=float2(float(i%2),float(i/2))*2.-1.;
+        float2 scale=float2(.47+.99*rnd(h+7u),.65+.62*rnd(h+3u));
+        if(side<0. && z>.79) {
+            float submerge=rnd(h+57u);
+            size*=.44+.92*submerge;
+            scale.y*=1.56-.52*submerge;
+            scale.x*=.84;
+            origin.x+=.014*(rnd(h+71u)-.77);
+            origin.y+=.047*(rnd(h+3u)-.51);
+        }
+        float2 pos=origin+size*scale*q;
+        return {float4(pos*float2(2.,-2.)+float2(-1.,1.),.941-.90*step,1.),q,origin,-size,31.1*rnd(h),t.z};
+    }
+    float2 uv=float2(rnd(h+5u),.255+.742*rnd(h+7u));
+    float pocket=clouds(uv*float2(13.,22.)+f.sky.w*.47);
+    float size=(.49+1.00*rnd(h+11u))*(.59+1.12*smoothstep(.23,.76,pocket));
+    if(instance<6u) {
+        float side=float(instance%2u);
+        float index=float(instance/2u);
+        uv.x=abs(side-(.018+.028*rnd(h+5u)+index*.107));
+        uv.y=.800+.026*rnd(h+7u);
+    }
+    float4 t=valleyGround(uv.x,uv.y,f);
+    float z=t.z;
+    float height=(.007+.024*z+.047*z*z)*size*saturate(f.banks.z)*(1.-smoothstep(1.03,1.28,z));
+    float group=smoothstep(.37,.58,clouds(uv*float2(17.6,13.9)+.71));
+    height*=.73+.45*group;
+    if(instance<6u)height=(instance<2u?.74+.31*rnd(h+401u):.39+.32*rnd(h+401u))*saturate(f.banks.z*1.17);
+    float2 loc=float2(float(i%2u)*.32-.16,float(i/2u)-1.);
+    float2 base=float2(uv.x,t.x-t.y+.08*height);
+    float distance=(.003+.048*z)*(.78+.66*size);
+    float copse=clouds(uv*28.);
+    bool visible=(instance<6u && instance!=5u) || (t.w>distance && height>.00045 && copse+size*.13>.48);
+    if(group<.26 && instance>=6u && t.w>0.)visible=visible && rnd(h+147u)>.56;
+    if(instance<6u)base.y=1.04;
+    float2 pos=visible?base+loc*height:float2(3.);
+    return {float4(pos*float2(2.,-2.)+float2(-1.,1.),instance<6u?.001:.946-.90*uv.y,1.),loc,base,height,271.37*rnd(h),z};
+}
+fragment half4 firColour(Spruce v [[stage_in]],SEA) {
+    float2 uv=v.clip.xy/f.size.yz;
+    if(v.size<0.) {
+        float2 a=v.q;
+        float2 p=spin2(a,.57*sin(v.seed)+.15*cos(v.seed*6.))+.22*(clouds(a*2.5+v.seed)-.52);
+        float r=length(p);
+        float angle=atan2(p.y,p.x);
+        float s=cos(angle*4.+v.seed);
+        float edge=.85+.104*s;
+        float seam=.147+.191*cos(4.*p.x+v.seed)-.17*p.x*p.x+.136*sin(v.seed*4.);
+        seam+=.22*(clouds(p*4.1+v.seed)-.44);
+        if(r>edge || p.y>seam)discard_fragment();
+        float grains=clouds(a*7.6+v.seed);
+        float3 n=normalize(float3(p.x,p.y,max(0.,.85-r)+.11*grains));
+        float sun=saturate(dot(n,normalize(float3(-.55,-.87,.05)))+.23*(grains-.5));
+        float3 rock=float3(.0008,.0013,.0025)+float3(.027,.045,.063)*sun*sun*(.16+.92*grains);
+        rock*=1.-.84*smoothstep(-.21,.14,p.y);
+        rock+=float3(.014,.027,.052)*exp(-4.*v.z)+float3(.003,.007,.011)*gauss((v.z-.285)/.075);
+        rock*=1.-.73*smoothstep(seam-.11,seam,p.y);
+        rock+=float3(.016,.043,.062)*gauss((p.y-seam)/.066)*grains;
+        return half4(half3(rock),half(1.6+v.z));
+    }
+    float light;
+    float cover=treeLayer(uv,v.origin,v.size,v.seed,light);
+    if(cover<.35)discard_fragment();
+    float bright=light*(.73+.35*sin(v.seed))*(1.+.61*smoothstep(.2,.55,v.size));
+    float3 colour=float3(.00041,.00108,.00198)+float3(.006,.015,.016)*bright;
+    colour+=float3(.013,.027,.052)*exp(-4.92*v.z)+float3(.003,.007,.011)*gauss((v.z-.285)/.076);
+    // Blue rim where the upper boughs catch the light over the stream.
+    float litSide=sign(.5-v.origin.x)*v.q.x;
+    colour+=float3(.032,.069,.075)*smoothstep(-.013,.087,litSide)*bright*smoothstep(.54,.99,v.z);
+    return half4(half3(colour),half(.111+.72*v.z));
+}
+"""
+}

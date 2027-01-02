@@ -1,0 +1,220 @@
+namespace vessel
+
+priv fn basin_river() -> str {
+    """
+// A landscape atlas holds linear rock colour, air perspective and a
+// signed river mask. Lighting, moving mist, water and fireflies stay live.
+// A conifer is a succession of shelves and broken needles. Only the
+// nearest stands reach this size in the projected landscape.
+float treeLayer(float2 uv,float2 foot,float height,float seed,thread float& light) {
+    float2 q=(uv-foot)/height;
+    float y=-q.y;
+    light=0.;
+    if(y<0. || y>1.0 || abs(q.x)>.151)return 0.;
+    q.x+=.011*sin(y*2.+seed)+.001*sin(y*16.+seed);
+    float close=smoothstep(.23,.54,height);
+    float mid=1.-smoothstep(.027,.123,height);
+    float x=abs(q.x)*(.88+.16*sin(seed*4.2))*(1.-.21*mid);
+    float trunk=.0069*(1.-.94*y);
+    float stem=1.-smoothstep(trunk*.63,trunk+.00076/height,x);
+    float reach=.136*pow(max(.0f,1.-y),.65);
+    if(x>reach+.02 || y<.097)return stem;
+    float needles=n2(q*364.+seed)*.43+n2(q*176.+.72)*.39+n2(q*57.+1.46)*.18;
+    float lean=x*(.32+.43*sin(seed))+.057*sin(34.*x+3.4+y*13.);
+    float c=(y+lean*(.57-.19*close)+.167*x*sin(17.*y+seed))*(22.7-7.2*close)+seed+(q.x>0.?2.76:0.);
+    float id=floor(c);
+    float r=rnd(uint(int(id)+int(521.*seed)));
+    float spread=reach*(.17+1.09*r+.076*mid);
+    float profile=abs(fract(c)-.54);
+    float skeleton=1.-smoothstep(.026,.074,profile);
+    float a=1.-smoothstep(.16,.32,profile+.30*(x/max(.001,spread)-.64)+1.32*(.48-needles));
+    float b=max(a,skeleton*.87)*(1.-smoothstep(.77,1.13,x/max(.001,spread)-.76*(needles-.48)));
+    light=needles*needles*(.41+.49*sin(21.*x+seed))*.96;
+    light+=.54*smoothstep(.55,.77,needles)*smoothstep(.56,.83,x/spread)*(1.-smoothstep(.17,.39,profile));
+    float gap=smoothstep(.23,.49,profile+.096*sin(x*67.+seed));
+    float needlesOut=smoothstep(.32,.62,needles);
+    float open=1.-close*(.82*gap+.36*(1.-needlesOut));
+    return max(stem,b*saturate(open));
+}
+${basin_terrain()}
+float3 nightCanopy(float2 uv,constant Sea& f) {
+    float degree=f.sky.z;
+    float day=saturate(f.sky.y);
+    float t=f.outline.w;
+    float2 moonPos=float2(.5-.34*sin(degree+.066),.083+.09*(1.-cos(degree)));
+    float d=length((uv-moonPos)*float2(1.6,1.));
+    float3 cool=mix(float3(.0014,.006,.016),float3(.025,.068,.113),pow(saturate(uv.y*3.65),1.58));
+    float3 sky=mix(cool,float3(.04,.22,.42),smoothstep(.16,.8,day));
+    float2 q=float2(uv.x+.033*sin(t*.106),uv.y);
+    float sweep=.224-.613*(q.x-.41)+.16*(clouds(float2(q.x*6.,11.+t*.032))-.5);
+    float fold=(uv.y-sweep);
+    float line=gauss((fold+.017)*43.)+.48*gauss((fold+.056)*21.);
+    float curtain=clouds(float2((q.x+.21*uv.y)*104.+t*.14,q.x*12.+uv.y*4.4));
+    float strength=smoothstep(.36,.64,q.x)*(1.-smoothstep(.13,.24,uv.y));
+    sky+=float3(.007,.055,.049)*strength*line*curtain*smoothstep(.01,.11,day+.06);
+    float stars=.23*starScatter(uv,t,f.sky.w);
+    float surface=clouds(uv*223.);
+    float3 moon=float3(1.24,1.15,1.1)*(1.-smoothstep(.018,.0195,d))*(.21+.93*surface);
+    float3 halo=float3(.061,.069,.094)*exp(-d*27.);
+    sky+=moon+halo+(1.-smoothstep(.08,.55,day))*stars;
+    return sky;
+}
+float stoneSilhouette(texture2d<float> ground,float2 uv) {
+    return smoothstep(.97,1.28,ground.sample(edge,uv,level(0)).a);
+}
+struct Breakwater {
+    float2 divert;
+    float3 stone;
+    float solid;
+    float shadow;
+    float churn;
+};
+// The exposed part of a boulder is dry. A narrow pressure lip shines
+// around its shoulders, and wash from the two sides rejoins behind it.
+Breakwater rockFace(float2 uv, float2 heading, float2 normal,constant Sea& f) {
+    Breakwater rock={float2(0.),float3(0.),0.,0.,0.};
+    if(uv.y<.79)return rock;
+    for(int i=0;i<4;i++) {
+        float z=i==0?.928:(i==1?.954:(i==2?.776:.84));
+        float y=riverHead+(1.-riverHead)*z;
+        float3 path=riverCourse(y,f);
+        float offset=i==0?-.64:(i==1?-.56:(i==2?.71:.83));
+        float size=i==0?.034:(i==1?.021:(i==2?.029:.014));
+        float2 p=(uv-float2(path.x+offset*path.y,y))*float2(1.6,1.)/(size*(.15+.85*min(1.f,f.banks.x)));
+        if(abs(p.x)>3.3 || abs(p.y)>2.5) continue;
+        float3 N=normalize(float3(p.x,p.y,.67));
+        float2 coord=float2(dot(p,normal),dot(p,heading));
+        float2 q=spin2(p, .31*sin(float(i)*2.1))*float2(.92,1.38);
+        float grain=clouds(q*7.41+f.sky.w);
+        float breakage=clouds(q*1.9+float(i)*3.1+f.sky.w);
+        float roughness=(breakage-.5)*.51+(grain-.51)*.16;
+        float d=length(q)-.91+roughness;
+        d=max(d,-.52*q.x-.66*q.y-.58+roughness*.54);
+        d=max(d,.47*q.x-.79*q.y-.717+roughness*.84);
+        d=max(d,q.y-.25+.16*sin(2.*q.x+float(i))-.4*roughness);
+        float wet=smoothstep(-.032,.022,d);
+        float shadow=gauss((q.y-.24)/.42)*gauss((q.x-.01)/.94);
+        shadow=max(shadow,.73*gauss((d-.01)/.24));
+        rock.shadow=max(rock.shadow,shadow);
+        float2 flow=float2(sign(coord.x)*gauss(coord.x/.94)*gauss((coord.y-.11)/1.36),
+             .18*gauss(coord.y/1.22));
+        rock.divert+=normal*flow.x*.056+heading*flow.y*.075;
+        float arc=gauss((d-.126)/.082)*smoothstep(.18,.81,grain)*(1.-smoothstep(-1.,.17,coord.y));
+        float curl=gauss((abs(coord.x)-1.+.34*coord.y)/.19)*gauss((coord.y-.87)/.56);
+        float noise=clouds(coord*3.1-f.outline.w*float2(.0,1.18));
+        float seam=gauss((d-.064+.066*noise)/.037)*saturate(.44-1.5*coord.y);
+        float tongue=gauss((abs(coord.x)-.81+.31*coord.y-.29*noise)/.15)*gauss((coord.y-1.22)/.71);
+        rock.churn=max(rock.churn,arc*(.31+.33*noise)+seam*(.53+1.43*noise)+curl*.57*noise+1.27*tongue*noise);
+        rock.shadow=max(rock.shadow,.88*gauss((coord.y-.72)/.87)*gauss(coord.x/.67));
+        if(wet<1.) {
+            float ridge=clouds(q*float2(1.7,7.3)+grain*.35);
+            float3 n=normalize(N+float3(.17*(grain-.45),.54*(ridge-.45),0.));
+            float l=saturate(dot(n,normalize(float3(.34,-.91,.27))));
+            float grit=n2(q*21.+float(i)*3.14);
+            float face=ridge+.38*q.y-.22*q.x-.26*breakage+.23*grain;
+            float shear=smoothstep(.243,.302,face);
+            float edge=gauss((face-.27)/.037)*(.4+.86*grit);
+            l=l*(.18+.69*shear)+.37*edge;
+            float3 cliff=float3(.00093,.00147,.0031)+float3(.038,.071,.088)*l*grain*(.16+1.11*ridge);
+            cliff+=float3(.021,.037,.048)*edge*(.34+grain)*smoothstep(.0,1.,-p.y+.22);
+            cliff+=float3(.076,.112,.153)*gauss((d+.055)/.031)*l*l*noise;
+            cliff+=float3(.003,.007,.01)*gauss(d/.057)*noise;
+            rock.stone=mix(rock.stone,cliff,1.-wet);
+            rock.solid=max(rock.solid,1.-wet);
+        }
+    }
+    return rock;
+}
+float3 riverside(SurfaceSample s,constant Sea& f,texture2d<float> ground,texture2d<float> motion,thread float& wet) {
+    float2 uv=s.uv;
+    float4 land=ground.read(uint2(uv*f.size.yz));
+    float3 forest=land.rgb;
+    float z=depthAt(uv.y);
+    float day=saturate(f.sky.y);
+    float2 q=uv+float2(.0045*s.t,.0);
+    float curl=clouds(q*float2(5.44,11.)+f.sky.w*.71);
+    float fold=clouds(q*7.+f.sky.w+float2(.015*s.t,.004*s.t));
+    q.y+=.049*(curl-.5)+.082*(fold-.5)+.009*sin(q.x*19.+curl*2.);
+    float vapour=clouds(q*float2(8.,29.)+f.sky.w+1.34*curl);
+    float valley=(1.-smoothstep(.3,.89,abs(uv.x-.5)));
+    float mist=(.007+.05*vapour*valley)*smoothstep(.37,.71,vapour);
+    mist*=gauss((uv.y-.368-.27*abs(uv.x-.5))/.163)*.47;
+    mist+=.002*gauss((uv.y-.354)/.085);
+    float3 air=mist*float3(.43,.66,1.);
+    wet=0.;
+    if(land.a==0.)return nightCanopy(uv,f);
+    if(land.a>=0.) {
+        float d=land.a>1.? .108+.71*(land.a-1.6):land.a;
+        float3 glow=forest*(.74+day*2.66)+air*(1.-smoothstep(.12,.71,d));
+        glow=mix(glow,float3(.022,.044,.081),(.02+.39*vapour)*gauss((uv.y-.35)/.092)*gauss((d-.11)/.084));
+        float fogband=gauss((q.y-.287-.051*sin(7.31*uv.x+.018*s.t)-.057*fold)/.055);
+        fogband*=smoothstep(.12,.58,fold+.06*curl);
+        glow+=float3(.015,.026,.039)*fogband*smoothstep(.29,.61,vapour)*(1.-smoothstep(.19,.35,d));
+        return glow;
+    }
+    wet=saturate(-land.a);
+    float3 course=riverCourse(uv.y,f);
+    float across=(uv.x-course.x)/max(.001,course.y);
+    // Thin pressure ridges break on the upstream edge of each rock.
+    // Trace a short distance on each side, then bend the foam away.
+    float2 delta=float2(riverCourse(uv.y+.003,f).x-course.x,.003);
+    float2 heading=normalize(delta*float2(1.6,1.));
+    float2 normal=float2(heading.y,-heading.x);
+    float2 aspect=float2(.625,1.);
+    float reach=.0011+.0058*z*z;
+    float2 right=normal*aspect*reach;
+    float2 down=heading*aspect*reach;
+    float contact=stoneSilhouette(ground,uv-float2(.001,.0025));
+    float left=stoneSilhouette(ground,uv-right);
+    float other=stoneSilhouette(ground,uv+right);
+    float dun=stoneSilhouette(ground,uv-1.5*down);
+    float bow=stoneSilhouette(ground,uv+down);
+    Breakwater rock=rockFace(uv,heading,normal,f);
+    float2 e=uv+right*(other-left)+rock.divert;
+    across-=rock.divert.x/max(.001,course.y);
+    float y=log(z+.12-1.23*rock.divert.y)*17.;
+    float t=s.t*1.12;
+    float2 local=float2(across*4.7+.43*(other-left),y+1.43*sin(18.*e.x)+.19*sin(29.*uv.y)+.47*bow);
+    float2 disturbed=motion.sample(edge,bay(s.xz),level(0)).xy;
+    float downstream=dot(disturbed,heading);
+    float crossing=dot(disturbed,normal);
+    float scour=gauss((length(disturbed)-.66)*5.);
+    local+=float2(-crossing,-downstream)*1.5+.32*scour;
+    float2 drift=local-float2(.0,1.72*t)-.83*disturbed-.58*clamp(s.slope,-.3,.3);
+    float streak=gauss((across-.42*sin(21.*z+.73*across))*7.1);
+    drift.x+=.056*streak;
+    float eddy=clouds(float2(uv.x*14.8,uv.y*55.-.53*t));
+    float current=clouds(drift*.53);
+
+    drift.x+=2.78*(current-.4)+.41*(eddy-.5);
+    float shore=1.-smoothstep(.43,1.,abs(across));
+    float turbulence=clouds(drift*float2(2.61,1.34)+s.slope*.86+t*.084);
+    float broken=clouds(uv*float2(173.,270.)-float2(.0,t*3.4)+turbulence*.76);
+    float water=mix(turbulence,broken,.14+.24*smoothstep(.1,.8,z));
+    float shade=.11+(.68*shore+.17*eddy)*smoothstep(.14,.68,water);
+    float strike=smoothstep(.29,.77,length(disturbed))*smoothstep(.35,.71,water);
+    float foam=pow(saturate((water-.541)*4.1),2.0)+.5*strike;
+    float glints=pow(saturate((broken-.61)*4.2),3.);
+    foam+=.57*scour*water+.42*(bow*broken+.41*abs(other-left))*smoothstep(.22,.7,water);
+    float wake=pow(saturate(.82-abs(s.slope.x+s.slope.y)*5.),3.);
+    float3 base=mix(float3(.002,.008,.016),s.tint*.087,shade);
+    base=base*exp(-.55*f.water.w)+float3(.001,.027,.057)*current;
+    float3 c=base*(.17+.58*wake+.94*water)*(.42+shade);
+    c+=s.lamp*(.009+f.lamp.z*(.043*shade+.074*foam));
+    c+=float3(.71,.94,1.)*(foam+.43*glints)*(.14+.21*shade)*f.material.z;
+    float filament=gauss((across+.19*sin(1.42*y-.46*t)-.54*(current-.48))*3.4);
+    c+=float3(.031,.055,.074)*filament*(.37+broken+foam)*smoothstep(.04,.33,z);
+    c+=air+float3(.023,.038,.056)*exp(-4.3*z);
+    c*=.79+day*.97;
+    c=mix(float3(.021,.045,.080)+air,c,smoothstep(.021,.186,z));
+    c*=1.-.33*contact-.11*dun;
+    c+=.056*float3(.53,.86,1.)*bow*glints;
+    c*=1.-.73*rock.shadow;
+    c+=rock.churn*smoothstep(.18,.73,broken)*float3(.107,.189,.219);
+    c=mix(c,rock.stone,rock.solid);
+    float3 branch=mix(forest,c,wet);
+    wet*=smoothstep(.04,.31,z)*(1.-rock.solid);
+    return branch;
+}
+"""
+}

@@ -1,0 +1,238 @@
+namespace vessel
+
+test "Fluid stages fuse in order and keep a single editable source after save" {
+    let p=Patch {}
+    let a=put(mut p,node(BASS,0.0,0.0))
+    let geo=put(mut p,node(TRANSFORM,0.0,0.0))
+    let prior=NONE
+    for k in [FLUID_FLOW,OBJECT_WAKE,RAINFALL,AGITATION,BIOLUMINESCENCE,PARTICLE_ADVECTION,WATER_ENVIRONMENT,UNDERWATER_LIGHT,WATER_MATERIAL] {
+        let next=put(mut p,Node {src:prior,..node(k,0.0,0.0)})
+        if prior!=NONE {assert compatible(p,prior,next,0) && !compatible(p,next,prior,0)}
+        assert output_type(k)==.Texture
+        if k==OBJECT_WAKE {
+            assert !compatible(p,a,next,7) && compatible(p,geo,next,7)
+            plug(mut p,geo,next,7)
+        }
+        if fluid_node(k) {
+            assert compatible(p,a,next,2)
+            assert !compatible(p,geo,next,1)
+            for j in 0..fluid_rows(k) {
+                let lane=fluid_slot(k,j)
+                if lane==7 && k==OBJECT_WAKE {continue}
+                assert compatible(p,a,next,lane)==(lane<9)
+            }
+        }
+        prior=next
+    }
+    let tip=put(mut p,Node {src:prior,..node(OUTPUT,0.0,0.0)})
+    p.active=tip
+    assert compatible(p,prior,tip,0)
+    let .Some(q)=decode_patch(encode_patch(p)) else {assert false;return}
+    let render=live_plan(q,0.7,Signals {})
+    assert render.branches.is_empty() && render.passes.is_empty() && render.warning.is_empty()
+    let .Some(t)=render.tide else {assert false;return}
+    assert t.stage==WATER_MATERIAL && t.body.radius>0.0 && t.rain.rate>0.0
+    assert t.basin.cells && t.basin.living && t.basin.power>0.0 && t.basin.mode==0
+    assert !tide_accepts(PLANKTON,RAINFALL,false)
+    assert !tide_accepts(SMOKE_PLUME,INK_DIFFUSION,false)
+    assert !tide_accepts(WATER_MATERIAL,FLUID_EMITTER,false)
+    assert tide_accepts(FLUID_FLOW,FLUID_EMITTER,false)
+    assert tide_accepts(OBJECT_WAKE,SMOKE_PLUME,false)
+    assert !tide_accepts(FLUID_EMITTER,FLUID_EMITTER,false)
+}
+
+test "Fluid finishing nodes preserve the contact projection and respect explicit Basin" {
+    let p=Patch {}
+    let body=put(mut p,node(OBJECT_WAKE,0.0,0.0))
+    let drops=put(mut p,Node {src:body,..node(RAINFALL,0.0,0.0)})
+    let scene=wet_stage(mut p,WATER_ENVIRONMENT,drops,[4.0])
+    let lamp=put(mut p,Node {src:scene,..node(UNDERWATER_LIGHT,0.0,0.0)})
+    let paint=put(mut p,Node {src:lamp,..node(WATER_MATERIAL,0.0,0.0)})
+    assert tide_cove(tide_program(p,paint,Signals {},Settings {}))
+    p.nodes[lamp].src=drops
+    assert tide_program(p,paint,Signals {},Settings {}).basin.mode==3
+    p.nodes[lamp].src=body
+    assert tide_program(p,paint,Signals {},Settings {}).basin.mode==1
+    p.nodes[paint].src=NONE
+    assert tide_program(p,paint,Signals {},Settings {}).basin.mode==0
+    for mode in 0..4 {
+        let t=TideProgram {stage:WATER_MATERIAL,basin:Basin {mode}}
+        for uv in [point(0.13,0.23),point(0.51,0.75),point(0.94,0.48)] {
+            let hit=tide_ray(t,uv)
+            let mapped=basin_coord(mode,uv)
+            assert (hit.x-mapped.x).abs()+(hit.y-mapped.y).abs()<0.0001
+        }
+    }
+}
+
+test "Fluid movement follows the actual Transform and a tap cannot freeze the object" {
+    let .Some(p)=decode_patch(encode_patch(pool_study())) else {assert false;return}
+    let .Some(first)=live_plan(p,0.0,Signals {}).tide else {assert false;return}
+    let .Some(next)=live_plan(p,0.4,Signals {}).tide else {assert false;return}
+    assert first.basin.mode==1 && first.body.radius>0.08 && first.body.style==1.0
+    assert (first.body.x-next.body.x).abs()+(first.body.z-next.body.z).abs()>0.05
+    let q=next.clone()
+    q.touch=test_sea_touch(7,0.15,0.42)
+    let k=TideClock {}
+    let out=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    tide_step(mut k,first,mut out,true)
+    assert k.wet>0.0 && k.body_seen
+    k.tick=1
+    tide_step(mut k,q,mut out,false)
+    assert k.disturbed && k.manual && k.rings.len()==1
+    assert k.body_at.x==q.body.x && k.body_at.y==q.body.z
+    assert k.where_at.x!=q.body.x
+    for i in 2..79 {
+        k.tick=i
+        q.body.x+=0.001
+        tide_step(mut k,q,mut out,false)
+    }
+    assert k.shoulders.len()==18
+    assert out[45*4+3]==18.0 && out[63*4+3]>0.8 && out[63*4+3]<0.92
+    k.tick+=1
+    q.body.height=1.2
+    tide_step(mut k,q,mut out,false)
+    assert k.wet==0.0
+    k.tick+=1
+    tide_step(mut k,q,mut out,false)
+    assert k.shoulders.is_empty() && out[45*4+3]==0.0
+}
+
+test "Rainfall emits once for a held beat, preserves fractional rates and respects silence" {
+    let k=TideClock {}
+    let q=TideProgram {stage:RAINFALL,basin:Basin {mode:3},rain:Shower {strength:1.0,accent:0.8,spread:0.0,x:0.2,z:0.6}}
+    let out=std.buf.filled<f32>(TIDE_SLOT,0.0)
+    for i in 0..30 {
+        k.tick=i
+        tide_step(mut k,q,mut out,i==0)
+    }
+    let spot=basin_coord(3,point(0.2,0.6))
+    assert k.splashes.len()==1 && k.splashes[0].at.x==spot.x && k.splashes[0].at.y==spot.y
+    assert k.since==0 && k.disturbed && k.rings.is_empty()
+    q.rain.accent=0.0
+    k.tick+=1
+    tide_step(mut k,q,mut out,false)
+    q.rain.accent=0.7
+    k.tick+=1
+    tide_step(mut k,q,mut out,false)
+    assert k.splashes.len()==2
+    let dry=TideClock {}
+    q.rain.accent=0.0
+    q.rain.rate=3.5
+    for i in 0..61 {
+        dry.tick=i
+        tide_step(mut dry,q,mut out,i==0)
+    }
+    assert dry.splashes.len()==3
+    let a=dry.fraction
+    fluid_contact_snapshot(dry,q,mut out)
+    assert a==dry.fraction && a>0.5 && a<0.6
+    q.rain.rate=0.0
+    dry.tick+=1
+    tide_step(mut dry,q,mut out,false)
+    assert dry.fraction==a && dry.splashes.len()==3
+}
+
+test "Fluid examples preserve editable controls, inputs and time dependent render plans" {
+    for p in [pigment_study(INK_DIFFUSION),pigment_study(SMOKE_PLUME),pigment_study(LAVA_FLOW),pool_study(),puddle_study(),river_study(),ocean_study()] {
+        let .Some(q)=decode_patch(encode_patch(p)) else {assert false;return}
+        assert q.groups.len()==p.groups.len() && q.groups.len()>=2 && q.nodes.len()==p.nodes.len()
+        let plan=live_plan(q,1.5,Signals {})
+        let .Some(a)=plan.tide else {assert false;return}
+        assert a.node==q.nodes[q.active].src && plan.warning.is_empty() && plan.branches.is_empty()
+        let .Some(b)=sea_surface(q,q.active) else {assert false;return}
+        assert a.stage==b.stage && a.basin.mode==b.basin.mode
+        if pigment_stage(a.stage) {assert a.jet.feed>0.0 && a.jet.strength>0.0 && a.jet.density>0.0}
+        if a.basin.mode==3 {
+            let .Some(music)=live_plan(q,1.5,Signals {listening:true,bass:1.0}).tide else {assert false;return}
+            assert music.rain.rate>a.rain.rate && music.rain.accent>0.0 && a.rain.accent==0.0
+        }
+    }
+}
+
+@timeout(ms:60000)
+test "Fluid Metal pictures animate, survive pause and accept a stroke on each material" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        let size=Size3 {width:256,height:160}
+        for p in [pigment_study(INK_DIFFUSION),pigment_study(SMOKE_PLUME),pigment_study(LAVA_FLOW),
+            pool_study(),puddle_study(),river_study(),ocean_study()] {
+            // The same bounded preroll is used for MCP and file thumbnails.
+            let inner=Metal.push()
+            defer Metal.pop(inner)
+            let a=live_plan(p,2.0,Signals {})
+            let .Some(t)=a.tide else {assert false;return}
+            assert tide_preroll(mut gpu,p,a,Signals {})
+            assert frame(mut gpu,a,zero,zero,true,256,p.art)!=0
+            let .Some(before)=captured_pixels(gpu,a,size) else {assert false;return}
+            assert frame(mut gpu,a,zero,zero,false,256,p.art)!=0
+            let .Some(paused)=captured_pixels(gpu,a,size) else {assert false;return}
+            assert paused.pixels==before.pixels
+            let b=live_plan(p,2.2,Signals {})
+            apply_contact(mut b,TideTouch {source:t.node,output:p.active,..test_sea_touch(9,0.34,0.7)})
+            assert frame(mut gpu,b,zero,zero,false,256,p.art)!=0
+            let .Some(after)=captured_pixels(gpu,b,size) else {assert false;return}
+            let changed=0u64
+            let lit=0u64
+            for i in 0..(size.width*size.height) {
+                let j=i*4
+                if after.pixels[j]!=before.pixels[j] || after.pixels[j+1]!=before.pixels[j+1] ||
+                    after.pixels[j+2]!=before.pixels[j+2] {changed+=1}
+                if after.pixels[j]>40 || after.pixels[j+1]>40 || after.pixels[j+2]>40 {lit+=1}
+            }
+            assert changed>500 && lit>400
+            let count=0u64
+            for h in gpu.trails {
+                if h.pigment is .Some(jet) {
+                    count+=1
+                    assert pigment_stage(t.stage) && jet.clock.serial==9 && jet.clock.manual && jet.clock.tick==132
+                }
+                if h.water is .Some(w) {
+                    count+=1
+                    assert !pigment_stage(t.stage) && w.state.serial==9 && w.state.manual && w.state.tick==132
+                }
+            }
+            assert count==1
+        }
+    }
+}
+
+@timeout(ms:30000)
+test "Fluid two emitters keep their own dyes and the foreground never takes the pointer" {
+    provide {Metal} {
+        let pool=Metal.push()
+        defer Metal.pop(pool)
+        if !surface_test_device() {return}
+        let .Some(gpu)=open_gpu() else {assert false;return}
+        defer close_gpu(move gpu)
+        let zero=std.buf.filled<f32>(1024,0.0)
+        let p=Patch {active:3,nodes:[node(INK_DIFFUSION,0.0,0.0),node(SMOKE_PLUME,0.0,0.0),
+            Node {src:0,field:1,value:45,detail:5,..node(COMPOSITE,0.0,0.0)},Node {src:2,..node(OUTPUT,0.0,0.0)}]}
+        for i in 0..5 {
+            let b=live_plan(p,i.to_f32()/60.0,Signals {})
+            assert b.warning.is_empty() && b.branches.len()==2
+            let .Some(w)=sea_surface(p,3) else {assert false;return}
+            assert w.node==0
+            apply_contact(mut b,TideTouch {source:0,output:3,..test_sea_touch(12,0.45,0.35)})
+            assert frame(mut gpu,b,zero,zero,i==0,256,p.art)!=0
+            let count=0u64
+            let first=0u64
+            for layer in gpu.trails {
+                if layer.pigment is .Some(f) {
+                    assert layer.slot==f.clock.id && f.clock.tick==i
+                    assert (f.clock.serial==12)==(layer.slot==0) && (layer.slot==0)==f.clock.manual
+                    assert f.stage==p.nodes[layer.slot].kind
+                    assert f.current.raw!=first
+                    first=f.current.raw
+                    count+=1
+                }
+            }
+            assert count==2
+        }
+    }
+}

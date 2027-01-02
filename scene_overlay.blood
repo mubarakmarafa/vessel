@@ -138,6 +138,7 @@ priv fn guide_caption(s:State,item:SceneItem) -> str {
         return "Drag the diamond to resize"
     }
     if key.kind==.Bare {return "Drag the centre or an axis to add a Transform"}
+    if framing_locked(s,s.patch.active) {return "Drag a handle to move    ·    Framing locked"}
     "Drag a handle to move    ·    Drag empty space to orbit"
 }
 
@@ -164,6 +165,7 @@ priv fn hint_clear(s:State,b:SceneBox,item:SceneItem,top:f32,w:f32) -> bool {
 }
 priv fn guide_palette(s:State,b:SceneBox,item:SceneItem,idx:u64,total:u64,mut v:ui.View<Msg>) {
     let path=item.key.kind==.Path
+    let locked=framing_locked(s,s.patch.active)
     let panel=guide_layout(b,path,stage_edit(s))
     let style=v.style(ui.Style {bg:.Some(ui.Color.srgb(20,21,24,0.97)),border:.Some(rgb(83,83,88)),border_w:1.0})
     let at=edit_point(s,b,scene_pointer(s))
@@ -174,7 +176,7 @@ priv fn guide_palette(s:State,b:SceneBox,item:SceneItem,idx:u64,total:u64,mut v:
             let room=panel.select-56.0
             let numbered=if total>1 {"${item.name}   ${idx+1}/$total"} else {item.name.clone()}
             let caption=if room<75.0 {"${idx+1}/$total"} else {fitted_caption(mut v,numbered,room-4.0,ui.Font {size_pt:12.0})}
-            guide_button(mut v,"focus",caption,room,false,x>=28.0 && x<panel.select-28.0)
+            guide_button(mut v,"focus",caption,room,false,!locked && x>=28.0 && x<panel.select-28.0)
             guide_button(mut v,"next","›",28.0,false,x>=panel.select-28.0 && x<panel.select,total>1)
             for i in 0..3 {
                 let start=panel.select+i.to_f32()*panel.cell
@@ -191,7 +193,7 @@ priv fn guide_palette(s:State,b:SceneBox,item:SceneItem,idx:u64,total:u64,mut v:
                 } else {guide_tool_label(guide_tool(i),short)}
                 let selected=if lamp {i==if guide_mode(item.key,s.edit3d)==.Power {1} else {0}}
                     else if path {s.edit3d.grip<4 && i==s.edit3d.grip/2} else {guide_mode(item.key,s.edit3d)==guide_tool(i)}
-                guide_button(mut v,"mode$i",text,panel.cell,selected,x>=start && x<start+panel.cell)
+                guide_button(mut v,"mode$i",text,panel.cell,selected,x>=start && x<start+panel.cell,!locked || text!="Fit")
             }
             if stage_edit(s) {guide_button(mut v,"done","Done",panel.exit,false,x>=panel.w-panel.exit && x<panel.w)}
         }

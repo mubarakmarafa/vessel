@@ -1,0 +1,223 @@
+namespace vessel
+
+// The same height packet, current and luminous population are seen through
+// different environments. Keep each surface in the pointer's coordinates.
+priv fn basin() -> str {
+    """
+float2 spin2(float2 q,float a) {return q*cos(a)+float2(-q.y,q.x)*sin(a);}
+float3 wetTint(float3 hsv) {return pow(fluidHue(hsv),float3(1.86));}
+float3 freshLight(float2 uv,constant Sea& f) {
+    float2 d=(uv-f.lamp.xy)*float2(1.6,1.);
+    float r=f.lamp.w*.24;
+    return wetTint(f.lampTint.xyz)*f.lampTint.w*exp(-l2(d)/max(.00002f,r*r));
+}
+
+struct SurfaceSample {
+    float2 uv, xz, slope, fine;
+    float4 ripple;
+    float3 normal, tint, lamp;
+    float t;
+};
+SurfaceSample waterPoint(float2 uv,texture2d<float> swell,texture2d<float> wave,constant Sea& f) {
+    SurfaceSample s;
+    s.uv=uv;
+    s.t=f.outline.w;
+    s.xz=poolCoord(uv);
+    if(f.sky.x==3.)s.xz=pondCentre+(uv-.5)*float2(3.9*(1.-.67*(uv.y-.5)),6.55);
+    s.ripple=spline(wave,pond(s.xz));
+    s.ripple*=f.material.w;
+    float2 a=swell.sample(tile,s.xz/tideLength,level(.35+2.*f.material.y)).yz;
+    float2 b=swell.sample(tile,spin2(s.xz,-.64)/(tideLength*.43)+.27,level(.65+2.4*f.material.y)).yz;
+    s.fine=f.material.x*(a+.18*spin2(b,.64));
+    s.slope=s.ripple.yz+s.fine;
+    s.normal=normalize(float3(-s.slope.x,1.,-s.slope.y));
+    s.tint=wetTint(f.water.xyz);
+    s.lamp=freshLight(uv+.14*s.slope,f);
+    return s;
+}
+float3 waterGlow(SurfaceSample s,texture2d<float> living,constant Sea& f) {
+    if(f.life.x<=0.)return 0.;
+    float2 path=s.xz+s.slope*.11;
+    float2 q=bay(path);
+    float2 cells=living.sample(edge,q,level(0)).rg;
+    float halo=intensity(living,path,2.8)+intensity(living,path,4.1)*.78;
+    float v=dot(cells,float2(.64,.4))+.155*halo;
+    if(f.sky.x==2.) {
+        // The river is viewed from high above. Keep individual streaks
+        // legible along the channels even when several pulses collide.
+        float2 uv=s.uv;
+        float3 banks=riverCourse(uv.y,f);
+        float offset=(uv.x-banks.x)/max(.001f,banks.y);
+        float z=depthAt(uv.y);
+        float2 past=float2(offset,log(z+.12)*2.76-.32*f.outline.w);
+        float foamy=clouds(past*float2(5.,2.)+.26*clouds(past*3.1)+s.slope*.86);
+        float light=dot(cells,float2(.139,.096))+.003*halo;
+        float contrast=mix(.059,1.76,smoothstep(.41,.73,foamy));
+        // A pair of downstream glints from the same transported population.
+        float dy=(.007+.033*z)*f.banks.w;
+        float3 up=riverCourse(uv.y-dy,f);
+        float2 d=poolCoord(float2(up.x+up.y*(offset+.052*(foamy-.42)),uv.y-dy))-s.xz;
+        float behind=intensity(living,path+d,.86);
+        float along=intensity(living,path+.52*d,1.82);
+        light+=(.082*behind+.068*along)*smoothstep(.21,.65,foamy);
+        float3 tone=wetTint(f.lampTint.xyz);
+        float fine=n2(past*float2(11.,24.)+.23*foamy+.71*s.slope);
+        float grit=smoothstep(.22,.77,fine);
+        float channel=1.-smoothstep(.45,1.04,abs(offset));
+        float curl=.069+.216*smoothstep(.26,.72,.44*foamy+.56*grit);
+        return tone*(mix(curl*.71,.15+.071*grit,channel)*light*contrast*f.life.x);
+    }
+    v*=f.life.x*(.72+.46*n2(path*64.+s.fine));
+    float3 cold=wetTint(f.lampTint.xyz);
+    return (.028*blue+.54*cold)*(1.-exp(-.81*v));
+}
+
+float3 bodyReflection(float3 r,float3 tint,float2 q,constant Sea& f) {
+    float2 h=spin2(float2(r.y,r.z),1.018);
+    float azimuth=atan2(r.x,h.y);
+    float2 pos=f.bodyPath.zw-pondCentre;
+    float horizon=h.x+.125*sin(azimuth*2.-.7+.23*pos.y)+.079*sin(azimuth*5.-.18+.92*pos.x);
+    float3 room=mix(float3(.002,.01,.022),float3(.56,.47,.34)*(.36+.51*h.x),smoothstep(-.082,.12,horizon));
+    float side=sin(azimuth*7.+1.51*pos.x);
+    room+=.11*smoothstep(.61,1.,side)*smoothstep(.018,.43,h.x);
+    room+=float3(.58,.63,.47)*(.11+.1*side)*(1.-smoothstep(.012,.08,abs(horizon+.064)));
+    room+=float3(.37,.33,.2)*smoothstep(.92,.97,h.x);
+    room+=float3(.18,.19,.14)*smoothstep(.48,.93,-h.x);
+    float3 lamp=normalize(float3(-.64-.079*pos.x,.65,-.48-.099*pos.y));
+    float e=pow(saturate(dot(r,lamp)),49.);
+    float spec=pow(saturate(dot(r,lamp)),280.+130.*smoothstep(-1.,.9,pos.x));
+    float rim=pow(saturate(dot(r,normalize(float3(.9,.18-.1*pos.x,.13-.19*pos.y)))),52.);
+    room*=.08+.42*f.sky.y;
+    float slit=h.y+.21*h.x+.28*sin(2.*azimuth+.417*pos.x)+.18*pos.y;
+    room+=float3(.26,.24,.18)*gauss(slit/.084)*smoothstep(.05,.61,r.y)*f.sky.y;
+    float crease=smoothstep(.42,.51,abs(azimuth-.24))+.71*smoothstep(.11,.20,abs(azimuth+.84));
+    room*=.53+.27*crease;
+    float3 colour=tint*(room+.0011);
+    colour+=float3(.003,.014,.027)*pow(max(.02f,-h.x),.6)*smoothstep(.11,.82,-h.x);
+    colour+=(.43*sqrt(tint)+tint)*(e*.78+rim*.29)+spec*float3(5.,4.,2.);
+    return colour;
+}
+float3 bodyShade(float3 base, SurfaceSample s,constant Sea& f) {
+    float r=f.body.x;
+    if(f.metalTint.w==0. || r<.004) return base;
+    float2 p=s.xz-f.bodyPath.zw;
+    float height=f.body.w;
+    float2 u=p/r;
+    if(length(u)>3.2+abs(height/r))return base;
+    float3 body=wetTint(f.metalTint.xyz);
+    body=pow(body,float3(1.7));
+    float2 coord=u+float2(.04,.65)*(height/r);
+    float rough=s.ripple.x/r;
+    float2 ref=coord+clamp(s.slope,-.34,.34)*.53;
+    float waterline=smoothstep(-.04,.05,coord.y-.66-.82*height/r+rough*.74);
+    float2 q=mix(coord,mix(ref,coord,.55)*.965,waterline);
+    float edgeAA=.009/r;
+    float alpha=1.-smoothstep(1.-edgeAA*.58,1.+edgeAA*.2,length(q));
+    float3 front=normalize(float3(q.x,sqrt(max(.00001f,1.-l2(q))),q.y));
+    float radius=1.;
+    if(f.metalTint.w==2.) {
+        float2 v=q*float2(.96,1.31);
+        float ring=length(v);
+        float a=(ring-.72)/.28;
+        alpha=1.-smoothstep(.28-.55*edgeAA,.28+.42*edgeAA,abs(ring-.72));
+        front=normalize(float3(v.x*a/max(.01,ring),sqrt(max(.0001f,1.-a*a)),v.y*a/max(.01,ring)));
+        radius=length(u*float2(.96,1.31))-.28;
+    } else if(f.metalTint.w==3.) {
+        float2 v=spin2(q,-f.outline.z)*float2(1.,1.12);
+        float2 b=abs(v)-.77;
+        float d=length(max(b,0.))+min(max(b.x,b.y),0.)-.10;
+        alpha=1.-smoothstep(-.6*edgeAA,.4*edgeAA,d);
+        float2 bevel=spin2(saturate(10.*b)*sign(v),f.outline.z);
+        front=normalize(float3(.04+bevel.x,sqrt(max(.015f,1.-l2(bevel))),bevel.y-.11));
+        radius=1.06;
+    }
+    float3 look=normalize(float3(.03,.90,.425));
+    float3 n=float3(front.x,.90*front.y-.425*front.z,.90*front.z+.425*front.y);
+    float3 R=reflect(-look,n);
+    float3 lit=bodyReflection(R,body,q,f);
+    float beam=1.;
+    if(f.sky.x==1.) {
+        float2 c=spin2(f.bodyPath.zw-pondCentre,-.28+.24*f.sky.z);
+        float2 w=float2(c.x*.5+c.y*.127,c.y*.74-c.x*.24);
+        w+=.14*front.xz;
+        beam=smoothstep(.06,.24,min(abs(w.x+.57),abs(w.x-1.25)))*smoothstep(.04,.17,abs(w.y+.79));
+        lit*=.29+.82*beam;
+        lit+=float3(.002,.028,.035)*smoothstep(.12,.51,front.z)*(.5+.53*beam);
+        lit+=.32*max(lit-.46,0.)*beam;
+        lit+=.18*base*pow(saturate(.49+.87*front.z),2.);
+    }
+    float F=.13*pow(1.-saturate(front.y),3.);
+    lit+=F*(.56+.5*s.tint);
+    float edgeWave=clamp(rough*2.29+s.slope.y*.49+.033*sin(7.7*coord.x+1.22*s.t),-.23,.23);
+    float contact=coord.y-.32-.82*height/r+edgeWave+.104*cos(q.x*2.2);
+    lit+=.31*base*gauss(contact/.07)*smoothstep(.09,.47,abs(s.slope.y));
+    waterline=smoothstep(-.025,.024,contact);
+    float3 below=base*.51+lit*.19+s.tint*.018;
+    below+=float3(.001,.009,.009)*f.sky.y;
+    below+=body*(.006+.008*gauss((q.y-.74-.17*s.slope.y)/.15));
+    // Total internal reflection returns a thin, broken line of pool
+    // colour along the submerged edge. Keep the metal visible below it.
+    if (f.sky.x==1.) {
+        float depth=smoothstep(.017,.59,contact);
+        float2 deflected=R.xz-.7*s.slope;
+        float a=atan2(deflected.x,deflected.y);
+        float band=gauss((front.y-.36+.16*front.x+.046*sin(4.7*a+s.t))/.12);
+        float glint=gauss((contact-.063-.088*s.slope.x)/.049);
+        float stripe=smoothstep(.48,.72,n2(s.xz*float2(22.,97.)+s.slope*6.));
+        float facing=pow(saturate(.63+.46*front.x-.27*front.z),2.);
+        float rim=(band*.7+.3*pow(saturate(1.-front.y),3.))*(.77+.38*sin(6.*a));
+        float3 bronze=body*float3(1.,.62,.47);
+        below=below*.12+bronze*(.018+.09*facing+.29*rim)*(.35+.87*beam)*(.66+.62*depth);
+        below+=s.tint*glint*(.006+.098*stripe)+lit*(.071+.16*rim);
+    }
+    float sunken=saturate(-height/r-.25);
+    lit=mix(lit,below,max(sunken,waterline*.97));
+    float d=length(u+clamp(s.slope,-.33,.33)*.37);
+    float nearWater=1.-smoothstep(.9,1.3,abs(height/r));
+    float caustic=exp(-abs(d-radius)*49.)*nearWater*(.37+.48*smoothstep(-.1,.14,s.slope.y));
+    float2 w=u+float2(.21,-1.18);
+    float shine=exp(-w.x*w.x*2.-w.y*w.y*.67);
+    base*=1.-.55*exp(-d*d*.87)*nearWater;
+    float glimmer=n2(27.*s.xz+s.slope*29.+s.t);
+    float q1=n2(s.xz*float2(23.,111.)+s.t*.71);
+    float2 bounce=coord+float2(.05,-1.22)+s.slope*3.1;
+    bounce+=float2(.26,.49)*(q1-.5);
+    bounce*=float2(1.18,1.26);
+    float reflection=1.-smoothstep(.56,.95,length(bounce));
+    base+=body*(.009*shine+.036*caustic+.106*reflection*glimmer*glimmer)*nearWater;
+    float lens=gauss(contact/.026)*(1.-smoothstep(.65,.93,abs(q.x)))*nearWater;
+    lit+=lens*(.28*body+.26*s.tint)*(.006+.22*saturate(s.slope.x*7.)+.18*q1*q1)*smoothstep(-.07,.16,s.slope.y);
+    lit=mix(lit,base,waterline*min(.62f,.29+.93*length(s.ripple.yz))*(f.sky.x==1.?.28:1.));
+    return mix(base,lit,alpha*exp(-max(0.,-.8-height)*1.5));
+}
+
+${basin_pool()}
+${basin_rain()}
+${basin_ocean()}
+${basin_river()}
+
+// The sky also supplies soft off-axis reflections below the horizon.
+kernel void tideVista(WRITE(dst,0),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    dst.write(float4(copperSky(uv,f),1.),p);
+}
+
+kernel void tideBasin(READ(swell,0),READ(wave,1),READ(living,2),READ(motion,3),WRITE(dst,4),READ(floorLight,5),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    SurfaceSample s=waterPoint(uv,swell,wave,f);
+    float3 c=0.;
+    float wet=1.;
+    if(f.sky.x==1.) c=swimmingPool(s,f,floorLight);
+    else if(f.sky.x==3.) c=pavement(s,f,wet);
+    else if(f.sky.x==2.) c=riverside(s,f,floorLight,motion,wet);
+
+    if(wet>.001) {
+        c+=waterGlow(s,living,f)*wet;
+        c=mix(c,bodyShade(c,s,f),wet);
+    }
+    // Use alpha to clip luminous particles to water, including the cut
+    // edge of a bank. The final tone pass restores opaque scene coverage.
+    dst.write(float4(max(c,0.),wet),p);
+}
+"""
+}

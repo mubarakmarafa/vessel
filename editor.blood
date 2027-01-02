@@ -409,6 +409,7 @@ priv fn body(k: u64) -> Body {
     if midi_kind(k) {return .Feed}
     if k==GRADIENT_MAP {return .Ramp}
     if illustrative(k) {return .Detail}
+    if k==PLANKTON {return .Instances}
     if water_pair(k) || k==BLEND_ANIMATIONS || k==APPLY_ANIMATION {return .Secondary}
     if k == PBR_TEXTURE { return .Instances }
     match k {
@@ -926,11 +927,16 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
         else { s.action = .Pan; s.nav.clear_on_click = true; s.nav.picked = picked }
     } else {
         let n = board_node(s,id)
+        if framing_hit(n,world(s,p)) && !shift {
+            if clicks==1 {toggle_framing(mut s,id)}
+            return false
+        }
         if (n.kind == NOTE || (n.kind == CONTROL && world(s,p).y < n.y+BODY_START)) && clicks >= 2 && !shift { note_begin(mut s,id); return false }
         let in_view = preview_at(s,p) == id
         if in_view && s.popped && s.patch.active == id { pop_output(mut s); return false }
         if in_view && scene_enabled(s) && s.patch.active==id && clicks<2 && guide_down(mut s,p,shift,option) {return false}
         if in_view && shift && s.patch.active == id {
+            if framing_locked(s,id) {return false}
             s.action = .Track
             s.pin = id
             s.before = .Some(s.patch.clone())
@@ -966,15 +972,16 @@ priv fn start(mut s: State, p: Point, shift: bool, clicks: u32, option: bool = f
                 .Pin => { s.above = !s.above; return false }
                 .Present => return true
                 .Detach => { if !s.popped { pop_output(mut s) }; return false }
-                .Reset => { home_view(mut s,id); return false }
+                .Reset => { if clicks==1 {home_view(mut s,id)}; return false }
             }
             if clicks >= 2 { return true }
-            if in_view && touches_sea(s.patch,id) && !option {
+            if in_view && !option {
                 s.pin=id
                 let uv=tide_card_uv(s,p)
                 if tide_begin(mut s,uv,0) {return false}
             }
             if in_view {
+                if framing_locked(s,id) {return false}
                 s.pin = id
                 s.action = .Orbit
                 s.before = .Some(s.patch.clone())
@@ -1191,6 +1198,7 @@ priv fn motion(mut s: State, pos: Point, end: bool) {
     }
     if s.action==.Manipulate {drag_scene(mut s,pos,end);return}
     if s.action==.Look {move_look(mut s,pos,end);return}
+    if cancel_locked_drag(mut s) {return}
     if s.action == .Lasso { trace_lasso(mut s,end); return }
     if s.action == .Idle {
         if !end {
@@ -1454,6 +1462,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         if output_drag(s) {return move cmds}
         if s.full {stage_pointer(mut s,ev,w,h,false);return move cmds}
     }
+    if msg is .Home(id) && framing_locked(s,id) {return move cmds}
     let revision = s.revision
     let moving = s.action == .Move
     let was_idle = s.action == .Idle

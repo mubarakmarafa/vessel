@@ -1,0 +1,46 @@
+namespace vessel
+
+priv fn river_path() -> str {
+    """
+constant float riverHead=.335;
+float depthAt(float y){return saturate((y-riverHead)/(1.-riverHead));}
+float3 riverCourse(float y,constant Sea& f) {
+    float z=depthAt(y);
+    float shift=1.12*(rnd(uint(f.sky.w)*883u)-.5);
+    float angle=20.59*sqrt(z+.018)-7.34+shift+.69*sin(9.4*z+shift+.32)+.17*sin(21.*z-.75*shift);
+    float power=pow(z,.69);
+    float2 wave=float2(sin(angle),cos(angle));
+    float centre=.50+(.009+.159*power)*wave.x*f.banks.y;
+    float width=(.003+.032*z+.110*z*z)*(1.+.39*abs(wave.y))*(.12+.88*f.banks.x);
+    width*=.89+.29*n2(float2(y*10.,shift+.52));
+    centre+=.042*z*sin(8.6*z+shift);
+    float warp=.46*wave.y+.54*cos(angle*.47);
+    return float3(centre,width,warp);
+}
+// Signed semi-Lagrangian trace along the centreline of the procedurally
+// generated channel. The inverse step feeds the dye and the forward step
+// carries the population. Projected speed increases near the viewer.
+float3 riverCarry(float2 xz,float dt,constant Sea& f) {
+    float2 uv=.5+(xz-pondCentre)/float2(6.4,4.);
+    if(uv.y<riverHead || uv.y>1.08 || abs(uv.x-.50)>.63) return 0.;
+    float3 path=riverCourse(uv.y,f);
+    float offset=(uv.x-path.x)/max(.001f,path.y);
+    float wet=1.-smoothstep(.89,1.17,abs(offset));
+    if(wet<.001) return 0.;
+    float centre=1.-smoothstep(.26,1.2,abs(offset));
+    float dy=dt*f.banks.w*(.51+.49*centre)*(.013+.082*depthAt(uv.y));
+    float3 next=riverCourse(uv.y+dy,f);
+    float dx=next.x-path.x+offset*(next.y-path.y);
+    return float3(dx*6.4,dy*4.,wet);
+}
+
+// Both wave height and transported light obey the channel boundary.
+// This is the coarse wet region. The landscape provides the detailed edge.
+float riverWet(float2 xz,constant Sea& f) {
+    float2 q=jetCoord(xz);
+    if(q.y<riverHead || q.y>1.08 || abs(q.x-.50)>.63) return 0.;
+    float3 path=riverCourse(q.y,f);
+    return 1.-smoothstep(.89,1.17,abs(q.x-path.x)/max(.001f,path.y));
+}
+"""
+}

@@ -111,7 +111,8 @@ kernel void tideWater(READ(swell,0),READ(ripple,1),READ(field,2),READ(sky,3),
         B=swell.sample(tile,(tilt*pos)/(tideLength*.41)+.37,level(lod+1.));
         float2 wu=pond(pos);
         R=on(wu)?(i<2?ripple.sample(edge,wu,level(0)):spline(ripple,wu)):float4(0.);
-        float dst=(A.x+.0492*B.x+R.x-eye.y)/dir.y;
+        float height=f.sky.x==4.?(A.x+.0492*B.x)*f.material.x+R.x*f.material.w:A.x+.0492*B.x+R.x;
+        float dst=(height-eye.y)/dir.y;
         float prev=t;
         t=mix(prev,max(dst,.05f),i<2?.6:.8);
         if(i>1 && abs(t-prev)<.002)break;
@@ -129,6 +130,10 @@ kernel void tideWater(READ(swell,0),READ(ripple,1),READ(field,2),READ(sky,3),
         .11*gust*(1.+2.6*smoothstep(.03,.35,wave))*exp(-.16*t)*(transpose(fine)*C.yz);
     float variance=(max(0.,A.w-dot(A.yz,A.yz))+.0144*max(0.,B.w-dot(B.yz,B.yz)))*gust*gust;
     variance+=.045*smoothstep(.12,.7,wave);
+    if (f.sky.x==4.) {
+        slope=(slope-R.yz)*f.material.x+R.yz*f.material.w;
+        variance+=.015*f.material.y*f.material.y;
+    }
     float3 n=normalize(float3(-slope.x,1.,-slope.y));
     float nv=dot(n,view);
     if(nv<.03){n=normalize(n+view*(.03-nv));nv=dot(n,view);}
@@ -138,12 +143,24 @@ kernel void tideWater(READ(swell,0),READ(ripple,1),READ(field,2),READ(sky,3),
     reflectDir=normalize(reflectDir);
     float mip=clamp(log2(1.+sqrt(variance+1.e-5)*70.),0.,5.);
     float ang=atan2(reflectDir.x,-reflectDir.z);
-    float3 refl=skyAt(sky,ang,reflectDir.y,mip);
+    float3 refl=skyAt(sky,ang,reflectDir.y,mip,f);
     float2 bend=float2(dot(slope,f.right.xz),-dot(slope,f.forward.xz));
     float2 mirrored=uv+bend*float2(.55/f.right.w,.75)*clamp(1.6/t,.05,.6);
     float4 mr=mirror.sample(edge,mirrored,level(0));
     if(mr.a>.5) refl=mix(refl,mr.rgb,saturate(mr.a));
     float3 spec=0.;
+    if(f.accents.y>0. && view.z>0.) {
+        // The glitter path follows the moving surface normals, and the
+        // mirrored rock pass occludes it just like the reflected sky.
+        float3 sun=sunsetDirection(f);
+        float3 h=normalize(view+sun);
+        float nh=saturate(dot(n,h));
+        float a2=.00025+1.55*variance;
+        float lobe=exp(-max(0.,1.-nh*nh)/a2);
+        float hills=headland(sunsetAzimuth);
+        float shade=(1.-saturate(mr.a))*f.accents.y*smoothstep(hills-.012,hills+.012,f.accents.z);
+        spec+=sunColour(f)*shade*lobe*(.3+.7*reflectionCoefficient(dot(h,view)))*(.0026/a2);
+    }
     for (int i=0;i<6;i++) {
         float a=lanterns[i].x;
         float3 L=normalize(float3(sin(a),lanterns[i].y+.004,-cos(a)));
@@ -187,8 +204,17 @@ kernel void tideWater(READ(swell,0),READ(ripple,1),READ(field,2),READ(sky,3),
         rim=light*.16*smoothstep(0.,.45,wave)*k;
     }
     float rI=1.25*mix(1.,.25+1.1*smoothstep(.3,.75,n2(P.xz*float2(9.,13.)+f.frame.x*.4)),smoothstep(.04,.25,wave));
+    if(f.sky.x==4.) {
+        float2 d=P.xz-poolCoord(f.lamp.xy);
+        float lamp=exp(-l2(d)/max(.0001f,square(f.lamp.w)))*f.lampTint.w;
+        float3 dye=fluidHue(f.water.xyz);
+        under=under*(.38+.92*dye)*exp(.63*(1.-f.water.w));
+        under+=lamp*fluidHue(f.lampTint.xyz)*(.08+.18*f.lamp.z*abs(dot(slope,float2(1,1))));
+        refl*=f.material.z*(.21+f.sky.y);
+        spec*=f.material.z;
+    }
     float3 c=saturate(F*rI+.012)*refl+(1.-F)*under+rim+spec;
-    float3 haze=skyAt(sky,atan2(dir.x,-dir.z),.012,2.)*.75;
+    float3 haze=skyAt(sky,atan2(dir.x,-dir.z),.012,2.,f)*.75;
     c=mix(c,haze,(1.-exp(-t*.0055))*.75);
     if(rk.a>0. && rk.a<=t) c=mix(rk.rgb*.55+c*.35,rk.rgb,smoothstep(0.,.05,t-rk.a));
     if(above>0.)c=mix(c,skyView(sky,ray,f),above);
@@ -199,8 +225,10 @@ float3 film(float3 x){return saturate((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14));}
 kernel void tideFinish(READ(src,0),WRITE(dst,1),SEA,CELL) {
     float2 uv=(float2(p)+.5)/float2(dim);
     float2 px=1./float2(dim);
-    float3 c=src.read(p).rgb;
-    if(f.up.w>.5){
+    // Layered previews can shade at a lower resolution. Keep their
+    // final pass on the compositor grid so the grain and UI stay crisp.
+    float3 c=src.get_width()==dim.x?src.read(p).rgb:src.sample(edge,uv,level(0)).rgb;
+    if(f.up.w>.5 && f.up.w<4.5){
         if(f.up.w<2.5) {
             float amount=1.-exp(-c.x*1.5);
             dst.write(float4(float3(amount),amount),p);
@@ -221,6 +249,16 @@ kernel void tideFinish(READ(src,0),WRITE(dst,1),SEA,CELL) {
         float2 axis=float2(-((a+b)-(d+e)),(a+d)-(b+e));
         float2 stepUV=clamp(axis/(min(abs(axis.x),abs(axis.y))+.03),-4.,4.)*px*.17;
         c=.5*(src.sample(edge,uv-stepUV,level(0)).rgb+src.sample(edge,uv+stepUV,level(0)).rgb);
+    }
+    if(f.up.w>4.5 && f.sky.x==3.) {
+        float focus=saturate(1.-smoothstep(.0,.34,uv.y)+.54*smoothstep(.75,1.,uv.y));
+        float blur=focus*float(dim.y)*.0085;
+        if(blur>.28) {
+            float level=clamp(log2(max(1.f,blur)),0.,5.);
+            float3 coc=spline(src,uv,uint(level)).rgb;
+            float3 far=spline(src,uv,uint(level)+1u).rgb;
+            c=mix(c,mix(coc,far,fract(level)),smoothstep(.28,2.,blur));
+        }
     }
     for(int i=1;i<=6;i++){
         float3 veil=src.sample(edge,uv,level(float(i)+.5)).rgb;

@@ -1,6 +1,6 @@
 namespace vessel
 
-priv fn tide_waves() -> str {
+priv fn tide_common() -> str {
     """
 #include <metal_stdlib>
 using namespace metal;
@@ -21,7 +21,14 @@ struct Sea {
     float4 size;         // mirroring sign, width, height
     float4 reserved;     // seconds since the last impulse
     float4 response;     // force, sensitivity, afterglow time, density
-    float4 accents;      // transient shimmer
+    float4 accents;      // cell shimmer, twilight amount, sun height, star pulse
+    float4 nozzle, jet, medium, detail, dye;
+    float4 bodyPath, body, metalTint;
+    float4 rain[5];
+    float4 sky, banks, lamp, lampTint, water, material, life;
+    float4 outline;       // prior radius, prior and current yaw, integrated phase
+    float4 splashes[8];
+    float4 recent, shoulders[18];
 };
 #define SEA constant Sea& f [[buffer(0)]]
 #define CELL uint2 p [[thread_position_in_grid]], uint2 dim [[threads_per_grid]]
@@ -66,6 +73,18 @@ float clouds(float2 p) {
     return v;
 }
 float beach(texture2d<float> shore,float2 uv){return (shore.sample(edge,uv,level(0)).x-.5)*1.2;}
+float3 fluidHue(float3 hsv) {
+    float3 c=abs(fract(hsv.x+float3(0,2./3.,1./3.))*6.-3.);
+    return hsv.z*mix(float3(1),saturate(c-1.),hsv.y);
+}
+float2 poolCoord(float2 uv) {return (uv-.5)*float2(6.4,4.)+pondCentre;}
+float2 jetCoord(float2 xz) {return (xz-pondCentre)/float2(6.4,4.)+.5;}
+"""
+}
+
+priv fn tide_waves() -> str {
+    """
+${tide_common()}
 float2 cmul(float2 a,float2 b){return float2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
 float2 cis(float t){return float2(cos(t),sin(t));}
 
@@ -117,7 +136,7 @@ float4 inverse256(float4 value,uint j,threadgroup float4 *sm) {
 kernel void tideRow(READ(seed,0),WRITE(tmp,1),SEA,CELL) {
     threadgroup float4 scratch[512];
     float4 a=seed.read(p), b=seed.read((256u-p)&255u);
-    float2 w=cis(a.z*(f.frame.x*.92));
+    float2 w=cis(a.z*((f.up.w>4.5 || f.sky.x==4. ? f.outline.w:f.frame.x)*.92));
     float2 hk=cmul(a.xy,w)+cmul(float2(b.x,-b.y),float2(w.x,-w.y));
     float2 k=(float2(p)-step(128.f,float2(p))*256.f)*(2.*M_PI_F/tideLength);
     float4 value=float4(hk*(1.-k.x),float2(-hk.y,hk.x)*k.y);
@@ -143,7 +162,19 @@ float4 spline(texture2d<float> t,float2 uv,uint mip=0) {
     return lo.y*(lo.x*t.sample(edge,x,level(float(mip)))+hi.x*t.sample(edge,float2(y.x,x.y),level(float(mip))))
           +hi.y*(lo.x*t.sample(edge,float2(x.x,y.y),level(float(mip)))+hi.x*t.sample(edge,y,level(float(mip))));
 }
-// Wide bands of the square-root Laplacian. Weights for a 768^2 patch.
+// Keep independent histories when adaptive playback changes resolution.
+// Sample intensities and vertical velocity in metres. The projected
+// current and particles retain their native grid and individual IDs.
+kernel void tideRetile(READ(src,0),READ(glow,1),READ(flow,2),READ(press,3),READ(motes,4),
+                       WRITE(wave,5),WRITE(light,6),WRITE(vel,7),WRITE(load,8),WRITE(cells,9),CELL) {
+    float2 q=float2(p)+.5;
+    wave.write(src.sample(edge,q/float2(dim),level(0)),p);
+    if(all(p<light.get_width()))light.write(glow.sample(edge,q/float(light.get_width()),level(0)),p);
+    if(all(p<vel.get_width())){vel.write(flow.read(p),p);load.write(press.read(p),p);}
+    if(all(p<cells.get_width()))cells.write(motes.read(p),p);
+}
+// Wide bands of the square-root Laplacian. Coefficients for a 768² patch.
+// Scale acceleration by the density of cells to preserve wave speed.
 kernel void tideBands(READ(src,0),WRITE(low,1),CELL) {
     float2 uv=(float2(p)+.5)/float2(dim);
     float a=45.58*spline(src,uv,2).x-42.20*spline(src,uv,3).x
@@ -162,20 +193,39 @@ float depression(float2 d,float r) {
 float2 along(float2 d,float2 n,float s) {
     return float2(dot(d,n)/s,dot(d,float2(-n.y,n.x)));
 }
+${river_path()}
+float bodyVolume(float2 uv,float r,float a,float style) {
+    float2 q=uv/max(r,.016f);
+    float dist=dot(q,q);
+    if(style==2.) dist=square((sqrt(dist)*.70-.72)/.28);
+    if(style==3.) {
+        float2 box=abs(float2(q.x*cos(a)+q.y*sin(a),q.y*cos(a)-q.x*sin(a)));
+        dist=square(max(box.x,box.y)*.83);
+    }
+    return (1.-dist)*exp(-dist);
+}
 kernel void tideRipple(READ(src,0),READ(low,1),READ(shore,2),READ(vel,3),READ(swell,4),WRITE(dst,5),SEA,CELL) {
     float2 uv=(float2(p)+.5)/float2(dim);
     float2 xz=pondCentre+patchWidth*(uv-.5);
     float2 su=bay(xz);
     float sh=f.up.w>.5?-.6:beach(shore,su);
+    if(f.up.w>4.5 && f.sky.x==2.) {
+        float wet=riverWet(xz,f);
+        if(wet<.03){dst.write(float4(0.),p);return;}
+        sh=mix(.12f,-.6f,wet);
+    }
     float2 c=src.read(p).xy;
     float dt=f.forward.w;
-    float accel=222.16*(c.x-spline(src,uv,1).x)+spline(low,uv).x;
+    float accel=(222.16*(c.x-spline(src,uv,1).x)+spline(low,uv).x)*(float(dim.x)/768.);
     float dx=1./float(dim.x);
     float vm=.25*(src.sample(edge,uv+X*dx,level(0)).y+src.sample(edge,uv-X*dx,level(0)).y
                  +src.sample(edge,uv+Y*dx,level(0)).y+src.sample(edge,uv-Y*dx,level(0)).y);
     float curl=curlAt(vel,su)*float(vel.get_width())/(2.*span);
-    float rate=(mix(c.y,vm,.045)-dt*(9.81*accel+min(.012*curl*curl,2.)))*exp(-dt*.75);
-    float h=c.x+rate*dt;
+    float calm=f.up.w>4.5?(f.sky.x==3.?.77:(f.sky.x==1.?.84:0.)):0.;
+    // The pavement spans a smaller physical area in this projection.
+    float gravity=f.up.w>4.5 && f.sky.x==3.?23.4:9.81;
+    float rate=(mix(c.y,vm,.045)-dt*(gravity*accel+min(.012*curl*curl,2.)))*exp(-dt*(.75+calm));
+    float h=c.x*(1.-calm*dt*.63)+rate*dt;
     if (max(f.pen.z,f.pen.y)>0.) {
         float2 a=xz-f.wake.xy, b=xz-f.wake.zw;
         float r=f.pen.x;
@@ -189,6 +239,63 @@ kernel void tideRipple(READ(src,0),READ(low,1),READ(shore,2),READ(vel,3),READ(sw
             h+=min(stepSize,.05)*.16*f.pen.z*exp(-l2(b-dir*r*1.1)/(.8*r*r));
             h+=stepSize*.1*f.pen.z*(n2(xz*34.+f.wake.zw*60.)-.5)*exp(-l2(b)/(1.4*r*r));
         }
+    }
+    // Difference the displaced volume under the object each tick. A
+    // stationary contact applies no net energy once it has settled.
+    if(max(f.body.z,f.body.y)>0.) {
+        float2 prev=f.bodyPath.xy, now=f.bodyPath.zw;
+        float2 d=now-prev;
+        float travel=length(d);
+        float r=max(.035f,f.body.x*.68);
+        float2 b=xz-now;
+        float2 a=travel>.56?b:xz-prev;
+        float before=travel>.56?0.:f.body.y;
+        float oldRadius=max(.035f,f.outline.x*.68);
+        h+=.094*(oldRadius*before*bodyVolume(a,oldRadius,f.outline.y,f.metalTint.w)-
+                 r*f.body.z*bodyVolume(b,r,f.outline.z,f.metalTint.w));
+        if(travel>.0001 && travel<=.56) {
+            float2 dir=d/travel;
+            float2 side=along(b,dir,1.);
+            // Twin shoulders displace narrower bow crests on either side of the contact.
+            float shoulder=max(.027f,r*.192);
+            float2 wing=float2(side.x+.29*r,abs(side.y)-.97*r);
+            float transverse=depression(wing*float2(.7,1.),shoulder);
+            transverse+=.12*depression(float2(wing.x+.38*r,wing.y+.44*r),.81*shoulder);
+            h+=min(travel,.068f)*f.body.z*.121*transverse;
+            float stern=gauss((side.x+.78*r)/(.54*r));
+            float froth=n2(xz*63.+.12*f.frame.x)-.5;
+            h+=min(travel,.064f)*f.body.z*.029*stern*gauss(side.y/r)*froth;
+        }
+    }
+    if(f.up.w>4.5 && f.sky.x==3.) {
+        // A dimple starts one grid cell wide. Pressure spreads to its
+        // lip over the following six ticks before the rebound lets go.
+        for(int k=0;k<8;k++) {
+            float4 hit=f.splashes[k];
+            if(hit.w<=0.)continue;
+            float2 d=xz-hit.xy;
+            if(l2(d)>.18) continue;
+            // A weak strike loses most of its energy to the surface film.
+            // A heavy one pushes a deeper crater and leaves longer ripples.
+            float power=min(2.8f,hit.w)*mix(.31,1.05,smoothstep(.85,1.42,hit.w));
+            float stretch=1.0+.094*(n2(d*21.+hit.xy*41.)-.5);
+            if(hit.z<.105) {
+                float t=hit.z*10.;
+                float r=.012+.050*sqrt(power)*t;
+                float depth=(.00055+.0053*sin(t*3.14159))*power;
+                h-=depth*depression(d,r*stretch);
+            }
+            // The jet falls back into the dish. The second impulse is
+            // smaller and later for a heavier drop with more hang time.
+            float t=(hit.z-.106-.059*sqrt(min(1.85f,power)))*13.;
+            if(t>=0. && t<=1.) {
+                float r=.026+.032*t;
+                h-=.0026*min(1.67f,power)*sin(t*3.14159)*depression(d,r*stretch);
+            }
+        }
+    } else for(int i=0;i<5;i++) {
+        float4 drop=f.rain[i];
+        if(drop.w>0.) h-=drop.w*depression(xz-drop.xy,drop.z);
     }
     if(f.impact.w>0.) {
         float2 d=xz-f.impact.xy;

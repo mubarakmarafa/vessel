@@ -86,7 +86,7 @@ priv fn mcp_settings(k: u64) -> Vec<str> {
     if k == VOLUME_MATERIAL { keys.push("scattering"); keys.push("emission") }
     if k == VOLUME_LIGHT { keys.push("rx"); keys.push("ry"); keys.push("haze") }
     if k == DISPLACE { keys.push("rest") }
-    if k == OUTPUT { keys.push("preview") }
+    if k == OUTPUT { keys.push("preview"); keys.push("lock_framing") }
     if k == LAYER_TRANSFORM || k == TRANSFORM || k == OUTPUT || k == PROXIMITY { keys.push("x"); keys.push("y"); keys.push("z") }
     if k == TRANSFORM || k == OUTPUT || k == RENDER { keys.push("rx"); keys.push("ry") }
     if k == LAYER_TRANSFORM || k == TRANSFORM { keys.push("rz"); keys.push("spin") }
@@ -141,6 +141,10 @@ priv fn mcp_setting_info(k: u64) -> Vec<McpSetting> {
     for key in mcp_settings(k) {
         let row = McpSetting { parameter: key.clone(), input: "value", label: key.clone() }
         if key == "pinned" { row.input = "enabled" }
+        else if key=="lock_framing" {
+            row.input="enabled"
+            row.label="Lock framing (default false). Blocks viewer navigation only. For a Switcher program, specify the scene texture lane."
+        }
         else if tuned_node(k) && tuning_slot(k,key)!=NONE {
             let slot=tuning_slot(k,key)
             let (lo,hi)=tuning_limits(k,slot)
@@ -233,6 +237,19 @@ priv fn mcp_param(mut p: Patch, id: u64, op: McpOp) -> str {
     let n = p.nodes[id]
     let key = if op.parameter is .Some(name) { name.clone() } else { "value" }
     if !mcp_settings(n.kind).contains(key) { return "Unsupported parameter. Inspect vessel_describe_node." }
+    if key=="lock_framing" {
+        let .Some(enabled)=op.enabled else {return "lock_framing requires enabled."}
+        if op.value.is_some() || op.hex.is_some() {return "Use enabled only for lock_framing."}
+        let slot=if op.lane is .Some(lane) {scene_index(lane)} else {NONE}
+        if op.lane.is_some() && slot==NONE {return "Choose a Switcher texture lane."}
+        let target=frame_binding(p,id,Signals {},CurveClock {},true,slot)
+        if slot!=NONE && target.slot!=slot {return "No connected scene at this Output's Switcher lane."}
+        if slot==NONE && target.slot!=NONE && (p.nodes[target.id].signal!=NONE || p.nodes[target.id].detail!=0) {
+            return "For an automatic Switcher, include the scene texture lane with lock_framing."
+        }
+        set_framing_lock(mut p,target,enabled)
+        return ""
+    }
     if key == "pinned" {
         let .Some(pin) = op.enabled else { return "pinned requires enabled." }
         if op.value is .Some || op.hex is .Some { return "Use enabled only for pinned." }
@@ -394,7 +411,8 @@ priv fn mcp_edit(mut stage: State, op: McpOp, first: bool,library:StudyLibrary) 
     if key != "add_node" && key != "preset" && op.kind is .Some { return "Unexpected kind." }
     if key!="connect" && op.outlet.is_some() { return "Use outlet with connect." }
     if key != "connect" && op.source is .Some { return "Unexpected source." }
-    if key != "connect" && key != "disconnect" && op.lane is .Some { return "Unexpected lane." }
+    if key != "connect" && key != "disconnect" && op.lane is .Some &&
+        !(key=="set_param" && op.parameter==.Some("lock_framing")) { return "Unexpected lane." }
     if key != "set_param" && key != "add_node" && (op.parameter is .Some || op.value is .Some || op.hex is .Some || op.enabled is .Some) {
         return "Use a set_param operation to edit controls."
     }

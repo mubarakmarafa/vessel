@@ -10,6 +10,12 @@ Give each scene its own Output. Click the picture on a card to make it active. T
 
 Each card can have different framing. Drag and zoom one to inspect it, then select another. The other images share a smaller Metal renderer. Each gets its own picture and feedback history. They refresh in turn, with a limit of 32 visible secondary cards. Pan away from a heavy branch or collapse the group containing its Output to stop updating that preview. Hiding a group upstream while leaving its Output visible keeps the picture playing.
 
+## Lock framing
+
+For a poster or another deliberate single view, compose the shot and hover over the Output card. Click **Lock framing** below the picture. Choose **Unlock framing** there to continue from the same pose. Either change is undoable. A new scene or an older board starts free.
+
+Orbit, pan, zoom and reset leave a locked view in place on the card, in Present, in the popped-out window and in an exported player. Authored Camera motion, time, music, on-scene handles, water taps and strokes and performance controls keep working. Fit and Fill still choose how the picture fits its window. Pinning the controls panel is independent.
+
 ## Switch
 
 1. Add **Switcher** with **Tab**. With at least two connected Outputs, click **Gather** on the empty Switcher. This fans out the textures feeding the existing cards and connects the result to a program Output. The original cards stay in place. **⌘Z** undoes the whole operation.
@@ -17,7 +23,9 @@ Each card can have different framing. Drag and zoom one to inspect it, then sele
 3. Name the groups so the scene list is easy to scan. Click a row to select it. The current scene is also a pinned control by default. In the detached viewer, move the pointer to the upper right to find the controls.
 4. Place effects specific to a scene before Switcher. Put a shared grade or Aspect Ratio after it. If you want two pictures to blend, use **Composite**.
 
-Gather copies each existing viewer's camera at the time of wiring. Manual wiring does the same when a texture already has an Output. If a texture has several viewers, the active one wins, then the first by ID. Moving the source viewer later leaves the saved shot alone. Camera gestures on the program add an offset to every shot. Reconnect a texture after reframing to take a new snapshot.
+Gather copies each existing viewer's camera and lock setting at the time of wiring. Manual wiring does the same when a texture already has an Output. If a texture has several viewers, the active one wins, then the first by ID. Moving the source viewer later leaves the saved shot alone. Reconnect a texture after reframing to take a new snapshot.
+
+On the program Output, **Lock framing** applies to the selected Switcher scene. Camera gestures on the program add an offset to the free shots. A locked shot keeps its own view even if you orbit another scene before returning to it. To adjust just the lock on a saved shot, select its row and use the program Output’s framing button. Unlocking keeps the picture in place. **Reset** then clears the program offset and restores that scene’s captured pose. [Set the same choice with MCP](mcp.md#lock-framing-for-a-deliberate-single-view).
 
 | Mode | Without a signal | With a signal |
 | --- | --- | --- |

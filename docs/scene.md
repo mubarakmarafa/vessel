@@ -29,6 +29,8 @@ The strip shows the board’s pinned values, including labels from folded groups
 
 On a controls-only board such as [Cumulus](../examples/Cumulus.vessel), **E** shows the sliders. The usual camera gestures still change the composition. With 3D handles visible, looking around is temporary. The original camera returns when you finish.
 
+[Lock framing](outputs.md#lock-framing) holds the view even in Edit. You can still select and drag visible handles or adjust pinned values. To reach a handle outside the frame, unlock on the Output card first.
+
 ## Move a part
 
 Output follows the cables back to the visible scene, including parts inside folded groups. Select a target on the board before entering Edit, click a visible solid, or use **[** and **]** to cycle. Click the target name to bring it into view. On a curve the Start and End buttons switch between each endpoint and its handle.

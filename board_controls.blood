@@ -108,6 +108,11 @@ priv fn board_tip(s: State) -> str {
     }
     if s.nav.flight.is_some() || s.nav.scroll > 0.0 { return "" }
     if preview_at(s,s.pointer) == s.patch.active && s.patch.active != NONE && !s.popped {
+        if framing_locked(s,s.patch.active) {
+            if scene_enabled(s) {return "Framing locked    ·    E to finish"}
+            if edit_available(s) {return "Framing locked    ·    E to edit"}
+            return "Framing locked    ·    Unlock below the picture"
+        }
         if scene_enabled(s) {return "E to finish    ·    Drag to orbit    ·    ⇧ drag to pan"}
         if edit_available(s) {return "E to edit    ·    Drag to orbit    ·    ⇧ drag to pan"}
         return "Drag to orbit    ·    ⇧ drag to pan    ·    Pinch or scroll to zoom"
@@ -116,7 +121,9 @@ priv fn board_tip(s: State) -> str {
         let id = hit(s,s.pointer)
         if id != NONE { return overview_tip(s,id) }
     }
-    small_control_tip(s,hit(s,s.pointer))
+    let id=hit(s,s.pointer)
+    if id!=NONE && !folded(s,id) && framing_hit(board_node(s,id),world(s,s.pointer)) {return framing_tip(s,id)}
+    small_control_tip(s,id)
 }
 priv fn hint_gap(s: State,w: f32,h: f32) -> f32 {
     if !deck_on_board(s) { return 8.0 }

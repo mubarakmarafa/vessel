@@ -1,0 +1,224 @@
+namespace vessel
+
+// One wire transports the model upstream of the renderer. At Output or
+// Composite each stage exposes its own image, like the original sea stages.
+priv fn fluid_node(k:u64) -> bool {k>=OBJECT_WAKE && k<=LAVA_FLOW}
+priv fn pigment_stage(k:u64) -> bool {k>=FLUID_EMITTER && k<=LAVA_FLOW}
+priv fn basin_stage(k:u64) -> bool {k>=OBJECT_WAKE && k<=WATER_MATERIAL}
+priv fn fluid_tinted(k:u64) -> bool {
+    k==WATER_MATERIAL || k==UNDERWATER_LIGHT || k==OBJECT_WAKE || (k>=INK_DIFFUSION && k<=LAVA_FLOW)
+}
+priv fn water_order(k:u64) -> u64 {
+    match k {
+        165=>1,169=>2,170=>3,166=>4,167=>5,168=>6,171=>7,172=>8,_=>9
+    }
+}
+priv fn fluid_title(k:u64) -> str {
+    match k {
+        169=>"Object Wake",170=>"Rainfall",171=>"Water Environment",172=>"Underwater Light"
+        173=>"Water Material",174=>"Fluid Emitter",175=>"Ink Diffusion",176=>"Smoke Plume",_=>"Lava Flow"
+    }
+}
+priv fn fluid_summary(k:u64) -> str {
+    match k {
+        169=>"Move a contact through water or use a Transform Geometry pivot."
+        170=>"Drop rain into the water. Every impact sends out a ripple."
+        171=>"Shape the shore and sky of a pool, ocean, river, puddle or cove."
+        172=>"Move a coloured lamp beneath the surface and focus caustics."
+        173=>"Shade water with reflected light, tint and moving ripples."
+        174=>"Aim a jet of pigment, vapour or molten rock."
+        175=>"Fold coloured ink into a current. Drag to stir."
+        176=>"Lift smoke into drifting curls. Drag to cut the plume."
+        _=>"Feed a hot stream that cools and cracks as it flows."
+    }
+}
+priv fn fluid_tags(k:u64) -> str {
+    match k {
+        169=>"water geometry object trail splash wake interaction follow boat"
+        170=>"drizzle rainy weather water puddles drops ripple"
+        171=>"world landscape water ocean river pool puddle shore sky islands mountains sunset"
+        172=>"water lighting caustic shimmer reflection glow underwater pool"
+        173=>"sea water refraction waves surface mirror ocean tint pool ripples"
+        174=>"fluid source jet nozzle plume injection dye position"
+        175=>"dye water pigment diffusion ink wash fluid swirl marbling"
+        176=>"incense smoke vapour fog mist air turbulence wind fluid"
+        _=>"lava magma molten rock cooling heat basalt volcanic fire crust"
+    }
+}
+
+priv fn fluid_usage(k:u64) -> str {
+    match k {
+        169=>"Connect Transform Geometry to Follow (7), or drive X and Z. Its pivot and height steer a contact. Auto follows the position, scale and heading of the Transform. A Cube or Torus uses a box or ring, all other shapes use a sphere. Hide the proxy for an invisible collider. Input 0 accepts Fluid Flow. Feed Rainfall, Water Environment, Fluid Emitter or Output."
+        170=>"Set Drops per second with value, including zero for dry weather. Set Spread to zero for a single drip at X and Z, or raise it for a shower. Radius, strength and seed shape the impacts. Wire a Beat into Accent for an extra drop. Feed Agitation for a luminous splash or Water Environment for rain on the surface."
+        171=>"Pick a Basin with basin (0 Ocean, 1 Pool, 2 River, 3 Puddle, 4 Cove). Daylight lights the scene. Width, bends, relief and seed shape procedural banks. Cove uses the original Night Swim shore. Use Fluid Flow, Object Wake, Rainfall or a living water chain on 0. Continue to Underwater Light or Water Material."
+        172=>"Wire water into 0, place the lamp with X and Z, and set the light colour. Caustics and lamp power are independent. Feed Water Material or Output. A light alone makes a pool."
+        173=>"Finish a water chain, or start with the open ocean. Waves controls the swell. Depth, roughness, reflections and ripple strength stay independent. Pick a water tint. Use Bioluminescence upstream to light a wake. Connect directly to Output to stir."
+        174=>"Put before Ink Diffusion, Smoke Plume or Lava Flow to place and steer their jet. X and Y are centred offsets in the frame. Zero degrees points up. Use a signal on Direction to aim. Wander adds slow movement. On its own this shows the ink jet."
+        175=>"Connect Fluid Emitter or Fluid Flow to 0. Pigment sets the rate. Choose the ink colour and use Separation to turn the second dye around the hue wheel. Try a transparent ground over another texture. Drag to stir."
+        176=>"Connect Fluid Emitter or Fluid Flow to 0, or start with a free plume. Lift is driven by the heat in the plume. Wind pushes sideways. Drag to scatter the curls. Use a clear ground for compositing."
+        _=>"A jet carries molten material and heat. Cooling forms a dark skin. Tension opens seams and new heat remelts the crust. Feed a Fluid Emitter or a current into 0 and a live control into Heat."
+    }
+}
+priv fn fluid_parameter(k:u64) -> str {
+    match k {169=>"Push",170=>"Drops / s",171=>"Daylight",172=>"Intensity",173=>"Waves",174=>"Jet",175=>"Pigment",176=>"Density",_=>"Heat"}
+}
+priv fn fluid_initial(k:u64) -> u32 {
+    match k {170=>18,171=>60,172=>65,173=>76,_=>100}
+}
+priv fn fluid_paint(n:Node) -> Node {
+    let colour=match n.kind {
+        169=>HSV {hue:0.094,saturation:0.78,brightness:1.0}
+        172=>HSV {hue:0.508,saturation:0.73,brightness:1.0}
+        173=>HSV {hue:0.526,saturation:0.88,brightness:0.84}
+        175=>HSV {hue:0.55,saturation:0.94,brightness:1.0}
+        176=>HSV {hue:0.745,saturation:0.29,brightness:1.0}
+        _=>HSV {hue:0.044,saturation:0.99,brightness:1.0}
+    }
+    painted(n,colour)
+}
+
+priv fn fluid_rows(k:u64) -> u64 {
+    match k {169=>6,170=>7,171=>6,172=>5,173=>5,174=>6,175|176=>6,_=>5}
+}
+priv fn fluid_slot(k:u64,i:u64) -> u64 {
+    match k {
+        169=>([7u64,1,3,4,6,10])[i]
+        170=>([1u64,3,4,6,7,8,9])[i]
+        171=>([10u64,1,3,4,6,9])[i]
+        174=>([1u64,3,4,6,7,8])[i]
+        175|176=>([1u64,3,4,6,7,10])[i]
+        _=>([1u64,3,4,6,7])[i]
+    }
+}
+priv fn fluid_inlet(k:u64,lane:u64) -> bool {
+    if lane<3 {return true}
+    if lane>8 || lane==OUTLET {return false}
+    for i in 0..fluid_rows(k) {if fluid_slot(k,i)==lane {return true}}
+    false
+}
+priv fn fluid_port(k:u64,lane:u64) -> str {
+    if lane==0 {return if pigment_stage(k) && k!=FLUID_EMITTER {"Fluid"} else {"Flow"}}
+    if lane==OUTLET {return if k==FLUID_EMITTER {"Jet"} else if k==OBJECT_WAKE || k==RAINFALL {"Flow"} else if k==WATER_ENVIRONMENT || k==UNDERWATER_LIGHT {"Water"} else {"Texture"}}
+    if lane==2 {return fluid_parameter(k)}
+    fluid_dial(k,lane).label
+}
+
+priv fn fluid_knob(move key:str,move label:str,v:f32,hi:f32=200.0,lo:f32=0.0) -> ModelDial {
+    ModelDial {key:move key,label:move label,lo,hi,initial:v}
+}
+priv fn fluid_dial(k:u64,j:u64) -> ModelDial {
+    if j==9 {return ModelDial {key:"seed",label:"Seed",lo:0.0,hi:65535.0,initial:8.0,integer:true}}
+    if j==10 {
+        if k==WATER_ENVIRONMENT {return ModelDial {key:"basin",label:"Basin",lo:0.0,hi:4.0,integer:true}}
+        if k==OBJECT_WAKE {return ModelDial {key:"body",label:"Body",lo:0.0,hi:4.0,initial:4.0,integer:true}}
+        return ModelDial {key:"ground",label:"Ground",lo:0.0,hi:2.0,integer:true}
+    }
+    if k==OBJECT_WAKE {
+        return match j {
+            1=>fluid_knob("radius","Radius",0.23,1.0,0.04)
+            3=>fluid_knob("x","X",50.0,100.0)
+            4=>fluid_knob("z","Z",50.0,100.0)
+            6=>fluid_knob("height","Height",0.04,1.2,-1.2)
+            _=>fluid_knob("follow","Follow",100.0,100.0)
+        }
+    }
+    if k==RAINFALL {
+        return match j {
+            1=>fluid_knob("strength","Strength",95.0)
+            3=>fluid_knob("radius","Radius",0.054,0.18,0.022)
+            4=>fluid_knob("accent","Accent",100.0)
+            6=>fluid_knob("spread","Spread",100.0,100.0)
+            7=>fluid_knob("x","X",50.0,100.0)
+            _=>fluid_knob("z","Z",50.0,100.0)
+        }
+    }
+    if k==WATER_ENVIRONMENT {
+        return match j {
+            1=>fluid_knob("width","Width",100.0)
+            3=>fluid_knob("bend","Bends",100.0)
+            4=>fluid_knob("relief","Relief",100.0)
+            _=>fluid_knob("bearing","Bearing",32.0,180.0,-180.0)
+        }
+    }
+    if k==UNDERWATER_LIGHT {
+        return match j {
+            1=>fluid_knob("caustics","Caustics",100.0)
+            3=>fluid_knob("x","X",50.0,100.0)
+            4=>fluid_knob("z","Z",50.0,100.0)
+            6=>fluid_knob("reach","Reach",100.0)
+            _=>fluid_knob("glow","Afterlight",100.0)
+        }
+    }
+    if k==WATER_MATERIAL {
+        return match j {
+            1=>fluid_knob("depth","Depth",100.0)
+            3=>fluid_knob("roughness","Roughness",16.0,100.0)
+            4=>fluid_knob("reflection","Reflection",100.0)
+            6=>fluid_knob("ripples","Ripples",100.0)
+            _=>fluid_knob("flow","Current",100.0)
+        }
+    }
+    if k==FLUID_EMITTER {
+        return match j {
+            1=>fluid_knob("radius","Radius",100.0)
+            3=>fluid_knob("x","X",50.0,100.0)
+            4=>fluid_knob("y","Y",80.0,100.0)
+            6=>fluid_knob("direction","Direction",0.0,360.0,-360.0)
+            7=>fluid_knob("wander","Wander",40.0)
+            _=>fluid_knob("feed","Feed",100.0)
+        }
+    }
+    if k==INK_DIFFUSION {
+        return match j {
+            1=>fluid_knob("curl","Curl",95.0)
+            3=>fluid_knob("drift","Drift",65.0)
+            4=>fluid_knob("persistence","Persistence",95.0)
+            6=>fluid_knob("separation","Separation",177.0,360.0)
+            _=>fluid_knob("edge","Edge light",100.0)
+        }
+    }
+    if k==SMOKE_PLUME {
+        return match j {
+            1=>fluid_knob("curl","Curl",85.0)
+            3=>fluid_knob("lift","Lift",110.0)
+            4=>fluid_knob("persistence","Persistence",100.0)
+            6=>fluid_knob("wind","Wind",0.0,100.0,-100.0)
+            _=>fluid_knob("edge","Rim light",100.0)
+        }
+    }
+    match j {
+        1=>fluid_knob("curl","Curl",65.0)
+        3=>fluid_knob("slope","Slope",92.0)
+        4=>fluid_knob("cooling","Cooling",100.0)
+        6=>fluid_knob("fracture","Tension",100.0)
+        _=>fluid_knob("glow","Radiance",100.0)
+    }
+}
+priv fn fluid_text(k:u64,slot:u64,v:f32,amount:str) -> str {
+    if slot==10 {
+        if k==WATER_ENVIRONMENT {return match v.to_u64() {0=>"Ocean",1=>"Pool",2=>"River",3=>"Puddle",_=>"Cove"}}
+        if k==OBJECT_WAKE {return match v.to_u64() {0=>"Hidden",1=>"Sphere",2=>"Ring",3=>"Box",_=>"Auto"}}
+        return match v.to_u64() {0=>"Dark",1=>"Paper",_=>"Clear"}
+    }
+    if slot==9 {return amount.clone()}
+    if slot==6 && (k==WATER_ENVIRONMENT || k==FLUID_EMITTER || k==INK_DIFFUSION) {return "$amount°"}
+    if (k==OBJECT_WAKE && (slot==1 || slot==6)) || (k==RAINFALL && slot==3) {return "$amount m"}
+    "$amount%"
+}
+priv fn fluid_hint(k:u64,lane:u64) -> str {
+    if lane==OUTLET {return "Wire to Output to touch the live simulation."}
+    if lane==0 {return if pigment_stage(k) {"Feed Fluid Flow or Object Wake here. An emitter can aim the jet."} else {"Optional upstream water stages. Leave open to play this stage alone."}}
+    if lane==2 {return fluid_summary(k)}
+    if lane==7 && k==OBJECT_WAKE {return "Connect Transform Geometry. Its pivot moves the contact across the water."}
+    if lane==6 && k==RAINFALL {return "Turn down to gather the drops. At zero every drop hits the same spot."}
+    if lane==4 && k==RAINFALL {return "Trigger an extra impact with a Beat, a MIDI note or a rising signal."}
+    if lane==10 {return if k==OBJECT_WAKE {"Choose the visible shape of the contact."} else if k==WATER_ENVIRONMENT {"Choose the surface and its surroundings."} else {"Clear keeps empty areas transparent for compositing."}}
+    if lane==9 {return "Choose a repeatable variation."}
+    if lane==3 && k==SMOKE_PLUME {return "Hot smoke rises faster. Drag in Output to break up the plume."}
+    if lane==4 && k==LAVA_FLOW {return "Cool the hot surface into solid plates. Drag to reheat a seam."}
+    if lane==7 && k==WATER_MATERIAL {return "Set how fast water travels down the channel."}
+    if lane==7 && k==UNDERWATER_LIGHT {return "Scale emitted light from a Bioluminescence stage."}
+    if lane==8 {return "Set the amount of material injected. Zero stops the source."}
+    let label=fluid_dial(k,lane).label
+    "Adjust $label by hand or connect a signal."
+}

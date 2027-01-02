@@ -1,0 +1,248 @@
+namespace vessel
+
+priv fn basin_rain() -> str {
+    """
+// Reflected city lights. A broad glow and a much finer tube share each
+// source, so a surface slope can break the light without erasing the hue.
+float tube(float x,float width,float blur) {
+    float s=width+blur;
+    float v=gauss(x/s);
+    return v*(.035+width/s)+.065*gauss(.24*x/s);
+}
+float rainThread(float2 p,float time,float scale) {
+    p.x+=p.y*.067;
+    float2 coords=p*float2(51.,2.6)*scale;
+    float x=floor(coords.x);
+    coords.y-=rnd(uint(int(x)+76))*40.+time*(2.4+rnd(uint(int(x)+31))*1.3);
+    uint i=uint(int(x)+479*int(floor(coords.y)));
+    float2 d=fract(coords)-float2(.16+.68*rnd(i*63u),.5);
+    float brightness=rnd(i+73u);
+    return gauss(d.x/(.045*scale))*gauss(d.y/.107)*(brightness>.68?brightness:0.);
+}
+float3 reflectedWindows(float2 sampleAt,float blur,float3 cold,float3 rose) {
+    float2 v=sampleAt;
+    float fog=1.-smoothstep(.0,.38,v.y);
+    float3 a=float3(.002,.004,.012);
+    a+=.016*cold*gauss((v.x-.36)*8.)+.021*rose*gauss((v.x-.74)*6.);
+    float scars=n2(v*float2(42.,138.));
+    float broken=.07+.92*n2(v*float2(4.,44.))+.32*scars;
+    float fracture=.14+1.48*scars*scars;
+    float x=v.x+.013*v.y;
+    float cyan=tube(x-.384,.01,blur)+.22*tube(x-.42,.009,blur)+.07*tube(x-.261,.007,blur);
+    float pink=tube(x-.69,.011,blur)+.38*tube(x-.78,.007,blur)+.42*tube(x-.879,.012,blur);
+    float white=tube(x-.568,.009,blur)+.33*tube(x-.314,.009,blur);
+    a+=cold*cyan*(.24+1.84*fog)*broken*fracture;
+    a+=rose*pink*(.27+1.52*fog)*(.42+.67*n2(v*float2(1.,63.)))*fracture;
+    a+=float3(.77,.62,1.)*white*(.006+.53*fog)*broken;
+    a+=.003*cold*tube(x-.123,.08,blur);
+    if(v.y<.43) {
+        float2 b=v*float2(29.,16.);
+        float2 j=floor(b);
+        uint w=uint(int(j.x)+221*int(j.y));
+        float2 e=fract(b)-.46;
+        float d=length(e*float2(1.,1.37));
+        float radius=.035+.24*rnd(w+5u);
+        float bokeh=(1.-smoothstep(radius*.81,radius+blur*4.,d))*rnd(w*31u);
+        a+=mix(cold,rose,smoothstep(.36,.58,v.x))*1.71*square(bokeh)*fog;
+    }
+    float2 arc=v*float2(56.,9.);
+    float h=floor(arc.x);
+    float phase=rnd(uint(int(h)*9173));
+    arc.y+=phase;
+    float rank=rnd(uint(int(floor(arc.y))+431*int(h)));
+    float2 d=abs(fract(arc)-.5);
+    float tube=gauss(d.x/(.054+.21*phase+blur*6.));
+    float light=smoothstep(.26,.72,rank)*gauss(d.y/(.053+.19*rank));
+    float3 glow=mix(cold,rose,smoothstep(.44,.54,v.x));
+    a+=(glow+.24)*light*tube*smoothstep(.61,.89,phase)*.97*exp(-8.*max(v.y,0.f));
+    return a;
+}
+// Project a small crown and ballistic splash from the actual impact.
+// These drops leave the height surface briefly, then fall back into it.
+float spray(float2 p,constant Sea& f,thread float &coat) {
+    float sparkle=0.;
+    for(int j=0;j<8;j++) {
+        float4 hit=f.splashes[j];
+        if(hit.w<=0.)continue;
+        float2 d=p-hit.xy;
+        if(dot(d,d)>.44)continue;
+        float age=hit.z;
+        float force=sqrt(min(1.85f,hit.w));
+        float lift=smoothstep(.86,1.47,hit.w);
+        float wind=sin(dot(hit.xy,float2(42.6,7.9)));
+        float t=age*4.12/force;
+        // A fresh moving meniscus catches much more light than the
+        // small waves crossing the centre left behind the outer rim.
+        float r=length(d);
+        float core=1.-smoothstep(.0,.079+age*.38,r);
+        float fade=smoothstep(.114,.47,age)*(.97-.52*lift);
+        float slope=.54+.23*sin(hit.x*21.+hit.y*17.);
+        float trailing=1.-smoothstep(age*(slope-.04),age*(slope+.28)+.024,r);
+        coat=min(coat,1.-fade*trailing-.31*core*(1.-smoothstep(.02,.19,age)));
+        if(t>=1.) continue;
+        float2 q=d*float2(1.,.38);
+        float ring=.013+.157*t*force;
+        float a=atan2(q.x,q.y);
+        float rim=length(float2(q.x,q.y*2.4))+.005*sin(15.*a+force);
+        sparkle+=(.06+.081*lift)*gauss((rim-ring)/.008)*smoothstep(.0,.07,t)*(1.-smoothstep(.0,.57,t))*(.5+.5*sin(a*8.));
+        // A small rebound follows the impact crater. The foot is
+        // broader and dimmer than the bead that briefly tops the jet.
+        float rise=sin(saturate((t-.15)*1.26)*3.14159);
+        float h=(.027+.104*lift)*rise*force;
+        float tip=-q.y/max(h,.003f);
+        float tilt=.021*wind+.014*sin(hit.y*6.7);
+        float curl=(.004*sin(tip+hit.x)+tilt*lift*rise)*clamp(tip,0.f,1.f);
+        float neck=sin(min(t,1.f)*3.14159);
+        float width=(.006+.036*exp(-4.1*saturate(tip)))*(1.-.19*neck);
+        float3 rimLight=float3(gauss((q.x+curl+width)/.005),gauss((q.x+curl-.84*width)/.004),gauss((q.x+curl)/width));
+        float body=dot(rimLight,float3(.15,.082,.026));
+        body*=smoothstep(-.08,.01,tip)*(1.-smoothstep(.73-.40*t,.96-.13*t,tip));
+        float2 bead=q+float2(tilt*rise,h+.011*neck);
+        float beadR=length(bead*float2(1.,.85));
+        float light=.62*gauss(length(bead-float2(-.005,-.005))/.0047)+.17*gauss((beadR-.009)/.004);
+        sparkle+=force*rise*rise*lift*(body+light);
+        for(int i=0;i<6;i++) {
+            float r=float(i);
+            float k=fract(sin(15.1*r+hit.x*17.+hit.y)*25.232);
+            float angle=6.28*(k+r*.162);
+            float height=max(.0f,t*(.49+.8*k-t)*.38)*force*(.29+.78*lift);
+            float2 away=float2(sin(angle),cos(angle)*.39)*force*t*(.093+.198*k);
+            float2 b=q-away+float2(0,height);
+            float size=(.003+.0052*k)*(.76+.21*force);
+            float g=gauss(length(b*float2(1.,.72))/size);
+            sparkle+=g*lift*(.09+.37*k)*smoothstep(.013,.25,t)*(1.-smoothstep(.49+.19*k,.78+.18*k,t));
+        }
+    }
+    return sparkle;
+}
+float3 pavement(SurfaceSample s,constant Sea& f,thread float& wet) {
+    float2 uv=s.uv;
+    float2 p=s.xz-pondCentre;
+    float2 q=spin2(p,f.sky.z*.14)+float2(f.sky.w,.0)*3.73;
+    float3 cold=mix(float3(.007,.46,.78),s.tint,.71);
+    float3 lamp=wetTint(f.lampTint.xyz);
+    float3 rose=mix(float3(.97,.063,.16),lamp,.49);
+    float uvY=uv.y;
+    float gravel=n2(q*114.);
+    float grain=n2(q*207.+44.);
+    float rock=clouds(q*25.6);
+    float pebble=gravel*.31+rock*.57+grain*.17;
+    float curb=(clouds(q*1.27)-.51)*1.18*f.banks.y+(n2(q*4.)-.5)*.19+(pebble-.5)*.33*f.banks.z;
+    float shore=.96*f.banks.x+.14+curb-abs(p.x-.26*sin(q.y*1.99)-.092);
+    shore-=(uv.y-.4)*.34+.39*smoothstep(.83,1.26,uv.y);
+    wet=smoothstep(-.025,.022,shore);
+    float rough=f.material.y;
+    float depth=f.water.w;
+    float2 flakes=float2(n2(p*float2(17.,28.)+s.t*.19),n2(p.yx*float2(11.,22.)+s.t*.21))-.5;
+    float2 small=s.fine*(.87+1.2*rough)+flakes*.0112*(.32+rough+f.material.x);
+    small.x+=.03*(n2(p*float2(3.4,16.)+s.t*float2(.3,.16))-.5)*(1.-smoothstep(.07,.42,uvY));
+    float2 slope=s.ripple.yz*float2(.93,1.0)+small;
+    float2 ray=slope*rsqrt(1.+dot(slope,slope)*3.);
+    float2 v=uv+ray*float2(.85,1.13);
+    v+=.012*(flakes+.2)*smoothstep(.04,.13,length(s.ripple.yz));
+    v.x+=.30*s.slope.x+.14*small.y+rough*.113*(n2(p*float2(7.,41.)-s.t*.42)-.5);
+    v.x+=(.08+rough*.19)*exp(-uvY*5.)*(clouds(p*float2(.67,5.2)+s.t*.23)-.48);
+    v+=small*1.75*(1.-smoothstep(.0,.55,uvY));
+    float blur=.00036+.009*rough+.002*abs(uvY-.5);
+    float pole=(f.sky.z-.56)*.073;
+    v.x-=pole;
+    float2 chroma=v;
+    chroma.x=mix(chroma.x,uv.x+.12*ray.x,.89*smoothstep(.078,.31,length(ray)));
+    chroma.x+=.16*(f.lamp.x-.65);
+    float lightFocus=1.-smoothstep(.09,.69,abs(uv.y-.09));
+    float3 lampGlow=s.lamp*float3(.046,.036,.074);
+    float3 city=reflectedWindows(chroma,blur,cold,rose);
+    float broken=clouds(p*float2(31.,57.)+ray*3.);
+    float shineCone=gauss((ray.y+.046+.41*ray.x+.026*(broken-.51))/.0107);
+    shineCone+=.91*gauss((ray.y-.048-.29*ray.x+.023*(broken-.51))/.0076);
+    shineCone*=smoothstep(.016,.071,length(s.ripple.yz));
+    float porosity=smoothstep(.14,.32,abs(uv.x-.5));
+    float2 crest=uv+ray*float2(.93,.82);
+    float lit=smoothstep(.017,.082,length(s.ripple.yz));
+    float sheet=.10+1.3*gauss((uv.y-.51)/.24);
+    float shineCyan=gauss((crest.x-pole-.372)/.061);
+    float shinePink=gauss((crest.x-pole-.723)/.073);
+    city+=.19*(shineCyan*cold+shinePink*rose)*lit*sheet*(.051+.91*gravel);
+    city+=.042*(cold*gauss((v.x-pole-.375)/.043)+rose*gauss((v.x-pole-.719)/.061))*sheet;
+
+    float highlight=.28+.66*n2(p*float2(12.,15.)+ray*5.);
+    float crescent=abs(ray.y+.29*ray.x);
+    float spec=smoothstep(.012,.15,crescent);
+    // Keep the tint local even when a sharp slope turns towards
+    // another sign. The thinner glints can still borrow its colour.
+    float coat=1.;
+    float sprayLight=spray(s.xz,f,coat);
+    float mixLight=smoothstep(.39,.68,uv.x+.13*ray.x-.42*pole);
+    float3 sky=mix(cold,rose,mixLight);
+    float corridor=gauss((uv.x-.538-.42*pole-.16*ray.x)/.073);
+    float wetGap=corridor*smoothstep(.021,.126,length(s.ripple.yz));
+    sky*=1.-.44*wetGap;
+    city*=1.-.71*wetGap;
+    float3 flash=sky*spec*.0281+float3(.23,.34,.41)*square(spec)*.016;
+    float glint=gauss((ray.y+.051+.66*ray.x)/.009);
+    glint*=smoothstep(.012,.09,length(s.ripple.yz));
+    flash+=glint*(.098+.137*rock)*(.63*sky+.127);
+    // A bright overhead canopy occupies a thin arc of the reflected sky.
+    // Let separate families of crests catch it and leave dark water between.
+    float caustic=gauss((ray.y-.066-.33*ray.x)/.014);
+    float pressure=length(s.ripple.yz);
+    flash+=(.15*sky+.041)*caustic*smoothstep(.02,.12,pressure);
+    flash+=.016*sky*smoothstep(.019,.041,pressure);
+    float day=saturate(f.sky.y);
+    float3 skyLine=(.00063+.014*day*day)*float3(.52,1.,2.4);
+    // At grazing incidence a rough, distant fold breaks the long reflections
+    // into slivers of light. Preserve the smooth, dark film near the camera.
+    float shred=clouds(p*float2(7.,81.)+float2(-s.t*.1,s.t*.57));
+    float3 reflected=mix(city,.013*sky,smoothstep(.095,.29,pressure)*.94);
+    // Project a pair of small overhead lights onto oppositely tilted
+    // facets. A thin crest breaks up as another wave crosses its path.
+    float2 slopeAt=ray+float2(.009,.006)*flakes;
+    float pool=smoothstep(.004,.024,pressure);
+    float current=slopeAt.x*.57+slopeAt.y;
+    float line=gauss((current+.029)/.0047)+.54*gauss((current-.017)/.0025);
+    float sliver=gauss((slopeAt.y-.34*slopeAt.x-.034)/.0056);
+    float glaze=saturate(.43+1.38*(broken-.46)+.72*flakes.x+1.6*slopeAt.x);
+    float haze=gauss((uv.x-.392-.57*ray.x)/.124)+gauss((uv.x-.737-.82*ray.x)/.124);
+    float ink=smoothstep(.023,.069,pressure)*(.18+.42*glaze);
+    reflected*=1.-ink;
+    flash+=pool*glaze*(line+.86*sliver)*(.21+.49*haze)*(sky+.24);
+    flash*=(.41+.73*glaze)*(.1+.90*coat*coat)*(1.-.62*wetGap);
+    float3 water=(skyLine+reflected*(.44+.52*lightFocus+.64*shred*shred)+flash*highlight)*f.material.z;
+    water+=sky*.037*step(.86,shred)*max(0.f,.89-uvY);
+    water+=cold*.004*glint;
+    water*=1.19/(1.+.4*depth);
+    water+=(.063+.22*sky)*shineCone*smoothstep(.31,.79,broken)*(.72+.28*(1.-porosity));
+    water+=.033*lit*gauss((ray.y-.17*ray.x-.026)/.014)*shred;
+    water+=.006*sky*gauss((ray.y+.56*ray.x-.014)/.003)*lit;
+    water+=.026*sky*gauss((ray.y-.02+.32*ray.x)/.008)*lit*shred;
+    water+=.073*sky*pow(saturate(dot(uv-.5,uv-.5)*3.1),3.)*lit;
+    water+=lampGlow*(.11+.72*spec)*f.lamp.z;
+    water+=.002*s.tint*pebble*exp(-.4*depth);
+    // Thin films catch broken highlights on aggregate above the waterline.
+    float pits=pow(saturate((pebble-.29)*2.10),5.);
+    float shine=smoothstep(-.25,.08,shore);
+    float3 stone=float3(.0031,.0048,.0114)*(.71+1.6*day)*(.24+pebble*pebble*2.67);
+    float moist=1.-smoothstep(.025,.073,abs(shore+.037));
+    stone+=sky*pits*(.105+.23*moist+.16*shine);
+    stone+=float3(.41,.53,.96)*pow(pits,6.)*.28;
+    stone+=(.11*city+.28*lampGlow)*(.14+.8*shine)*smoothstep(.34,.76,pebble);
+    float rim=(1.-smoothstep(.008,.027,abs(shore)))*pebble;
+    float3 colour=mix(stone,water,wet)+rim*sky*.064;
+    water*=.27+.73*coat;
+    colour+=wet*sprayLight*(sky*1.21+.13+.22*city);
+    float showers=saturate(f.life.z*.067)*min(1.2f,f.life.w);
+    if(showers>0.) {
+        float threads=rainThread(uv,f.frame.x,1.)+.41*rainThread(uv+.3,f.frame.x*.83,1.57);
+        colour+=(.024+.056*lightFocus)*showers*(.37*sky+.28)*threads;
+    }
+    float evening=gauss((uv.y-.058)/.168);
+    float2 grid=uv*float2(34.,19.)+float2(.0,.3);
+    uint id=uint(int(floor(grid.x))+int(floor(grid.y))*307);
+    float radius=.053+.076*rnd(id+751u);
+    float spot=length(fract(grid)-.5);
+    float glimmer=gauss(spot/radius)*smoothstep(.67,1.,rnd(id));
+    colour+=(sky+.47)*evening*glimmer*(.27+.72*rough);
+    return colour;
+}
+"""
+}

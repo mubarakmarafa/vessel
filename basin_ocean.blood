@@ -1,0 +1,247 @@
+namespace vessel
+
+priv fn basin_ocean() -> str {
+    """
+constant float seaLine=.586;
+float2 sunsetPosition(constant Sea& f) {
+    return float2(.5+.33*sin(f.sky.z),seaLine-.010-.67*(f.sky.y-.50));
+}
+// A sparse stellar field, with fixed positions under the day/night fade.
+float starScatter(float2 p,float t,float seed) {
+    float2 cell=p*float2(223.,139.);
+    float2 h=floor(cell);
+    uint id=uint(int(h.x)+int(h.y)*271)+uint(seed)*3157u;
+    float b=rnd(id*91u);
+    if(b<.931)return 0.;
+    float2 dist=fract(cell)-(.18+.64*float2(rnd(id*67u),rnd(id*61u)));
+    float ps=.093+.09*pow(b,94.);
+    return .32*pow(b,27.)*(.6+.4*sin(t+id*.26))*exp(-l2(dist)/(ps*ps));
+}
+float ridgeNoise(float a,float seed) {
+    float v=0.,amp=.43;
+    for(int i=0;i<7;i++) {
+        v+=amp*(n2(float2(a,seed))-.5);
+        a=a*2.07+14.54;
+        seed+=13.;
+        amp*=.553;
+    }
+    return v;
+}
+float3 headlands(float3 sky,float2 uv,float gap,float warmth,constant Sea& f) {
+    float x=uv.x;
+    float y=seaLine-uv.y;
+    float relief=f.banks.z;
+    if(relief<.001 || y>.25*relief || y<-.02)return sky;
+    float seaFog=exp(-abs(y)*74.);
+    float dusk=smoothstep(.0,.48,f.sky.y);
+    float clear=smoothstep(.53,.93,f.sky.y);
+    float3 skyLine=mix(float3(.015,.02,.044),float3(.21,.068,.047),dusk);
+    skyLine=mix(skyLine,float3(.14,.28,.36),clear);
+    for(int i=0;i<3;i++) {
+        float j=float(i);
+        float distance=abs(x-.441-.028*sin(j*2.));
+        float extent=.095+.091*gap+j*.063;
+        float q=f.sky.w+27.*j;
+        float z=distance-extent;
+        if(z<-.044)continue;
+        float envelope=smoothstep(-.044,.17,z);
+        float shape=.52+.26*sin((x+.017*q)*(13.+3.7*j)+1.6*j)+.14*sin((x+.011*q)*38.3);
+        float noise=ridgeNoise(x*(19.+3.*j),q);
+        noise+=.31*ridgeNoise(102.*x,q+27.);
+        shape+=.27*sin(x*31.1-1.97*j)+.16*noise;
+        float peak=relief*envelope*(.046+.016*j)*(.37+.68*shape+.83*f.banks.y*noise);
+        float foot=.005-.0024*j-.001*envelope;
+        float mask=smoothstep(-.0008,.001,peak-y)*smoothstep(-.001,.001,y+foot);
+        float3 purple=mix(float3(.042,.016,.033),float3(.006,.004,.014),j*.45);
+        purple=mix(purple,float3(.029,.061,.087),clear)*(.36+.64*dusk);
+        float3 colour=purple+skyLine*(.061+.28*seaFog+.23*warmth)*(1.-j*.33);
+        float n=n2(uv*float2(156.,37.));
+        sky=mix(sky,colour*(.92+.11*n),mask*min(1.,6.*envelope));
+    }
+    return sky;
+}
+float3 copperSky(float2 uv,constant Sea& f) {
+    // The bottom of the atlas continues above the camera's top edge.
+    if(uv.y>seaLine+.026)uv.y=seaLine+.026-uv.y;
+    float2 sun=sunsetPosition(f);
+    float altitude=max(.0f,seaLine-uv.y);
+    float2 r=(uv-sun)*float2(1.6,1.);
+    float dist=length(r);
+    float day=saturate(f.sky.y);
+    float amber=smoothstep(.04,.46,day);
+    float blueDay=smoothstep(.53,.93,day);
+    float warm=exp(-dist*6.);
+    float glint=exp(-dist*19.);
+    float rim=exp(-altitude*6.4);
+    float3 dusk=mix(float3(.012,.009,.022),float3(.131,.026,.032),rim);
+    dusk+=float3(.24,.037,.005)*warm+float3(.58,.099,.009)*glint;
+    float3 night=mix(float3(.001,.0018,.007),float3(.024,.038,.08),rim);
+    float3 daylight=mix(float3(.022,.114,.24),float3(.37,.54,.61),rim);
+    float3 sky=mix(mix(night,dusk,amber),daylight,blueDay);
+    float offset=sin(f.sky.w*4.03)+f.outline.w*.0026;
+    float2 q=float2(uv.x*2.15+offset,uv.y*7.7+uv.x*2.16+.164*sin(4.2*uv.x+2.*uv.y));
+    float warp=clouds(q*.37+f.sky.w)-.5;
+    float2 plane=q+float2(.98,.82)*warp*min(2.f,f.banks.y);
+    plane.y+=.227*clouds(q*2.)+.097*clouds(q*7.5);
+    float streaks=clouds(plane);
+    float2 fan=uv*float2(4.,36.);
+    fan.y+=(.25+altitude*18.)*(uv.x-.29)+.43*warp;
+    float stratus=clouds(fan+offset+.26*clouds(q*6.92));
+    float3 v=float3(fan*.47,0.);
+    float flow=clouds(float2(2.1*v.x+.47*offset, .8*v.y));
+    float wisps=clouds(float2(plane.x*4.2+1.63*v.x, v.y*1.7+2.54*flow+1.37*streaks));
+    float ribbon=gauss((stratus+.41*wisps+.13*streaks-.814)/.071)*smoothstep(.027,.130,altitude)*(1.-smoothstep(.26,.58,altitude));
+    float edge=gauss((stratus+.41*wisps+.13*streaks-.761)/.039);
+    float foil=mix(ribbon,ribbon*edge,.54);
+    float texture=clouds(plane*8.+float2(43.,1.));
+    float fibrous=clouds(plane*float2(4.,11.)+.12*texture);
+    float cloudsNear=smoothstep(.54,.79,streaks+.15*texture+.094*(fibrous-.5));
+    float cloudsFar=smoothstep(.42,.69,stratus+.17*texture-.29*altitude);
+    float cloud=smoothstep(.00,.049,altitude)*(.64*cloudsNear+.32*cloudsFar)*(1.-.52*gauss((uv.y-.31+.23*(uv.x-.64))/.092)*smoothstep(.31,.92,uv.x));
+    float edgeLight=gauss((streaks+.081*texture-.566)/.093);
+    float3 warmCloud=float3(.34,.077,.018)*(warm+.17)*(.26+edgeLight)*amber*(.078+1.47*fibrous);
+    float3 vapour=mix(night*1.62,warmCloud,amber);
+    vapour=mix(vapour,float3(.26,.32,.36),blueDay);
+    sky=sky*(1.-.12*cloud)+vapour*cloud;
+    float hot=amber*(1.-blueDay);
+    float orange=(foil+.44*ribbon+.58*smoothstep(.51,.73,wisps)*cloudsFar)*(.19+.71*warm);
+    sky+=float3(.145,.024,.005)*hot*orange*(.09+.93*texture+.51*fibrous);
+    sky+=float3(.079,.008,.003)*hot*warm*cloud;
+    float wakeSky=gauss((uv.y-sun.y+.074+.043*(uv.x-sun.x))/.034);
+    sky+=float3(.48,.071,.004)*hot*wakeSky*exp(-abs(r.x)*5.)*pow(stratus*1.36,3.);
+    sky+=float3(.019,.011,.013)*hot*rim;
+    float feather=gauss((wisps+.55*fibrous+.057*stratus-.912)/.043);
+    sky+=float3(.071,.012,.004)*feather*rim*hot;
+    float shaft=uv.y-sun.y+.17+.28*(uv.x-sun.x)+.25*warp;
+    float fibre=clouds(float2(12.*uv.x+offset,shaft*64.)+2.38*float2(wisps,texture));
+    float flame=gauss(shaft/.053)*smoothstep(.32,.66,fibre);
+    float low=gauss((uv.y-sun.y+.095+.11*(uv.x-sun.x)+.052*flow)/.141);
+    sky+=hot*float3(.197,.041,.005)*flame*(.12+1.29*warm);
+    sky+=hot*float3(.104,.023,.003)*low*smoothstep(.38,.73,wisps)*smoothstep(.24,.63,texture);
+    // Long shadow of a second cloud deck. The copper lining breaks
+    // up along the sunward flank, not at the middle of the shadow.
+    float shaft2=uv.y-.386+.31*uv.x-.046*warp-.015*flow-.034*streaks-.009*fibrous;
+    float tear=gauss((uv.x-.46)/.371)*hot;
+    float width=.026+.039*(.19+.66*texture+.37*flow);
+    float plume=gauss(shaft2/width)*smoothstep(-.02,.71,stratus+.16*wisps);
+    sky=mix(sky,float3(.044,.012,.035)+.095*sky,1.06*plume*tear);
+    sky+=float3(.27,.052,.002)*gauss((shaft2-width*.84)/.015)*tear*
+        smoothstep(.46,.68,texture*.49+.51*wisps);
+    float path=(uv.y-.45+.121*(uv.x-.2))+.013*stratus;
+    float helix=hot*(1.-smoothstep(.20,.57,abs(.32-uv.x)))*(.24+.76*flow);
+    sky*=mix(float3(1.),float3(1.084,.92,.73),helix);
+    sky+=float3(.186,.016,.0002)*helix*gauss((path-.016+.008*texture)/.012)*(.31+.73*wisps);
+    float core=(1.-smoothstep(.016,.0176,dist))*smoothstep(.1,.31,day);
+    sky+=float3(2.7,1.04,.056)*core*(1.-.26*cloud)+float3(1.,.74,.41)*blueDay*(.7*warm+2.6*glint);
+    if(day<.35)sky+=starScatter(uv,f.outline.w,f.sky.w)*(1.-smoothstep(.04,.35,day));
+    return headlands(sky,uv,f.banks.x,warm,f);
+}
+float3 horizonMirror(texture2d<float> sky,float2 at,float mip) {
+    at.y=clamp(at.y,-.378,seaLine-.003);
+    if(at.y<0.) at.y=seaLine+.026-at.y;
+    return sky.sample(edge,at,level(mip)).rgb;
+}
+
+// A camera-aligned grid puts its smallest screen triangles at the
+// horizon. Heights come from the same Fourier field as the tide. The
+// hardware depth test hides the far side of each crest.
+struct SwellVertex {
+    float4 clip [[position]];
+    float y;
+    float height;
+};
+constant float seaEye=.68;
+float seaMip(float y,constant Sea &f){
+    return clamp(log2(56.*seaEye/(max(y*y,.00001f)*f.size.z)),0.,7.);
+}
+vertex SwellVertex seaMesh(uint id [[vertex_id]], READ(swell,0),SEA) {
+    float x=float(id%256)/255.-.5;
+    float y=float(id/256);
+    if(y<1.) return {float4(2.*x,1.,.998,1.),-seaLine,0.};
+    float q=(y-1.)/254.;
+    float d=.64*pow(q,1.54);
+    float2 pos=(seaEye/max(.001f,d))*float2(x*1.6,-1.);
+    float2 p=(pos+float2(.035*f.outline.w,0.))/tideLength;
+    float mip=seaMip(d,f);
+    float h=swell.sample(tile,p,level(.8+mip)).x*1.72;
+    h+=swell.sample(tile,spin2(p*4.,.94)-.34,level(1.9+mip)).x*.119;
+    h*=f.material.x;
+    return {float4(2.*x,1.-2.*(seaLine+d*(1.-h/seaEye)),.996-.99*q,1.),d,h};
+}
+fragment half4 seaMirror(SwellVertex sample [[stage_in]],READ(swell,0),READ(wave,1),READ(living,2),READ(sky,3),SEA) {
+    float2 uv=sample.clip.xy/f.size.yz;
+    if(sample.y<0.)return half4(half3(sky.sample(edge,uv,level(0)).rgb),0.);
+    SurfaceSample s=waterPoint(uv,swell,wave,f);
+    float altitude=uv.y-seaLine;
+    float dx=(uv.x-.5)*1.6;
+    float y=max(sample.y,.0001f);
+    float rough=f.material.y;
+    float mip=seaMip(y,f);
+    float2 p=((seaEye/y)*float2(dx,-1.)+float2(.035*s.t,0.))/tideLength;
+    float4 major=swell.sample(tile,p,level(.28+mip));
+    float2 chopUV=float2(dx*3.8,5.3*log(.12+y)+.27*sin(dx*9.))+.046*s.t;
+    float2 far=swell.sample(tile,chopUV,level(2.76+.125*mip)).yz;
+    float2 minor=swell.sample(tile,spin2(p*3.85,.94)-.34,level(mip+1.62)).yz;
+    float2 tiny=swell.sample(tile,spin2(p*13.6,-.51)+.026*s.t,level(mip+2.34)).yz;
+    float2 silk=swell.sample(tile,spin2(p*7.96,.43)-.018*s.t,level(mip+2.8)).yz;
+    float2 slope=f.material.x*(major.yz*1.59+.56*spin2(minor,-.94)+.36*spin2(tiny,.51)+.19*spin2(silk,-.43));
+    slope+=f.material.x*(1.-smoothstep(.015,.103,y))*.38*far;
+    slope+=.65*s.ripple.yz*smoothstep(0.,.18,altitude);
+    float h=sample.height;
+    // Ripple trains stretch along a long wave. Derive the fine normal
+    // from the same animated spectrum, displaced by the local gradient.
+    float2 trace=float2(.764*p.x+.225*p.y,p.y*.94-.039*p.x);
+    trace+=.019*major.yz+.006*spin2(minor,-.94);
+    float2 trains=swell.sample(tile,trace*float2(5.1,16.2)+float2(.028,-.064)*s.t,level(mip+1.83)).yz;
+    float2 riffle=swell.sample(tile,(p-.24*trace)*float2(7.,13.8)-float2(.061,.047)*s.t,level(mip+1.51)).yz;
+    float velvet=smoothstep(.052,.28,y)*clamp(f.material.x,0.f,1.f);
+    float2 crossWave=trains*float2(.37,.74)+riffle*float2(.43,.47);
+    slope+=crossWave*velvet*.42;
+    float3 n=normalize(float3(-slope.x,1.,-slope.y));
+    float3 ray=normalize(float3(dx,-y,-1.));
+    float3 reflected=reflect(ray,n);
+    float2 sun=sunsetPosition(f);
+    float3 light=normalize(float3((sun.x-.5)*1.6,seaLine-sun.y,-1.));
+    float2 projected=.5+float2(.625*reflected.x,0.)/max(.45f,-reflected.z);
+    projected.y=seaLine-abs(reflected.y)/max(.45f,-reflected.z);
+    float3 reflectedColour=horizonMirror(sky,projected,mix(2.63f,5.9f,rough)+.41*mip);
+    float fresnel=pow(1.-saturate(dot(-ray,n)),4.);
+    float shade=saturate(.67+8.*h-.91*slope.y);
+    float gate=smoothstep(-.07,.16,reflected.y);
+    float3 bottom=(.59*s.tint+float3(.39,.17,.26))*(.002+.009*f.sky.y)*exp(-.68*f.water.w);
+    float3 c=bottom*(1.-fresnel)*shade+s.lamp*(.024+.09*abs(slope.y)*f.lamp.z);
+    c+=reflectedColour*(.052+.66*fresnel)*(.58+.56*shade)*(.32+.68*gate)*f.material.z;
+    float chroma=smoothstep(.15,.64,f.sky.y);
+    float3 glaze=mix(float3(.7,.77,1.),float3(.28,.29,.36),chroma);
+    c=mix(c,c*glaze, .37+.52*exp(-y*5.));
+    c+=float3(.0026,.0026,.0075)*(.26+shade);
+    float spot=saturate(dot(reflected,light));
+    float2 error=reflected.xy-light.xy;
+    error.x/=.78+1.09*smoothstep(.07,.41,y);
+    float solar=l2(error)+square(reflected.z-light.z);
+    float oncrest=smoothstep(.06,.78,shade)*(.29+smoothstep(-.02,.064,h));
+    float w=.00035+rough*rough*.012+.00047*mip;
+    float flash=(.93*exp(-.5*solar/w)+.069*exp(-.086*solar/w)*oncrest)/(.094+1.16*mip+.3*rough);
+    flash*=.46+.77*smoothstep(.02,.85,shade);
+    flash+=.067*exp((spot-1.)/.023)*smoothstep(.39,.98,shade);
+    flash*=1.-velvet*(.72-.76*smoothstep(-.024,.037,trains.y-riffle.x));
+    float3 glint=float3(1.,.191,.019)*1.18;
+    c+=glint*flash*f.material.z*smoothstep(.34,.48,f.sky.y);
+    float bounce=gauss((reflected.y-.054)/.085)*smoothstep(.2,.54,f.sky.y);
+    c+=float3(.042,.016,.005)*bounce*(.26+.74*shade)*f.material.z*(.48+.52*spot);
+    c+=float3(.024,.018,.03)*smoothstep(.4,.58,f.sky.y)*exp(-y*33.);
+    // Small waves pick up a thin reflection even in the lee of a swell.
+    float copper=(.18+.82*gauss((uv.x-sun.x)/.49))*smoothstep(.29,.51,f.sky.y);
+    float3 silkLight=mix(float3(.017,.012,.028),float3(.042,.013,.008),copper);
+    float filament=smoothstep(.007,.048,-trains.y+.68*riffle.x+.31*minor.x);
+    float scallop=smoothstep(.016,.077,.82*riffle.y-.36*trains.x);
+    float brilliancy=filament*(.48+.51*scallop)+.51*scallop;
+    c+=silkLight*.71*brilliancy*velvet*(1.-smoothstep(.39,.94,shade))*f.material.z;
+    c*=mix(float3(1.),float3(.86,.89,.993),smoothstep(.17,.35,y)*.45);
+    c+=waterGlow(s,living,f);
+    c=bodyShade(c,s,f);
+    return half4(half3(max(c,0.)),1.);
+
+}
+"""
+}

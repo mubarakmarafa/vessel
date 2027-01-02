@@ -1,0 +1,416 @@
+namespace vessel
+
+test "Lock framing on the Output card preserves its pose, hit areas, history and board transform" {
+    let s=State {patch:paper_board(),viewport:point(1160.0,720.0),pan:point(-130.0,72.0)}
+    let id=s.patch.active
+    let n=s.patch.nodes[id]
+    let t=Settings {x:0.31,y:-0.17,z:0.4,rx:12.0,ry:-19.0}
+    set_extra(mut s.patch,id,t)
+    let before=encode_patch(s.patch)
+    assert !before.contains("lock_framing") && !framing_locked(s,id)
+    let scene=ui.Scene.open<Msg>(128,1160.0,720.0)
+    defer scene.close()
+    let host=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    let button=screen(s,n.x+wide(n)-88.0,n.y+tall(n)-FOOT*0.5)
+    let reset=screen(s,n.x+wide(n)-GUTTER-OUTPUT_ACTIONS+12.0,n.y+CAP*0.5)
+    let grip=point(n.x+wide(n)-24.0,n.y+tall(n)-12.0)
+    assert !framing_hit(n,grip) && framing_hit(n,world(s,button))
+    menu_test_input(mut scene,mut host,mut s,.Move {x:button.x,y:button.y})
+    assert board_tip(s).contains("Lock framing")
+    menu_test_input(mut scene,mut host,mut s,.Down {x:button.x,y:button.y})
+    menu_test_input(mut scene,mut host,mut s,.Up {x:button.x,y:button.y})
+    assert framing_locked(s,id) && s.action==.Idle && s.undo.len()==1
+    let locked=encode_patch(s.patch)
+    assert locked.contains("lock_framing") && extra(s.patch,id)==(Settings {lock_framing:true,..t})
+    let _=start(mut s,button,false,2)
+    let _=start(mut s,reset,false,1)
+    let _=start(mut s,reset,false,2)
+    let inside=screen(s,n.x+210.0,n.y+BODY_START+108.0)
+    let old=board_view(s)
+    for shift in [false,true] {
+        let _=start(mut s,inside,shift,1)
+        motion(mut s,point(inside.x+60.0,inside.y-30.0),true)
+        assert s.action==.Idle && s.before.is_none()
+    }
+    assert board_pinch(mut s,inside,0.2)
+    board_wheel(mut s,inside,0.0,-10.0,true)
+    assert old.scale==s.scale && old.pan.x==s.pan.x && old.pan.y==s.pan.y
+    assert s.undo.len()==1 && s.revision==1 && encode_patch(s.patch)==locked
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==before
+    let _=on(mut s,.Redo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==locked
+    let _=start(mut s,button,false,1)
+    assert extra(s.patch,id)==t && !framing_locked(s,id)
+    let _=start(mut s,inside,false,1)
+    motion(mut s,point(inside.x+50.0,inside.y),true)
+    assert extra(s.patch,id).ry==t.ry-20.0 && s.undo.len()==3
+}
+
+test "Lock framing eats navigation in Present, detached viewer and player without taking controls" {
+    let s=State {patch:flight_test(),full:true}
+    let id=s.patch.active
+    set_extra(mut s.patch,id,Settings {rx:7.0,z:-0.1,lock_framing:true})
+    store_camera(mut s.patch,1,Camera {speed:30.0})
+    s.patch.nodes[1].src=0
+    s.patch.nodes[1].pinned=true
+    let board=encode_patch(s.patch)
+    let a=live_plan(s.patch,1.0,Signals {listening:true})
+    let b=live_plan(s.patch,1.0,Signals {listening:true,bass:1.0})
+    assert a.mesh.shot.data[6]!=b.mesh.shot.data[6]
+    let scene=ui.Scene.open<Msg>(64,960.0,540.0)
+    defer scene.close()
+    let host=ui.Window.headless(.Dark)
+    let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Down {x:260.0,y:200.0},draw,on)
+    scene.input_with(mut s,.Move {x:410.0,y:185.0},draw,on)
+    scene.input_with(mut s,.Up {x:410.0,y:185.0},draw,on)
+    scene.input_with(mut s,.Key {key:.Char {ch:48}},draw,on)
+    assert s.action==.Idle && s.before.is_none() && s.framing.surface==0
+    let anchor=point(181.0,111.0)
+    for surface in [PRESENT,DETACHED] {
+        for input in [CameraInput.Begin(anchor,false),.Begin(anchor,true),.Travel(point(360.0,240.0),true),.Zoom(anchor,1.0),.Reset,.Abort] {
+            assert !frame_input(mut s,input,640.0,400.0,true,surface)
+        }
+    }
+    s.full=false
+    s.popped=true
+    for player in [false,true] {
+        let out=ui.Scene.open<ViewerMsg>(32,640.0,400.0)
+        defer out.close()
+        let v=ViewerState {panel:RemotePanel {player,locked:player}}
+        let _=remote_refresh(mut v.panel,s)
+        let _=out.step_with(v,mut host,ui.OutlineText {},show_viewer)
+        out.input_with(mut v,.Down {x:120.0,y:144.0},show_viewer,viewer_on)
+        out.input_with(mut v,.Move {x:204.0,y:192.0},show_viewer,viewer_on)
+        out.input_with(mut v,.Up {x:204.0,y:192.0},show_viewer,viewer_on)
+        out.input_with(mut v,.Key {key:.Char {ch:48}},show_viewer,viewer_on)
+        assert v.lens.len()>=3 && !viewer_camera(mut v,mut s,640.0,400.0)
+        assert v.panel.locked==player && s.action==.Idle && s.framing.surface==0
+    }
+    assert s.undo.is_empty() && s.revision==0 && encode_patch(s.patch)==board
+    let panel=RemotePanel {player:true,locked:true}
+    assert remote_refresh(mut panel,s) && panel.knobs.len()==1
+    panel.pending.push(perform_drag(.Start,1,100.0))
+    panel.pending.push(perform_drag(.End,1,100.0))
+    assert remote_apply(mut panel,mut s) && s.undo.len()==1 && framing_locked(s,id)
+}
+
+test "Lock framing leaves Plankton taps and strokes live on all surfaces across audio cuts" {
+    let s=State {patch:layered_bay()}
+    let id=s.patch.active
+    toggle_framing(mut s,id)
+    assert extra(s.patch,id).lock_framing
+    let board=encode_patch(s.patch)
+    let n=s.patch.nodes[id]
+    let wet=screen(s,n.x+GUTTER+320.0,n.y+BODY_START+296.0)
+    let _=start(mut s,wet,false,1)
+    assert s.action==.Stir && s.touch.source==4
+    motion(mut s,wet,true)
+    assert !s.touch.down && s.action==.Idle
+    for surface in [PRESENT,DETACHED] {
+        s.live=Signals {}
+        assert !frame_input(mut s,.Begin(point(320.0,14.0),false),640.0,400.0,false,surface)
+        assert frame_input(mut s,.Begin(point(320.0,296.0),false),640.0,400.0,false,surface)
+        assert s.action==.Stir && s.touch.source==4
+        let _=on(mut s,.Home(id),ui.Cmds.new<Msg>())
+        s.live=Signals {listening:true,bass:1.0,seconds:1.0}
+        assert !cancel_locked_drag(mut s)
+        assert frame_input(mut s,.Travel(point(431.0,306.0),false),640.0,400.0,false,surface)
+        let music=editor_plan(s)
+        let .Some(stroke)=music.branches[0].branches[0].tide else {assert false;return}
+        let .Some(swim)=music.branches[0].branches[1].tide else {assert false;return}
+        assert stroke.touch.down && !swim.touch.down && swim.strike>=1.0
+        assert frame_input(mut s,.Travel(point(431.0,306.0),true),640.0,400.0,false,surface)
+        assert s.action==.Idle && s.framing.surface==0 && !s.touch.down
+    }
+    assert s.undo.len()==1 && s.revision==1 && encode_patch(s.patch)==board
+}
+
+test "Lock framing keeps scene handles and picking live without temporary camera navigation" {
+    let s=handle_fixture(CUBE)
+    let id=s.patch.active
+    let t=Settings {lock_framing:true}
+    set_extra(mut s.patch,id,t)
+    toggle_scene_edit(mut s)
+    assert scene_enabled(s) && !guide_camera_active(s)
+    let center=point(560.0,350.0)
+    assert guide_down(mut s,center,false,false) && s.action==.Manipulate
+    drag_scene(mut s,point(603.0,347.0),true)
+    assert s.patch.nodes.len()==4 && s.undo.len()==1
+    let empty=point(57.0,96.0)
+    let _=guide_down(mut s,empty,false,false)
+    assert s.edit3d.tap.is_some() && s.action==.Idle
+    assert guide_down(mut s,empty,true,false) && s.action==.Idle
+    guide_command(mut s,3)
+    let _=zoom_output(mut s,id,0.1,0.7,-0.5)
+    home_view(mut s,id)
+    assert s.edit3d.view==t && extra(s.patch,id)==t && s.undo.len()==1
+}
+
+priv fn mixed_framing_show() -> State {
+    let p=paper_board()
+    set_extra(mut p,3,Settings {lock_framing:true,rx:14.0,ry:28.0,x:0.3,z:-0.25})
+    let water=put(mut p,node(PLANKTON,0.0,620.0))
+    let _=put(mut p,Node {src:water,..node(OUTPUT,400.0,620.0)})
+    let router=put(mut p,node(SWITCHER,900.0,0.0))
+    let s=State {patch:move p,viewport:point(1240.0,740.0)}
+    gather_outputs(mut s,router)
+    s
+}
+
+test "Lock framing preserves the gathered poster while the water orbits, including undo and duplicate" {
+    let s=mixed_framing_show()
+    let id=s.patch.active
+    assert id==7 && framing_locked(s,id) && s.undo.len()==1
+    let initial=editor_plan(s)
+    assert initial.art.len()==2 && playable(s.patch)
+    for layer in initial.art {assert layer.camera==extra(s.patch,3)}
+    take_scene(mut s,6,1)
+    assert !framing_locked(s,id)
+    assert frame_input(mut s,.Begin(point(320.0,296.0),false),640.0,400.0,false,PRESENT)
+    assert s.action==.Stir
+    assert frame_input(mut s,.Travel(point(320.0,296.0),true),640.0,400.0,false,PRESENT)
+    let sky=point(320.0,12.0)
+    assert frame_input(mut s,.Begin(sky,false),640.0,400.0,false,PRESENT)
+    assert s.action==.Orbit
+    assert frame_input(mut s,.Travel(point(395.0,27.0),true),640.0,400.0,false,PRESENT)
+    let turned=extra(s.patch,id)
+    assert turned.ry== -30.0 && turned.rx==6.0
+    take_scene(mut s,6,0)
+    let board=encode_patch(s.patch)
+    let .Some(opened)=decode_patch(board) else {assert false;return}
+    assert evaluate(opened,1.0).art[1].camera==extra(s.patch,3)
+    assert !frame_input(mut s,.Begin(sky,false),640.0,400.0,false,PRESENT)
+    home_view(mut s,id)
+    assert encode_patch(s.patch)==board
+    toggle_framing(mut s,id)
+    assert !framing_locked(s,id) && extra(s.patch,id)==turned
+    let free=editor_plan(s).art[0].camera
+    assert free.rx==14.0 && free.ry==28.0 && free.x==0.3 && free.z== -0.25
+    let .Some(unlocked)=decode_patch(encode_patch(s.patch)) else {assert false;return}
+    assert evaluate(unlocked,0.0).art[0].camera==free
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==board
+    let _=on(mut s,.Redo,ui.Cmds.new<Msg>())
+    toggle_framing(mut s,id)
+    assert framing_locked(s,id) && editor_plan(s).art[0].camera==initial.art[0].camera
+    select_all(mut s.patch,true)
+    duplicate_nodes(mut s)
+    assert framing_locked(s,id+8) && extra(s.patch,11).lock_framing
+    take_scene(mut s,14,1)
+    assert !framing_locked(s,id+8) && framing_locked(s,id)
+    assert extra(s.patch,id+8)==turned
+}
+
+test "Lock framing cancels an in-flight orbit on a signal cut and handles sparse nested slots" {
+    let s=mixed_framing_show()
+    let id=s.patch.active
+    let source=put(mut s.patch,node(BASS,10.0,10.0))
+    plug(mut s.patch,source,6,2)
+    let nested=put(mut s.patch,node(SWITCHER,0.0,0.0))
+    plug(mut s.patch,6,nested,33,false)
+    let fx=put(mut s.patch,Node {src:nested,..node(GLARE,0.0,0.0)})
+    plug(mut s.patch,fx,id,0)
+    let board=encode_patch(s.patch)
+    let count=s.undo.len()
+    s.live=Signals {listening:true,bass:1.0}
+    assert !framing_locked(s,id)
+    let sky=point(280.0,13.0)
+    assert frame_input(mut s,.Begin(sky,false),640.0,400.0,false,DETACHED)
+    assert frame_input(mut s,.Travel(point(377.0,12.0),false),640.0,400.0,false,DETACHED)
+    assert extra(s.patch,id)!=(Settings {})
+    s.live=Signals {listening:true}
+    assert framing_locked(s,id) && cancel_locked_drag(mut s)
+    assert s.action==.Idle && s.before.is_none() && s.framing.surface==0
+    assert !frame_input(mut s,.Travel(sky,true),640.0,400.0,false,DETACHED)
+    assert encode_patch(s.patch)==board && s.undo.len()==count
+    plug(mut s.patch,NONE,6,0)
+    assert !framing_locked(s,id) && s.patch.poses.len()==0
+}
+
+test "Lock framing round trips through MCP, legacy boards, independent captures and strict parameters" {
+    let s=State {patch:test_tide_patch(),mcp_mode:2}
+    let before=encode_patch(s.patch)
+    assert !before.contains("lock_framing")
+    let .Some(old)=decode_patch(before) else {assert false;return}
+    assert !extra(old,3).lock_framing && encode_patch(old)==before
+    assert std.json.encode(mcp_describe(OUTPUT,true)).contains("lock_framing")
+    for op in [
+        r#"{"op":"set_param","id":3,"parameter":"lock_framing","value":1}"#,
+        r#"{"op":"set_param","id":3,"parameter":"lock_framing","enabled":true,"lane":2}"#,
+        r#"{"op":"set_param","id":3,"parameter":"lock_framing","enabled":true,"lane":0}"#,
+        r#"{"op":"set_param","id":2,"parameter":"lock_framing","enabled":true}"#
+    ] {
+        assert mcp_apply(mut s,"{\"base_revision\":0,\"ops\":[$op]}").failed
+        assert s.revision==0 && encode_patch(s.patch)==before
+    }
+    let q=r#"{"base_revision":0,"arrange":false,"ops":[{"op":"set_param","id":3,"parameter":"lock_framing","enabled":true}]}"#
+    let preview=std.json.decode<McpFrame>(mcp_preview(mut s,q).text)?
+    assert preview.graph.contains("lock_framing") && s.revision==0
+    assert !mcp_apply(mut s,q).failed && s.undo.len()==1 && framing_locked(s,3)
+    assert std.json.encode(mcp_graph(s)).contains("lock_framing")
+    let router=put(mut s.patch,node(SWITCHER,0.0,0.0))
+    plug(mut s.patch,2,router,33)
+    let program=put(mut s.patch,Node {src:router,..node(OUTPUT,0.0,0.0)})
+    s.patch.active=program
+    plug(mut s.patch,1,router,2)
+    assert framing_locked(s,program)
+    toggle_framing(mut s,3)
+    assert !framing_locked(s,3) && framing_locked(s,program)
+    let automatic=r#"{"base_revision":2,"arrange":false,"ops":[{"op":"set_param","id":5,"parameter":"lock_framing","enabled":false}]}"#
+    assert mcp_apply(mut s,automatic).failed && s.revision==2 && framing_locked(s,program)
+    let release=r#"{"base_revision":2,"arrange":false,"ops":[{"op":"set_param","id":5,"parameter":"lock_framing","enabled":false,"lane":33}]}"#
+    assert !mcp_apply(mut s,release).failed && !framing_locked(s,program)
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert framing_locked(s,program) && !framing_locked(s,3)
+    let .Some(again)=decode_patch(encode_patch(s.patch)) else {assert false;return}
+    assert switch_view(again,router,31,Settings {}).lock_framing
+}
+
+test "Lock framing footer matches its hit target across fitted and narrow Output cards" {
+    for size in [288u16,480,760] {
+        let s=State {patch:paper_board(),viewport:point(1400.0,920.0)}
+        let id=s.patch.active
+        s.patch.nodes[id].preview=size
+        let n=s.patch.nodes[id]
+        let scene=ui.Scene.open<Msg>(128,s.viewport.x,s.viewport.y)
+        defer scene.close()
+        let host=ui.Window.headless(.Dark)
+        let key=ui.key("root").child("canvas").child("place$id").child("plane").child("card").child("resize")
+        for z in [OVERVIEW_ZOOM,0.47f32,0.76,1.0,1.3] {
+            s.scale=z
+            s.pan=point(120.0-n.x*z,180.0-n.y*z)
+            s.pointer=screen(s,n.x+wide(n)-94.0,n.y+tall(n)-16.0)
+            for fixed in [false,true] {
+                set_extra(mut s.patch,id,Settings {lock_framing:fixed})
+                scene.invalidate()
+                let _=scene.step_with(s,mut host,ui.OutlineText {},draw)
+                let .Some(button)=scene.rect_of(key.child("lock")) else {assert false;return}
+                let .Some(text)=scene.rect_of(key.child("lock").child("label")) else {assert false;return}
+                let .Some(grip)=scene.rect_of(key.child("grip")) else {assert false;return}
+                assert std.f32.abs(button.x+button.w*0.5-s.pointer.x)<1.5
+                assert std.f32.abs(button.y+button.h*0.5-s.pointer.y)<1.5
+                assert text.w<=button.w && button.x+button.w<=grip.x
+                assert framing_hit(n,world(s,point(text.x+text.w*0.5,text.y+text.h*0.5)))
+                assert !framing_hit(n,world(s,point(grip.x,grip.y+grip.h*0.5)))
+            }
+        }
+    }
+}
+
+test "Lock framing preserves a saturated Switcher pose and Plankton's clamped pitch" {
+    let p=test_tide_patch()
+    let router=put(mut p,node(SWITCHER,0.0,0.0))
+    set_extra(mut p,3,Settings {x:4.0,y:-7.0,z:1.0,ry:31.0})
+    plug(mut p,2,router,0)
+    let id=put(mut p,Node {src:router,..node(OUTPUT,0.0,0.0)})
+    p.active=id
+    set_extra(mut p,id,Settings {x:9.1,y:-6.2,z:3.8,rx:270.0,ry:-225.0})
+    let s=State {patch:move p}
+    let before=encode_patch(s.patch)
+    let .Some(base)=sea_surface(s.patch,id) else {assert false;return}
+    toggle_framing(mut s,id)
+    let .Some(fixed)=sea_surface(s.patch,id) else {assert false;return}
+    assert base.pitch==fixed.pitch && base.yaw==fixed.yaw && base.tangent==fixed.tangent
+    toggle_framing(mut s,id)
+    assert encode_patch(s.patch)==before
+    toggle_framing(mut s,id)
+    set_extra(mut s.patch,id,Settings {x:-6.1,z:-1.0,rx:-270.0,ry:240.0})
+    toggle_framing(mut s,id)
+    let .Some(opened)=decode_patch(encode_patch(s.patch)) else {assert false;return}
+    let .Some(released)=sea_surface(opened,id) else {assert false;return}
+    assert released.pitch==base.pitch && released.yaw==base.yaw && released.tangent==base.tangent
+    assert !framing_locked(s,id)
+}
+
+test "Lock framing preserves the stock Night Swim board as freely rotatable" {
+    provide {std.sys.Host} {
+        let text=std.sys.Fs.read_text("examples/Night Swim.vessel")?
+        assert !text.contains("lock_framing")
+        let .Some(board)=decode_patch(text) else {assert false;return}
+        let s=State {patch:move board,full:true}
+        let id=s.patch.active
+        assert !framing_locked(s,id) && !encode_patch(s.patch).contains("lock_framing")
+        assert frame_input(mut s,.Begin(point(320.0,12.0),false),640.0,400.0,true,PRESENT)
+        assert s.action==.Orbit && frame_input(mut s,.Travel(point(349.0,31.0),true),640.0,400.0,true,PRESENT)
+        assert s.undo.len()==1 && !framing_locked(s,id)
+    }
+}
+
+@timeout(ms:30000)
+test "Lock framing survives a standalone player's private board snapshot" {
+    provide {std.sys.Host,Metal} {
+        let dir=std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let s=mixed_framing_show()
+        let id=s.patch.active
+        let root=dir.join("snapshot")?
+        std.sys.Fs.create_dir_mode(root,0o700)?
+        let .Some(path)=player_snapshot(s.patch,root) else {assert false;return}
+        let saved=std.sys.Fs.read_text("$path/Board.vessel")?
+        assert saved==encode_patch(s.patch)
+        let .Some(player)=decode_patch(saved) else {assert false;return}
+        let run=State {patch:move player,popped:true}
+        assert framing_locked(run,id) && !frame_input(mut run,.Reset,960.0,600.0,true,DETACHED)
+        next_pinned_scene(mut run,6)
+        assert !framing_locked(run,id)
+        assert frame_input(mut run,.Begin(point(480.0,17.0),false),960.0,600.0,true,DETACHED)
+        assert run.action==.Orbit
+    }
+}
+
+test "Lock framing guidance is consistent in the editor, player and MCP guides" {
+    for topic in ["start","remix"] {
+        let result=guide_answer("{\"topic\":\"$topic\"}")
+        let lesson=std.json.decode<PatchLesson>(result.text)?
+        for text in ["Lock framing","lock_framing","Switch","Night Swim","360°","18:27","-14.275","-14.425","undo history"] {
+            assert lesson.guide.contains(text)
+        }
+    }
+    assert AGENT_PROMPT.contains("free orbit") && authoring_resource().contains("lock_framing")
+    assert player_prompt("vessel","example").contains("captured Switcher views")
+}
+
+test "Lock framing keeps offsets local and Reset restores the unlocked capture once" {
+    let s=mixed_framing_show()
+    let id=s.patch.active
+    let poster=editor_plan(s).art[0].camera
+    take_scene(mut s,6,1)
+    set_extra(mut s.patch,id,Settings {x:-0.20,z:-2.0,rx:-8.0,ry:23.0})
+    take_scene(mut s,6,0)
+    toggle_framing(mut s,id)
+    let at_home=Settings {lock_framing:false,..poster}
+    assert editor_plan(s).art[0].camera==at_home
+    let point_a=point(320.0,92.0)
+    assert frame_input(mut s,.Begin(point_a,false),640.0,400.0,false,DETACHED)
+    assert frame_input(mut s,.Travel(point(374.0,87.0),true),640.0,400.0,false,DETACHED)
+    assert editor_plan(s).art[0].camera!=at_home
+    let before=encode_patch(s.patch)
+    let count=s.undo.len()
+    assert frame_input(mut s,.Reset,640.0,400.0,false,DETACHED)
+    assert editor_plan(s).art[0].camera==at_home && extra(s.patch,id)==(Settings {})
+    home_view(mut s,id)
+    assert s.undo.len()==count+1
+    let _=on(mut s,.Undo,ui.Cmds.new<Msg>())
+    assert encode_patch(s.patch)==before && extra(s.patch,3)==poster
+}
+
+test "Lock framing follows only visible Switcher branches during a crossfade" {
+    let s=mixed_framing_show()
+    let id=s.patch.active
+    let mix=put(mut s.patch,Node {src:4,field:6,detail:5,value:0,..node(COMPOSITE,0.0,0.0)})
+    plug(mut s.patch,mix,id,0)
+    assert !framing_locked(s,id)
+    for alpha in [1u32,50,100] {
+        s.patch.nodes[mix].value=alpha
+        assert framing_locked(s,id)
+    }
+    s.patch.nodes[mix]=Node {src:6,field:4,..s.patch.nodes[mix]}
+    assert !framing_locked(s,id)
+    s.patch.nodes[mix].value=50
+    assert framing_locked(s,id)
+    take_scene(mut s,6,1)
+    assert !framing_locked(s,id)
+}

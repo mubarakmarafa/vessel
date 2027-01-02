@@ -21,7 +21,7 @@ The host interprets the reference. Its ability to view a link, image or clip dep
 
 The copied prompt points the agent at the installed version of Vessel. It can ask for the library one section at a time, check the real socket names and limits, render a board, then use the layout report to correct overlaps and unreadable labels. See [the Alpenglow walkthrough](remix.md) for a complete example.
 
-For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel-graphs/SKILL.md). The same folder ships in `Vessel.app/Contents/Resources/skills/vessel-graphs` and as [a zip](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.4/vessel-graphs.zip). Put the entire `vessel-graphs` folder inside [Codex’s `~/.agents/skills/`](https://developers.openai.com/codex/skills/) or [Claude Code’s `~/.claude/skills/`](https://code.claude.com/docs/en/skills). This adds graph authoring instructions. MCP registration and app access stay separate.
+For repeat sessions, install the optional [Vessel Graphs skill](../skills/vessel-graphs/SKILL.md). Use the copy shipped with your build in `Vessel.app/Contents/Resources/skills/vessel-graphs` so the camera guidance and available settings match. Put the entire `vessel-graphs` folder inside [Codex’s `~/.agents/skills/`](https://developers.openai.com/codex/skills/) or [Claude Code’s `~/.claude/skills/`](https://code.claude.com/docs/en/skills). This adds graph authoring instructions. MCP registration and app access stay separate.
 
 ## Watch the graph take shape
 
@@ -100,6 +100,41 @@ Resources are `vessel://graph`, `vessel://nodes` and `vessel://docs/authoring`. 
 
 Use `set_output` with an Output ID to choose the main view. Use `view:"board"` to inspect simultaneous previews. To route scenes to a single screen, [connect Switcher](outputs.md#author-with-an-agent) to the textures feeding those Outputs. Read `vessel_describe_node` for the complete lane list.
 
+## Check the camera before delivery
+
+Assume the viewer can orbit a new scene, a remix, a multilayer composition or a wrapped player. On a remix preserve the user's Camera, its inputs, the Output pose, framing choice and captured Switcher views. Give matching Render layers the same Camera on lane 1 and the same projection. Keep scenery, horizon, stars, shadows, haze and reflections in agreement. Sample distant skies by world direction and water by the reflected ray from each wave. Screen space suits labels, borders and final colour grading. A flat sky can show its edges or a second horizon when the eye turns.
+
+1. Inspect the actual Output in `vessel_render_frame` or `vessel_preview_patch`. Record the saved home pose. Compare left and right turns (`ry`), up and down (`rx`) and a zoom change (`z`) at the same `time` and `simulate` values. For a surrounding sky, look behind you and inspect the seam through a full 360°.
+2. Check every Switcher scene with its captured view. Look for edges, doubling, mismatched parallax, sliding reflections, gaps and clipping. Try silence, a strong signal and an available live interaction. Repeat in the exported player when requested. Report which checks were live, simulated or untested.
+3. Branch each test from the clean draft. Restore the intended pose and render that draft again. Keep exploratory moves out of the user's undo history. If a preview expired, resubmit the original operations at the unchanged revision.
+
+For example, on a Glacier draft with Output 15, use a separate `vessel_preview_patch` request like this one. Replace the revision, preview ID and node ID with the values for your board.
+
+```json
+{
+  "base_revision": 12,
+  "from_preview": 2,
+  "view": "output",
+  "time": 0.75,
+  "simulate": {"bass": 1},
+  "ops": [{"op":"set_param","id":15,"parameter":"ry","value":35}]
+}
+```
+
+Keep **Night Swim** freely rotatable. For the time-driven sky regression, leave the Switcher views in place and try Output `rx=-14.275`, `ry=-14.425` at 18:27 and midnight (`simulate.hour` 18.45 and 0). Expect one shoreline, the sun moving with the hills and a reflection broken up by waves. Drag sky to orbit and water to stir. A flat sunset and tint card once left a rectangle and second horizon even with the stars off.
+
+### Lock framing for a deliberate single view
+
+Use **Lock framing** on Output for a deliberately framed poster or collage. Never use it to hide a rendering bug. Check for `lock_framing` in `vessel_describe_node` for Output before patching. In `vessel_get_graph` inspect Output `settings.lock_framing` and Switcher `views[].lock_framing`. Missing flags mean free. Existing files and new scenes start free.
+
+For a standalone Output 15, send `{"op":"set_param","id":15,"parameter":"lock_framing","enabled":true}`. Use `false` to unlock at the same pose. For [the two-scene program](outputs.md#author-with-an-agent), this operation locks the second scene and leaves the first free.
+
+```json
+{"op":"set_param","id":31,"parameter":"lock_framing","enabled":true,"lane":1}
+```
+
+Use the Output ID and the Switcher **texture lane**. Read `wires[].lane` on the Switcher. Texture lanes are 0, 1, 3, 4, then 6–33. The zero-based `views[].slot` counts these sockets in order, including empty sockets. The visible scene numbers start at 1 and skip empty sockets. Include the lane for an automatic selector. A manual Switcher defaults to the selected scene. Check that drag, Shift-drag, pinch, wheel and reset leave a locked view unchanged while time, authored Camera motion, water strokes and controls stay live.
+
 ## Build a kinetic ring
 
 ![Glacier, a twisted ring of blue metal fins with warm reflective edges](glacier.png)
@@ -107,7 +142,7 @@ Use `set_output` with an Output ID to choose the main view. Use `view:"board"` t
 1. Start on an empty board and call `vessel_get_graph`. Keep its revision. The example uses node IDs 0–15 and group IDs 1–2. On an existing project, remap every reference and keep the rest of the board intact.
 2. Call `vessel_get_guide` with `{"topic":"modeling"}`. Pass the returned `ops` to `vessel_preview_patch` with `arrange:true`, the current `base_revision`, `time:0.75` and `simulate:{}`. The preview leaves the original untouched.
 3. Supply the same revision and `from_preview` set to the returned `preview_id`. Hold time fixed and use `simulate:{"bass":1}` to see the fins turn. A third preview with `view:"board"` lets you inspect the cables and the layout report.
-4. Apply the chosen draft once, using its revision and `from_preview`. The signal overrides stay in the previews. Confirm the saved graph with `vessel_get_diagnostics` and `vessel_render_frame`.
+4. [Check the camera](#check-the-camera-before-delivery) on Output 15 in separate previews. Apply the clean draft once, using its revision and `from_preview`. The signal overrides stay in the previews. Confirm the saved graph with `vessel_get_diagnostics` and `vessel_render_frame`.
 
 Open **Inlay** to see how Mesh Bevel shapes the cube before two stretches flatten it into a fin. Noise Texture, Colour Ramp and [PBR Texture](materials.md) shade the prototype. **Orbit** places 90 copies along the tangent of a closed Arc. Change Step roll from 6° to 4° for one full twist. The smoothed bass signal adds to the rotation. Speed moves the fins along the path even in silence.
 
@@ -177,9 +212,26 @@ Appearance mode `value=0` follows the Mac. Audition `simulate.appearance` at 0 f
 
 A WebSocket node selects a channel with `value=1..8`. Use `{"simulate":{"socket_1":0.2,"socket_2":0.8}}` to test two lanes. The MCP server has no control over the listener and receives neither the session URL nor live socket readings. [Local sender example](reactivity.md#send-live-data-over-websocket)
 
+## Make it rain
+
+Ask `vessel_get_guide` for `{"topic":"fluids"}`. Its operations build a pool with bass-driven rain. Preview with `arrange=true` on an empty board and compare `time=1.9` in silence and with `simulate.bass=1`. Preserve the IDs, connections, view and layout when editing someone’s existing scene.
+
+- For a wake, run Fluid Flow → Object Wake → Rainfall → Agitation → Bioluminescence → Particle Advection → Water Environment → Underwater Light → Water Material → Output. Skip unused stages. Each fluid connection goes into lane 0. A direct wire carries the settings for a single simulation. A colour grade or Composite turns it into an ordinary picture. Apply those after the last water stage.
+- Choose `basin` on Water Environment. Ocean is 0, Pool 1, River 2, Puddle 3 and Cove 4. In **Deep End**, Transform Geometry feeds Follow (7) on Object Wake. A simple collision shape follows the pivot. Cross the waterline with Height to test contact. In **After Rain**, drop Spread to zero and connect a beat to Accent (4) for one extra drop per rising edge.
+- For pigment, use Fluid Emitter → Ink Diffusion → Output. Position and aim the jet with X, Y and Direction. Switch Ink Diffusion to Smoke Plume for buoyancy or Lava Flow for cooling crust. For a transparent layer choose Clear (`ground=2`) on ink or smoke. The emitter can also take Fluid Flow or Object Wake on 0.
+- Drag through the picture and release. The current should carry the disturbance away. Snapshot renders replay at most two seconds with one set of simulated readings. Test evolving controls, silence and pointer input in playback. Benchmark the actual composite with every source active.
+
+[See the seven editable studies and their controls](preview-24.md).
+
 ## Stir a wake and switch its source
 
 Start with [Night Swim](../examples/Night%20Swim.vessel) or connect Plankton straight to Output. In the example, follow Fluid Flow → Agitation → Bioluminescence → Particle Advection → Plankton. The first four nodes have transparent outputs for compositing. A direct wire between water stages passes the simulation settings too. Keep effects after the last water node on a branch. See [controls and limits](preview-23.md).
+
+In Preview 24, a stronger Strike also carries a moving Sweep farther from the rock. To keep the waves rolling between songs, leave Plankton connected and drive Fluid Flow’s Force from the music through a Control with Rest level at zero.
+
+For simultaneous pointer and musical wakes, use a separate unswept Plankton as the Background of a Crossfade below 100%. Feed the musical water into Foreground. Drags follow the background through Add, Screen, Multiply, Difference and the selected Switcher slot, including its saved camera. Alpha Over, a full crossfade and image warps keep camera gestures. The signed Preview 23 release requires a direct water view for stirring.
+
+For a sky that stays on the horizon as the camera rotates, connect Time of Day to Plankton’s optional Sky time (lane 3, `sky_time`). A 0–1 signal covers one day. The sun stays low even at noon and disappears behind the ridge at dusk. Connect Beat or an Envelope to Stars (lane 4, `stars`) to brighten the star field independently of the water. Give all Plankton layers the same sky signals. With both inputs disconnected, Plankton retains its moonlit view. Preview 23 ignores these two new links and drops them on save.
 
 Agent Work, Tool Calls, Output Tokens and Attention have two independent choices. Set `detail` to 0 for both clients, 1 for Codex or 2 for Claude. Set `machine` to 0 for All Macs, 1 for This Mac, or 2–9 for A–H. Use a separate signal node per source if each machine should drive its own effect. Only people using the editor can [add a Mac](agent-activity.md#connect-another-mac) or start a link. A board references a slot, never an SSH destination.
 
@@ -354,7 +406,7 @@ Check the MCP result’s `isError` field and read its text before continuing. A 
 | `remove_node` | Node `id`. Also removes wires connected to that node. |
 | `connect` | `source` node, destination `id`, input `lane` (default 0). Replaces a previous link on that lane. |
 | `disconnect` | Destination `id` and input `lane` (default 0). |
-| `set_param` | `id`, `parameter` (default `value`), and one of `value`, `hex` or `enabled` according to the setting's `input`. |
+| `set_param` | `id`, `parameter` (default `value`), and one of `value`, `hex` or `enabled` according to the setting's `input`. For [Output framing](#lock-framing-for-a-deliberate-single-view), use `enabled` and optionally a Switcher texture `lane`. |
 | `set_layout` | `id`, `x` and `y` in canvas coordinates. |
 | `set_note` | A Note node's `id` and a `note` object with both `title` and `text`. Replaces both fields. |
 | `set_output` | The `id` of the Output to activate. |

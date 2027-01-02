@@ -14,11 +14,17 @@ priv struct Gallery {
     scroll: f32 = 0.0
     drag_start: f32 = 0.0
     playing: u64 = NONE
+    warming: u64 = NONE
 }
 @derive(Copy)
 priv struct GalleryTile {models:bool,index:u64,image:Obj}
 
 priv struct GalleryGPU {
+    covers:str = ""
+    // Simulation time advances independently of tile upload or shader
+    // compilation. A slow gallery frame must not reset a maturing plume.
+    elapsed:u64=0
+    preroll:u64=0
     active_patch: Option<Patch> = .None
     curves: CurveClock = CurveClock {}
     tiles: Vec<GalleryTile> = []
@@ -65,6 +71,7 @@ priv fn study_frame(mut gpu:Renderer,zero:buf<f32>,plan:Plan,width:u64,art:Vec<A
     if gpu.shown.is_some() && gpu.previous is .Some(source) { Metal.release(source) }
     for i in 0..gpu.trails.len() {
         if gpu.trails[i].water.take() is .Some(water) {store_pool(mut simulation,move water)}
+        if gpu.trails[i].pigment.take() is .Some(jet) {store_jet(mut simulation,move jet)}
         let h=gpu.trails[i]
         if h.sim is .Some(prior) {
             simulation.push(LayerHistory {path:h.path,slot:h.slot,texture:Metal.retain(h.texture),motion:h.motion.clone(),
@@ -115,6 +122,8 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
         let day = 17.0/24.0 + elapsed/32.0
         live.local_seconds = ((day-std.f32.floor(day))*86400.0).to_u32()
         live.cpu = 0.25+0.54*ease(0.5-0.5*std.f32.cos(elapsed*1.8))
+    } else if name == "Caldera" {
+        live.cpu=0.72*ease(0.5-0.5*std.f32.cos(1.9*elapsed))
     } else if name == "Night Swim" {
         live.listening=true
         live.bass=0.51*std.f32.pow(std.f32.max(0.0,std.f32.cos(elapsed*4.5)),7.0)
@@ -144,7 +153,7 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
         live.agents = demo_agents(time)
     } else if elapsed > 0.0 {
         let beat = elapsed-2.0*std.f32.floor(elapsed*0.5)
-        if name == "Keystroke" {
+        if name == "Keystroke" || name == "Incense" {
             let age = if beat < 0.23 { 100.0 } else if beat < 0.52 { beat-0.23 } else if beat < 0.98 { beat-0.52 } else { beat-0.98 }
             live.typing_ready = true
             live.key_age = age
@@ -152,6 +161,31 @@ priv fn gallery_sample(name: str,time: f32) -> Signals {
         } else { test_bands(mut live,6.0+beat) }
     }
     live
+}
+
+// One still per saved example avoids compiling every scene's shaders
+// just to open the picker. Only the hovered example runs. These names
+// are built in, and an absent bundle asset falls back to live rendering.
+priv fn gallery_lead(name:str) -> u64 {
+    match name {
+        "Incense" => 1200000000, "Ink Bloom" => 1200000000, "Caldera" => 1200000000
+        "Deep End" => 520000000, "Night Swim" => 520000000, "After Rain" => 520000000
+        "Moonwater" => 160000000, "Last Light" => 160000000
+        _ => 0
+    }
+}
+priv fn gallery_cover(device:Obj,root:str,name:str) -> Option<Obj> needs {Metal,std.sys.Fs} {
+    if root.is_empty() || (!preset_names().contains(name) && !modelling_names().contains(name)) {return .None}
+    let file=std.sys.Fs.read_regular_bounded_nofollow("$root/previews/$name.jpg",512000) ?? return .None
+    let img=image.decode(file.view_of(),image.Caps {max_pixels:384*240}) ?? return .None
+    if img.w!=384 || img.h!=240 {return .None}
+    // Bundled stills are sRGB. Match the linear values of a live Output on sampling.
+    let desc=Metal.descriptor(Metal.textureClass(),71,384,240,false)
+    Metal.storage(desc,0)
+    Metal.usage(desc,SHADER_READ)
+    let .Some(tex)=Metal.texture(device,desc) else {return .None}
+    Metal.upload(tex,Region {width:384,height:240},0,img.pixels.view_range(0,img.pixels.len()),384*4)
+    .Some(tex)
 }
 
 priv fn gallery_image(mut gpu: Renderer,zero: buf<f32>,name: str,time: f32,width: u64,library:StudyLibrary = StudyLibrary {}) -> Option<Obj> needs { Metal } {
@@ -184,6 +218,8 @@ priv fn gallery_time(name: str) -> f32 {
         "Armillary" => 1.2, "Overtime" => 1.15, "Conservatory" => 1.54, "Gilt" => 0.16, "Lacquer" => 5.4, "Anthesis" => 10.35
         "Alpenglow" => 22.4, "Torque" => 0.0, "Cardinal" => 1.52, "Hop" => 0.0, "Loom" => 0.0
         "Night Swim" => 2.28
+        "Ink Bloom" => 3.4, "Incense" => 4.2, "Caldera" => 3.6
+        "Deep End" => 3.7, "After Rain" => 2.0, "Moonwater" => 1.8, "Last Light" => 2.4
         "Crossfade" => 1.2
         "Fireworks" => 1.03
         "After Hours" => 3.4
@@ -199,7 +235,7 @@ priv fn gallery_time(name: str) -> f32 {
     }
 }
 
-priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool, viewport: Point) -> bool needs { Metal, ui.MacUnsafeHost, ui.WindowHost } {
+priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, mut sh: ui.Window, now: u64, paused: bool, viewport: Point) -> bool needs { Metal, std.sys.Fs, ui.MacUnsafeHost, ui.WindowHost } {
     let names = gallery_names(g)
     if cache.models!=g.models {
         // Only one tab is drawn at a time. Rebind the cached images to
@@ -219,7 +255,9 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     if g.ready.len() < names.len() {
         let id = g.ready.len()
         let ok = false
-        if gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),width,g.library) is .Some(tile) {
+        let cover=gallery_cover(gpu.device,cache.covers,names[id])
+        if cover.is_none() {cover=gallery_image(mut gpu,cache.zero,names[id],gallery_time(names[id]),width,g.library)}
+        if cover is .Some(tile) {
             ok = sh.bind_external(gallery_slot(g,id),.MetalTexture,tile.raw,true)
             if ok { cache.tiles.push(GalleryTile {models:g.models,index:id,image:tile}) } else { Metal.release(tile) }
         }
@@ -229,16 +267,33 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     if g.cursor >= names.len() || paused { return false }
     // Build the editable board once per hover. The graph stays immutable
     // while we animate it, including embedded artwork and its layer index.
-    if g.playing != g.cursor || cache.active_patch.is_none() {
+    let name=names[g.cursor]
+    if (g.playing!=g.cursor && g.warming!=g.cursor) || cache.active_patch.is_none() {
         release_layers(cache.simulation)
         cache.simulation.clear()
+        g.playing=NONE
+        g.warming=g.cursor
         cache.start = now
-        cache.active_patch = study_copy(names[g.cursor],g.library)
+        cache.elapsed=0
+        cache.preroll=gallery_lead(name)
+        cache.active_patch = study_copy(name,g.library)
         cache.curves = CurveClock {}
-    } else if now-cache.last < 30000000 { return false }
-    cache.last = now
-    let name=names[g.cursor]
-    let time = (now-cache.start).to_f32()*0.000000001+gallery_time(name)
+        cache.last=now
+        return true
+    } else {
+        // Hovering across cards must not start a queue of expensive renders.
+        if now-cache.start<120000000 {return false}
+        let dt=now-cache.last
+        if cache.elapsed<cache.preroll {
+            // Spend at most three solver ticks per frame behind the still.
+            cache.elapsed+=50000000
+        } else {
+            if dt<30000000 {return false}
+            cache.elapsed+=if cache.preroll>0 && dt>50000000 {50000000} else {dt}
+        }
+    }
+    cache.last=now
+    let time=gallery_time(name)+(cache.elapsed.to_f32()-cache.preroll.to_f32())*0.000000001
     let .Some(active) = cache.active_patch else {return false}
     let sample = gallery_sample(name,time)
     if has_events(active) {
@@ -253,12 +308,12 @@ priv fn gallery_tick(mut g: Gallery, mut cache: GalleryGPU, mut gpu: Renderer, m
     cache.curves.last=(time.to_f64()*1000000000.0).to_u64()
     let plan=live_plan(active,time,sample,cache.curves)
     cache.curves.last=saved
-    if plan.tide.is_some() && cache.simulation.is_empty() &&
-        !gallery_water(mut gpu,mut cache.simulation,active,plan,sample) {return false}
     let .Some(img)=study_frame(mut gpu,cache.zero,plan,width,active.art,mut cache.simulation) else {return false}
+    if cache.elapsed<cache.preroll {Metal.release(img);return false}
     if !sh.bind_external(STUDY,.MetalTexture,img.raw,true) { Metal.release(img); return false }
     if cache.preview is .Some(old) { Metal.release(old) }
     cache.preview = .Some(img)
+    g.warming=NONE
     g.playing = g.cursor
     true
 }
@@ -388,6 +443,13 @@ priv fn example_hint(name: str) -> str {
         "Cardinal" => "Tool calls"
         "After Hours" => "SVG + audio"
         "Night Swim" => "Touch + bass + treble"
+        "Ink Bloom" => "Bass + touch"
+        "Incense" => "Typing + touch"
+        "Caldera" => "CPU + touch"
+        "Deep End" => "Orbit + bass"
+        "After Rain" => "Bass + raindrops"
+        "Moonwater" => "Touch + treble"
+        "Last Light" => "Bass + waves"
         "Crossfade" => "MIDI faders + pad"
         "Fireworks" => "Beat + treble"
         "Weather" => "CPU + GPU"

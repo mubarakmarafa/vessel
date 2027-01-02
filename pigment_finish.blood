@@ -1,0 +1,174 @@
+namespace vessel
+
+priv fn pigment_finish() -> str {
+    """
+float4 pigmentAt(texture2d<float> src,float2 uv) {return src.sample(edge,uv,level(0));}
+// A thin specular rim at the turning point of an illuminated layer.
+// Widen across a steep gradient to integrate over the pixel footprint.
+float4 glint(float4 q,float4 gradient,float4 centre) {
+    float4 width=.003+.033*centre+.47*gradient;
+    float4 t=(q-centre)/width;
+    return exp(-t*t)*(.003+.028*centre)/width;
+}
+// An oblique key grazes the folds. Integrate attenuation and neighbouring
+// shadow independently for the two plumes and their finer suspensions.
+struct Fold {
+    float4 height,peaks,light,gradient,dx,dy;
+};
+Fold washFolds(texture2d<float> src,float2 uv,float2 pixel,float4 q,float4 x,float4 y) {
+    float4 height=0.,exposure=0.;
+    for(int i=1;i<=5;++i) {
+        float2 s=uv-float2(.46,1.)*pixel*float(i*i)*1.69;
+        float4 layer=pigmentAt(src,s);
+        height+=max(0.,q-layer);
+        exposure+=layer;
+    }
+    float4 a=pigmentAt(src,uv+pixel*X*4.),b=pigmentAt(src,uv-pixel*X*4.);
+    float4 c=pigmentAt(src,uv+pixel*Y*4.),d=pigmentAt(src,uv-pixel*Y*4.);
+    float4 nearby=a+b+c+d;
+    float4 peaks=max(0.,q-.25*nearby);
+    float4 light=exp(-exposure*1.42);
+    float4 gradient=sqrt(x*x+y*y);
+    return {height,peaks,light,gradient,.25*(a-b),.25*(c-d)};
+}
+
+float3 inkLight(Fold fold,float4 q,float4 x,float4 y,float3 cool,float3 warm,constant Sea& f) {
+    float4 peaks=fold.peaks, height=fold.height, gradient=fold.gradient;
+    float4 density=1.-exp(-3.1*max(0.,q-.004));
+    float4 dx=fold.dx,dy=fold.dy;
+    float4 spread=sqrt(dx*dx+dy*dy);
+    float4 angle=(.49*dx+.87*dy)/(spread+.014);
+    float4 grazing=saturate((gradient*2.1+spread*2.7+peaks*3.3)/(q+.085));
+    float4 facing=saturate(.46+.71*angle);
+    float4 exposure=fold.light;
+    float4 ridge=peaks/(q+.061);
+    float4 core=smoothstep(.14,.59,q);
+    float4 broad=density*(.013+.21*exposure+.56*height)+core*(.36+.39*facing);
+    float4 sheen=(.34+.66*facing)*grazing+.16*height+.45*ridge;
+    sheen*=smoothstep(.002,.078,q);
+
+    // Fine highlights are strongest along the illuminated side of a
+    // thin fold. Overlying material absorbs the far side.
+    float4 adjacent=q.zwxy+.26*q.yxwz;
+    float4 target=float4(.168,.17,.127,.091)+.27*adjacent+.056*(facing-.38);
+    float4 grad=gradient+.27*(gradient.zwxy+.26*gradient.yxwz);
+    float4 film=glint(q,grad,target);
+    float4 caustic=glint(q,grad,.11+.73*target+.083*height);
+    float4 aperture=saturate(.71*angle+.1+1.24*(height-.14));
+    float4 bright=(film*aperture+.52*caustic*(1.-facing))*saturate(grazing+.84*height);
+    float4 crisp=4.7*ridge*smoothstep(.02,.139,q);
+    // Avoid counting several parallel shoulders of a dense sheet.
+    float2 normal=(dx.xy*dx.zw+dy.xy*dy.zw)/(spread.xy*spread.zw+.000283);
+    float2 seam=1.-smoothstep(.37,.96,abs(normal));
+    float4 cut=float4(.45+.55*seam,.65+.35*seam);
+    // A curl brings the local normal back towards the key before the
+    // surrounding sheet. Small changes in that angle pick out bright tips.
+    float4 local=(.49*x+.87*y)/(gradient+.013);
+    float4 tilt=saturate((local-angle)*3.09);
+    float4 spark=tilt*tilt*smoothstep(.012,.141,q)*saturate(.34*grazing+1.35*ridge);
+    float4 loose=glint(q,grad,.064+.086*adjacent+.049*height);
+    float4 lit=loose*smoothstep(.018,.246,height+.55*grazing)*saturate((angle-.11)*2.7);
+    float4 surface=(.58+.42*smoothstep(.013,.127,peaks+gradient))*smoothstep(.015,.14,q);
+    float4 filmLight=exp(-2.6*q.yxwz-2.06*q.wzyx);
+    float4 crestLight=(.61*sheen+1.14*bright*surface+.32*crisp+.42*lit)*cut;
+    crestLight*=.51+.49*filmLight;
+    float4 fine=glint(q,grad,.22+.127*adjacent-.069*angle);
+    float4 fibre=fine*smoothstep(.13,.56,abs(angle))*saturate(.21+.8*height)*(.26+.74*cut);
+    float4 crease=f.detail.y*(crestLight+.82*spark+1.96*fibre);
+    float3 azure=pow(cool,float3(3.69)), copper=pow(warm,float3(3.3));
+    float3 ice=mix(pow(cool,float3(1.62)),float3(f.dye.z),.107);
+    float3 fire=pow(warm,float3(1.46))*float3(1.17,1.21,.98);
+    float3 blueWash=azure*(.93*broad.x+1.16*broad.z)+ice*(.72*crease.x+1.21*crease.z);
+    float3 redWash=copper*(1.08*broad.y+1.37*broad.w)+fire*(.64*crease.y+1.44*crease.w);
+    redWash+=fire*(core.w*core.w+.42*core.y*core.y)*(.33+.23*facing.w);
+
+    // Order translucent folds by local height and direction to the key.
+    float2 mass=q.xy+.79*q.zw*smoothstep(.013,.12,q.zw);
+    float2 depth=.49*q.xy+.84*q.zw+.13*height.zw+.089*angle.zw;
+    float front=smoothstep(-.129,.129,depth.x-depth.y);
+    float2 through=exp(-14.2*mass);
+    float2 visible=mix(through.yx,float2(1.),float2(front,1.-front));
+    visible*=1.-smoothstep(.18,.47,mass.yx)*(1.-smoothstep(.023,.18,mass));
+    float3 body=blueWash*visible.x+redWash*visible.y;
+    float2 crest=(crease.zw+.63*crease.xy)*(.26+.74*visible);
+    float contact=dot(crest,density.yx+.67*density.wz);
+    float sheenAtCrossing=.246*(density.x*density.w+density.y*density.z+.54*density.z*density.w);
+    float contactLight=.21+.79*smoothstep(.025,.218,min(mass.x,mass.y));
+    float shine=contactLight*(sheenAtCrossing+contact*(.82+1.66*max(crest.x,crest.y)))+.39*dot(crease*crease,crease);
+    float4 pinpoint=glint(q,grad,target*.67)*facing*(.37+.63*surface)*filmLight;
+    float2 glints=pinpoint.zw*visible*saturate(height.zw+grazing.zw);
+    shine+=dot(glints,density.yx+.44*density.wz)*1.95*f.detail.y*contactLight;
+    float2 tips=(bright.zw*surface.zw+.61*ridge.zw+.53*spark.zw+.27*lit.zw+.47*fibre.zw)*visible*smoothstep(.026,.142,q.zw);
+    shine+=dot(tips,density.yx+density.wz)*2.17*f.detail.y;
+    return body+float3(.93,.96,1.)*f.dye.z*(shine/(1.+.21*shine));
+}
+
+// Scattering is strongest in the thin turned edges. The warmer air
+// between them gives the separate veils a faint common penumbra.
+float3 smokeLight(Fold fold,float4 q,float2 uv,float3 dye,constant Sea& f,thread float& alpha) {
+    float reach=length((uv-nozzleAt(f,false).q)*frameScale);
+    float far=smoothstep(.12,.47,reach);
+    float4 weight=float4(.44+.032*far,.078*far,.42,.32+.158*far);
+    float4 density=1.-exp(-1.97*q);
+    float4 slope=saturate((fold.gradient*3.4+fold.peaks*1.4)/(q+.22));
+    float4 gleam=(slope+.14*fold.height)*smoothstep(.008,.16,q);
+    float scatter=dot(density*(.158+.32*fold.light),weight)*(.92+.76*far);
+    scatter+=.034*far*sqrt(max(0.f,q.w));
+    float rim=dot(gleam*(.53+.62*fold.light),weight)*f.detail.y;
+    rim+=far*.084*dot(weight,fold.height)*f.detail.y;
+    float2 ridge=sqrt(fold.dx.yw*fold.dx.yw+fold.dy.yw*fold.dy.yw);
+    float2 shoulder=ridge/(q.yw+.079);
+    float2 facing=saturate(.53+.71*(.53*fold.dx.yw+.85*fold.dy.yw)/(ridge+.005));
+    float2 centre=float2(.077,.034)+.039*fold.height.yw+.012*facing;
+    float2 width=.0036+.56*ridge;
+    float2 tipLight=(q.yw-centre)/width;
+    float2 threadLight=exp(-tipLight*tipLight)*(.0043/width)*saturate(11.*shoulder)*(.34+.73*facing);
+    rim+=far*f.detail.y*dot(shoulder*(.17+.83*facing)+threadLight,float2(.12,.222));
+    // Through the broad fan a turning shoulder scatters a faint,
+    // narrow rim. It vanishes into the bright central plume.
+    float2 surface=float2(.11,.076)+.037*fold.height.zw;
+    float2 turn=glint(q,fold.gradient,float4(1.,1.,surface)).zw;
+    float2 thin=smoothstep(.00062,.00564,fold.gradient.zw);
+    float2 sun=(.681*fold.dx.zw+.732*fold.dy.zw)/(fold.gradient.zw+.0027);
+    float2 lit=.13+.89*smoothstep(-.285,.517,sun);
+    rim+=far*f.detail.y*dot(turn*thin*lit,float2(.191,.237))*exp(-1.97*q.x);
+    float core=(1.-smoothstep(.032,.216,reach))*dot(density,weight);
+    float tip=.28*dot(fold.peaks,weight);
+    float3 silk=pow(dye,float3(3.52))*scatter;
+    float3 pale=dye*dye*(rim+.58*core+tip);
+    alpha=1.-exp(-3.5*dot(q,weight)-.58*rim);
+    return silk+pale+float3(1.,.82,1.)*f.dye.z*(.77*rim*rim+.42*core*core);
+}
+
+float3 shadeWash(texture2d<float> src, float2 uv, float4 q, float3 dy,constant Sea& f,thread float& alpha) {
+    float2 stepUV=float2(1./src.get_width(),1./src.get_height());
+    float4 x=pigmentAt(src,uv+stepUV*X)-pigmentAt(src,uv-stepUV*X);
+    float4 y=pigmentAt(src,uv+stepUV*Y)-pigmentAt(src,uv-stepUV*Y);
+    Fold fold=washFolds(src,uv,stepUV,q,x,y);
+    if(f.jet.w==1) return smokeLight(fold,q,uv,dy,f,alpha);
+    float3 b=fluidHue(f.dye.xyz+float3(f.detail.x/360.,0,0));
+    alpha=1.-exp(-3.9*dot(q,float4(1.,1.,.83,.83)));
+    return inkLight(fold,q,x,y,dy,b,f);
+}
+
+kernel void jetColour(READ(src,0),READ(flow,1),WRITE(dst,2),READ(stone,3),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float4 q=pigmentAt(src,uv);
+    float3 dye=fluidHue(f.dye.xyz);
+    float alpha=1.;
+    bool lava=f.jet.w==2;
+    float3 c=lava?molten(stone,uv,dye,f,p):shadeWash(src,uv,q,dye,f,alpha);
+    if(!lava && f.detail.z==1.) {
+        float3 paper=float3(.97,.908,.81);
+        c=mix(paper,c*(.93/(.7+max(c.r,max(c.g,c.b)))),alpha);
+    } else if(!lava && f.detail.z==0.) {
+        c+=float3(.0006,.0011,.0028)+(.002+.002*q.z)*dye;
+    }
+    if(lava || f.detail.z!=2.) {
+        alpha=1.;
+        c*=1.04-.91*l2(uv-.5);
+    }
+    dst.write(float4(max(c,0.),alpha),p);
+}
+"""
+}

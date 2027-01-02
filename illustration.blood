@@ -72,11 +72,11 @@ priv fn stroke_source(path:InkPath) -> str {
 """
 }
 
-priv fn make_tile(p:Patch,id:u64,live:Signals) -> Option<ArtTile> {
+priv fn make_tile(p:Patch,id:u64,live:Signals,view:Settings) -> Option<ArtTile> {
     let index=art_leaf(p,id)
     if index==NONE {return .None}
     let n=p.nodes[index]
-    let tile=ArtTile {camera:extra(p,p.active),kind:n.kind,detail:n.detail,opacity:driven(p,n,live)*0.01}
+    let tile=ArtTile {camera:view.clone(),kind:n.kind,detail:n.detail,opacity:driven(p,n,live)*0.01}
     if index!=id {tile.motion=art_motion(p,id,live)}
     if n.kind==PATH_LIGHTS {
         if n.src>=p.nodes.len() || p.nodes[n.src].kind!=SVG_PATH {return .None}
@@ -98,14 +98,14 @@ priv fn make_tile(p:Patch,id:u64,live:Signals) -> Option<ArtTile> {
 
 // Only the foreground can be folded directly into its parent. An arbitrary
 // sub-composite has its own opacity and must be resolved in isolation.
-priv fn art_stack(p:Patch,root:u64,live:Signals) -> Vec<ArtTile> {
+priv fn art_stack(p:Patch,root:u64,live:Signals,view:Settings) -> Vec<ArtTile> {
     let reverse:Vec<ArtTile>=[]
     let id=root
     for _ in 0..ART_LAYER_LIMIT {
         if id>=p.nodes.len() {return []}
         let n=p.nodes[id]
         if n.kind!=COMPOSITE {
-            let .Some(tile)=make_tile(p,id,live) else {return []}
+            let .Some(tile)=make_tile(p,id,live,view) else {return []}
             let order:Vec<ArtTile>=[move tile]
             while reverse.try_pop() is .Some(over) { order.push(move over) }
             return move order
@@ -113,7 +113,7 @@ priv fn art_stack(p:Patch,root:u64,live:Signals) -> Vec<ArtTile> {
         // Crossfade needs both complete textures, including transparent
         // pixels beyond the front image. The batched artwork pass skips them.
         if n.detail==5 {return []}
-        let .Some(front)=make_tile(p,n.field,live) else {return []}
+        let .Some(front)=make_tile(p,n.field,live,view) else {return []}
         front.amount=driven(p,n,live)*0.01
         front.blend=n.detail
         reverse.push(move front)

@@ -1,0 +1,164 @@
+namespace vessel
+
+priv fn basin_pool() -> str {
+    """
+// A refracted mesh focuses sunlight on the pool bottom. Summing folded
+// triangles gives real caustics that bend around a wake or a fingertip.
+struct SunHit {
+    float4 p [[position]];
+    float scale;
+};
+float2 floorHit(float2 pos,texture2d<float> sea,texture2d<float> normal,constant Sea& f) {
+    float2 a=sea.sample(tile,pos/tideLength,level(.82)).yz*f.material.x;
+    float2 b=normal.sample(edge,pond(pos),level(.0)).yz*f.material.w;
+    float2 v=.75*a+.18*b*rsqrt(1.+72.*dot(b,b));
+    return pos-min(1.6f,.51+.67*f.water.w)*v/(1.+dot(v,v));
+}
+vertex SunHit poolRay(uint id [[vertex_id]],READ(sea,0),READ(normal,1),SEA) {
+    float2 q=float2(id%256,id/256)/255.-.5;
+    float2 pos=q*9.2+pondCentre;
+    float2 hit=floorHit(pos,sea,normal,f);
+    float d=.0176;
+    float2 a=floorHit(pos+X*d,sea,normal,f)-floorHit(pos-X*d,sea,normal,f);
+    float2 b=floorHit(pos+Y*d,sea,normal,f)-floorHit(pos-Y*d,sea,normal,f);
+    float jacobian=(a.x*b.y-b.x*a.y)/(4.*d*d);
+    return {float4((hit-pondCentre)*float2(1,-1)*.25,0,1),jacobian};
+}
+fragment half4 poolFocus(SunHit hit [[stage_in]]) {
+    return half4(half(rsqrt(.016+hit.scale*hit.scale)),0,0,0);
+}
+float3 tileColour(float2 p,float sunlight,float3 tint,constant Sea &f) {
+    float2 g=spin2(p,.24)*float2(2.28,2.58)/(.64+.38*f.banks.x);
+    float2 within=fract(g);
+    float2 x=abs(within-.5);
+    float seam=max(x.x,x.y);
+    float tile=.8+.37*n2(floor(g)+float2(.14,0));
+    float grout=smoothstep(.476,.49,seam);
+    float edgeShade=smoothstep(.452,.477,seam);
+    float sparkle=.7+.3*n2(g*33.);
+    float3 porcelain=tint*(.14+.26*tile)+float3(.021,.068,.08);
+    float3 sun=float3(.132,.173,.118)*sunlight;
+    float3 painted=mix(porcelain*(.92+.08*sparkle),float3(.035,.037,.013),.85*grout);
+    return (painted+sun*(.68+.23*tile))*(1.-.14*edgeShade);
+}
+// Approximate the visible capillary front as the envelope of circles
+// emitted along the moving contact. Evaluate the continuous swept segment
+// between samples so highlights turn with the object without a chain of dots.
+float4 shoulders(SurfaceSample s,constant Sea& f) {
+    int count=int(f.recent.w);
+    if(count<2 || f.material.w==0.)return 0.;
+    float4 a=float4(f.recent.xyz,0.);
+    float distance=1000.,weight=0.,age=0.;
+    float2 pos=s.xz;
+    float base=f.body.x*.59;
+    float2 normal=float2(0.);
+    for(int j=0;j<count;++j) {
+        float4 b=f.shoulders[j];
+        float2 delta=b.xy-a.xy, offset=pos-a.xy;
+        float wave=.53*(b.w-a.w);
+        float radius=base+.53*a.w;
+        float slope=max(1e-8f,l2(delta)-wave*wave);
+        float u=saturate((dot(offset,delta)+radius*wave)/slope);
+        float gap=length(offset-u*delta)-(radius+u*wave);
+        if(gap<distance) {
+            distance=gap;
+            normal=(offset-u*delta)*rsqrt(l2(offset-u*delta)+.000001);
+            age=mix(a.w,b.w,u);
+            weight=mix(a.z,b.z,u)*smoothstep(wave*wave,4.7*wave*wave+1e-7,l2(delta));
+        }
+        a=b;
+    }
+    if(weight<=0. || abs(distance)>.31)return 0.;
+    float fall=(1.-smoothstep(.085,.78,age))*weight*saturate(f.material.w);
+    float2 w=pos+float2(.26,.23)*s.fine+.021*s.ripple.yz;
+    float ripple=n2(w*9.+s.t*.33)-.5;
+    float fibre=n2(w*float2(19.,30.)-s.t*.37)-.5;
+    float crest=distance+.024*ripple+.088*s.fine.y+.071*s.ripple.x;
+    float swell=ripple*(.27+.44*age)+.18*s.fine.x;
+    float inner=crest+.030+age*(.133+swell*.23)+.023*fibre;
+    float far=crest-.023-age*.088+.022*fibre;
+    float variation=saturate(.44+1.2*ripple+.51*fibre+1.09*s.fine.x-.21*normal.x);
+    float p=.0069+saturate(variation)*.004;
+    float leading=gauss(crest/p);
+    float curl=.57*gauss(inner/(1.43*p))*(1.-smoothstep(.43,.69,age));
+    float outer=.28*gauss(far/p)*saturate(1.-2.*fibre);
+    float light=(leading+outer)*(.127+1.013*variation*variation)+curl*(.39-.72*fibre);
+    float dark=gauss((crest-.017)/.015)+.6*gauss((inner+.017)/.016);
+    // The reflection splits in a turbulent wake before re-forming on
+    // the outside crest. Preserve a simple V silhouette at a distance.
+    float flecks=smoothstep(.43,.68,n2(w*float2(80.,345.)-.33*s.t+.7*fibre));
+    float shear=(1.-smoothstep(.08,.38,age))*(1.-smoothstep(.02,.13,abs(crest)));
+    light*=mix(1.,.15+1.02*flecks,shear);
+    float2 refraction=normal*((1.6*leading+curl+outer)-dark)*.042;
+    return float4(light,dark,refraction)*fall;
+}
+float3 swimmingPool(SurfaceSample s,constant Sea& f,texture2d<float> rays) {
+    float2 uv=s.uv;
+    float rough=f.material.y;
+    float3 water=s.tint;
+    float depth=.4+.68*f.water.w;
+    float2 pos=s.xz;
+    float2 wake=s.ripple.yz*rsqrt(1.+dot(s.ripple.yz,s.ripple.yz)*20.6);
+    float4 ridges=shoulders(s,f);
+    float2 warp=s.fine+wake*.69+ridges.zw;
+    float2 facet=warp+.054*(n2(61.*s.xz+.41*s.t)-.51)*smoothstep(.06,.19,length(s.ripple.yz));
+    float trail=smoothstep(.03,.19,length(s.ripple.yz));
+    float2 floorPos=pos+warp*depth*.57;
+    floorPos.y+=s.ripple.x*.41;
+    float2 u=(floorPos-pondCentre)/8.+.5;
+    float k=.78*rays.sample(edge,u,level(.36+rough*1.75)).x+.22*rays.sample(edge,u,level(1.8+rough*1.35)).x;
+    float caustics=min(6.7f,k)*f.lamp.z;
+    float2 window=spin2(floorPos-pondCentre,-.28+.24*f.sky.z);
+    float x=window.x*.5+window.y*.127;
+    float y=window.y*.74-window.x*.24;
+    float strip=min(abs(x+.57),abs(x-1.25));
+    float pattern=smoothstep(.12,.16,strip)*smoothstep(.07,.124,abs(y+.79));
+    float day=saturate(f.sky.y);
+    float sunlight=pattern*day;
+    float3 floor=tileColour(floorPos,sunlight,water,f);
+    float3 absorb=exp(-depth*(float3(1.38,.84,.7)-water*.32));
+    float3 radiance=absorb*floor*(.084+.066*sunlight+.005*day);
+    caustics=mix(caustics,min(1.28f,caustics),.96*trail);
+    float curve=caustics*(.09+.52*caustics*sqrt(caustics));
+    float3 beam=mix(float3(.28,.64,.65),float3(2.95,1.61,.76),sunlight);
+    radiance+=(.004+.125*sunlight)*curve*absorb*beam;
+    radiance+=max(.0f,caustics-1.12)*float3(.094,.040,.011)*absorb*(.17+.83*sunlight);
+    if(f.body.x>.0) {
+        float2 d=floorPos-f.bodyPath.zw-float2(.25,.5)*depth*.48;
+        float shadow=1.-smoothstep(.90,1.36,length(d)/f.body.x);
+        radiance*=1.-.87*shadow;
+    }
+    float3 v=normalize(float3(-.06,.67+.13*uv.y,.74));
+    float3 sky=water*.004+float3(.039,.047,.081)*day;
+    float2 high=pos+warp*(2.8+1.8*(1.-uv.y));
+    float2 rot=spin2(high-pondCentre,f.sky.z*.28);
+    float glass=fract(.32*rot.x+.26*rot.y+.5);
+    float slat=smoothstep(.02,.11,glass)*(1.-smoothstep(.59,.68,glass));
+    sky+=float3(.29,.36,.25)*slat*(1.-smoothstep(-1.5,.84,rot.y))*day;
+    float3 sun=normalize(float3(.68*sin(f.sky.z)-.14,.47,-.91));
+    float3 h=normalize(sun+v);
+    float spec=.41*pow(saturate(dot(h,normalize(float3(-facet.x,1.,-facet.y)))),mix(4800.,440.,rough*rough));
+    float fresnel=.023+.93*pow(1.-saturate(dot(normalize(float3(-facet.x,1.,-facet.y)),v)),5.);
+    float3 glitter=(fresnel*sky*.74+spec*float3(.91,.83,.76)*day)*f.material.z;
+    float response=smoothstep(.019,.14,length(s.ripple.yz));
+    float etched=n2(s.xz*float2(69.,83.)+s.t*.13);
+    float wavelet=gauss((facet.y-.47*facet.x+.074)/.014);
+    float foil=gauss((facet.x+.41*facet.y-.093)/.013);
+    float3 lines=float3(.199,.173,.101)*(wavelet+.63*foil)*(.08+.48*etched);
+    float sheen=gauss((facet.y-.91*facet.x-.11)/.021);
+    lines+=float3(.012,.03,.034)*sheen;
+    // Short, separate glints in the wake. Continuous high-contrast
+    // reflections here otherwise streak across the dark window beams.
+    float breakup=smoothstep(.37,.68,n2(s.xz*float2(51.,141.)+7.*s.slope+.43*s.t));
+    float temper=mix(1.,.17+.83*breakup,trail*(1.-.7*sunlight));
+    float3 c=radiance+glitter*temper+s.lamp*(.025+.033*caustics)+lines*response*day*f.material.z*temper;
+    c+=.008*water*(.32+.58*day);
+    float contact=smoothstep(.96,1.54,length(pos-f.bodyPath.zw)/max(.003f,f.body.x));
+    c*=1.-contact*.64*saturate(ridges.y);
+    c+=mix(float3(.17,.39,.42),float3(.86,.71,.44),.41+.58*sunlight)*ridges.x*f.material.z*day*contact;
+    float d2=dot(uv-.5,uv-.5);
+    c*=1.05-.93*d2;
+    return c;
+}
+"""
+}

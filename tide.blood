@@ -3,13 +3,19 @@ namespace vessel
 // Water sources expose a texture and can also pass the underlying simulation
 // to a later stage. Only direct links carry field data. A colour grade, for
 // example, operates on pixels and cannot be used as a velocity field.
-priv fn water_kind(k:u64) -> bool {k>=PLANKTON && k<=PARTICLE_ADVECTION}
+priv fn water_kind(k:u64) -> bool {k>=PLANKTON && k<=LAVA_FLOW}
 priv fn water_pair(k:u64) -> bool {k==FLUID_FLOW || k==PARTICLE_ADVECTION || k==PLANKTON}
 priv fn tide_accepts(from:u64,to:u64,field:bool) -> bool {
+    if field && fluid_node(to) {return trim_input(from)}
     if field {return water_pair(to) && source_kind(from)}
     if to==FLUID_FLOW {return source_kind(from)}
-    if to==PLANKTON {return source_kind(from) || (water_kind(from) && from!=PLANKTON)}
-    water_kind(from) && from!=PLANKTON && from<to
+    if to==PLANKTON && source_kind(from) {return true}
+    if !water_kind(from) {return false}
+    if pigment_stage(to) {
+        return from==FLUID_FLOW || from==OBJECT_WAKE || (from==FLUID_EMITTER && to!=FLUID_EMITTER)
+    }
+    if pigment_stage(from) || (to==PLANKTON && from>=WATER_ENVIRONMENT) {return false}
+    water_order(from)<water_order(to)
 }
 
 // Physics in surface metres (X,Z). Input has a
@@ -41,22 +47,43 @@ priv struct TideProgram {
     afterglow:f32=1.0
     density:f32=1.0
     shimmer:f32=0.0
+    jet:Jet=Jet {}
+    basin:Basin=Basin {}
+    body:ContactBody=ContactBody {}
+    rain:Shower=Shower {}
+    sky_time:f32= -1.0
+    stars:f32=0.0
 }
 
 priv fn tide_program(p:Patch,id:u64,live:Signals,view:Settings) -> TideProgram {
     let t=TideProgram {node:id,stage:p.nodes[id].kind,time:live.seconds,
         pitch:clamp(-0.316-view.rx*RAD,-1.44,0.15),yaw:0.392+view.ry*RAD,
         tangent:clamp(0.56/std.f32.exp2(view.z),0.21,0.95)}
+    fluid_defaults(mut t)
+    let environment=false
     let current=id
     // Each optional stage can occur only once. Consuming an upstream
     // field adds no intermediate full-screen draw or CPU particle copy.
-    for _ in 0..5 {
+    for _ in 0..12 {
         let n=p.nodes[current]
         let value=driven(p,n,live)*0.01
-        if n.kind==PLANKTON {t.gain=value}
+        // Adding a finishing material or lamp must not silently turn a
+        // standalone shower into an ocean. A wired environment always wins.
+        if basin_stage(t.stage) && !environment {
+            if n.kind==OBJECT_WAKE {t.basin.mode=1}
+            if n.kind==RAINFALL {t.basin.mode=3}
+            if n.kind==WATER_ENVIRONMENT || n.kind==RAINFALL || n.kind==OBJECT_WAKE {environment=true}
+        }
+        if fluid_node(n.kind) {fluid_read(mut t,p,current,live,value)}
+        if n.kind==PLANKTON {
+            t.gain=value
+            t.sky_time=medium_input(p,unpack(n.rotation),live,-1.0)
+            t.stars=clamp(medium_input(p,unpack(n.selection),live,0.0),0.0,1.0)
+        }
         if n.kind==AGITATION {t.sensitivity=value}
-        if n.kind==BIOLUMINESCENCE {t.afterglow=value}
+        if n.kind==BIOLUMINESCENCE {t.afterglow=value;t.basin.living=true}
         if n.kind==PARTICLE_ADVECTION {
+            t.basin.cells=true
             t.density=value
             t.shimmer=clamp(medium_input(p,n.field,live,0.0),0.0,1.0)
         }
@@ -71,26 +98,55 @@ priv fn tide_program(p:Patch,id:u64,live:Signals,view:Settings) -> TideProgram {
         if n.src==NONE {break}
         current=n.src
     }
+    if t.basin.mode==4 && basin_stage(t.stage) {
+        t.gain=if t.basin.living {t.basin.bloom} else {0.0}
+    }
     t
 }
 
-// Follow only passes with an unambiguous inverse mapping. For a mixed
-// image inputs still work, but a drag controls the camera as usual.
-priv fn sea_source(p:Patch,id:u64) -> u64 {
+priv fn tide_cove(t:TideProgram) -> bool {t.stage==PLANKTON || (basin_stage(t.stage) && t.basin.mode==4)}
+
+// The unwarped background owns the gesture. Use the same selected slot
+// and camera as texture_plan, including the pose captured by a Switcher.
+// An opaque replacement, an alpha stack or a warp can hide or move the
+// surface, so leave those gestures to the camera.
+priv fn sea_surface(p:Patch,id:u64,live:Signals=Signals {},clock:CurveClock=CurveClock {}) -> Option<TideProgram> {
     let next=id
+    let view=extra(p,id)
     for _ in 0..p.nodes.len() {
         if next>=p.nodes.len() {break}
         let n=p.nodes[next]
-        if water_kind(n.kind) {return next}
+        if water_kind(n.kind) {return .Some(tide_program(p,next,live,view))}
+        if n.kind==SWITCHER {
+            let slot=selected_scene(p,next,live,clock)
+            if slot==NONE {break}
+            view=switch_view(p,next,slot,view)
+            next=unpack(bank_at(p,next).bank[slot])
+            continue
+        }
+        if n.kind==COMPOSITE {
+            if n.src==NONE {next=n.field;continue}
+            if n.field!=NONE && (n.detail==0 || (n.detail==5 && driven(p,n,live)>=100.0)) {break}
+            next=n.src
+            continue
+        }
         if n.kind!=OUTPUT && n.kind!=GLARE && n.kind!=VIGNETTE && n.kind!=GRAIN &&
            n.kind!=COLOUR && n.kind!=ASPECT && n.kind!=BLUR && n.kind!=GRADIENT_MAP &&
            n.kind!=EXPOSURE {break}
         next=n.src
     }
-    NONE
+    .None
 }
 
-priv fn touches_sea(p:Patch,id:u64) -> bool {sea_source(p,id)!=NONE}
+// Follow the background only. Foreground currents keep swimming while
+// the user stirs, even if a water node also feeds another branch.
+priv fn apply_contact(mut plan:Plan,touch:TideTouch) {
+    if plan.tide is .Some(tide) && tide.node==touch.source {
+        plan.tide=.Some(TideProgram {touch,..tide})
+    } else if plan.branches.len()==2 {
+        apply_contact(mut plan.branches[0],touch)
+    }
+}
 
 priv fn tide_uv(p:Point,w:f32,h:f32,span:f32) -> Point {
     point(0.5+(p.x-w*0.5)/span,0.5+1.6*(p.y-h*0.5)/span)
@@ -107,15 +163,11 @@ priv fn tide_card_uv(s:State,p:Point) -> Point {
 }
 
 priv fn tide_begin(mut s:State,uv:Point,surface:u8) -> bool {
-    let t=extra(s.patch,s.patch.active)
-    let id=sea_source(s.patch,s.patch.active)
-    if id==NONE {return false}
-    let camera=TideProgram {stage:s.patch.nodes[id].kind,pitch:clamp(-0.316-t.rx*RAD,-1.44,0.15),yaw:0.392+t.ry*RAD,
-        tangent:clamp(0.56/std.f32.exp2(t.z),0.21,0.95)}
+    let .Some(camera)=sea_surface(s.patch,s.patch.active,s.live,s.curves) else {return false}
     let xz=tide_ray(camera,uv)
     if std.f32.abs(xz.x)>5.7 || std.f32.abs(xz.y+5.2)>5.7 {return false}
     let serial=if s.touch.serial==4294967295 {1u32} else {s.touch.serial+1}
-    s.touch=TideTouch {serial,source:id,output:s.patch.active,down:true,start:uv,pos:uv}
+    s.touch=TideTouch {serial,source:camera.node,output:s.patch.active,down:true,start:uv,pos:uv}
     s.framing=FrameDrag {surface}
     s.action=.Stir
     true
@@ -136,8 +188,9 @@ priv fn tide_travel(mut s:State,uv:Point,end:bool) {
 priv fn finish_contact(mut s:State,gpu:Renderer) {
     if s.touch.source==NONE || s.touch.down {return}
     let id=s.touch.source
-    if s.patch.active==s.touch.output && sea_source(s.patch,s.patch.active)==id {
+    if s.patch.active==s.touch.output && sea_surface(s.patch,s.patch.active,s.live,s.curves) is .Some(target) && target.node==id {
         for h in gpu.trails {
+            if h.slot==id && h.pigment is .Some(jet) && jet.clock.serial!=s.touch.serial {return}
             if h.slot==id && h.water is .Some(water) && water.state.serial!=s.touch.serial {return}
         }
     }
@@ -145,7 +198,8 @@ priv fn finish_contact(mut s:State,gpu:Renderer) {
 }
 
 priv fn tide_ray(cam:TideProgram,uv:Point) -> Point {
-    if cam.stage!=PLANKTON {return point((uv.x-0.5)*6.4,(uv.y-0.5)*4.0-3.1)}
+    if fluid_node(cam.stage) && !tide_cove(cam) {return basin_coord(cam.basin.mode,uv)}
+    if !tide_cove(cam) {return point((uv.x-0.5)*6.4,(uv.y-0.5)*4.0-3.1)}
     let x=(2.0*uv.x-1.0)*1.6*cam.tangent
     let y=(1.0-2.0*uv.y)*cam.tangent
     let dy=std.f32.sin(cam.pitch)+y*std.f32.cos(cam.pitch)
@@ -157,9 +211,16 @@ priv fn tide_ray(cam:TideProgram,uv:Point) -> Point {
     point((sy*forward+cy*x)*d,(-cy*forward+sy*x)*d)
 }
 
-priv fn tide_route(phase:f32) -> Point {
+// Both circuits close at the same phase. A strong strike carries the
+// swimmer farther into the bay without jumping to a new angular position.
+priv fn tide_route(phase:f32,reach:f32) -> Point {
     let a=6.2831853*phase
-    point(0.78+0.96*std.f32.cos(a)+0.09*std.f32.sin(3.0*a),-2.77+0.81*std.f32.sin(a)-0.17*std.f32.cos(a))
+    let c=std.f32.cos(a)
+    let s=std.f32.sin(a)
+    let bend=std.f32.sin(3.0*a)
+    let inner=point(0.78+0.96*c+0.09*bend,-2.77+0.81*s-0.17*c)
+    let outer=point(1.40+2.04*c-0.45*s+0.20*bend,-3.36+1.54*s+0.48*c+0.23*std.f32.sin(2.0*a))
+    point(inner.x+(outer.x-inner.x)*reach,inner.y+(outer.y-inner.y)*reach)
 }
 
 @derive(Copy)
@@ -178,9 +239,20 @@ priv struct TideClock {
     moving:bool=false
     resume:u64=0
     held:bool=false
+    reach:f32=0.0
     where_at:Point=point(1.36,-2.36)
     depth:f32=0.0
     rings:Vec<TideRing>=[]
+    splashes:Vec<TideRing>=[]
+    next_splash:u64=0
+    shoulders:Vec<TideRing>=[]
+    next_shoulder:u64=0
+    heading:f32=0.0, last_radius:f32=0.0, phase:f32=0.0
+    body_seen:bool=false
+    body_at:Point=point(0.0,-4.6)
+    wet:f32=0.0
+    fraction:f32=0.0
+    raining:bool=false
 }
 
 priv fn tide_put(mut out:buf<f32>,i:u64,a:f32,b:f32,c:f32,d:f32) {
@@ -188,6 +260,16 @@ priv fn tide_put(mut out:buf<f32>,i:u64,a:f32,b:f32,c:f32,d:f32) {
     std.buf.set(mut out,i*4+1,b)
     std.buf.set(mut out,i*4+2,c)
     std.buf.set(mut out,i*4+3,d)
+}
+
+// Map a daily cycle to a low arc over the western ridge. Fade the
+// afterglow independently so the sun can set before the sky goes dark.
+// A missing clock and the two sides of midnight use the original night.
+priv fn tide_sun(day:f32) -> Point {
+    let h=24.0*clamp(day,0.0,1.0)
+    let warm=ease((h-4.75)/2.5)*ease((21.25-h)/3.0)
+    let arc=ease((h-5.65)/4.75)*ease((19.95-h)/4.85)
+    point(warm,0.116*arc-0.008)
 }
 
 // One copy also goes to the geometry shaders. Clip depth is Metal's [0,1].
@@ -198,23 +280,33 @@ priv fn tide_view(t:TideProgram,mut out:buf<f32>) {
     let sp=std.f32.sin(t.pitch)
     tide_put(mut out,1,0.0,1.38,0.0,t.tangent)
     tide_put(mut out,2,ca,0.0,sa,1.6)
-    tide_put(mut out,3,-sa*sp,cp,ca*sp,(t.stage-PLANKTON).to_f32())
+    tide_put(mut out,3,-sa*sp,cp,ca*sp,if tide_cove(t) {0.0} else {(t.stage-PLANKTON).to_f32()})
     tide_put(mut out,4,sa*cp,sp,-ca*cp,1.0/60.0)
     tide_put(mut out,14,t.force,t.sensitivity,t.afterglow,t.density)
-    tide_put(mut out,15,t.shimmer,0.0,0.0,0.0)
+    let sun=tide_sun(t.sky_time)
+    tide_put(mut out,15,t.shimmer,sun.x,sun.y,t.stars)
+    fluid_view(t,mut out)
 }
 
 // Smooth the *source of momentum*. The solver transports luminous cells,
 // and the ray shader never reads contact positions.
 priv fn tide_step(mut k:TideClock,t:TideProgram,mut out:buf<f32>,fresh:bool) {
     let now=k.tick.to_f32()/60.0
+    k.phase=if fresh {now*t.basin.speed} else {k.phase+t.basin.speed/60.0}
     tide_put(mut out,0,now,t.gain,(k.tick%65536).to_f32(),if fresh {1.0} else {0.0})
     let new_touch=t.touch.serial!=k.serial && t.touch.serial>0
     let hand=t.touch.down || new_touch
     // Give a released stroke time to drift before automation takes over.
     if hand {k.resume=k.tick+105}
     let active=hand || (t.sweep>=0.0 && k.tick>=k.resume)
-    let target=if hand {tide_ray(t,if new_touch && !t.touch.down {t.touch.start} else {t.touch.pos})} else if active {tide_route(t.sweep)} else {k.where_at}
+    // Follow the pressure envelope at the solver's fixed 60 Hz. A brief
+    // accent pushes out quickly, then coasts back towards the rock.
+    let push=if active && !hand {clamp(t.strike*t.force,0.0,1.0)} else {0.0}
+    k.reach+=(push-k.reach)*if push>k.reach {0.095} else {0.031}
+    let target=if hand {tide_ray(t,if new_touch && !t.touch.down {t.touch.start} else {t.touch.pos})} else if active {tide_route(t.sweep,k.reach)} else {k.where_at}
+    if active && !hand && fluid_node(t.stage) && !tide_cove(t) {
+        target=point((target.x-0.78)*1.9,(target.y+2.77)*1.49-4.6)
+    }
     target=point(clamp(target.x,-5.65,5.65),clamp(target.y,-10.75,0.35))
     if new_touch {k.where_at=tide_ray(t,t.touch.start); k.depth=0.0}
     else if active && !k.moving {k.where_at=target;k.depth=0.0}
@@ -230,8 +322,11 @@ priv fn tide_step(mut k:TideClock,t:TideProgram,mut out:buf<f32>,fresh:bool) {
     let radius=0.057+0.019*std.f32.sqrt(tip.x*tip.x+tip.y*tip.y+1.9044)
     let was=k.depth
     k.depth=clamp(was+if active {0.30} else {-0.25},0.0,1.0)
-    let hit=new_touch || (!k.held && t.strike>=0.48)
-    if t.strike>=0.48 {k.held=true} else if t.strike<0.20 {k.held=false}
+    // A direct strike can arrive one update before its smoothed force.
+    // Latch only a real impulse and rearm only after the note releases.
+    let press=t.strike>=0.48 && t.force>0.0
+    let hit=new_touch || (!k.held && press)
+    if press {k.held=true} else if t.strike<0.20 {k.held=false}
     tide_put(mut out,5,old.x,old.y,tip.x,tip.y)
     tide_put(mut out,6,radius,was*t.force,k.depth*t.force,if active {t.force} else {0.0})
     let drop=clamp(t.force*if new_touch {0.86} else {clamp(t.strike,0.0,1.0)},0.0,1.45)
@@ -245,6 +340,7 @@ priv fn tide_step(mut k:TideClock,t:TideProgram,mut out:buf<f32>,fresh:bool) {
         k.since=k.tick
         k.disturbed=true
     }
+    fluid_contact(mut k,t,mut out,fresh)
     let rest=if k.disturbed {(k.tick-k.since).to_f32()/60.0} else {100.0}
     tide_put(mut out,13,rest,0.0,0.0,0.0)
     tide_put(mut out,7,at.x,at.y,0.093,if hit {drop*0.077} else {0.0})
@@ -253,6 +349,19 @@ priv fn tide_step(mut k:TideClock,t:TideProgram,mut out:buf<f32>,fresh:bool) {
 
 priv fn tide_rings(k:TideClock,mut out:buf<f32>) {
     let now=k.tick.to_f32()/60.0
+    // The first record is the contact now. The rest preserve the bend
+    // in the wake made by that object, even while the preview is paused.
+    let count=k.shoulders.len()
+    tide_put(mut out,45,k.body_at.x,k.body_at.y,k.wet,count.to_f32())
+    for j in 0..count {
+        let sample=k.shoulders[(k.next_shoulder+count-1-j)%count]
+        tide_put(mut out,46+j,sample.at.x,sample.at.y,sample.strength,now-sample.born)
+    }
+    for j in 0..8 {
+        let drop=if j<k.splashes.len() {k.splashes[j]} else {TideRing {}}
+        let age=now-drop.born
+        tide_put(mut out,37+j,drop.at.x,drop.at.y,age,if age<0.29 {drop.strength} else {0.0})
+    }
     for j in 0..4 {
         let ring=if j<k.rings.len() {k.rings[j]} else {TideRing {}}
         let age=now-ring.born

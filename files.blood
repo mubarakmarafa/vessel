@@ -32,6 +32,8 @@ priv struct Record {
     @std.Json(omit_empty: true) metallic_map: Option<u64> = .None
     @std.Json(omit_empty: true) normal_map: Option<u64> = .None
     @std.Json(omit_empty: true) lighting: Option<u64> = .None
+    @std.Json(omit_empty: true) sky_time: Option<u64> = .None
+    @std.Json(omit_empty: true) stars: Option<u64> = .None
     @std.Json(omit_empty: true) rotation: Option<u64>
     @std.Json(omit_empty: true) selection: Option<u64>
     @std.Json(omit_empty: true) instance: Option<u64>
@@ -75,8 +77,10 @@ priv fn patch_document(p: Patch, share:bool = false) -> Document {
             trim: if n.kind == TRIM { .Some(trim_at(p,i)) } else { .None }
             // Compact in memory, semantic in the document and MCP graph.
             lighting: if n.kind==RENDER {optional_id(unpack(n.rotation))} else {.None}
-            rotation: if n.kind == PBR_TEXTURE || n.kind==RENDER { .None } else { optional_id(unpack(n.rotation)) }
-            selection: if n.kind == PBR_TEXTURE { .None } else { optional_id(unpack(n.selection)) }
+            sky_time: if n.kind==PLANKTON {optional_id(unpack(n.rotation))} else {.None}
+            stars: if n.kind==PLANKTON {optional_id(unpack(n.selection))} else {.None}
+            rotation: if n.kind == PBR_TEXTURE || n.kind==RENDER || n.kind==PLANKTON { .None } else { optional_id(unpack(n.rotation)) }
+            selection: if n.kind == PBR_TEXTURE || n.kind==PLANKTON { .None } else { optional_id(unpack(n.selection)) }
             metallic_map: if n.kind == PBR_TEXTURE { optional_id(unpack(n.rotation)) } else { .None }
             normal_map: if n.kind == PBR_TEXTURE { optional_id(unpack(n.selection)) } else { .None }
             mesh_inputs: if n.kind == SCATTER { .Some(true) } else { .None }
@@ -132,6 +136,7 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let (min_detail,max_detail) = detail_bounds(kind)
         if detail < min_detail || detail > max_detail { return .None }
         if r.settings is .Some(settings) {
+            if kind!=OUTPUT && settings.lock_framing.is_some() {return .None}
             let t = restored_settings(settings)
             if !valid_extra(kind,t) { return .None }
             set_extra(mut p,r.id,t)
@@ -172,8 +177,10 @@ priv fn decode_patch(text: str) -> Option<Patch> {
         let pbr = p.nodes[r.id].kind == PBR_TEXTURE
         if !pbr && (r.metallic_map.is_some() || r.normal_map.is_some()) { return .None }
         if p.nodes[r.id].kind!=RENDER && r.lighting.is_some() {return .None}
-        let rotation = resolve(if pbr { r.metallic_map } else if p.nodes[r.id].kind==RENDER {r.lighting} else { r.rotation })
-        let selection = resolve(if pbr { r.normal_map } else { r.selection })
+        let bay = p.nodes[r.id].kind==PLANKTON
+        if !bay && (r.sky_time.is_some() || r.stars.is_some()) {return .None}
+        let rotation = resolve(if pbr { r.metallic_map } else if bay {r.sky_time} else if p.nodes[r.id].kind==RENDER {r.lighting} else { r.rotation })
+        let selection = resolve(if pbr { r.normal_map } else if bay {r.stars} else { r.selection })
         if !mesh && (r.rotation.is_some() || r.selection.is_some()) { return .None }
         if p.nodes[r.id].kind==SWITCHER && (src!=NONE || field!=NONE) { return .None }
         if r.scenes is .Some(scenes) && !restore_scenes(mut p,r.id,scenes) { return .None }
@@ -393,6 +400,7 @@ priv fn file_dialog(mut s: State) needs { Files, DataHost, Metal, std.sys.Fs } {
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct SavedSettings {
+    @std.Json(omit_empty: true) lock_framing: Option<bool> = .None
     @std.Json(omit_empty: true) x: Option<f32> = .None
     @std.Json(omit_empty: true) y: Option<f32> = .None
     @std.Json(omit_empty: true) z: Option<f32> = .None
@@ -418,6 +426,7 @@ priv fn saved_settings(t: Settings) -> Option<SavedSettings> {
     let d = Settings {}
     if t == d { return .None }
     let out = SavedSettings {}
+    if t.lock_framing {out.lock_framing=.Some(true)}
     if t.x != d.x { out.x = .Some(t.x) }
     if t.y != d.y { out.y = .Some(t.y) }
     if t.z != d.z { out.z = .Some(t.z) }
@@ -442,6 +451,7 @@ priv fn saved_settings(t: Settings) -> Option<SavedSettings> {
 priv fn restored_settings(input: SavedSettings) -> Settings {
     let d = Settings {}
     Settings {
+        lock_framing: input.lock_framing.unwrap_or(false)
         x: input.x.unwrap_or(d.x)
         y: input.y.unwrap_or(d.y)
         z: input.z.unwrap_or(d.z)

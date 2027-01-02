@@ -56,6 +56,23 @@ priv fn output_action(mut v: ui.View<Msg>,key: str,text: str,width: f32,z: f32,s
     }
 }
 
+// Keep the existing reset, presentation and resize targets in place. The
+// framing switch shares the preview's hint strip and appears on inspection.
+priv const LOCK_W:f32=116.0
+priv fn framing_hit(n:Node,p:Point) -> bool {
+    if n.kind!=OUTPUT || n.preview==0 {return false}
+    let inset=n.x+wide(n)-GUTTER-20.0-p.x
+    let bottom=n.y+tall(n)-p.y
+    bottom>=0.0 && bottom<=FOOT && inset>=0.0 && inset<LOCK_W
+}
+priv fn framing_tip(s:State,id:u64) -> str {
+    let target=frame_binding(s.patch,id,s.live,s.curves,true)
+    let action=if target.locked {"Unlock framing"} else {"Lock framing"}
+    if target.slot==NONE {return "$action    ·    Output camera"}
+    let number=scene_number(bank_at(s.patch,target.id),target.slot)
+    "$action    ·    Switcher scene $number"
+}
+
 // One hit test for direct adjustment, double-click reset and hover help.
 priv fn board_dial(n: Node,x: f32,y: f32,z: f32) -> Option<Dial> {
     if n.kind == TRANSFORM {
@@ -116,7 +133,7 @@ priv fn small_control_tip(s: State,id: u64) -> str {
         }
     } else if n.kind == OUTPUT && pos.y < n.y+CAP {
         return match output_header(n,pos,s.popped && s.patch.active == id) {
-            .Reset => "Reset Output camera"
+            .Reset => if framing_locked(s,id) {"Framing locked"} else {"Reset Output camera"}
             .Detach => if s.popped { "Output window already open" } else { "Open Output in a separate window" }
             .Present => "Present Output    ·    Esc to return"
             .Pin => if s.above { "Release Output window from top" } else { "Keep Output window on top" }

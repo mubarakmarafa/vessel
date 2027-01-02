@@ -116,10 +116,21 @@ vertex Fleck tideCell(READ(cells,0),READ(sea,1),READ(wave,2),READ(field,3),SEA,u
     float3 h=float3(rnd(id+31337u),rnd(id+57u),rnd(id+647u));
     if (f.up.w>3.5) {
         // Flat layers and the touch surface share a 6.4 x 4 metre window.
-        float2 clip=float2(s.x/3.2,-(s.y+3.1)*.5);
+        float2 clip=float2(s.x/3.2,-(s.y+(f.up.w>4.5?4.6:3.1))*.5);
+        if(f.up.w>4.5 && f.sky.x==3.) {
+            float y=(s.y-pondCentre.y)/6.55;
+            clip=float2(2.*s.x/(3.9*max(.08f,1.-.67*y)),-2.*y);
+        }
         float radius=clamp((.0028+.009*pow(h.z,4.))*f.size.z*.25,1.25,8.);
         float spark=pow(s.w,1.5)*(.32+6.4*pow(h.y,10.));
         float3 colour=mix(float3(.05,.52,1.),float3(.88,1.,1.),h.x);
+        if(f.up.w>4.5)colour*=mix(float3(.64),fluidHue(f.lampTint.xyz),h.x)*f.life.x;
+        if(f.up.w>4.5 && f.sky.x==2.) {
+            float z=depthAt(.5-.5*clip.y);
+            float near=smoothstep(.21,1.,z);
+            radius*=.54+.39*near;
+            spark*=.46*near*smoothstep(.26,.68,h.z);
+        }
         return {float4(clip,0.,1.),2.*radius,colour*spark*(1.+3.*f.accents.x),0.};
     }
     float4 a=sea.sample(tile,s.xy/tideLength,level(1));
@@ -167,6 +178,9 @@ float3 ridge(float3 sky,float a,float e,float width) {
     }
     return c;
 }
+float cloudBank(float2 q) {
+    return .78*clouds(q+clouds(q*2.3)*.55)+.22*clouds(q*float2(5,6)+4.);
+}
 kernel void tideSky(READ(milky,0),WRITE(sky,1),SEA,CELL) {
     float2 uv=(float2(p)+.5)/float2(dim);
     float a=(uv.x-.5)*2.*M_PI_F,el=uv.y*uv.y*M_PI_F*.5,e=sin(el);
@@ -177,18 +191,57 @@ kernel void tideSky(READ(milky,0),WRITE(sky,1),SEA,CELL) {
     float3 dust=milky.sample(dome,float2(uv.x,1.-uv.y*uv.y),level(0.)).rgb;
     c+=max(pow(dust,float3(1.65))-.07,0.)*float3(.05,.06,.084)*smoothstep(.02,.35,e);
     float2 q=float2(a*2.6+f.frame.x*.0016,e*15.);
-    float n=.78*clouds(q+clouds(q*2.3)*.55)+.22*clouds(q*float2(5,6)+4.);
+    float n=cloudBank(q);
+    // atan2 wraps at the back of the bay. Match the value and slope
+    // there without stretching the weather around the original view.
+    if(a< -2.45) n=mix(cloudBank(q+float2(5.2*M_PI_F,0.)),n,smoothstep(-M_PI_F,-2.45,a));
     float bank=smoothstep(.50,.74,n)*smoothstep(.015,.07,e)*(1.-smoothstep(.12,.36,e));
     c=mix(c,mix(float3(.012,.019,.036),float3(.19,.088,.040),warm*exp(-e*9.)),bank*.58);
-    sky.write(float4(c*.7,1.),p);
+    // The dome is shared by all water passes. Cache cloud density, never
+    // a particular node's time of day, sun position or beat strength.
+    sky.write(float4(c*.7,n),p);
 }
-float3 skyAt(texture2d<float> sky,float a,float e,float mip) {
+constant float sunsetAzimuth=-.057;
+float3 sunsetDirection(constant Sea& f) {
+    float z=f.accents.z;
+    float r=sqrt(max(0.f,1.-z*z));
+    return float3(sin(sunsetAzimuth)*r,z,-cos(sunsetAzimuth)*r);
+}
+float3 sunColour(constant Sea& f) {
+    return mix(float3(1.,.35,.095),float3(1.,.72,.32),smoothstep(.009,.090,f.accents.z));
+}
+// Atmosphere is addressed by world direction for direct, reflected and
+// haze rays alike. The sun disc is evaluated separately at sensor resolution.
+float3 skyAt(texture2d<float> sky,float a,float e,float mip,constant Sea& f) {
     float2 uv=float2(a/(2.*M_PI_F)+.5,sqrt(asin(saturate(e))*(2./M_PI_F)));
-    return sky.sample(dome,uv,level(mip)).rgb;
+    float4 base=sky.sample(dome,uv,level(mip));
+    if(f.accents.y<=0.)return base.rgb;
+    float gold=smoothstep(.012,.103,f.accents.z);
+    float axis=max(0.,1.-cos(a-sunsetAzimuth));
+    float facing=exp(-axis*3.6);
+    float3 horizon=mix(float3(.32,.055,.026),float3(.37,.133,.041),gold);
+    float3 zenith=mix(float3(.004,.006,.024),float3(.009,.014,.038),gold);
+    float3 air=zenith+horizon*(.065+.935*facing)*exp(-e*(13.-4.*gold));
+    float3 rose=mix(float3(.090,.012,.023),float3(.082,.024,.019),gold);
+    air+=rose*exp(-e*5.2)*(.22+.78*facing);
+    float r2=2.*axis+square(e-f.accents.z);
+    air+=sunColour(f)*(.20*exp(-r2*36.)+.31*exp(-r2*265.))*(.40+.60*gold);
+    float cloud=smoothstep(.43,.73,base.a)*smoothstep(.018,.092,e)*(1.-smoothstep(.23,.55,e));
+    float silver=smoothstep(.34,.49,base.a)*(1.-smoothstep(.49,.62,base.a));
+    air=mix(air,zenith*.86+air*.36,.76*cloud);
+    air+=sunColour(f)*silver*.033*facing*exp(-e*6.);
+    return mix(base.rgb,air,f.accents.y);
 }
 float3 skyView(texture2d<float> sky,float3 d,constant Sea& f) {
     float a=atan2(d.x,-d.z),e=max(0.f,d.y);
-    float3 c=skyAt(sky,a,e,0.);
+    float3 c=skyAt(sky,a,e,0.,f);
+    if(f.accents.y>0.) {
+        float radius=.0138;
+        float edgeWidth=max(.00025f,1.25*f.eye.w/f.size.z);
+        float r=length(d-sunsetDirection(f));
+        float disc=1.-smoothstep(radius-edgeWidth,radius+edgeWidth,r);
+        c+=f.accents.y*sunColour(f)*(disc*6.+.60*exp(-square(r/.024)));
+    }
     float2 q=float2(a,asin(e))*52.;
     int2 bin=int2(floor(q));
     uint h=permuteSea(uint(bin.y)*17993u+uint(bin.x));
@@ -196,7 +249,11 @@ float3 skyView(texture2d<float> sky,float3 d,constant Sea& f) {
     float w=f.size.z/(2.*f.eye.w*52.);
     float rad=length(fract(q)-offset)*w;
     float intensity=pow(rnd(h+3u),13.)*.41*(.85+.15*sin(f.frame.x*1.8+float(h%876u)));
-    c+=float3(.88,.92,1.)*intensity*exp(-rad*rad*1.3)*smoothstep(.025,.20,e);
+    float pulse=f.accents.w*(.32+.68*rnd(h+4u));
+    float point=exp(-rad*rad*1.3);
+    float halo=exp(-rad*rad*.22);
+    float dusk=1.-f.accents.y*mix(.58,.975,smoothstep(.0,.092,f.accents.z));
+    c+=float3(.88,.92,1.)*intensity*(point+pulse*(3.8*point+.65*halo))*smoothstep(.025,.20,e)*dusk;
     return ridge(c,a,e,max(.0007f,1./f.size.z));
 }
 """

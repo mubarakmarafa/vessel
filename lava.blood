@@ -1,0 +1,281 @@
+namespace vessel
+
+priv fn lava() -> str {
+    """
+// The advected heat and skin are shaded as a height field. Build it once
+// in simulation space. The mips integrate radiance from neighbouring cracks.
+float lavaRidge(float2 p) {
+    float a=.52, k=0.;
+    for(int i=0;i<6;i++) {
+        float n=n2(p);
+        k+=a*abs(n*2.-1.);
+        p=float2(.78*p.x+.63*p.y,.78*p.y-.63*p.x)*2.18+float2(17.2,6.04);
+        a*=.501;
+    }
+    return k;
+}
+
+float2 basalt(float2 p) {
+    int2 base=int2(floor(p));
+    float2 q=fract(p);
+    float first=4.,second=4.,id=0.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        int2 b=base+int2(i,j);
+        uint h=uint(b.x)+20003u*uint(b.y);
+        float2 mark=float2(i,j)+.14+.72*float2(rnd(h),rnd(h+9191));
+        float r=l2(q-mark);
+        if(r<first){second=first;first=r;id=rnd(h+531);}
+        else second=min(second,r);
+    }
+    return float2(sqrt(second)-sqrt(first),id);
+}
+
+// Evaluate the nearest two fragments in their own moving frames. Their
+// relative motion opens a hot fissure between two otherwise solid lips.
+struct Fragment {float stone,rim,grain,cut,travel;};
+Fragment crustAt(texture2d<float> field,float2 pos,constant Sea& f) {
+    float2 local=0.;
+    float d1=5.,d2=5.,tag=0.,solid=0.,travel=0.;
+    pos-=.84*direction(f.jet.y);
+    for(uint i=0;i<crustCount;i++){
+        float2 delta=pos-crustPart(field,i,0);
+        float2 along=crustPart(field,i,1);
+        float r=l2(along);
+        if(r<.000001 || l2(delta)>2.56*r) continue;
+        float2 q=float2(dot(delta,along),dot(delta,turn90(along)))/r;
+        float2 state=crustPart(field,i,3);
+        uint mark=uint(state.x*1024.);
+        float skew=rnd(mark+273)-.5;
+        q.y*=1.65+1.31*rnd(mark+87);
+        q.y+=.79*skew*(q.x*q.x-.33);
+        float2 a=abs(q);
+        float tip=.49*(rnd(mark+118)-.5);
+        float cap=.16+.208*rnd(mark+181);
+        float d=max(a.x+cap*a.y+.51*skew*q.y,(.218+.282*skew)*a.x+a.y+tip*q.x);
+        if(d<d1){d2=d1; d1=d; local=q; tag=float(mark); solid=state.y; travel=.84+dot(pos-delta,direction(f.jet.y));}
+        else d2=min(d2,d);
+    }
+    if(d1>1.54)return {0.,0.,0.,0.,0.};
+    float2 uv=local*float2(.951,1.74)+tag*7.91;
+    float strata=lavaRidge(uv);
+    float fine=lavaRidge(uv*float2(4.35,6.78)+.92*strata);
+    float chip=(strata-.395)*.623+(fine-.41)*.273;
+    float fissure=basalt(uv*float2(.821,.367)+strata*.45).x;
+    float tear=1.-smoothstep(.004,.078,fissure);
+    float dist=min(1.-d1,.55*(d2-d1))+chip;
+    float crest=smoothstep(-.171,.246,dist)*smoothstep(.015,.526,solid);
+    float rim=gauss((dist+.024)/.132)*(.133+1.036*strata);
+    float thin=smoothstep(.35,.81,.47*strata+fine);
+    float weakness=.33+.54*smoothstep(.14,.71,rnd(uint(tag)+91))+.37*(1.-solid);
+    float cut=tear*(.33+.92*thin)*weakness;
+    return {crest,rim,.32*strata+.68*fine,cut,travel};
+}
+
+kernel void jetStone(READ(field,0),READ(flow,1),WRITE(dst,2),SEA,CELL) {
+    float2 uv=(float2(p)+.5)/float2(dim);
+    float2 pos=uv*frameScale;
+    float4 q=field.read(p);
+    if(p.y+1==dim.y)q.zw=field.read(p-uint2(0,1)).zw;
+    Fall path=hillside(uv,f);
+    float bank=abs(path.across)/path.breadth;
+    // The near bank breaks into large tilted plates. The same strata
+    // recede into smaller, compressed facets across the far side.
+    float2 ground=(pos-float2(.65,.51))*(1.19-.38*uv.y)+float2(.65,.51);
+    float2 rock=float2(.81*ground.x+.12*ground.y,1.25*ground.y-.28*ground.x);
+    rock.y+=.049*sin(ground.x*6.2+ground.y*2.3)+.012*sin(19.*ground.x+6.*ground.y);
+    float2 w=float2(n2(rock*9.),n2(rock*12.2+7.41))-.5;
+    float ridge=lavaRidge(rock*float2(6.,10.)+.87*w);
+    float grain=lavaRidge(rock*float2(53.,116.)+ridge*1.22+.74*w);
+    float2 cell=basalt(rock*4.8+w*.31+.23*ridge+.046*grain);
+    float ledge=smoothstep(.003,.19,cell.x);
+    float2 crack=basalt(rock*10.7+w*.53+.53*ridge);
+    float split=(1.-smoothstep(.0,.09,crack.x))*smoothstep(.33,.8,ridge+cell.y*.41);
+    float crag=(.01+.025*cell.y+.021*ridge-.007*split)*ledge;
+    float cliff=.018+.014*ridge+.0053*grain+crag+.016*clouds(pos*4.);
+    float broken=bank+.53*(ridge-.37)+.29*(cell.y-.45)*ledge+.25*(grain-.34);
+    float wet=(1.-smoothstep(.82,1.13,broken))*smoothstep(.035,.32,q.x);
+    float spill=smoothstep(.17,.83,q.y)*smoothstep(.13,.5,q.x)*smoothstep(.94,1.24,broken);
+    float fracture=1.-smoothstep(.002,.121,cell.x);
+    float scar=saturate(.68*fracture+.43*split+1.89*grain+.8*ridge-.51*ledge-.36*cell.y);
+    spill*=.17+.83*scar;
+    wet=max(wet,.76*spill);
+    // A little light escapes through the broken mantle at the margins.
+    float strain=saturate(f.detail.x*.0077);
+    float2 anchor=uv-velocityUV(turn90(direction(f.jet.y))*path.across*.84);
+    float2 depth=field.sample(edge,anchor,level(0)).xy;
+    float farBank=smoothstep(.12,.54,-path.across);
+    float seam=(1.-smoothstep(.001,.043-.015*farBank,cell.x))*smoothstep(.36,.81,n2(rock*7.3));
+    seam+=.51*split*split*smoothstep(.44,.77,n2(rock*6.1+11.));
+    float leak=depth.x+.27*depth.y;
+    float fault=smoothstep(.42,.87,seam+grain*.412+ridge*.16);
+    float fissure=(.62+1.64*fault*fault)*strain*seam*leak*exp(-3.7*abs(path.across))*smoothstep(-.13,.07,path.s);
+    if(wet<=.0001) {
+        dst.write(float4(cliff,fissure,0,grain),p);
+        return;
+    }
+    // When strain squeezes a plate to a sliver, integrate the fabric
+    // over a wider area and retire sub-pixel ridges into the hot pool.
+    float2 pix=1./float2(dim);
+    float2 l=field.sample(edge,uv-pix*X,level(0)).zw,r=field.sample(edge,uv+pix*X,level(0)).zw;
+    float2 a=field.sample(edge,uv-pix*Y,level(0)).zw,b=field.sample(edge,uv+pix*Y,level(0)).zw;
+    if(p.y+2>=dim.y)b=q.zw;
+    float strainBlur=smoothstep(.019,.078,max(length(l-r),length(a-b)));
+    float2 fabric=mix(q.zw,(l+r+a+b)*.25,.41+.26*strainBlur);
+    float veins=lavaRidge(fabric*5.9);
+    // The skin slowly recrystallises as it cools. Offset the fracture
+    // sites on that slower timescale, independently of the rope texture.
+    float2 creep=float2(sin(.108*f.frame.x),cos(.167*f.frame.x+.49));
+    float2 island=basalt(fabric*3.14+.31*veins+.29*creep*f.medium.w);
+    float crinkle=lavaRidge(fabric*31.3+veins*1.061);
+    float radial=length(fabric)-1.29;
+    float fold=radial+(veins-.38)*.063+(crinkle-.39)*.018;
+    float braid=sin(28.*fold+5.6*n2(fabric*5.46))+.44*sin(78.*fold+veins*2.3);
+    float flux=n2(fabric*6.892+11.8);
+    float fibre=pow(saturate(.5+.5*sin(109.*fold+4.731*veins+7.96*flux)),6.5)*(1.-strainBlur);
+    fibre*=.11+.94*n2(fabric*14.31)+.42*smoothstep(.34,.8,flux);
+    float rim=1.-smoothstep(.013,.134+.11*strainBlur,island.x);
+    float shear=length(sampleV(flow,uv));
+    float plate=smoothstep(.445,.82,island.y+.17*bank-.24*shear)*smoothstep(.025,.196+.15*strainBlur,island.x);
+    // Hotter liquid opens seams beneath the surface and then cools
+    // back to the temperature of its neighbours.
+    float2 across=velocityUV(turn90(direction(f.jet.y))*path.breadth*.19);
+    float ambient=.5*(field.sample(edge,uv+across,level(0)).x+field.sample(edge,uv-across,level(0)).x);
+    float undercut=smoothstep(.043,.195,q.x-ambient)*(1.-smoothstep(.32,.82,bank));
+    float tear=smoothstep(.47,.77,veins+.36*crinkle)*(1.-smoothstep(.006,.054,abs(n2(fabric*8.4)-.51)));
+    plate*=1.-.68*undercut;
+    plate*=1.-.42*tear*strain;
+    Fragment chunk=crustAt(field,(uv-f.nozzle.xy)*frameScale,f);
+    float bend=smoothstep(.47,.811,path.s)*(1.-smoothstep(1.16,1.43,path.s));
+    // Cooling travels with a fragment. Evaluate the onset of remelting
+    // at its centre so the lower lip stays broad as it takes the turn.
+    float afloat=smoothstep(.46,.759,chunk.travel)*(1.-smoothstep(1.239,1.411,chunk.travel));
+    float bury=1.-.93*afloat;
+    float scald=smoothstep(.29,.91,.6*undercut+.57*veins+.26*crinkle+.58*bury);
+    float shell=smoothstep(.34,.91,chunk.stone)*afloat;
+    float erosion=(.828-.451*shell)*scald+.32*bury;
+    float exposure=saturate(1.-erosion-.76*chunk.cut*strain);
+    chunk.stone*=exposure;
+    chunk.stone=mix(chunk.stone,smoothstep(.17,.821,chunk.stone),.65*afloat);
+    chunk.rim*=exposure;
+    float broad=smoothstep(.38,.69,path.s)*(1.-smoothstep(1.26,1.57,path.s));
+    float lane=path.across/path.breadth;
+    float core=gauss(lane/.479)*broad;
+    // The hottest ropes follow the advected skin until torn free.
+    // Mix in the channel coordinate as a slab forces the melt aside.
+    float streamwise=mix(lane,radial/.426,.486);
+    float strand=streamwise+.122*(flux-.51)+.104*(veins-.39)+.029*(crinkle-.36);
+    float splitLine=strand-.114+.117*(n2(fabric*4.6+4.11)-.37);
+    float warm=gauss(strand/.133);
+    float filament=gauss(strand/.04)+.53*gauss(splitLine/.031);
+    float rift=saturate(.38*warm+.726*filament)*broad;
+    chunk.stone*=1.-.918*rift;
+    plate*=1.-.41*bend-.43*core;
+    plate=max(plate,chunk.stone);
+    rim=max(rim,chunk.rim);
+    crinkle=mix(crinkle,chunk.grain,chunk.stone);
+    float surface=.37*q.x+.5*q.y+.093*f.detail.x*.01;
+    float fuel=saturate((q.x+.28*q.y)*1.13);
+    float flecks=(n2(fabric*96.)-.5)*(1.-strainBlur);
+    float ropes=.115+.54*smoothstep(.3,1.23,braid)+.36*veins-.18*crinkle+.46*fibre+.29*flecks+.19*undercut+.084*tear;
+    plate*=1.-.13*strain*fibre*(1.-chunk.stone);
+    float stream=fuel*(ropes+surface-.54+.43*strain*rim-.86*plate-.37*min(1.1f,bank));
+    stream=mix(stream,fuel*(.22+.35*veins+.34*undercut),strainBlur);
+    stream=mix(stream,fuel*(.006+max(0.,chunk.grain-.43)*.12),chunk.stone);
+    stream+=.318*chunk.rim*fuel;
+    float incandescent=.573+.24*veins+.103*flecks+.193*fibre+.107*filament;
+    stream+=fuel*rift*(.048+max(0.,incandescent-stream));
+    float lava=.019+.008*q.x+.003*veins+(.004+.004*plate)*crinkle+(.011*plate-.002*rim)*(1.-strainBlur);
+    float h=mix(cliff,lava,wet);
+    float heat=max(0.,stream)*wet;
+    heat+=fissure*(1.-wet)+spill*(.047+.39*grain+.67*fracture+.33*split);
+    dst.write(float4(h,heat,wet,mix(grain,crinkle,wet)),p);
+}
+
+float3 blackbody(float e,float3 dye) {
+    float3 low=pow(dye,float3(4.1));
+    float intensity=max(dye.x,max(dye.y,dye.z));
+    float3 yellow=mix(dye,float3(1.,.91,.095),.87)*intensity;
+    return low*e*3.7+dye*e*e*1.06+yellow*pow(max(0.,e-.49),2.6)*4.4
+        +float3(1.,.89,.43)*square(max(e-1.05,0.))*1.23*intensity;
+}
+float3 molten(texture2d<float> stone,float2 uv,float3 dye,constant Sea& f,uint2 p) {
+    float2 dx=1./float2(stone.get_width(),stone.get_height());
+    uv=.043+.914*uv;
+
+    // Oblique parallax. The first ledge met along the view ray hides a
+    // cooler flow behind it. Refine the hit to keep the silhouette stable.
+    float2 ray=float2(-.069,.39);
+    float2 uv0=uv-ray*.019;
+    float hi=.094,lo=.094;
+    for(int k=0;k<19;k++) {
+        lo-=.005;
+        if(lo<=stone.sample(edge,uv0+ray*lo,level(0)).x)break;
+        hi=lo;
+    }
+    for(int j=0;j<3;++j) {
+        float h=(hi+lo)*.5;
+        if(h<stone.sample(edge,uv0+ray*h,level(.25)).x) lo=h;
+        else hi=h;
+    }
+    float2 at=uv0+ray*((hi+lo)*.5);
+    float4 c=stone.sample(edge,at,level(.33));
+    float4 l=stone.sample(edge,at-X*dx,level(0));
+    float4 r=stone.sample(edge,at+X*dx,level(0));
+    float4 b=stone.sample(edge,at+Y*dx,level(0));
+    float4 a=stone.sample(edge,at-Y*dx,level(0));
+    float3 n=normalize(float3(l.x-r.x,a.x-b.x,.0045));
+    float steep=smoothstep(.002,.012,abs(l.x-r.x)+abs(a.x-b.x));
+    float blur=stone.sample(edge,at,level(1.15)).y;
+    float e=max(0.,mix(c.y,blur,.71*steep));
+    float3 col=blackbody(e,dye)*f.detail.y;
+    float fog=0.,large=0.,ao=0.;
+
+    float2 grad=0.;
+    for(int k=1;k<=7;k+=2){
+        float2 d=dx*float(1<<k);
+        float4 m=stone.sample(edge,at,level(k));
+        float2 direction=float2(
+            stone.sample(edge,at+X*d,level(k)).y-stone.sample(edge,at-X*d,level(k)).y,
+            stone.sample(edge,at+Y*d,level(k)).y-stone.sample(edge,at-Y*d,level(k)).y);
+        grad+=direction*(.19-.011*float(k));
+        fog+=m.y*.043;
+        if(k>=5) large+=.49*m.y;
+        ao+=max(0.,m.x-c.x)*27.;
+    }
+    float sky=pow(saturate(dot(n,normalize(float3(.16,-.8,.76)))),3.);
+    float spec=pow(saturate(dot(n,normalize(float3(.13,-.64,.8)))),14.);
+    float edgeGlow=max(0.,dot(n.xy,grad));
+    float rock=(.002+.049*sky+.118*spec)*(.55+.45*smoothstep(.035,.61,uv.y));
+    col+=exp(-ao)*float3(.61,.56,.69)*rock*(.35+1.14*c.w)*(1.-.37*c.z);
+    col+=f.detail.y*(pow(dye,float3(2.75))*(fog*.51+large*.085+edgeGlow*1.78)+dye*edgeGlow*.08);
+    // Hot ash rises from the far side of the bed, lit from below. Sample
+    // the broad incident field through the plume.
+    float2 air=uv*float2(7.9,6.8)-float2(.18,-.46)*f.frame.x;
+    air.x+=.77*sin(air.y*1.18-.27*f.frame.x);
+    float ash=clouds(air+2.71*clouds(air*2.41+.09*f.frame.x));
+    float plume=stone.sample(edge,uv+float2(-.05,.21),level(7)).y;
+    float drift=n2(air*float2(.79,1.18)+21.);
+    float density=smoothstep(.449,.76,ash)*smoothstep(.18,.91,1.-uv.y);
+    density*=.114+.91*smoothstep(.31,.69,drift);
+    float ceiling=smoothstep(.71,.99,1.-uv.y)*smoothstep(.11,.38,uv.x);
+    float warmth=saturate(20.*stone.sample(edge,uv,level(9)).y);
+    float veil=density*saturate(plume*3.32+large*.57+.37*ceiling*warmth);
+    col*=1.-veil*.53;
+    col+=f.detail.y*(dye*float3(.97,.37,.8)+float3(.01,.02,.05)*f.dye.z)*veil*(.12+.53*ash*ash);
+    float ember=0.;
+    for(uint i=0;i<3;i++){
+        float t=f.frame.x*.31;
+        float2 place=uv*float2(22.,14.)/(1.+float(i)*.42)+float2(.7,t)*(1.6+.36*i);
+        place.x+=sin(place.y*.66+.8*t)*.27;
+        uint seed=uint(floor(place.x))+uint(floor(place.y))*4543u+20367u*i;
+        float2 point=fract(place)-.2-.6*float2(rnd(seed),rnd(seed+1423u));
+        float radius=.009+.022*rnd(seed+18);
+        float bright=smoothstep(.73,.958,rnd(seed+34));
+        bright*=square(sin(6.2*rnd(seed+99u)+t*6.3));
+        ember+=bright*exp(-l2(point)/(radius*radius));
+    }
+    col+=f.detail.y*dye*(6.3*ember*smoothstep(.018,.34,large+.47*veil+.082*ceiling*warmth));
+    return col;
+}
+"""
+}

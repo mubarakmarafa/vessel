@@ -63,7 +63,9 @@ priv fn detached_edit(s:State) -> bool {s.edit3d.away && scene_enabled(s)}
 priv fn stage_edit(s:State) -> bool {s.full || detached_edit(s)}
 priv fn scene_pointer(s:State) -> Point {if detached_edit(s) {s.detached.pointer} else {s.pointer}}
 // Controls-only sessions keep the normal Output camera and its undo path.
-priv fn guide_camera_active(s:State) -> bool {scene_enabled(s) && s.edit3d.chosen.id!=NONE}
+priv fn guide_camera_active(s:State) -> bool {
+    scene_enabled(s) && s.edit3d.chosen.id!=NONE && !framing_locked(s,s.patch.active)
+}
 priv fn scene_axis(i:u64) -> SceneAxis {match i {0=>.X,1=>.Y,_=>.Z}}
 priv fn axis_dir(a:SceneAxis) -> V3 {
     match a {.X=>V3 {x:1.0},.Y=>V3 {y:1.0},.Z=>V3 {z:1.0},_=>V3 {}}
@@ -320,7 +322,7 @@ priv fn toggle_scene_edit(mut s:State,window:bool=false) {
     choose_scene(mut s,selected.key)
     // A grazing view makes a flat rail almost impossible to drag along its
     // bed. Open it from slightly above, without changing the saved camera.
-    if selected.key.kind==.Path {
+    if selected.key.kind==.Path && guide_camera_active(s) {
         let path=bezier_controls(s.patch,selected.key.id,s.live)
         let level=for i in 1..4 {if std.f32.abs(path[i].y-path[0].y)>0.0001 {break false}} else {true}
         let normal=v_unit(selected.parent.up,V3 {})
@@ -354,8 +356,8 @@ priv fn expand_to_edit(s:State) -> bool {
 priv fn editor_plan(s:State) -> Plan {
     if !guide_camera_active(s) {
         let plan=live_plan(s.patch,s.live.seconds,s.live,s.curves)
-        if plan.tide is .Some(tide) && s.touch.source==tide.node && s.touch.output==s.patch.active {
-            plan.tide=.Some(TideProgram {touch:s.touch,..tide})
+        if s.touch.source!=NONE && s.touch.output==s.patch.active {
+            apply_contact(mut plan,s.touch)
         }
         return move plan
     }
@@ -370,7 +372,7 @@ priv fn close_scene_edit(mut s:State) {
     s.dirty=true
 }
 priv fn frame_guide(mut s:State,only_if_clipped:bool) {
-    if !scene_enabled(s) {return}
+    if !scene_enabled(s) || framing_locked(s,s.patch.active) {return}
     // A temporary crop must be reversible. Re-evaluate from the last
     // deliberate camera, unless the user has moved it since the last fit.
     if s.edit3d.fitted.take() is .Some(fit) && only_if_clipped && s.edit3d.view==fit.adjusted {
@@ -434,6 +436,7 @@ priv fn guide_look(mut s:State,p:Point,pan:bool) {
     s.action=.Look
 }
 priv fn move_look(mut s:State,p:Point,end:bool) {
+    if cancel_locked_drag(mut s) {return}
     let .Some(v)=s.edit3d.look.clone() else {cancel(mut s);return}
     if !scene_enabled(s) {cancel(mut s);return}
     let b=editor_box(s)

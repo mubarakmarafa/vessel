@@ -32,8 +32,9 @@ priv fn model_points(k: u64) -> bool { k == CURVE_POINTS || k == DISTRIBUTE_FACE
 priv fn rig_kind(k:u64) -> bool {k>=MODEL_3D && k<=APPLY_ANIMATION}
 priv fn animation_kind(k:u64) -> bool {k==ANIMATION_CLIP || k==BLEND_ANIMATIONS}
 priv fn rig_source(k:u64) -> bool {k==MODEL_3D || k==ANIMATION_CLIP}
-priv fn model_kind(k: u64) -> bool { simulation_node(k) || k==MOTION_TRACE || k==LIQUID_SURFACE || k==PEEL_FACES || (k >= BEZIER_SEGMENT && k <= MESH_POINTS) || rig_kind(k) || light_node(k) }
+priv fn model_kind(k: u64) -> bool { fluid_node(k) || simulation_node(k) || k==MOTION_TRACE || k==LIQUID_SURFACE || k==PEEL_FACES || (k >= BEZIER_SEGMENT && k <= MESH_POINTS) || rig_kind(k) || light_node(k) }
 priv fn model_title(k: u64) -> str {
+    if fluid_node(k) {return fluid_title(k)}
     match k {
         161 => "Cloth"
         160 => "Ripple Surface"
@@ -64,6 +65,7 @@ priv fn model_title(k: u64) -> str {
     }
 }
 priv fn model_summary(k: u64) -> str {
+    if fluid_node(k) {return fluid_summary(k)}
     match k {
         161 => "Hang a sheet by its edge or corners. Let wind, gravity and a movable sphere pull the fabric into folds."
         160 => "Drop rain on water, tap it with a beat or trail ripples behind a moving object."
@@ -94,6 +96,7 @@ priv fn model_summary(k: u64) -> str {
     }
 }
 priv fn model_keywords(k: u64) -> str {
+    if fluid_node(k) {return fluid_tags(k)}
     match k {
         161 => "simulation cloth fabric drape silk cape flag wind curtain pins collisions physics soft body xpbd"
         160 => "simulation wave ripple pond pool rain drops water fluid liquid interaction height field waves"
@@ -124,6 +127,7 @@ priv fn model_keywords(k: u64) -> str {
     }
 }
 priv fn model_usage(k: u64) -> str {
+    if fluid_node(k) {return fluid_usage(k)}
     if k==CLOTH {
         return "A 2.4 × 1.6 hanging sheet. Choose Pins, adjust Wind or drive it from a smoothed level. Direct an optional Transform Geometry into Sphere to repel the cloth around its pivot. Join that same object downstream to see and drag it. Set Radius to match. The centre and forces are local to the sheet before downstream transforms. Seed, Grid or Pins changes restart the motion."
     }
@@ -171,6 +175,7 @@ priv fn model_usage(k: u64) -> str {
     }
 }
 priv fn model_parameter(k: u64) -> str {
+    if fluid_node(k) {return fluid_parameter(k)}
     match k {
         161 => "Wind"
         160 => "Impact"
@@ -199,6 +204,7 @@ priv fn model_parameter(k: u64) -> str {
     }
 }
 priv fn model_value(k: u64) -> u32 {
+    if fluid_node(k) {return fluid_initial(k)}
     match k {
         161 => 58
         160 => 100
@@ -219,6 +225,7 @@ priv fn model_value(k: u64) -> u32 {
     }
 }
 priv fn model_bounds(k: u64) -> (f32,f32) {
+    if fluid_node(k) {return (0.0,200.0)}
     match k {
         160 | 161 => (0.0,200.0)
         158 | 159 => (0.0,100.0)
@@ -238,6 +245,7 @@ priv fn model_bounds(k: u64) -> (f32,f32) {
     }
 }
 priv fn model_rows(k: u64) -> u64 {
+    if fluid_node(k) {return fluid_rows(k)}
     match k {
         160 | 161 => 9
         158 | 159 => 7
@@ -267,6 +275,7 @@ priv const SURFACE_ROWS: [u64;3] = [1,9,3]
 priv const BEVEL_ROWS: [u64;4] = [1,6,3,4]
 priv const EXTRUDE_ROWS: [u64;6] = [9,10,1,3,4,6]
 priv fn model_slot(k: u64,index: u64) -> u64 {
+    if fluid_node(k) {return fluid_slot(k,index)}
     if simulation_node(k) {return ([1u64,3,4,6,7,8,11,10,9])[index]}
     if k==MOTION_TRACE {return ([1u64,3,4,6,7,8,10])[index]}
     if k==LIQUID_SURFACE {return ([1u64,3,4,6,7,8,9])[index]}
@@ -297,6 +306,7 @@ priv struct ModelDial {
     integer: bool = false
 }
 priv fn model_dial(k: u64,slot: u64) -> ModelDial {
+    if fluid_node(k) {return fluid_dial(k,slot)}
     if simulation_node(k) {return simulation_dial(k,slot)}
     if k==MOTION_TRACE {return trace_dial(slot)}
     if k==LIQUID_SURFACE {return liquid_dial(slot)}
@@ -421,6 +431,7 @@ priv fn model_tuning(k: u64) -> Tuning {
     t
 }
 priv fn model_inlet(k: u64,lane: u64) -> bool {
+    if fluid_node(k) {return fluid_inlet(k,lane)}
     if simulation_node(k) || k==MOTION_TRACE || k==LIQUID_SURFACE {return lane<=8 && lane!=OUTLET}
     if k==PEEL_FACES {return lane<=4 || lane==6 || lane==7}
     if k==WORLD {return lane==1 || lane==2 || lane==3}
@@ -442,6 +453,7 @@ priv fn model_inlet(k: u64,lane: u64) -> bool {
     false
 }
 priv fn model_port(k: u64,lane: u64) -> str {
+    if fluid_node(k) {return fluid_port(k,lane)}
     if simulation_node(k) && lane==0 {return if k==CLOTH {"Sphere"} else {"Wake"}}
     if simulation_node(k) && lane==OUTLET {return "Mesh"}
     if k==MOTION_TRACE && (lane==0 || lane==OUTLET) {return "Texture"}
@@ -465,10 +477,11 @@ priv fn tuned_link(k: u64,lane: u64) -> bool {
     lane >= 3 && lane <= 8 && lane != OUTLET && (k == BURST || model_inlet(k,lane))
 }
 priv fn model_choice(k: u64,slot: u64) -> bool {
-    (simulation_node(k) && (slot==10 || slot==11)) || (k==MOTION_TRACE && slot==10) || (rig_kind(k) && slot>=9) || (model_points(k) && (slot == 10 || slot == SOURCE_SPACE)) || ((k == DISTRIBUTE_FACES || k == MESH_POINTS) && slot == 9) ||
+    (fluid_node(k) && slot==10) || (simulation_node(k) && (slot==10 || slot==11)) || (k==MOTION_TRACE && slot==10) || (rig_kind(k) && slot>=9) || (model_points(k) && (slot == 10 || slot == SOURCE_SPACE)) || ((k == DISTRIBUTE_FACES || k == MESH_POINTS) && slot == 9) ||
         (k == SUBDIVISION_SURFACE && slot == 9) || ((k == EXTRUDE_FACES || k == BEND) && (slot == 9 || slot == 10))
 }
 priv fn model_tune_text(k: u64,slot: u64,value: f32,amount: str) -> str {
+    if fluid_node(k) {return fluid_text(k,slot,value,amount)}
     if simulation_node(k) {return simulation_text(k,slot,value,amount)}
     if k==MOTION_TRACE {
         if slot==10 {return if value==0.0 {"Auto"} else {"Image"}}

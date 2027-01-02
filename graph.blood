@@ -159,7 +159,16 @@ priv const FLUID_FLOW:u64 = 165
 priv const AGITATION:u64 = 166
 priv const BIOLUMINESCENCE:u64 = 167
 priv const PARTICLE_ADVECTION:u64 = 168
-priv const KINDS: u64 = 169
+priv const OBJECT_WAKE:u64 = 169
+priv const RAINFALL:u64 = 170
+priv const WATER_ENVIRONMENT:u64 = 171
+priv const UNDERWATER_LIGHT:u64 = 172
+priv const WATER_MATERIAL:u64 = 173
+priv const FLUID_EMITTER:u64 = 174
+priv const INK_DIFFUSION:u64 = 175
+priv const SMOKE_PLUME:u64 = 176
+priv const LAVA_FLOW:u64 = 177
+priv const KINDS: u64 = 178
 priv const NONE: u64 = std.u64.MAX
 
 @derive(Copy, Eq)
@@ -337,6 +346,7 @@ priv fn node(kind: u64, x: f32, y: f32) -> Node {
         _ => 100
     }
     let n = Node { kind, x, y, value,pinned: kind == CONTROL || kind == SWITCHER }
+    if fluid_tinted(kind) {return fluid_paint(n)}
     if kind==MOTION_TRACE {return painted(n,HSV {hue:0.0,saturation:0.0,brightness:1.0})}
     if illustrative(kind) {return illustration_node(n)}
     if kind == CAUSTICS { return painted(Node { detail: 42,..n },HSV { hue: 0.52,saturation: 0.18,brightness: 1.0 }) }
@@ -505,7 +515,7 @@ priv fn accepts_signal(p: Patch, src: u64, dst: u64) -> bool {
     if src >= p.nodes.len() || dst >= p.nodes.len() { return false }
     let to = p.nodes[dst].kind
     if !has_value(to) || to == ASPECT || source_kind(to) || depends_on(p,src,dst) { return false }
-    if to == TRIM || to == CAMERA || simulation_node(to) || to==MOTION_TRACE || to==LIQUID_SURFACE || to==PEEL_FACES || rig_kind(to) || light_node(to) { return trim_input(p.nodes[src].kind) }
+    if to == TRIM || to == CAMERA || fluid_node(to) || simulation_node(to) || to==MOTION_TRACE || to==LIQUID_SURFACE || to==PEEL_FACES || rig_kind(to) || light_node(to) { return trim_input(p.nodes[src].kind) }
     if to == INSTANCE && scalar(p.nodes[src].kind) { return true }
     if to == SCATTER && scalar(p.nodes[src].kind) { return p.nodes[src].kind != LESS }
     source_kind(p.nodes[src].kind) && to < KINDS
@@ -529,6 +539,7 @@ priv fn peak(p: Patch,n: Node) -> f32 {
 }
 
 priv fn driven(p: Patch, n: Node, live: Signals) -> f32 {
+    if fluid_node(n.kind) && n.signal!=NONE {return n.value.to_f32()*rig_input(p,n.signal,live)}
     if water_kind(n.kind) && n.signal!=NONE { return clamp(n.value.to_f32()*medium_input(p,n.signal,live),0.0,250.0) }
     if n.kind==ANIMATION_CLIP && n.signal!=NONE {return n.value.to_f32()+100.0*rig_input(p,n.signal,live)}
     if simulation_node(n.kind) || n.kind==MOTION_TRACE || n.kind==LIQUID_SURFACE || n.kind==PEEL_FACES || rig_kind(n.kind) || light_node(n.kind) {return n.value.to_f32()*rig_input(p,n.signal,live)}
@@ -691,7 +702,7 @@ priv fn texture_plan(p: Patch, root: u64, live: Signals, tint: Option<f32>, mut 
             return Plan { count: 1,caustics: .Some(move light),uniforms: u,passes: move passes }
         }
         if art_leaf(p,cursor)!=NONE || (n.kind==COMPOSITE && art_leaf(p,n.field)!=NONE) {
-            let tiles=art_stack(p,cursor,live)
+            let tiles=art_stack(p,cursor,live,view)
             if tiles.len()>0 {
                 budget.images+=tiles.len()
                 if budget.images>ART_LAYER_LIMIT {return Plan {count:0,uniforms:u,warning:"Limit artwork to 24 layers per Output."}}

@@ -1,12 +1,13 @@
 namespace vessel
 
 priv fn tide_shader() -> str {
-    "${tide_waves()}\n${tide_life()}\n${tide_optics()}\n${tide_scene()}\n"
+    "${tide_waves()}\n${tide_life()}\n${tide_optics()}\n${tide_scene()}\n${basin()}\n"
 }
 
 // Adapted from Glowing Plankton by Lumaris (MIT).
 // The surface solver, current, population and particle pool have independent
-// resolutions. Only the actual ray frame scales with the Output resolution.
+// resolutions. Stacked Plankton scenes can use a smaller field under load.
+// Single scenes, full-size playback and offscreen frames stay full detail.
 priv const TIDE_FFT:Size3=Size3 {width:256,height:256}
 priv const TIDE_SURFACE:Size3=Size3 {width:768,height:768}
 priv const TIDE_LOW:Size3=Size3 {width:192,height:192}
@@ -15,12 +16,53 @@ priv const TIDE_GLOW:Size3=Size3 {width:640,height:640}
 priv const TIDE_CELLS:Size3=Size3 {width:256,height:256}
 priv const TIDE_SKY:Size3=Size3 {width:1024,height:256}
 priv const TIDE_GROUP:Size3=Size3 {width:16,height:16}
-priv const TIDE_SLOT:u64=64
+priv const TIDE_SLOT:u64=256
+priv const TIDE_STACK:Size3=Size3 {width:384,height:384}
+
+// Count concurrent bays after switch selection. Mixed water environments
+// share one set of render targets, so never resize it mid-composite.
+priv fn stacked_bays(plan:Plan) -> u64 {
+    if plan.tide is .Some(t) {
+        if t.stage==PLANKTON {return 1}
+        return if pigment_stage(t.stage) {0} else {NONE}
+    }
+    let bays:u64=0
+    for part in plan.branches {
+        let count=stacked_bays(part)
+        if count==NONE {return NONE}
+        bays+=count
+    }
+    bays
+}
+priv fn bay_extent(size:Size3,bays:u64) -> Size3 {
+    if bays<2 || bays==NONE {return size}
+    let limit:u64=if bays>=4 {576} else if bays==3 {672} else {768}
+    if size.width<=limit {return size}
+    Size3 {width:limit,height:limit*5/8}
+}
 
 // Switching between a card and a full-size Output must keep the wake alive.
 // Reflection is sampled through a disturbed normal, so it is safe to use
 // half linear resolution there. Primary coast, depth, water and light stay full.
+// A sky is shared only while the lighting, view, frame range and terrain
+// agree. A river atlas contains only static relief and bank coverage. Its
+// current, sun, atmosphere, glow and moving contacts are evaluated live.
+@derive(Copy, Eq)
+priv struct WaterVista {
+    mode:u64
+    tick:u64
+    seed:f32
+    width:f32, bend:f32, relief:f32
+    day:f32, bearing:f32
+}
+priv fn water_vista(b:Basin,phase:f32) -> WaterVista {
+    let sea=b.mode==0
+    WaterVista {mode:b.mode,tick:if sea {(phase*10.0).to_u64()} else {0},
+        seed:b.seed,width:b.width,bend:b.bend,relief:b.relief,
+        day:if sea {b.day} else {0.0},bearing:if sea {b.heading} else {0.0}}
+}
 priv struct TideTargets {
+    vista:Option<WaterVista>=.None
     owns:Vec<Obj>
     coast:Obj, reflection:Obj, depth:Obj, reflect_depth:Obj, hdr:Obj
     extent:Size3
@@ -29,7 +71,7 @@ priv fn tide_targets(device:Obj,extent:Size3) -> Option<TideTargets> needs {Meta
     let owned:Vec<Obj>=[]
     defer tide_free(owned)
     let mirror=Size3 {width:(extent.width+1)/2,height:(extent.height+1)/2}
-    let .Some(coast)=tide_keep(mut owned,tide_image(device,extent,false,115,true)) else {return .None}
+    let .Some(coast)=tide_keep(mut owned,tide_image(device,extent,true,115,true)) else {return .None}
     let .Some(reflection)=tide_keep(mut owned,tide_image(device,mirror,false,115,true)) else {return .None}
     let .Some(reflect_depth)=tide_keep(mut owned,tide_image(device,mirror,false,252,true)) else {return .None}
     let .Some(depth)=tide_keep(mut owned,tide_image(device,extent,false,252,true)) else {return .None}
@@ -41,11 +83,13 @@ priv struct TideGPU {
     pipes:Vec<Obj>
     photos:Vec<Obj>
     resources:Vec<Obj>
-    rocks:Obj, stone:Obj, sparks:Obj
+    rocks:Obj, stone:Obj, sparks:Obj, focus:Obj, facets:Obj, ocean:Obj, mountains:Obj, grove:Obj
     kernel:Obj, scratch:Obj, swell:Obj
     low:Obj, drift:Obj, divergence:Obj, relax:Obj
     sky:Obj
     screen:TideTargets
+    swell_time:f32= -1.0
+    sky_time:f32= -1.0
 }
 
 // The scene is shared, but each node owns its evolving state. Moving these
@@ -54,6 +98,7 @@ priv struct TideGPU {
 priv struct TidePool {
     owns:Vec<Obj>
     session:u64, stage:u64
+    surface:Size3, glow:Size3
     wave:Obj, back:Obj, normal:Obj, current:Obj, pressure:Obj
     light:Obj, trail:Obj, cells:Obj, spores:Obj
     state:TideClock=TideClock {}
@@ -100,11 +145,11 @@ priv fn tide_mesh(device:Obj) -> Option<Obj> needs {Metal} {
     Metal.tideBytes(device,bytes.slice(0,bytes.len()),bytes.len(),0)
 }
 
-priv fn tide_stone(device:Obj,lib:Obj) -> Option<Obj> needs {Metal} {
+priv fn water_pipeline(device:Obj,lib:Obj,vs:std.ffi.CStr,fs:std.ffi.CStr) -> Option<Obj> needs {Metal} {
     let cls=Metal.stringClass()
-    let .Some(v)=Metal.function(lib,Metal.string(cls,c"tideStone")) else {return .None}
+    let .Some(v)=Metal.function(lib,Metal.string(cls,vs)) else {return .None}
     defer Metal.release(v)
-    let .Some(f)=Metal.function(lib,Metal.string(cls,c"tideBasalt")) else {return .None}
+    let .Some(f)=Metal.function(lib,Metal.string(cls,fs)) else {return .None}
     defer Metal.release(f)
     let desc=Metal.newObject(Metal.pipelineClass())
     defer Metal.release(desc)
@@ -118,10 +163,10 @@ priv fn tide_stone(device:Obj,lib:Obj) -> Option<Obj> needs {Metal} {
     result
 }
 
-priv fn tide_library(device:Obj) -> Option<Obj> needs {Metal} {
+priv fn water_library(device:Obj,shader:str) -> Option<Obj> needs {Metal} {
     let error:u64=0
     let code=provide {std.mem.Arena} {
-        let text=std.ffi.CStr.from_str(tide_shader()) ?? c""
+        let text=std.ffi.CStr.from_str(shader) ?? c""
         Metal.string(Metal.stringClass(),text)
     }
     let lib=Metal.library(device,code,0,mut error)
@@ -132,18 +177,23 @@ priv fn tide_library(device:Obj) -> Option<Obj> needs {Metal} {
 priv fn tide_open(device:Obj,cb:Obj,extent:Size3) -> Option<TideGPU> needs {Metal} {
     let owned:Vec<Obj>=[]
     defer tide_free(owned)
-    let .Some(lib)=tide_library(device) else {return .None}
+    let .Some(lib)=water_library(device,tide_shader()) else {return .None}
     defer Metal.release(lib)
     let pipes:Vec<Obj>=[]
     for name in [c"tideSeed",c"tideRow",c"tideColumn",c"tideBands",c"tideRipple",
                  c"tideSlope",c"tideDrift",c"tideDivergence",c"tidePressure",c"tideProject",
-                 c"tideFlash",c"tideAdvance",c"tideSky",c"tideWater",c"tideFinish"] {
+                 c"tideFlash",c"tideAdvance",c"tideSky",c"tideWater",c"tideFinish",c"tideBasin",c"tideVista",c"tideRetile"] {
         let .Some(pipe)=tide_keep(mut owned,compute_pipeline(device,lib,name)) else {return .None}
         pipes.push(pipe)
     }
     let .Some(rocks)=tide_keep(mut owned,tide_mesh(device)) else {return .None}
-    let .Some(stone)=tide_keep(mut owned,tide_stone(device,lib)) else {return .None}
-    let .Some(sparks)=tide_keep(mut owned,caustic_pass(device,lib,c"tideCell",c"tidePoint")) else {return .None}
+    let .Some(stone)=tide_keep(mut owned,water_pipeline(device,lib,c"tideStone",c"tideBasalt")) else {return .None}
+    let .Some(sparks)=tide_keep(mut owned,caustic_pass(device,lib,c"tideCell",c"tidePoint",true)) else {return .None}
+    let .Some(ocean)=tide_keep(mut owned,water_pipeline(device,lib,c"seaMesh",c"seaMirror")) else {return .None}
+    let .Some(mountains)=tide_keep(mut owned,water_pipeline(device,lib,c"valleyVertex",c"valleyColour")) else {return .None}
+    let .Some(grove)=tide_keep(mut owned,water_pipeline(device,lib,c"firVertex",c"firColour")) else {return .None}
+    let .Some(focus)=tide_keep(mut owned,caustic_pass(device,lib,c"poolRay",c"poolFocus")) else {return .None}
+    let .Some(facets)=tide_keep(mut owned,light_grid(device,256)) else {return .None}
     let photos:Vec<Obj>=[]
     for i in 0..10 {
         let .Some(photo)=tide_keep(mut owned,tide_photo(device,cb,i)) else {return .None}
@@ -159,22 +209,24 @@ priv fn tide_open(device:Obj,cb:Obj,extent:Size3) -> Option<TideGPU> needs {Meta
     let .Some(sky)=tide_keep(mut owned,tide_image(device,TIDE_SKY,true)) else {return .None}
     let .Some(screen)=tide_targets(device,extent) else {return .None}
     .Some(TideGPU {pipes:move pipes,photos:move photos,resources:std.mem.replace(mut owned,[]),
-        rocks,stone,sparks,kernel,scratch,swell,low,drift,divergence,relax,sky,screen:move screen})
+        rocks,stone,sparks,focus,facets,ocean,mountains,grove,kernel,scratch,swell,low,drift,divergence,relax,sky,screen:move screen})
 }
 
-priv fn tide_pool(device:Obj,session:u64,stage:u64) -> Option<TidePool> needs {Metal} {
+priv fn tide_pool(device:Obj,session:u64,stage:u64,compact:bool=false) -> Option<TidePool> needs {Metal} {
+    let surface=if compact {TIDE_STACK} else {TIDE_SURFACE}
+    let glow=if compact {TIDE_STACK} else {TIDE_GLOW}
     let owned:Vec<Obj>=[]
     defer tide_free(owned)
-    let .Some(wave)=tide_keep(mut owned,tide_image(device,TIDE_SURFACE,true,65)) else {return .None}
-    let .Some(back)=tide_keep(mut owned,tide_image(device,TIDE_SURFACE,true,65)) else {return .None}
-    let .Some(normal)=tide_keep(mut owned,tide_image(device,TIDE_SURFACE)) else {return .None}
+    let .Some(wave)=tide_keep(mut owned,tide_image(device,surface,true,65)) else {return .None}
+    let .Some(back)=tide_keep(mut owned,tide_image(device,surface,true,65)) else {return .None}
+    let .Some(normal)=tide_keep(mut owned,tide_image(device,surface)) else {return .None}
     let .Some(current)=tide_keep(mut owned,tide_image(device,TIDE_FLOW,false,65)) else {return .None}
     let .Some(pressure)=tide_keep(mut owned,tide_image(device,TIDE_FLOW,false,25)) else {return .None}
-    let .Some(light)=tide_keep(mut owned,tide_image(device,TIDE_GLOW,true)) else {return .None}
-    let .Some(trail)=tide_keep(mut owned,tide_image(device,TIDE_GLOW,true)) else {return .None}
+    let .Some(light)=tide_keep(mut owned,tide_image(device,glow,true)) else {return .None}
+    let .Some(trail)=tide_keep(mut owned,tide_image(device,glow,true)) else {return .None}
     let .Some(cells)=tide_keep(mut owned,tide_image(device,TIDE_CELLS,false,125)) else {return .None}
     let .Some(spores)=tide_keep(mut owned,tide_image(device,TIDE_CELLS,false,125)) else {return .None}
-    .Some(TidePool {owns:std.mem.replace(mut owned,[]),session,stage,
+    .Some(TidePool {owns:std.mem.replace(mut owned,[]),session,stage,surface,glow,
         wave,back,normal,current,pressure,light,trail,cells,spores})
 }
 
@@ -232,6 +284,75 @@ priv fn tide_rocks(o:TideGPU,water:TidePool,cb:Obj,depth_state:Obj,params:buf<f3
     Metal.end(r)
 }
 
+// Refract a regular sheet of sunlight onto the tiled floor. At folded
+// caustics several triangles illuminate one texel. Sum their fluence.
+priv fn pool_floor(o:TideGPU,water:TidePool,cb:Obj,params:buf<f32>) needs {Metal} {
+    let pass=Metal.pass(Metal.passClass())
+    let color=Metal.item(Metal.colors(pass),0)
+    Metal.target(color,o.screen.coast)
+    Metal.clear(color,ClearColor {})
+    Metal.load(color,2)
+    Metal.store(color,1)
+    let r=Metal.render(cb,pass)
+    Metal.setRender(r,o.focus)
+    Metal.values(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    Metal.vertexTexture(r,o.swell,0)
+    Metal.vertexTexture(r,water.normal,1)
+    Metal.indexed(r,3,255*255*6,0,o.facets,0,1)
+    Metal.end(r)
+    tide_mips(cb,o.screen.coast)
+}
+
+// A projected landscape for the river. Cover the frame with six tiles
+// of the same 256 x 256 grid as the ocean. Depth tests resolve overlapping
+// banks and let the pine stands share a shoreline with the water mask.
+priv fn river_valley(o:TideGPU,cb:Obj,depth_state:Obj,params:buf<f32>) needs {Metal} {
+    let pass=Metal.pass(Metal.passClass())
+    let color=Metal.item(Metal.colors(pass),0)
+    Metal.target(color,o.screen.coast)
+    Metal.clear(color,ClearColor {})
+    Metal.load(color,2)
+    Metal.store(color,1)
+    let depth=Metal.depthTarget(pass)
+    Metal.target(depth,o.screen.depth)
+    Metal.load(depth,2)
+    Metal.store(depth,0)
+    let r=Metal.render(cb,pass)
+    Metal.setRender(r,o.mountains)
+    Metal.setDepth(r,depth_state)
+    Metal.values(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    Metal.fragmentValues(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    Metal.indexed(r,3,255*255*6,0,o.facets,0,6)
+    Metal.setRender(r,o.grove)
+    Metal.draw(r,4,0,4,24576)
+    Metal.end(r)
+}
+
+priv fn ocean_view(o:TideGPU,water:TidePool,cb:Obj,depth_state:Obj,params:buf<f32>) needs {Metal} {
+    let pass=Metal.pass(Metal.passClass())
+    let color=Metal.item(Metal.colors(pass),0)
+    Metal.target(color,o.screen.hdr)
+    Metal.clear(color,ClearColor {})
+    Metal.load(color,2)
+    Metal.store(color,1)
+    let z=Metal.depthTarget(pass)
+    Metal.target(z,o.screen.depth)
+    Metal.load(z,2)
+    Metal.store(z,0)
+    let r=Metal.render(cb,pass)
+    Metal.setRender(r,o.ocean)
+    Metal.setDepth(r,depth_state)
+    Metal.values(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    Metal.fragmentValues(r,std.buf.slice<f32>(params,0,TIDE_SLOT),TIDE_SLOT*4,0)
+    Metal.vertexTexture(r,o.swell,0)
+    Metal.fragmentTexture(r,o.swell,0)
+    Metal.fragmentTexture(r,water.normal,1)
+    Metal.fragmentTexture(r,water.light,2)
+    Metal.fragmentTexture(r,o.screen.coast,3)
+    Metal.indexed(r,3,255*255*6,0,o.facets,0,1)
+    Metal.end(r)
+}
+
 priv fn tide_points(o:TideGPU,water:TidePool,cb:Obj,params:buf<f32>) needs {Metal} {
     let pass=Metal.pass(Metal.passClass())
     let color=Metal.item(Metal.colors(pass),0)
@@ -251,7 +372,11 @@ priv fn tide_points(o:TideGPU,water:TidePool,cb:Obj,params:buf<f32>) needs {Meta
     Metal.end(r)
 }
 
-priv fn tide_swell(o:TideGPU,cb:Obj,params:buf<f32>) needs {Metal} {
+priv fn tide_swell(mut o:TideGPU,cb:Obj,params:buf<f32>,time:f32) needs {Metal} {
+    // Independent contacts and lights may ride the same ocean spectrum.
+    // Its only variable is time, including the integrated wind clock.
+    if o.swell_time==time {return}
+    o.swell_time=time
     // The two Stockham transforms run in threadgroup memory. Only the
     // transposed intermediate and resolved swell leave the threadgroup.
     tide_grid(o,cb,1,params,TIDE_FFT,[o.kernel,o.scratch])
@@ -270,18 +395,20 @@ priv fn tide_current(o:TideGPU,water:TidePool,cb:Obj,params:buf<f32>) needs {Met
     tide_grid(o,cb,9,params,TIDE_FLOW,[o.drift,water.pressure,o.photos[0],water.current])
 }
 
-priv fn tide_tick(o:TideGPU,mut water:TidePool,cb:Obj,params:buf<f32>) needs {Metal} {
-    if water.stage==PLANKTON {tide_swell(o,cb,params)}
+priv fn tide_tick(mut o:TideGPU,mut water:TidePool,cb:Obj,params:buf<f32>,life:bool,sparks:bool) needs {Metal} {
+    if water.stage==PLANKTON || basin_stage(water.stage) {
+        tide_swell(mut o,cb,params,if water.stage==PLANKTON {water.state.tick.to_f32()/60.0} else {water.state.phase})
+    }
     if !water.state.disturbed {return}
     let age=water.state.tick-water.state.since
     if age>=420 {
         // A motionless sea has no small waves or live sparks. Let the
         // reserve replenish without continuing to project a current.
         if age==420 {
-            tide_grid(o,cb,0,params,TIDE_SURFACE,[o.kernel,water.wave,water.current,water.pressure,water.light,water.cells,water.normal])
+            tide_grid(o,cb,0,params,water.surface,[o.kernel,water.wave,water.current,water.pressure,water.light,water.cells,water.normal])
         }
-        if water.stage==FLUID_FLOW {return}
-        tide_grid(o,cb,10,params,TIDE_GLOW,[water.light,water.current,water.normal,o.photos[0],water.trail])
+        if water.stage==FLUID_FLOW || !life {return}
+        tide_grid(o,cb,10,params,water.glow,[water.light,water.current,water.normal,o.photos[0],water.trail])
         let old=water.light
         water.light=water.trail
         water.trail=old
@@ -291,24 +418,25 @@ priv fn tide_tick(o:TideGPU,mut water:TidePool,cb:Obj,params:buf<f32>) needs {Me
     if water.stage==FLUID_FLOW {tide_current(o,water,cb,params);return}
     tide_mips(cb,water.wave)
     tide_grid(o,cb,3,params,TIDE_LOW,[water.wave,o.low])
-    tide_grid(o,cb,4,params,TIDE_SURFACE,[water.wave,o.low,o.photos[0],water.current,o.swell,water.back])
+    tide_grid(o,cb,4,params,water.surface,[water.wave,o.low,o.photos[0],water.current,o.swell,water.back])
     let surface=water.wave
     water.wave=water.back
     water.back=surface
-    tide_grid(o,cb,5,params,TIDE_SURFACE,[water.wave,water.normal])
+    tide_grid(o,cb,5,params,water.surface,[water.wave,water.normal])
+    if !life {return}
     tide_current(o,water,cb,params)
-    tide_grid(o,cb,10,params,TIDE_GLOW,[water.light,water.current,water.normal,o.photos[0],water.trail])
+    tide_grid(o,cb,10,params,water.glow,[water.light,water.current,water.normal,o.photos[0],water.trail])
     let ink=water.light
     water.light=water.trail
     water.trail=ink
-    if water.stage!=PLANKTON && water.stage!=PARTICLE_ADVECTION {return}
+    if !sparks {return}
     tide_grid(o,cb,11,params,TIDE_CELLS,[water.cells,water.current,water.light,water.spores])
     let seeds=water.cells
     water.cells=water.spores
     water.spores=seeds
 }
 
-priv fn tide_physics(o:TideGPU,mut water:TidePool,cb:Obj,program:TideProgram,mut params:buf<f32>,reset:bool) needs {Metal} {
+priv fn tide_physics(mut o:TideGPU,mut water:TidePool,cb:Obj,program:TideProgram,mut params:buf<f32>,reset:bool) needs {Metal} {
     tide_view(program,mut params)
     let tick=(program.time*60.0+0.5).to_u64()
     let fresh=(reset && program.time<=0.0) || water.state.id!=program.node || tick<water.state.tick || tick>water.state.tick+16
@@ -316,24 +444,30 @@ priv fn tide_physics(o:TideGPU,mut water:TidePool,cb:Obj,program:TideProgram,mut
         let serial=if program.touch.down {0u32} else {water.state.serial}
         water.state=TideClock {id:program.node,tick,serial}
         tide_put(mut params,0,program.time,program.gain,(tick%65536).to_f32(),1.0)
-        tide_grid(o,cb,0,params,TIDE_SURFACE,[o.kernel,water.wave,water.current,water.pressure,water.light,water.cells,water.normal])
+        tide_grid(o,cb,0,params,water.surface,[o.kernel,water.wave,water.current,water.pressure,water.light,water.cells,water.normal])
     }
+    let sparks=program.stage==PLANKTON || program.stage==PARTICLE_ADVECTION || program.basin.cells
+    let life= !basin_stage(program.stage) || program.basin.living || sparks
     let advance=if fresh {1} else {tick-water.state.tick}
     for _ in 0..advance {
         if !fresh {water.state.tick+=1}
         tide_step(mut water.state,program,mut params,fresh)
-        tide_tick(o,mut water,cb,params)
+        tide_tick(mut o,mut water,cb,params,life,sparks)
     }
     tide_put(mut params,0,program.time,program.gain,(tick%65536).to_f32(),0.0)
-    if (program.stage==PLANKTON || program.stage==BIOLUMINESCENCE) && (fresh || (advance>0 && water.state.disturbed)) {
+    if (program.stage==PLANKTON || program.stage==BIOLUMINESCENCE || (basin_stage(program.stage) && life)) && (fresh || (advance>0 && water.state.disturbed)) {
         tide_mips(cb,water.light)
     }
-    if advance==0 && program.stage==PLANKTON {
+    if advance==0 && (program.stage==PLANKTON || basin_stage(program.stage)) {
         // Resizing while paused may follow a gallery frame at another time.
-        tide_swell(o,cb,params)
+        fluid_contact_snapshot(water.state,program,mut params)
+        tide_swell(mut o,cb,params,if program.stage==PLANKTON {program.time} else {water.state.phase})
         tide_rings(water.state,mut params)
     }
-    if program.stage==PLANKTON && (fresh || advance==0 || tick%20<advance) {
+    // Every cove uses the same cloud map. Sun, stars and camera are
+    // applied later per layer, even on a frame with no physics tick.
+    if tide_cove(program) && (fresh || advance==0 || tick%20<advance) && program.time!=o.sky_time {
+        o.sky_time=program.time
         tide_grid(o,cb,12,params,TIDE_SKY,[o.photos[9],o.sky])
         tide_mips(cb,o.sky)
     }
@@ -358,21 +492,23 @@ priv fn warm_water(mut gpu:Renderer,mut saved:Vec<LayerHistory>,p:Patch,plan:Pla
     let .Some(scene)=plan.tide else {return true}
     if scene.time<=0.0 || scene.node>=p.nodes.len() {return true}
     let seed=p.nodes[scene.node]
-    if seed.src==NONE && seed.field==NONE {return true}
-    for h in saved {if h.slot==scene.node && h.water.is_some() {return true}}
+    if !fluid_node(scene.stage) && seed.src==NONE && seed.field==NONE {return true}
+    for h in saved {if h.slot==scene.node && (h.water.is_some() || h.pigment.is_some()) {return true}}
     let end=(scene.time*60.0+0.5).to_u64()
     if end==0 {return true}
     let first=if end>steps {end-steps} else {0u64}
+    if pigment_stage(scene.stage) {return warm_pigment(mut gpu,mut saved,p,scene,snapshot,first,end)}
     let cb=Metal.buffer(gpu.queue)
     if gpu.sea.is_none() {gpu.sea=tide_open(gpu.device,cb,gpu.grid)}
-    let .Some(o)=gpu.sea else {return false}
+    let .Some(o)=std.mem.replace(mut gpu.sea,.None) else {return false}
+    defer {gpu.sea=.Some(move o)}
     let .Some(water)=tide_pool(gpu.device,gpu.dynamics.session,scene.stage) else {return false}
     let live=snapshot.clone()
     let params=std.buf.filled<f32>(TIDE_SLOT,0.0)
     for j in first..end {
         live.seconds=j.to_f32()/60.0
         let program=tide_program(p,scene.node,live,Settings {})
-        tide_physics(o,mut water,cb,program,mut params,j==first)
+        tide_physics(mut o,mut water,cb,program,mut params,j==first)
         if j+1==end || (j+1-first)%12==0 {
             Metal.commit(cb)
             Metal.wait(cb)
@@ -385,7 +521,9 @@ priv fn warm_water(mut gpu:Renderer,mut saved:Vec<LayerHistory>,p:Patch,plan:Pla
 }
 
 priv fn encode_tide(mut gpu:Renderer,cb:Obj,program:TideProgram,dst:Obj,reset:bool,mut layers:Vec<LayerHistory>) -> bool needs {Metal} {
-    let size=gpu.grid
+    if pigment_stage(program.stage) {return encode_pigment(mut gpu,cb,program,dst,reset,mut layers)}
+    let size=bay_extent(gpu.grid,gpu.cove_layers)
+    let compact=gpu.cove_layers>=2 && gpu.cove_layers!=NONE && program.stage==PLANKTON
     if gpu.sea.is_none() {gpu.sea=tide_open(gpu.device,cb,size)}
     let .Some(o)=std.mem.replace(mut gpu.sea,.None) else {return false}
     if o.screen.extent.width!=size.width || o.screen.extent.height!=size.height {
@@ -397,20 +535,53 @@ priv fn encode_tide(mut gpu:Renderer,cb:Obj,program:TideProgram,dst:Obj,reset:bo
     let session=gpu.dynamics.session
     let existing=take_pool(mut layers,program,session)
     if existing.is_none() {existing=take_pool(mut gpu.trails,program,session)}
-    if existing.is_none() {existing=tide_pool(gpu.device,session,program.stage)}
+    if existing is .Some(old) && (old.surface.width==TIDE_STACK.width)!=compact {
+        // Carry the current, clock, particles and independent contact IDs
+        // across Auto/Full changes, even when the user is holding a stroke.
+        if tide_pool(gpu.device,session,program.stage,compact) is .Some(next) {
+            tide_grid(o,cb,17,params,next.surface,[old.wave,old.light,old.current,old.pressure,old.cells,
+                next.wave,next.light,next.current,next.pressure,next.cells])
+            tide_grid(o,cb,5,params,next.surface,[next.wave,next.normal])
+            tide_mips(cb,next.light)
+            next.state=old.state.clone()
+            tide_free(old.owns)
+            existing=.Some(move next)
+        }
+    }
+    if existing.is_none() {existing=tide_pool(gpu.device,session,program.stage,compact)}
     let .Some(water)=move existing else {gpu.sea=.Some(move o);return false}
-    tide_physics(o,mut water,cb,program,mut params,reset)
+    tide_physics(mut o,mut water,cb,program,mut params,reset)
     tide_put(mut params,12,1.0,size.width.to_f32(),size.height.to_f32(),0.0)
-    if program.stage==PLANKTON {
+    if tide_cove(program) {
+        o.screen.vista=.None
         tide_rocks(o,water,cb,gpu.state,params,false)
         tide_put(mut params,12,-1.0,size.width.to_f32(),size.height.to_f32(),0.0)
         tide_rocks(o,water,cb,gpu.state,params,true)
     }
-    tide_grid(o,cb,13,params,size,[o.swell,water.normal,water.light,o.sky,o.screen.coast,o.screen.reflection,o.photos[1],o.photos[2],water.current,o.screen.hdr])
-    if (program.stage==PLANKTON || program.stage==PARTICLE_ADVECTION) && water.state.disturbed &&
+    if basin_stage(program.stage) && !tide_cove(program) {
+        if program.basin.mode==1 {
+            o.screen.vista=.None
+            pool_floor(o,water,cb,params)
+        }
+        if program.basin.mode==0 || program.basin.mode==2 {
+            let key=water_vista(program.basin,water.state.phase)
+            if o.screen.vista!=.Some(key) {
+                if program.basin.mode==0 {
+                    tide_grid(o,cb,16,params,size,[o.screen.coast])
+                    tide_mips(cb,o.screen.coast)
+                } else {river_valley(o,cb,gpu.state,params)}
+                o.screen.vista=.Some(key)
+            }
+        }
+        if program.basin.mode==0 {ocean_view(o,water,cb,gpu.state,params)}
+        else {tide_grid(o,cb,15,params,size,[o.swell,water.normal,water.light,water.current,o.screen.hdr,o.screen.coast])}
+    } else {
+        tide_grid(o,cb,13,params,size,[o.swell,water.normal,water.light,o.sky,o.screen.coast,o.screen.reflection,o.photos[1],o.photos[2],water.current,o.screen.hdr])
+    }
+    if (program.stage==PLANKTON || program.stage==PARTICLE_ADVECTION || program.basin.cells) && water.state.disturbed &&
         water.state.tick-water.state.since<420 {tide_points(o,water,cb,params)}
     if program.stage!=FLUID_FLOW && program.stage!=AGITATION {tide_mips(cb,o.screen.hdr)}
-    tide_grid(o,cb,14,params,size,[o.screen.hdr,dst])
+    tide_grid(o,cb,14,params,gpu.grid,[o.screen.hdr,dst])
     store_pool(mut layers,move water)
     gpu.sea=.Some(move o)
     true

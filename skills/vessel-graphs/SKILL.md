@@ -19,7 +19,15 @@ Use the brief to identify a silhouette, a movement and a control the user can pl
 
 Read `vessel_get_graph`. Keep its revision and unused integer IDs. Inspect the current frame and diagnostics when editing. Preserve existing work, positions and group ownership. Use a separate branch and Output for a new design on a populated board. Adding Output makes it active. Both `preset` and `clear` replace everything.
 
+## Choose the camera
+
+Assume viewers can orbit a new scene, remix, layered composition or wrapped player. Share the viewpoint and projection across layers. Keep scenery, sky, horizon, stars, shadows, haze and reflections consistent as the eye turns. Use world directions for distant skies and reflected rays from moving water. Reserve screen space for intentional overlays such as labels, borders and final colour grading. A flat sky card can expose a rectangle or a second horizon.
+
+Choose **Lock framing** only for deliberate single-view work such as a poster or collage. Never lock to hide a rendering defect. Hover below the Output picture to lock or unlock it without resetting its pose. Check `vessel_describe_node` for support. Use `set_param` on Output with `parameter:"lock_framing"` and `enabled:true` or `false`. With a Switcher, include its scene texture `lane` on that Output operation. Inspect Output `settings.lock_framing` and Switcher `views[].lock_framing`. Absence means free. The lock affects viewer navigation only. Authored motion, on-scene input and pinned controls stay live.
+
 ## Remix an open example
+
+Keep the user's Camera and its wires, Output pose, framing choice and captured Switcher views. Save the intended draft separately from camera tests. Restore the original pose after inspection and leave the user's undo history alone.
 
 Use `vessel_get_guide` with `topic="remix"`. Follow `graph.active` upstream and inspect `vessel_get_controls`. Capture the original output and board at a fixed time and input, then compare the same moment after edits. Keep IDs and group positions, edit in place with `arrange=false`, and retain one active Output. Preserve the user's favourite parts. Rename misleading Controls with `set_label`, update short Notes with `set_note`, and keep custom port aliases unless the meaning changes. Avoid loading a preset over their work. When working offline, edit a copy of the file with permission.
 
@@ -32,7 +40,7 @@ Call `vessel_get_guide` for the installed shelves. Ask for `topic` **modeling**,
 - **Particles** · Spiral Points → Set Position with Noise → Point Sprites → Particle Trails. Try Typing → Envelope for an eased response.
 - **Surfaces** · For a textured object, feed Noise Texture or 3D Voronoi through Colour Ramp and Surface Texture to Set Material. A plain ramp on instances samples each site once. For a smooth gradient on a mesh, try Colour Ramp directly into Set Material. Metal interpolates between vertices, which can save substantial time on a full-screen sky. Use Bump for relief in lighting. For actual terrain, try Grid → Subdivide Grid → Displace with Voronoi on Weight and Bass on Distance. Mix Fields can crossfade two patterns from a second signal.
 - **Camera** · Connect one Camera to lane 1 of each Render sharing a viewpoint. For a flight inside Star Cloud start at (0,0,0), zoom 55%, speed 22°/s. Try Bass → Control → Speed with 15% Rest to coast. Wire an LFO to X for parallax and set a nonzero excursion. A fixed-time preview holds the current rate constant. Live play integrates changes.
-- **Layers** · Use a separate Render for each branch. Add Glare only to lit gas, for example, then feed the result to Composite Background (0) and a separately rendered Star Field to Foreground (1). Pick the blend mode and opacity, then put common effects downstream.
+- **Layers** · Use a separate Render for each branch. Add Glare to lit gas, feed it into Composite Background (0) and put a Star Cloud rendered with the same Camera in Foreground (1). Use Star Field for a deliberate flat composition. Pick the blend mode and opacity, then put common effects downstream.
 - **PBR materials** · Connect PBR Texture to Set Material lane 1 on a mesh. For procedural copper try Noise Texture → Colour Ramp → Base colour (0), the same noise → Roughness (1) and a Control → Metallic (3). For mapped copper, use Image with `set_artwork` for each PNG. Use sRGB base colour, linear ORM on lane 1 with `detail:1`, tangent Normal on 4 and shared Scale on 2. Adjust a map’s influence via Image opacity. Choose seamless tiles. Inspect channels at identical lighting and compare a strong signal with silence.
 - **Finish** · A field samples per site. Feed it to Colour Ramp → Set Material before Render. Render turns Geometry into Texture. Follow it with subtle post effects and end at Output. Reserve bright accents for a focal point. Check light against dark at thumbnail size.
 - **Time** · Scene Time follows the animation. Time of Day sends the fraction of the local day since midnight. Connect it to Rotate at 360° for a daily orbit, or to Math → Cosine (detail 6, value 100) for a seamless cycle. With the clock live (1440), try `simulate.hour` at 0, 6, 12 and 18 while holding `time` and CPU fixed. A saved minute (0–1439) takes precedence.
@@ -92,7 +100,7 @@ Ask `vessel_get_guide` for `{"topic":"modeling"}` to get Glacier, a procedural m
 ### Make geometry easy to edit
 
 - **Leave a physical handle.** Use one Bézier Segment for the centreline of a road, train or sweep. Branch from it before adding detail. Keep manual coordinates unwired. Put a Transform Geometry on a part a person might want to move separately. A transform after Join Geometry moves the assembly.
-- **Show where to edit.** Tell the user to click **Edit** on the active Output or press **E**. Click a solid or a light, or drag an endpoint or handle. Brackets cycle through targets. Drag empty space to orbit. Done restores the viewing angle. Warping effects like Lens Distortion can hide the handles. Read the graph again after the user makes an edit.
+- **Show where to edit.** Tell the user to click **Edit** on the active Output or press **E**. Click a solid or a light, or drag an endpoint or handle. Brackets cycle through targets. With free framing, drag empty space to orbit. Done restores the viewing angle. Warping effects like Lens Distortion can hide the handles. Read the graph again after the user makes an edit.
 - **Viaduct** uses Spectrum to stretch each carriage at its current position. The first transform places the origin at the wheel line and the second restores it. Preserve that pair. Test quiet and loud bands, inspect the roof clearance and offer **Express → Height** before changing the camera.
 
 ### Put motion on a model
@@ -144,10 +152,19 @@ Appearance in mode `value=0` follows macOS. The signal is 0 in Light Mode, 1 in 
 
 WebSocket channel `value=1..8` takes normalized local data. Audition `simulate.socket_1` through `simulate.socket_8` at 0 and 1 and explain **Start & copy URL**. The user enables listening and gives the fresh URL to a trusted local sender. Keep that URL and actual feed values out of prompts and boards.
 
+## Mix water, ink and heat
+
+Ask `vessel_get_guide` for `{"topic":"fluids"}`. Its operations build a pool with bass-driven rain. Preview with `arrange=true` on an empty board and compare `time=1.9` in silence and with `simulate.bass=1`. Preserve the IDs, connections, view and layout when editing someone’s existing scene.
+
+- For a wake, run Fluid Flow → Object Wake → Rainfall → Agitation → Bioluminescence → Particle Advection → Water Environment → Underwater Light → Water Material → Output. Skip unused stages. Each fluid connection goes into lane 0. A direct wire carries the settings for a single simulation. A colour grade or Composite turns it into an ordinary picture. Apply those after the last water stage.
+- Choose `basin` on Water Environment. Ocean is 0, Pool 1, River 2, Puddle 3 and Cove 4. In **Deep End**, Transform Geometry feeds Follow (7) on Object Wake. A simple collision shape follows the pivot. Cross the waterline with Height to test contact. In **After Rain**, drop Spread to zero and connect a beat to Accent (4) for one extra drop per rising edge.
+- For pigment, use Fluid Emitter → Ink Diffusion → Output. Position and aim the jet with X, Y and Direction. Switch Ink Diffusion to Smoke Plume for buoyancy or Lava Flow for cooling crust. For a transparent layer choose Clear (`ground=2`) on ink or smoke. The emitter can also take Fluid Flow or Object Wake on 0.
+- Drag through the picture and release. The current should carry the disturbance away. Snapshot renders replay at most two seconds with one set of simulated readings. Test evolving controls, silence and pointer input in playback. Benchmark the actual composite with every source active.
+
 ## Stir water with different Macs
 
 - Start with **Night Swim** for a moving cove or put Plankton directly into Output for touch alone. Sweep (0) takes a 0–1 path position. Strike (1) reacts to a rising level. Force, Sensitivity, Afterglow and Sparks accept signals through lane 2 on their respective nodes.
-- Keep Fluid Flow → Agitation → Bioluminescence → Particle Advection → Plankton in order. Each step is optional. A direct link carries the simulation, while a side branch can use a transparent stage image. Put colour effects or Composite after the final water stage on each branch. Leave a direct path to Output when touch matters.
+- Keep Fluid Flow → Agitation → Bioluminescence → Particle Advection → Plankton in order. Each step is optional. A direct link carries the simulation, while a side branch can use a transparent stage image. Put colour effects or Composite after the final water stage on each branch. For layered interaction, use an unwarped Background under Add, Screen, Multiply, Difference or Crossfade below 100%. In a Switcher the selected scene’s view controls the pointer. Drag the sky to orbit in a free cove. Use the same Sky time (3) and Stars (4) on every Plankton pass. Leave both disconnected to keep the original moonlit look. Avoid saving those new links in Preview 23.
 - For **Agent Work**, **Tool Calls**, **Output Tokens** and **Attention**, read both `detail` (0 both clients, 1 Codex, 2 Claude) and `machine` (0 All Macs, 1 This Mac, 2–9 slots A–H). Preserve existing choices. Use one node per machine when they drive different things. Never invent a mapping from a computer name. The user manages links under **Agent activity → Other Macs**.
 - On **Relay**, test at time 0.4 with `simulate={"agent_macs":[{"machine":2,"tools":1},{"machine":1,"tokens":1}]}`. Swap the machine numbers. The swapped picture should match `simulate={}`. This is a routing check. Only claim a live connection after the user sees activity on their machine.
 
@@ -167,9 +184,11 @@ When the user wants to switch one display, add a Switcher upstream of that displ
 
 - Start at `value:1`. Values count connected scenes in socket order, skipping empty sockets. Give source groups short, distinctive names so people can read the list. Leave room for the card to grow by 34 points per extra row, including its spare jack.
 - Use `detail:0` to select a row or map a 0–1 signal on lane 2 across the list. For stepped cues use `detail:1`, or `detail:2` for shuffle without repeats in a round. Leave lane 2 empty for a cut every four seconds. With a trigger wire, the signal must rise to 0.5 and return to 0.25 or lower before another cut.
-- New texture wires copy the framing of an existing Output on that texture. Use a neutral program camera when matching an existing preview. Check each scene with a fixed-time preview. Inspect the real board for responsiveness. Secondary previews share time at lower resolution and cadence. The active scene's GPU time alone cannot certify the whole board's frame rate.
+- New texture wires copy an existing Output’s pose and lock choice. Keep the program camera neutral to match source previews. Check each scene with its captured view. Orbit a free scene and return to a locked one to verify its framing holds. Inspect the real board for responsiveness. Secondary previews share time at lower resolution and cadence. The active scene's GPU time alone cannot certify the whole board's frame rate.
 
 ## Make a standalone player on request
+
+Keep the camera and each scene’s framing choice intact. Repeat the Output checks in the wrapped window. Locked views should hold through drags, pinch, wheel and **0** while time, authored camera motion, controls and water strokes still work. Reopen the player to restore the saved starting view. Report any checks you could not run.
 
 For an open board, **Make a player…** saves the visualization for this Mac. If the user supplied a player prompt, use its private snapshot and executable. This works with agent access off. Keep the original board untouched. Use the supplied icon or create a square 512–4096 px PNG under 16 MiB. Use `--icon frame` for an Output still. Run `wrap --identities` and sign locally with `--sign development` if there is one Apple Development certificate. Ask which fingerprint if ambiguous. Explain an ad hoc fallback. Use a new destination and verify `codesign --verify --strict`. Add `--wallpaper` only if requested. Never auto-start it, install a login item or publish the bundle without permission.
 
@@ -189,6 +208,14 @@ For complex or interactive work, use `vessel_get_guide` with topic `performance`
 1. Measure the original with `vessel_render_frame`, then use `vessel_preview_patch` on a draft. Use the same Mac, time, `simulate` levels and `view:"output"` with `benchmark:true`. For a draft supply `base_revision` and `from_preview`. Skip review on that call. Run one at a time. Check for support in the installed schema.
 2. Read the PNG and `benchmark.gpu` on the text result. After 20 warmups the renderer samples an eight-second sweep at 180 points. Inputs stay fixed. Compare median and p95 milliseconds and `over_60hz` with the full 16.67 ms budget for 60 Hz. Leave the editor headroom. GPU times alone cannot establish display FPS.
 3. Isolate one cost per draft. Try less subdivision on small instances, a simpler field on a large surface, or bypass one expensive shadow, glare, blur or Render branch. Repeat closely matched runs. Compare the same quiet and peak poses and keep the stronger image. Report the figures, visual trade-off and untested cases. On an older build with local shell access, run the installed executable with `benchmark path.vessel` on an existing file.
+
+## Check the Output before delivery
+
+1. Hold `time` and `simulate` fixed. Inspect the actual Output at its saved home pose, turned left and right, looking up and down, and zoomed. Check the far side and the seam through a full 360° for surrounding skies. Look for exposed edges, doubled horizons, mismatched parallax, sliding reflections, gaps and clipping.
+2. Repeat for every Switcher scene in its captured view. Try silence, a strong signal and a relevant live interaction where available. For a deliberately locked view, verify blocked gestures and live controls. Report which checks were simulated, live or untested.
+3. Use separate `vessel_preview_patch` requests for test angles. Branch from the clean candidate each time. Return to the intended pose and re-preview the clean candidate before committing. Keep test changes out of the user's undo history.
+
+Keep **Night Swim** freely rotatable. For the time-driven sky regression, preserve the Switcher views and try Output `rx=-14.275`, `ry=-14.425` at 18:27 and midnight (`simulate.hour` 18.45 and 0). Expect one shoreline, a sun that moves with the hills and a reflection that breaks up with the waves. A flat sunset and tint card once produced a second horizon even with stars off. Drag sky to orbit and water to stir a wake.
 
 ## Iterate and hand over
 

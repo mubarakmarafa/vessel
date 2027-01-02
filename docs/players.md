@@ -24,12 +24,14 @@ Move the pointer to the upper right or press **E** for the pinned controls. In a
 | --- | --- |
 | **⌘P** | Pause or resume |
 | **F** | Switch between Fill and Fit |
-| **0** | Reset the camera |
+| **0** | Reset a freely movable camera |
 | **⌘Z** / **⇧⌘Z** | Undo or redo a control change |
 | **⇧⌘D** or **Desktop** | Send this player to the desktop |
 | **⌘W** | Close the player window |
 
 Controls adjust the current run. Open the source project in Vessel to change the defaults. Live services such as the WebSocket listener belong to the running player. They don't inherit a connection or URL from the editor.
+
+The player keeps each scene’s [framing choice](outputs.md#lock-framing). Drag to orbit, Shift-drag to pan and pinch or use the wheel to zoom a free view. Locked shots hold through these gestures and **0**. Camera animation, controls and water strokes still work. Pressing **E** affects the controls panel independently.
 
 ## Run behind Finder icons
 

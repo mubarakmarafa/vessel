@@ -40,6 +40,8 @@ priv fn camera_zoom(mut s: State, at: Point, amount: f32) -> bool {
 }
 
 priv fn zoom_output(mut s: State,id: u64,x: f32,y: f32,amount: f32) -> bool {
+    // Consume a blocked pinch here so it cannot fall through to board zoom.
+    if framing_locked(s,id) {return true}
     if guide_camera_active(s) && id==s.edit3d.output {
         s.edit3d.view=dolly(s.edit3d.view,x,y,amount)
         s.dirty=true
@@ -60,6 +62,8 @@ priv fn zoom_output(mut s: State,id: u64,x: f32,y: f32,amount: f32) -> bool {
 
 priv fn home_view(mut s: State, id: u64) {
     if id >= s.patch.nodes.len() || s.patch.nodes[id].kind != OUTPUT { return }
+    let target=frame_binding(s.patch,id,s.live,s.curves)
+    if target.locked {return}
     if guide_camera_active(s) && id==s.edit3d.output {
         s.edit3d.fitted=.None
         s.edit3d.view=extra(s.patch,id)
@@ -67,10 +71,7 @@ priv fn home_view(mut s: State, id: u64) {
         s.dirty=true
         return
     }
-    if extra(s.patch,id) != (Settings {}) {
-        checkpoint(mut s)
-        set_extra(mut s.patch,id,Settings {})
-    }
+    reset_framing(mut s,id,target)
 }
 
 // All extra values share the same hit and scrub model. Only the presentation

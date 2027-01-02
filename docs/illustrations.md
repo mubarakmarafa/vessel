@@ -48,7 +48,7 @@ Use **Composite** with the background on the first socket and foreground on the 
 
 ## Move the camera
 
-Drag to orbit, Shift-drag to pan, and pinch or use the mouse wheel to zoom at the pointer. These work inside Output, in **Present** and in the detached window, including when the window is fullscreen. In either large view, **0** resets the camera. On the board use **Reset** on Output. The camera is shared, saved and undoable. The original scene remains editable. A stack of flat layers tilts as one plane.
+With free framing, drag to orbit, Shift-drag to pan, and pinch or use the mouse wheel to zoom at the pointer. These work inside Output, in **Present** and in the detached window, including when the window is fullscreen. In either large view, **0** resets the camera. On the board use **Reset** on Output. The camera is shared, saved and undoable. The original scene remains editable. A stack of flat layers tilts as one plane. For a deliberately single-view collage, hover below the Output picture and choose [Lock framing](outputs.md#lock-framing).
 
 **F** presents in the editor window. **⇧F** switches Fill and Fit there. In a popped-out window, **F** or double-click switches Fill and Fit. Hover at top right or press **E** to show the controls.
 

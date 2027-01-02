@@ -338,6 +338,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
     if p.x > w || p.y > h || p.x + wide(n)*z < 0.0 || p.y + tall(n)*z < 0.0 { return }
     let color = tone(k)
     let editable = !s.proof && s.menu != REVIEW_MENU
+    let locked = k==OUTPUT && editable && framing_locked(s,i)
     let text = type_scale(z)
     let line = if z < 0.52 { clamp(text,z,1.45*z) } else { text }
     let border = if n.selected { accent(.Texture) } else if hovered == i { rgb(121,126,139) } else { rgb(66,68,73) }
@@ -383,7 +384,7 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                             let over = if hovered == i { output_header(n,world(s,s.pointer),false) } else { OutputHeader.Move }
                             let height = if z < 0.55 { CAP-4.0 } else { 30.0f32 }
                             v.row("actions",ui.Box { w: .Fixed(OUTPUT_ACTIONS*z),h: .Fixed(height*z),align: .Center }) { v =>
-                                output_action(mut v,"reset",if hovered == i || n.selected { "Reset" } else { "" },RESET_W,z,11.5*small,muted(),over == .Reset)
+                                output_action(mut v,"reset",if !locked && (hovered == i || n.selected) { "Reset" } else { "" },RESET_W,z,11.5*small,muted(),!locked && over == .Reset)
                                 output_action(mut v,"pop",if z < 0.55 { "Pop" } else { "Pop out" },DETACH_W,z,12.0*small,muted(),over == .Detach)
                                 output_action(mut v,"full",if z < 0.88 { "Present" } else { "Present  ↗" },PRESENT_W,z,12.0*small,color,over == .Present)
                             }
@@ -448,8 +449,20 @@ priv fn card(s: State, i: u64, hovered: u64, w: f32, h: f32, mut v: ui.View<Msg>
                     }
                     if !editable { v.rect("foot",ui.Box { h: .Fixed(FOOT*z) }) }
                     else {
-                        v.row("resize",ui.Box { h: .Fixed(FOOT*z),align: .Center,justify: .SpaceBetween }) { v =>
-                            label(mut v,"tip",if guide_camera_active(s) && !s.popped && z>=0.7 {"Click to select    ⇧ pan    Esc done"} else if z >= 0.9 && !s.popped && (hovered == i || n.selected) { "Drag to orbit    ⇧ pan    Pinch to zoom" } else { "" },muted(),11.0*z)
+                        v.row("resize",ui.Box { h: .Fixed(FOOT*z),align: .Center,gap:4.0*z }) { v =>
+                            let show=hovered==i || n.selected
+                            let hot=hovered==i && framing_hit(n,world(s,s.pointer))
+                            let room=n.preview>=376
+                            let tip=if scene_enabled(s) && i==s.patch.active && !s.popped && z>=0.7 {
+                                if locked || !room {"Click to select"} else {"Click to select    ⇧ pan    Esc done"}
+                            } else if !locked && show && !s.popped && z>=0.9 {
+                                if room {"Drag to orbit    ⇧ pan    Pinch to zoom"} else {"Drag to orbit"}
+                            } else {""}
+                            v.row("hint",ui.Box {w:.Fill,h:.Fill,align:.Center}) {v =>
+                                label(mut v,"tip",tip,muted(),11.0*z)
+                            }
+                            let action=if locked {if show {"Unlock framing"} else {"Locked"}} else if show {"Lock framing"} else {""}
+                            output_action(mut v,"lock",action,LOCK_W,z,11.5*clamp(text,z,1.23*z),if locked {ink()} else {muted()},hot)
                             v.canvas("grip",ui.Size { w: 16.0*z,h: 16.0*z }) { mut c,_ =>
                                 for j in 0..3 {
                                     let offset = (2.0+5.0*j.to_f32())*z

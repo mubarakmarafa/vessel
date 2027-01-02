@@ -127,7 +127,10 @@ priv fn guide_down(mut s:State,p:Point,pan:bool,option:bool) -> bool {
     if s.edit3d.chosen!=item.key {choose_scene(mut s,item.key)}
     s.edit3d.tap=.None
     if guide_toolbar_down(mut s,b,path,at) {return true}
-    if pan {guide_look(mut s,p,true);return true}
+    if pan {
+        if !framing_locked(s,s.patch.active) {guide_look(mut s,p,true)}
+        return true
+    }
     // The current handle is drawn over the light markers. Pick it first,
     // even when a second light sits behind the selected axis or curve.
     if item.key.kind==.Lamp && guide_project(b,item,guide_anchor(s,item)) is .Some(q) {
@@ -198,6 +201,11 @@ priv fn guide_down(mut s:State,p:Point,pan:bool,option:bool) -> bool {
                 return true
             }
         }
+    }
+    if framing_locked(s,s.patch.active) {
+        // Selection still works. Let a press on water reach the stroke handler.
+        s.edit3d.tap=.Some(PickPoint {uv:scene_uv(b,at),output:s.patch.active,revision:s.revision})
+        return false
     }
     guide_look(mut s,p,false)
     true

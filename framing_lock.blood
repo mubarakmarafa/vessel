@@ -1,0 +1,139 @@
+namespace vessel
+
+// A captured camera stays intact. Locking remembers the program's current
+// contribution. Unlocking subtracts the program's new pose so the first free
+// frame matches the last locked frame, even after navigating another scene.
+@derive(Copy,Eq,std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ViewOffset {
+    x:f32=0.0
+    y:f32=0.0
+    z:f32=0.0
+    rx:f32=0.0
+    ry:f32=0.0
+}
+// A difference between two poses can span twice the range of one view.
+// Include room for the incoming program pose too. Never wrap the angles:
+// Plankton clamps pitch, so −90 and +270 need not draw the same water.
+priv fn bounded_offset(d:ViewOffset) -> ViewOffset {
+    let turns=360.0f32*4096.0
+    ViewOffset {x:clamp(d.x,-30.0,30.0),y:clamp(d.y,-30.0,30.0),z:clamp(d.z,-12.0,12.0),
+        rx:clamp(d.rx,-turns,turns),ry:clamp(d.ry,-turns,turns)}
+}
+
+priv struct FrameBinding {
+    id:u64
+    slot:u64=NONE
+    base:Settings
+    locked:bool
+}
+
+// The first Switcher shared by the picture owns the card's toggle. Respect
+// a lock deeper in a selected route too, including a visible Composite layer.
+// The idle path avoids evaluating any signals on boards without saved views.
+priv fn frame_binding(p:Patch,id:u64,live:Signals,clock:CurveClock,editing:bool=false,requested:u64=NONE) -> FrameBinding {
+    let view=extra(p,id)
+    let target=FrameBinding {id,base:view.clone(),locked:view.lock_framing}
+    if target.locked || id>=p.nodes.len() || p.banks.len()==0 || (!editing && p.poses.len()==0) {return move target}
+    let stack:Vec<GuideLayer>=[GuideLayer {id:p.nodes[id].src,view:move view}]
+    let seen=std.Set.new<u64>()
+    let shared=true
+    while stack.try_pop() is .Some(layer) {
+        let i=layer.id
+        if i>=p.nodes.len() || seen.contains(i) {continue}
+        let _=seen.insert(i)
+        let n=p.nodes[i]
+        if !effect(n.kind) {continue}
+        if n.kind==SWITCHER {
+            // A patch can name a physical inlet even while a signal changes
+            // the active scene. Never silently address a different Switcher.
+            if requested!=NONE {
+                if !shared || requested>=CHANNELS || bank_at(p,i).bank[requested]==0 {return move target}
+                let shot=switch_view(p,i,requested,layer.view)
+                return FrameBinding {id:i,slot:requested,base:layer.view.clone(),locked:shot.lock_framing}
+            }
+            let slot=selected_scene(p,i,live,clock)
+            if slot==NONE {continue}
+            let shot=switch_view(p,i,slot,layer.view)
+            if shared || shot.lock_framing {
+                target=FrameBinding {id:i,slot,base:layer.view.clone(),locked:shot.lock_framing}
+                if target.locked {return move target}
+                shared=false
+            }
+            stack.push(GuideLayer {id:unpack(bank_at(p,i).bank[slot]),view:move shot})
+            continue
+        }
+        let next=n.src
+        if n.kind==COMPOSITE && n.field!=NONE {
+            let amount=driven(p,n,live)
+            if n.src==NONE || (n.detail==5 && amount>=100.0) {next=n.field}
+            else if amount>0.0 {
+                shared=false
+                stack.push(GuideLayer {id:n.field,view:layer.view.clone()})
+            }
+        }
+        stack.push(GuideLayer {id:next,view:layer.view.clone()})
+    }
+    move target
+}
+priv fn framing_locked(s:State,id:u64) -> bool {
+    frame_binding(s.patch,id,s.live,s.curves).locked
+}
+
+// A signal can cut to a locked scene between pointer events. Roll back only
+// a viewer gesture. A water stroke, a handle or a performance knob stays live.
+priv fn cancel_locked_drag(mut s:State) -> bool {
+    if s.action!=.Orbit && s.action!=.Track && s.action!=.Look {return false}
+    if !framing_locked(s,s.patch.active) {return false}
+    cancel(mut s)
+    true
+}
+
+priv fn store_shot(mut p:Patch,id:u64,v:SceneView) {
+    let key=id*CHANNELS+v.slot
+    if v==(SceneView {slot:v.slot}) {let _=p.poses.remove(key)}
+    else {p.poses.insert(key,v)}
+}
+
+// Once navigation is free again, Reset returns to the original capture.
+// Clear the program offset and this shot's compensation in one undo step.
+priv fn reset_framing(mut s:State,id:u64,target:FrameBinding) {
+    let shot:Option<SceneView>=if target.slot==NONE {.None} else {s.patch.poses.get_cloned(target.id*CHANNELS+target.slot)}
+    let clear=if shot is .Some(v) {v.offset.is_some()} else {false}
+    if !clear && extra(s.patch,id)==(Settings {}) {return}
+    checkpoint(mut s)
+    s.zoom_id=NONE
+    set_extra(mut s.patch,id,Settings {})
+    if clear && shot is .Some(v) {store_shot(mut s.patch,target.id,SceneView {offset:.None,..v})}
+}
+
+priv fn set_framing_lock(mut p:Patch,target:FrameBinding,enabled:bool) {
+    if enabled==target.locked {return}
+    let id=target.id
+    let slot=target.slot
+    if slot==NONE {
+        set_extra(mut p,id,Settings {lock_framing:enabled,..target.base})
+        return
+    }
+    let key=id*CHANNELS+slot
+    let v=p.poses.get_cloned(key) ?? SceneView {slot}
+    let prior=v.offset.unwrap_or(ViewOffset {})
+    let sign:f32=if enabled {1.0} else {-1.0}
+    let t=target.base
+    let d=bounded_offset(ViewOffset {x:prior.x+sign*t.x,y:prior.y+sign*t.y,z:prior.z+sign*t.z,
+        rx:prior.rx+sign*t.rx,ry:prior.ry+sign*t.ry})
+    let next=SceneView {lock_framing:if enabled {.Some(true)} else {.None},
+        offset:if d==(ViewOffset {}) {.None} else {.Some(d)},..v}
+    store_shot(mut p,id,next)
+}
+
+priv fn toggle_framing(mut s:State,id:u64) {
+    let target=frame_binding(s.patch,id,s.live,s.curves,true)
+    checkpoint(mut s)
+    set_framing_lock(mut s.patch,target,!target.locked)
+    s.zoom_id=NONE
+    if s.edit3d.output==id {
+        s.edit3d.view=extra(s.patch,id)
+        s.edit3d.fitted=.None
+    }
+}

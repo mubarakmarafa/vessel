@@ -49,6 +49,7 @@ priv fn frame_input(mut s:State,input:CameraInput,w:f32,h:f32,fill:bool,surface:
             tide_travel(mut s,tide_uv(p,w,h,drag.span),end)
             return true
         }
+        if cancel_locked_drag(mut s) {return true}
         if s.pin!=id || (s.action!=.Orbit && s.action!=.Track) {cancel(mut s);return true}
         let .Some(old)=s.before else {cancel(mut s);return true}
         let t=extra(old,id)
@@ -71,16 +72,19 @@ priv fn frame_input(mut s:State,input:CameraInput,w:f32,h:f32,fill:bool,surface:
         let span=frame_target(s,p,w,h,fill,surface)
         if span<=0.0 {return false}
         s.zoom_id=NONE
-        s.pin=id
-        if !track && touches_sea(s.patch,id) && tide_begin(mut s,tide_uv(p,w,h,span),surface) {
+        if !track && tide_begin(mut s,tide_uv(p,w,h,span),surface) {
+            s.pin=id
             s.framing=FrameDrag {surface,start:p,span}
             return true
         }
+        if framing_locked(s,id) {return false}
+        s.pin=id
         s.before=.Some(s.patch.clone())
         s.action=if track {.Track} else {.Orbit}
         s.framing=FrameDrag {surface,start:p,span}
         return true
     }
+    if framing_locked(s,id) {return false}
     if input is .Zoom(p,amount) {
         let span=frame_target(s,p,w,h,fill,surface)
         if span<=0.0 || amount==0.0 {return false}

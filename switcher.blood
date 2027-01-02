@@ -184,8 +184,9 @@ priv fn selected_scene(p:Patch,id:u64,live:Signals,clock:CurveClock) -> u64 {
     scene_by_number(bank,number)
 }
 
-// Gather takes a copy of each viewer's pose. The source cards can be
-// deleted afterwards. Dragging the program Output offsets the whole set.
+// Gather takes a copy of each viewer's pose, even a locked neutral pose.
+// The source cards can be deleted afterwards. Free shots follow the program
+// Output. Locked shots keep the view they had when they were locked.
 @derive(Copy,Eq,std.Json)
 priv struct SceneView {
     slot:u64
@@ -194,6 +195,11 @@ priv struct SceneView {
     z:f32=0.0
     rx:f32=0.0
     ry:f32=0.0
+    @std.Json(omit_empty: true) lock_framing:Option<bool>=.None
+    @std.Json(omit_empty: true) offset:Option<ViewOffset>=.None
+}
+priv fn capture_view(v:Settings,slot:u64) -> SceneView {
+    SceneView {slot,x:v.x,y:v.y,z:v.z,rx:v.rx,ry:v.ry,lock_framing:if v.lock_framing {.Some(true)} else {.None}}
 }
 // A manual fan-out from a preview should match that picture as well. The
 // active viewer wins ties. Save the snapshot so a later orbit, deletion or
@@ -208,12 +214,16 @@ priv fn scene_pose(p:Patch,src:u64,index:u64) -> Option<SceneView> {
     if viewer==NONE { return .None }
     let v=extra(p,viewer)
     if v==(Settings {}) {return .None}
-    .Some(SceneView {slot:index,x:v.x,y:v.y,z:v.z,rx:v.rx,ry:v.ry})
+    .Some(capture_view(v,index))
 }
 priv fn switch_view(p:Patch,id:u64,index:u64,base:Settings) -> Settings {
     let .Some(v)=p.poses.get_cloned(id*CHANNELS+index) else { return base.clone() }
-    Settings { x:clamp(v.x+base.x,-10.0,10.0), y:clamp(v.y+base.y,-10.0,10.0),
-        z:clamp(v.z+base.z,-4.0,4.0),rx:v.rx+base.rx,ry:v.ry+base.ry }
+    let fixed=v.lock_framing.unwrap_or(false)
+    let t=if fixed {Settings {}} else {base.clone()}
+    let d=v.offset.unwrap_or(ViewOffset {})
+    Settings { x:clamp(v.x+(t.x+d.x),-10.0,10.0), y:clamp(v.y+(t.y+d.y),-10.0,10.0),
+        z:clamp(v.z+(t.z+d.z),-4.0,4.0),rx:v.rx+(t.rx+d.rx),ry:v.ry+(t.ry+d.ry),
+        lock_framing:fixed || base.lock_framing }
 }
 priv fn saved_views(p:Patch,id:u64) -> Option<Vec<SceneView>> {
     if p.nodes[id].kind!=SWITCHER || p.poses.len()==0 { return .None }
@@ -230,6 +240,7 @@ priv fn restore_views(mut p:Patch,id:u64,views:Vec<SceneView>) -> bool {
         if v.slot>=CHANNELS || bank.bank[v.slot]==0 || p.poses.get_cloned(id*CHANNELS+v.slot).is_some() { return false }
         let view=Settings { x:v.x,y:v.y,z:v.z,rx:v.rx,ry:v.ry }
         if !valid_extra(OUTPUT,view) { return false }
+        if v.offset is .Some(d) && d!=bounded_offset(d) {return false}
         p.poses.insert(id*CHANNELS+v.slot,v)
     }
     true

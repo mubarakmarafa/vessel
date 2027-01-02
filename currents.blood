@@ -1,0 +1,165 @@
+namespace vessel
+
+// These are ordinary editable graphs. The short rows below follow the
+// socket order on each card, including non-wired choices such as Basin.
+priv fn wet_stage(mut p:Patch,k:u64,src:u64,row:Vec<f32>) -> u64 {
+    let id=put(mut p,Node {src,..node(k,0.0,0.0)})
+    let t=tuning_default(k)
+    for j in 0..row.len() {t.values[fluid_slot(k,j)]=row[j]}
+    store_tuning(mut p,id,t)
+    id
+}
+
+// A second performance control on the first parameter socket. It uses
+// the same 0..1 Control output as a hand-wired board.
+priv fn wet_dial(mut p:Patch,id:u64,name:str,level:u32,peak:f32) {
+    let g=p.nodes[id].group
+    let knob=put(mut p,Node {group:g,value:level,..node(CONTROL,0.0,0.0)})
+    store_note(mut p,knob,Note {title:name.clone()})
+    let t=tuning(p,id)
+    t.values[1]=peak
+    store_tuning(mut p,id,t)
+    plug(mut p,knob,id,1)
+    p.groups[group_index(p,g)].ports.push(port(knob,name.clone()))
+}
+
+priv fn pigment_study(kind:u64) -> Patch {
+    let p=Patch {}
+    let ink=kind==INK_DIFFUSION
+    let smoke=kind==SMOKE_PLUME
+    let live=if ink {BASS} else if smoke {TYPING} else {CPU}
+    let sensor=put(mut p,Node {value:if ink {160} else if smoke {120} else {100},..node(live,0.0,228.0)})
+    let jet=wet_stage(mut p,FLUID_EMITTER,NONE,if ink {[127.0,6.0,40.0,110.0,40.0,80.0]}
+        else if smoke {[180.0,42.0,99.0,12.0,28.0,60.0]} else {[175.0,10.0,0.0,134.0,22.0,121.0]})
+    p.nodes[jet].signal=sensor
+    section(mut p,if ink {"Twin jets"} else if smoke {"Wick"} else {"Vent"},[jet],[
+        port(jet,"Force"),port(jet,"Jet",OUTLET)])
+    if ink {fader(mut p,jet,"Force",85,200,80)}
+    else if smoke {fader(mut p,jet,"Gust",89,200,70)}
+    else {fader(mut p,jet,"Pressure",70,200,65)}
+    let sim=wet_stage(mut p,kind,jet,if ink {[95.0,65.0,95.0,177.0,100.0,0.0]}
+        else if smoke {[85.0,110.0,100.0,16.0,100.0,0.0]} else {[65.0,71.0,145.0,137.0,100.0]})
+    let name=fluid_parameter(kind)
+    section(mut p,fluid_title(kind),[sim],[port(sim,"Jet",0),port(sim,name.clone()),port(sim,"Texture",OUTLET)])
+    fader(mut p,sim,name,50,200)
+    wet_dial(mut p,sim,"Curl",if ink {95} else if smoke {85} else {65},100.0)
+    p.active=put(mut p,Node {src:sim,..node(OUTPUT,0.0,0.0)})
+    monitor(mut p,1428.0,32.0,1064)
+    if ink {
+        caption(mut p,0.0,569.0,"Two currents","Bass pushes two inks together. Open Twin jets and turn Direction to steer the collision.")
+        caption(mut p,938.0,638.0,"Drag a fold","Draw through the meeting point. Turn Pigment to zero and watch the remaining ink drift.")
+    } else if smoke {
+        caption(mut p,0.0,569.0,"A breath per key","Typing nudges the incense. Enable Typing to drive the plume with your keyboard.")
+        caption(mut p,938.0,638.0,"Disturb the air","Sweep across the thread to split it. Raise Curl to roll the loose ends into eddies.")
+    } else {
+        caption(mut p,0.0,569.0,"A warmer Mac","CPU load pushes more lava through the vent. Pressure sets the strongest flow.")
+        caption(mut p,938.0,638.0,"Crack the crust","Drag across a plate. Turn Heat down to let the surface cool, then open the vent again.")
+    }
+    position_groups("",move p,[point(476.0,222.0),point(952.0,202.0)])
+}
+
+// A small orbit around a larger orbit. The contact follows the pivot
+// after all three transformations, including edits made during playback.
+priv fn pool_orbit(mut p:Patch,bass:u64) -> u64 {
+    let ball=put(mut p,Node {detail:4,..node(ICO,0.0,0.0)})
+    let a=put(mut p,Node {src:ball,..node(TRANSFORM,0.0,0.0)})
+    let b=put(mut p,Node {src:a,..node(TRANSFORM,0.0,0.0)})
+    let c=put(mut p,Node {src:b,..node(TRANSFORM,0.0,0.0)})
+    set_extra(mut p,a,Settings {x:0.39})
+    set_extra(mut p,b,Settings {x:1.24,ry:23.0,spin: -2.6})
+    set_extra(mut p,c,Settings {ry: -35.0,spin:1.23})
+    section(mut p,"Orbit",[ball,a,b,c],[port(ball,"Radius"),port(c,"Pivot",OUTLET)])
+    let body=wet_stage(mut p,OBJECT_WAKE,NONE,[100.0,0.232,50.0,50.0,0.043,4.0])
+    plug(mut p,c,body,7)
+    p.nodes[body].signal=bass
+    section(mut p,"Object Wake",[body],[port(body,"Pivot",7),port(body,"Push"),port(body,"Wake",OUTLET)])
+    fader(mut p,body,"Push",85,178,70)
+    body
+}
+
+priv fn wet_picture(mut p:Patch,flow:u64,env:Vec<f32>,torch:Vec<f32>,finish:Vec<f32>) -> (u64,u64,u64) {
+    let sky=wet_stage(mut p,WATER_ENVIRONMENT,flow,env)
+    let lamp=wet_stage(mut p,UNDERWATER_LIGHT,sky,torch)
+    let water=wet_stage(mut p,WATER_MATERIAL,lamp,finish)
+    p.active=put(mut p,Node {src:water,..node(OUTPUT,0.0,0.0)})
+    (sky,lamp,water)
+}
+
+priv fn pool_study() -> Patch {
+    let p=Patch {}
+    let bass=put(mut p,Node {value:160,..node(BASS,0.0,458.0)})
+    let body=pool_orbit(mut p,bass)
+    let (sky,lamp,water)=wet_picture(mut p,body,[1.0,93.0,100.0,100.0,61.0,8.0],
+        [100.0,39.0,33.0,100.0,100.0],[100.0,16.0,100.0,100.0,100.0])
+    section(mut p,"Deep End",[sky,lamp,water],[port(sky,"Wake",0),port(sky,"Daylight"),
+        port(lamp,"Pool light"),port(water,"Waves"),port(water,"Texture",OUTLET)])
+    fader(mut p,sky,"Daylight",93,100)
+    fader(mut p,lamp,"Pool light",52,100)
+    fader(mut p,water,"Waves",48,100)
+    monitor(mut p,1428.0,32.0,1064)
+    caption(mut p,0.0,817.0,"Change the path","Open Orbit. Change Spin on either outer Transform Geometry to redraw the path in the water.")
+    caption(mut p,938.0,774.0,"Make waves","Bass makes the ball push harder. Drag in the pool to send your own ripples through its wake.")
+    position_groups("",move p,[point(0.0,58.0),point(476.0,248.0),point(952.0,212.0)])
+}
+
+priv fn puddle_study() -> Patch {
+    let p=Patch {}
+    let bass=put(mut p,Node {value:150,..node(BASS,0.0,224.0)})
+    let rain=wet_stage(mut p,RAINFALL,NONE,[113.0,0.052,100.0,100.0,50.0,50.0,16.0])
+    p.nodes[rain].signal=bass
+    plug(mut p,bass,rain,4)
+    section(mut p,"Rainfall",[rain],[port(rain,"Accent",4),port(rain,"Shower"),port(rain,"Rain",OUTLET)])
+    fader(mut p,rain,"Shower",50,80,40)
+    let (sky,lamp,water)=wet_picture(mut p,rain,[3.0,132.0,100.0,100.0,32.0,9.0],
+        [100.0,65.0,49.0,100.0,100.0],[100.0,18.0,104.0,122.0,100.0])
+    p.nodes[lamp]=painted(p.nodes[lamp],HSV {hue:0.946,saturation:0.86,brightness:1.0})
+    section(mut p,"Wet asphalt",[sky,lamp,water],[port(sky,"Rain",0),port(sky,"Dusk"),
+        port(lamp,"Neon"),port(water,"Wind"),port(water,"Texture",OUTLET)])
+    fader(mut p,sky,"Dusk",26,50)
+    fader(mut p,lamp,"Neon",50,140)
+    fader(mut p,water,"Wind",20,80)
+    monitor(mut p,1428.0,32.0,1064)
+    caption(mut p,0.0,613.0,"Listen for rain","Bass thickens the shower. The first hit of each phrase adds a heavier drop through Accent.")
+    caption(mut p,938.0,675.0,"Touch the street","Drag across the neon. Set Shower to zero to leave just the bass hits and your own ripples.")
+    position_groups("",move p,[point(476.0,221.0),point(952.0,208.0)])
+}
+
+priv fn river_study() -> Patch {
+    let p=Patch {}
+    let high=put(mut p,Node {value:185,..node(TREBLE,0.0,246.0)})
+    let stir=put(mut p,node(AGITATION,0.0,0.0))
+    let glow=put(mut p,Node {src:stir,..node(BIOLUMINESCENCE,0.0,0.0)})
+    let cells=put(mut p,Node {src:glow,field:high,signal:high,..node(PARTICLE_ADVECTION,0.0,0.0)})
+    section(mut p,"Drift",[stir,glow,cells],[port(cells,"Shimmer",1),port(cells,"Sparks"),port(cells,"Current",OUTLET)])
+    fader(mut p,cells,"Sparks",80,200,63)
+    let (sky,lamp,water)=wet_picture(mut p,cells,[2.0,109.0,97.0,79.0,8.0,41.0],
+        [84.0,44.0,77.0,140.0,100.0],[100.0,28.0,124.0,116.0,74.0])
+    p.nodes[water]=painted(p.nodes[water],HSV {hue:0.495,saturation:0.75,brightness:0.71})
+    section(mut p,"Valley",[sky,lamp,water],[port(sky,"Current",0),port(sky,"Daylight"),
+        port(lamp,"River light"),port(water,"Waves"),port(water,"Texture",OUTLET)])
+    fader(mut p,sky,"Daylight",28,50)
+    fader(mut p,lamp,"River light",50,150)
+    fader(mut p,water,"Waves",70,130)
+    monitor(mut p,1428.0,32.0,1064)
+    caption(mut p,0.0,601.0,"Follow the bend","Draw along the river. Treble makes the living sparks shimmer as the water carries them away.")
+    caption(mut p,938.0,669.0,"Grow a valley","Open Valley. Adjust Seed and Bends on Water Environment to cut a new channel through the rock.")
+    position_groups("",move p,[point(476.0,221.0),point(952.0,208.0)])
+}
+
+priv fn ocean_study() -> Patch {
+    let p=Patch {}
+    let bass=put(mut p,Node {value:190,..node(BASS,0.0,485.0)})
+    let sky=wet_stage(mut p,WATER_ENVIRONMENT,NONE,[0.0,111.0,100.0,100.0,-41.0,22.0])
+    let water=wet_stage(mut p,WATER_MATERIAL,sky,[112.0,6.0,112.0,100.0,53.0])
+    p.nodes[water].signal=bass
+    section(mut p,"Sunset",[sky],[port(sky,"Daylight"),port(sky,"Ocean",OUTLET)])
+    fader(mut p,sky,"Daylight",50,100)
+    section(mut p,"Swell",[water],[port(water,"Ocean",0),port(water,"Wind"),port(water,"Texture",OUTLET)])
+    fader(mut p,water,"Wind",94,200,75)
+    wet_dial(mut p,water,"Depth",70,160.0)
+    p.active=put(mut p,Node {src:water,..node(OUTPUT,0.0,0.0)})
+    monitor(mut p,952.0,32.0,1064)
+    caption(mut p,0.0,820.0,"A rising sea","Bass roughens the waves. Reduce Wind for long, quiet reflections.")
+    caption(mut p,470.0,820.0,"Move the sun","Open Sunset and change Bearing. Watch the copper light move across the swell.")
+    position_groups("",move p,[point(0.0,104.0),point(476.0,255.0)])
+}
