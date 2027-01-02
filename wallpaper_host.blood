@@ -14,6 +14,12 @@ priv extern service WallHost {
     @objc("setExcludedFromWindowsMenu:") fn exclude(w:Obj,value:bool)
     @objc("setCollectionBehavior:") fn spaces(w:Obj,flags:u64)
     @objc("occlusionState") fn occlusion(w:Obj) -> u64
+    @objc("isVisible") fn visible(w:Obj) -> bool
+    @objc("isOnActiveSpace") fn onSpace(w:Obj) -> bool
+    @objc("deviceDescription") fn description(screen:Obj) -> Obj
+    @objc("objectForKey:") fn get(dict:Obj,key:Obj) -> Option<Obj>
+    @objc("unsignedIntValue") fn number(value:Obj) -> u32
+    fn active(id:u32) -> u32 = "CGDisplayIsActive"
     @objc("ignoresMouseEvents") fn transparent(w:Obj) -> bool
     @objc("canBecomeKeyWindow") fn keyable(w:Obj) -> bool
     @objc_class("NSProcessInfo") fn infoClass() -> Obj
@@ -38,6 +44,8 @@ priv extern service WallHost {
     @objc("separatorItem") fn separator(cls:Obj) -> Obj
     @objc("addItem:") fn add(menu:Obj,item:Obj)
     @objc("setMenu:") fn menu(item:Obj,menu:Obj)
+    @objc("setSubmenu:") fn submenu(item:Obj,menu:Obj)
+    @objc("setState:") fn state(item:Obj,state:i64)
     @objc("setAutoenablesItems:") fn automatic(menu:Obj,enabled:bool)
     @objc("addItemWithTitle:action:keyEquivalent:") fn item(menu:Obj,title:Obj,selector:u64,key:Obj) -> Obj
     @objc("setTag:") fn identify(item:Obj,tag:i64)
@@ -63,6 +71,8 @@ priv struct WallInput {
 }
 priv struct WallpaperMenu {
     inputs:Vec<WallInput> = []
+    quality:WallQuality
+    pace:Option<WallPace> = .None
     last:PlayerStatus = PlayerStatus {}
     sleeping:bool = false
     status:Obj
@@ -86,10 +96,80 @@ priv fn wall_entry(menu:Obj,delegate:Obj,sel:u64,name:str,id:i64) -> Obj needs {
     item
 }
 
-// Only audio and MIDI belong here. Inputs with file pickers or text fields
-// need an interactive window and stay in the player's Inputs panel.
+// Inputs with file pickers or text fields need an interactive window
+// and stay in the player's Inputs panel.
 priv fn wall_input(tag:i64) -> Option<PlayerInput> {
-    match tag { 5 => .Some(.System), 6 => .Some(.Test), 7 => .Some(.Mic), 8 => .Some(.Midi), _ => .None }
+    match tag {
+        5 => .Some(.System), 6 => .Some(.Test), 7 => .Some(.Mic), 8 => .Some(.Midi)
+        9 => .Some(.Cursor), 10 => .Some(.Typing), _ => .None
+    }
+}
+
+@derive(Copy)
+priv struct WallQuality { heading:Obj, status:Obj, auto:Obj, full:Obj, eco:Obj, pointer:Obj }
+
+priv fn wall_pace_label(p:WallPace) -> str {
+    let name = match p {
+        .Paused => "Paused"
+        .Asleep => "Paused · Display inactive"
+        .Hidden => "Paused · Wallpaper hidden"
+        .Away => "Paused · Pointer away"
+        .Quiet => "Quiet"
+        .Live => "Input active"
+        .Full => "Full detail"
+        .Eco => "Eco"
+        .Battery => "On battery"
+        .Low => "Low Power Mode"
+    }
+    let fps=wall_target(p)
+    if fps==0 { name } else { "$name · $fps fps target" }
+}
+
+priv fn update_wall_pace(mut menu:WallpaperMenu,pace:WallPace) needs { WallHost,Metal } {
+    if menu.pace==.Some(pace) { return }
+    WallHost.title(menu.quality.status,wall_text(wall_pace_label(pace)))
+    menu.pace=.Some(pace)
+}
+
+priv fn wall_quality(tag:i64) -> Option<DetailMode> {
+    match tag { 11 => .Some(.Auto), 12 => .Some(.Full), 13 => .Some(.Eco), _ => .None }
+}
+
+priv fn mark_wall_quality(q:WallQuality,mode:DetailMode,saved:bool) needs { WallHost,Metal } {
+    let suffix = if saved { "" } else { " (this session)" }
+    WallHost.title(q.heading,wall_text("Quality · ${detail_label(mode)}$suffix"))
+    WallHost.state(q.auto,if mode==.Auto {1} else {0})
+    WallHost.state(q.full,if mode==.Full {1} else {0})
+    WallHost.state(q.eco,if mode==.Eco {1} else {0})
+}
+
+priv fn mark_wall_pointer(item:Obj,enabled:bool,saved:bool) needs { WallHost,Metal } {
+    let suffix = if saved { "" } else { " (this session)" }
+    WallHost.title(item,wall_text("Pause When Pointer Leaves Display$suffix"))
+    WallHost.state(item,if enabled {1} else {0})
+}
+
+priv fn wall_quality_menu(menu:Obj,delegate:Obj,sel:u64,mode:DetailMode,follow:bool=false) -> WallQuality needs { WallHost,Metal } {
+    let heading = WallHost.item(menu,wall_text("Quality"),0,wall_text(""))
+    let choices = Metal.newObject(WallHost.menuClass())
+    defer Metal.release(choices)
+    WallHost.automatic(choices,false)
+    let status = wall_entry(choices,delegate,sel,"Starting…",0)
+    WallHost.add(choices,WallHost.separator(WallHost.itemClass()))
+    let auto = wall_entry(choices,delegate,sel,"Auto",11)
+    let full = wall_entry(choices,delegate,sel,"Full",12)
+    let eco = wall_entry(choices,delegate,sel,"Eco",13)
+    WallHost.tip(auto,wall_text("Adjust detail with GPU load. On power, use 24 fps at rest and up to 30 fps with input."))
+    WallHost.tip(full,wall_text("Render at 1728 × 1080, up to 60 fps on power."))
+    WallHost.tip(eco,wall_text("Use a smaller picture and up to 15 fps."))
+    WallHost.add(choices,WallHost.separator(WallHost.itemClass()))
+    let pointer = wall_entry(choices,delegate,sel,"",14)
+    mark_wall_pointer(pointer,follow,true)
+    WallHost.tip(pointer,wall_text("Pause after a second on another display. Leave this off for projectors."))
+    WallHost.submenu(heading,choices)
+    let q = WallQuality { heading,status,auto,full,eco,pointer }
+    mark_wall_quality(q,mode,true)
+    q
 }
 
 priv fn update_wall_inputs(mut menu:WallpaperMenu,app:State,sleeping:bool) needs { WallHost,Metal } {
@@ -101,7 +181,7 @@ priv fn update_wall_inputs(mut menu:WallpaperMenu,app:State,sleeping:bool) needs
     menu.sleeping = sleeping
 }
 
-priv fn wallpaper_menu(name:str,app:State) -> Option<WallpaperMenu> needs { WallHost,Gestures,Documents,Metal } {
+priv fn wallpaper_menu(name:str,app:State,follow:bool) -> Option<WallpaperMenu> needs { WallHost,Gestures,Documents,Metal } {
     let .Some(delegate) = WallHost.delegate(Gestures.app(Gestures.appClass())) else { return .None }
     let cls = Documents.find(c"UiAppDelegate")
     let sel = Documents.selector(c"vesselWallpaperItem:")
@@ -122,10 +202,11 @@ priv fn wallpaper_menu(name:str,app:State) -> Option<WallpaperMenu> needs { Wall
     WallHost.automatic(menu,false)
     let _ = wall_entry(menu,delegate,sel,name,0)
     let pause = wall_entry(menu,delegate,sel,"Pause",1)
+    let quality = wall_quality_menu(menu,delegate,sel,app.playback.mode,follow)
     let sources = player_sources(app.patch)
     let inputs:Vec<WallInput> = []
     let last = player_status(app)
-    for tag in 5..9 {
+    for tag in 5..11 {
         let .Some(id) = wall_input(tag.to_i64()) else { continue }
         if !sources.contains(id) { continue }
         if inputs.is_empty() { WallHost.add(menu,WallHost.separator(WallHost.itemClass())) }
@@ -137,7 +218,7 @@ priv fn wallpaper_menu(name:str,app:State) -> Option<WallpaperMenu> needs { Wall
     let _ = wall_entry(menu,delegate,sel,"Return to Window",3)
     let _ = wall_entry(menu,delegate,sel,"Quit $name",4)
     WallHost.menu(item,menu)
-    .Some(WallpaperMenu { status:Metal.retain(item),pause,display,delegate,selector:sel,inputs:move inputs,last,sleeping:app.paused })
+    .Some(WallpaperMenu { status:Metal.retain(item),pause,quality,display,delegate,selector:sel,inputs:move inputs,last,sleeping:app.paused })
 }
 
 priv fn wallpaper_action(menu:WallpaperMenu) -> i64 needs { WallHost,Documents } {
@@ -160,6 +241,13 @@ priv fn battery_power() -> bool needs { WallHost,Metal,Gestures } {
     defer WallHost.release(info)
     let source = WallHost.source(info)
     source == 0 || !Gestures.same(Obj { raw:source },wall_text("AC Power"))
+}
+
+// NSScreenNumber works on the player's minimum macOS version. An active
+// display is connected, awake and drawable, even with another key screen.
+priv fn wall_display_id(screen:Obj) -> u32 needs { WallHost,Metal } {
+    let .Some(id) = WallHost.get(WallHost.description(screen),wall_text("NSScreenNumber")) else { return 0 }
+    WallHost.number(id)
 }
 
 priv fn desktop_layer() -> Option<i64> needs { WallHost } {

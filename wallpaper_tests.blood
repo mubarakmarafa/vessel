@@ -1,36 +1,232 @@
 namespace vessel
 
 test "wallpapers pace by power state and never catch up missed frames" {
-    assert wall_interval(false,false) == 33333334
-    assert wall_interval(false,true) == 66666667
-    assert wall_interval(true,true) == 1000000000 && wall_interval(true,false) == 1000000000
+    assert wall_interval(.Auto,false,false,true) == 33333334
+    assert wall_interval(.Auto,false,false,false) == 41666667
+    assert wall_interval(.Full,false,false,false) == 16666667
+    assert wall_interval(.Eco,false,false,true) == 66666667
+    for mode in [DetailMode.Auto,.Full,.Eco] {
+        assert wall_interval(mode,false,true,true) == 66666667
+        assert wall_interval(mode,false,true,false) == 66666667
+        assert wall_interval(mode,true,true,true) == 1000000000
+        assert wall_interval(mode,true,false,false) == 1000000000
+    }
     let w = WallClock {}
     assert wall_step(mut w,100,false,true,false) == .Frame
-    assert wall_delay(w,101) == 34
+    assert wall_delay(w,101) == 42
     assert wall_step(mut w,102,false,true,false) == .Wait
     assert wall_step(mut w,200000000,false,true,false) == .Frame
+    assert w.next == 241666667
+    wall_rate(mut w,Playback {},false,200000000,true)
     assert w.next == 233333334
-    w.interval = wall_interval(true,false)
+    wall_rate(mut w,Playback { low:true },false,220000000,false)
     assert wall_step(mut w,220000000,false,true,true) == .Frame
     assert wall_delay(w,220000001) == 200
     assert wall_step(mut w,1219999999,false,true,false) == .Wait
+    assert wall_frame_start(w,1221000000,220000000)==220000000
+    assert wall_frame_start(w,6221000000,220000000)==6221000000
+}
+
+test "wallpaper menu explains both the power limit and why rendering stopped" {
+    let quiet=wall_pace(.Auto,false,false,false)
+    let live=wall_pace(.Auto,false,false,true)
+    assert wall_pace_label(quiet)=="Quiet · 24 fps target"
+    assert wall_pace_label(live)=="Input active · 30 fps target"
+    assert wall_pace_label(wall_pace(.Full,false,true,true))=="On battery · 15 fps target"
+    assert wall_pace_label(wall_pace(.Full,true,true,true))=="Low Power Mode · 1 fps target"
+    assert wall_status(live,false,true,true,true)==live
+    assert wall_status(live,false,true,true,false)==.Away
+    assert wall_status(live,false,true,false,false)==.Hidden
+    assert wall_status(live,false,false,false,false)==.Asleep
+    assert wall_status(live,true,false,false,false)==.Paused
+    for why in [WallPace.Paused,.Away,.Hidden,.Asleep] {
+        assert wall_target(why)==0 && !wall_pace_label(why).contains("fps")
+    }
 }
 
 test "wallpapers stop drawing under cover, release devices, and resume without bursts" {
     let w = WallClock {}
-    assert wall_step(mut w,10,false,false,true) == .Frame
-    assert wall_step(mut w,50000000,false,false,false) == .Wait
+    assert !wall_visible(false,true,false,false,0)
+    assert wall_visible(true,true,false,false,0)
+    assert !wall_visible(true,false,false,true,2)
+    assert !wall_visible(true,false,true,false,2)
+    assert !wall_visible(true,false,true,true,0)
+    assert wall_visible(true,false,true,true,2)
+    assert wall_step(mut w,10,false,true,true) == .Frame
+    assert wall_step(mut w,50000000,false,false,true) == .Wait
     assert wall_delay(w,50000000) == 80 && !w.sleeping
     assert wall_step(mut w,100000000,false,true,false) == .Frame
-    assert w.hidden == 0
+    assert w.hidden.is_none()
     assert wall_step(mut w,200000000,false,false,false) == .Wait
-    assert wall_step(mut w,1700000000,false,false,false) == .Sleep
+    assert wall_step(mut w,1700000000,false,false,true) == .Sleep
     assert w.sleeping && wall_delay(w,1800000000) == 200
     assert wall_step(mut w,2000000000,false,true,false) == .Frame
-    w.sleeping = false
+    assert !w.sleeping && w.next==2041666667
     assert wall_step(mut w,2000000001,true,true,false) == .Sleep && w.sleeping
+    assert wall_step(mut w,2000000002,true,true,true) == .Present && w.sleeping
+    assert wall_step(mut w,2000000003,true,false,true) == .Sleep
+    assert wall_step(mut w,2000000004,false,true,false) == .Frame
+    assert !w.sleeping && w.hidden.is_none()
     assert !valid_screen(ScreenFrame {x:0.0,y:0.0,w:0.0,h:1.0})
     assert valid_screen(ScreenFrame {x: -1920.0,y:200.0,w:1920.0,h:1080.0})
+}
+
+test "wallpaper deadlines preserve animation time as Auto quiets, sleeps and wakes" {
+    let w=WallClock {}
+    let s=State {}
+    let frames:u64=0
+    let last:u64=0
+    for ms in 0..6000 {
+        let now=ms*1000000
+        let hidden=ms>=4000
+        wall_rate(mut w,s.playback,false,now,ms<1000)
+        // A pending resize request remains outstanding for the entire cover.
+        if wall_step(mut w,now,false,!hidden,hidden)==.Frame {
+            assert !hidden
+            advance(mut s,now-wall_frame_start(w,now,last))
+            last=now
+            frames+=1
+        }
+        if ms==999 { assert frames==30 }
+        if ms==2999 { assert frames==90 }
+        if ms==3999 { assert frames==114 }
+    }
+    assert frames==114 && w.sleeping && w.hidden.is_some()
+    assert s.elapsed>=3950000000 && s.elapsed<4000000000
+    assert wall_step(mut w,6000000000,false,true,false)==.Frame
+    assert wall_step(mut w,6000000001,false,true,false)==.Wait
+    // A very late tick never leaves a second frame due immediately.
+    let late=w.next+w.interval-1
+    assert wall_step(mut w,late,false,true,false)==.Frame
+    assert w.next==late+w.interval
+}
+
+test "wallpaper Auto holds through a short gap and lets stationary inputs settle" {
+    let w=WallClock {}
+    let s=State {}
+    s.mouse.enabled=true
+    s.live.mouse=CursorLevels { ready:true,x:0.75,y:0.4 }
+    s.live.data_ready=true
+    s.live.data=0.6
+    s.socket.connected=true
+    s.midi.enabled=true
+    s.midi.sources=1
+    s.audio.source=.System
+    for phase in [Capture.Waiting,.Silent,.Stalled,.Failed] {
+        s.audio.phase=phase
+        assert !wall_input_active(s,false,false,0.6)
+    }
+    s.audio.phase=.Live
+    assert wall_input_active(s,false,false,0.6)
+    s.audio.phase=.Silent
+    assert wall_input_active(s,true,false,0.6)
+    assert wall_input_active(s,false,true,0.6)
+    assert wall_input_active(s,false,false,0.3)
+    s.live.mouse.speed=0.4
+    assert wall_input_active(s,false,false,0.6)
+    s.live.mouse.speed=0.0
+    s.keys.enabled=true
+    s.live.typing_ready=true
+    s.live.key_age=0.0
+    assert wall_input_active(s,false,false,0.6)
+    s.live.key_age=2.0
+    assert !wall_input_active(s,false,false,0.6)
+    s.audio.source=.Test
+    assert wall_input_active(s,false,false,0.6)
+    wall_rate(mut w,s.playback,false,100,true)
+    wall_rate(mut w,s.playback,false,2000000099,false)
+    assert w.interval==33333334
+    wall_rate(mut w,s.playback,false,2000000100,false)
+    assert w.interval==41666667
+}
+
+test "wallpaper display following handles negative origins, brief crossings and unplug" {
+    let left=ScreenFrame {x: -1920.0,y: -180.0,w:1920.0,h:1080.0}
+    assert wall_on_screen(left,WindowPoint {x: -1920.0,y: -180.0})
+    assert wall_on_screen(left,WindowPoint {x: -0.01,y:899.0})
+    assert !wall_on_screen(left,WindowPoint {x:0.0,y:0.0})
+    assert !wall_on_screen(left,WindowPoint {x: -900.0,y:900.0})
+    let pointer=WallPointer {}
+    assert wall_pointer_tick(mut pointer,0,true,.Some(false))
+    assert pointer.left.is_none() && pointer.check==0
+    pointer.enabled=true
+    assert wall_pointer_tick(mut pointer,1,true,.Some(false))
+    assert pointer.check==150000001
+    assert wall_pointer_tick(mut pointer,999999999,true,.Some(true))
+    assert pointer.left.is_none()
+    assert wall_pointer_tick(mut pointer,1500000000,true,.Some(false))
+    assert wall_pointer_tick(mut pointer,2499999999,true,.None)
+    assert !wall_pointer_tick(mut pointer,2500000000,true,.Some(false))
+    assert !wall_pointer_tick(mut pointer,2550000000,true,.None)
+    assert wall_pointer_tick(mut pointer,2700000000,true,.Some(true))
+    assert wall_pointer_tick(mut pointer,3000000000,true,.Some(false))
+    assert !wall_pointer_tick(mut pointer,4400000000,true,.Some(false))
+    assert wall_pointer_tick(mut pointer,4500000000,false,.None)
+    assert pointer.left.is_none() && pointer.check==0
+}
+
+test "wallpaper quality belongs to one export and leaves the board unchanged" {
+    provide {std.sys.Host,WallHost} {
+        let dir=std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let home=dir.join("Home")?
+        let prefix="com.mubarakmarafa.vessel.player."
+        let root=wall_preferences(home,"${prefix}544b58cc-22ee-4f70-aa76-93e7a67c6b8d")
+        let other=wall_preferences(home,"${prefix}ee135743-2b9b-4fef-a119-17a40e4d6794")
+        assert root!="" && other!="" && root!=other
+        assert !wall_pointer_start(root) && !save_wall_pointer("",true)
+        assert save_wall_pointer(root,true) && wall_pointer_start(root) && !wall_pointer_start(other)
+        assert save_wall_pointer(root,false) && !wall_pointer_start(root)
+        assert wall_preferences(home,"${prefix}../../invalid")=="" && wall_preferences(home,"Vessel")==""
+        let s=State {patch:quill(),dirty:false}
+        let graph=encode_patch(s.patch)
+        assert wall_input(9)==.Some(.Cursor) && wall_input(10)==.Some(.Typing)
+        assert wall_quality(10).is_none() && wall_input(11).is_none()
+        assert wall_quality(11)==.Some(.Auto) && wall_quality(12)==.Some(.Full) && wall_quality(13)==.Some(.Eco)
+        wall_mode(mut s.playback,.Full)
+        assert preview_width(preview_level(s.playback,false))==GRID.width
+        assert playback_tick(mut s.playback,1,root) && playback_start(root)==.Full
+        wall_mode(mut s.playback,.Eco)
+        assert preview_width(preview_level(s.playback,false))==1152
+        assert playback_tick(mut s.playback,2,root) && playback_start(root)==.Eco
+        assert playback_start(other)==.Auto && playback_start("$home/Library/Application Support/Vessel")==.Auto
+        wall_mode(mut s.playback,.Auto)
+        assert !playback_tick(mut s.playback,3,"") && s.playback.mode==.Auto
+        assert !s.dirty && s.revision==0 && s.undo.is_empty() && encode_patch(s.patch)==graph
+    }
+}
+
+test "wallpaper wake discards hidden peaks, held keys, pointer velocity and MIDI strikes" {
+    provide {std.Unsafe,Sound,MidiHost} {
+        let s=State {elapsed:2000000000}
+        let tap=Tap {cell:meter_cell(48000.0),last:100,last_sound:100,bass:0.8}
+        assert tap.cell!=0
+        defer stop_audio(mut tap)
+        let mic=Tap {}
+        let port=MidiPort {}
+        s.audio=AudioMonitor {source:.System,phase:.Live}
+        s.mouse.enabled=true
+        s.mouse.previous=.Some(point(12.0,30.0))
+        s.keys.enabled=true
+        s.keys.previous=.Some(3)
+        s.midi.enabled=true
+        assert midi_event(mut s.live.midi,1,144,60,127)
+        s.live.typing=0.7
+        s.live.mouse.speed=0.6
+        s.live.bass=0.8
+        publish_level(tap.cell,0.8)
+        publish_level(tap.cell+HIT_AT,0.7)
+        resume_wall_inputs(mut s,mut tap,mut mic,mut port,4400000000)
+        assert s.elapsed==2000000000 && s.audio.source==.System && s.audio.phase==.Waiting
+        assert s.live.bass==0.0 && tap.bass==0.0 && tap.last_sound==0
+        assert drain_level(tap.cell)==0.0 && drain_level(tap.cell+HIT_AT)==0.0
+        assert s.mouse.enabled && s.mouse.previous.is_none() && s.live.mouse.speed==0.0
+        assert s.keys.enabled && s.keys.previous.is_none() && s.live.typing==0.0
+        assert s.midi.enabled && s.live.midi.hits.is_empty()
+        assert !wall_input_active(s,false,false,0.0)
+        idle_wallpaper(mut s,mut tap,mut mic,mut port)
+        assert tap.cell==0 && s.audio.phase==.Start && s.audio.source==.System
+    }
 }
 
 test "standalone export and agent prompts keep wallpaper an explicit launch choice" {
@@ -45,6 +241,7 @@ test "standalone export and agent prompts keep wallpaper an explicit launch choi
     assert wrap_options(["--wallpaper","--wallpaper"]) is .None
     let text = player_prompt("/Applications/Vessel.app/Contents/MacOS/vessel","/tmp/Test",true)
     assert text.contains("--sign development --wallpaper") && text.contains("leave it closed")
+    assert text.contains("Quality") && text.contains("Pause When Pointer Leaves Display")
     assert !player_prompt("/tmp/vessel","/tmp/Test").contains("--sign development --wallpaper")
     assert player_goal(.Wallpaper)
     let s = State { prompt:.Wallpaper,can_review:true }

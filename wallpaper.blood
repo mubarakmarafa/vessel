@@ -6,24 +6,145 @@ priv struct Wallpaper {
     panel: Obj
     menu: WallpaperMenu
     screen: ScreenFrame
-    display: u64 = 0
+    display: u32 = 0
+    multiple: bool = false
+    pointer: WallPointer = WallPointer {}
     check: u64 = 0
+    awake: bool = false
+    battery: bool = false
     clock: WallClock = WallClock {}
+}
+
+// A wallpaper cannot take key focus. Optionally follow which display
+// contains the pointer, independent of the graph's Cursor inputs.
+@derive(Copy)
+priv struct WallPointer {
+    enabled:bool = false
+    check:u64 = 0
+    left:Option<u64> = .None
+}
+
+priv fn wall_pointer_start(root:str) -> bool needs { std.sys.Fs } {
+    root!="" && project_read("$root/PauseAway",4)==.Some("on")
+}
+
+priv fn save_wall_pointer(root:str,enabled:bool) -> bool needs { std.sys.Fs } {
+    project_directory(root) && project_write("$root/PauseAway",if enabled {"on"} else {"off"})
+}
+
+priv fn wall_on_screen(screen:ScreenFrame,point:WindowPoint) -> bool {
+    point.x>=screen.x && point.x<screen.x+screen.w && point.y>=screen.y && point.y<screen.y+screen.h
+}
+
+// No coordinates survive a sample or enter the graph. The grace period
+// prevents a brief crossing on the way to the menu bar interrupting a scene.
+priv fn wall_pointer_tick(mut p:WallPointer,now:u64,multiple:bool,inside:Option<bool>) -> bool {
+    if !p.enabled || !multiple {
+        p.left=.None
+        p.check=0
+        return true
+    }
+    if inside is .Some(on_display) {
+        p.check=now+150000000
+        if on_display { p.left=.None }
+        else if p.left.is_none() { p.left=.Some(now) }
+    }
+    if p.left is .Some(t) { return now-t<1000000000 }
+    true
 }
 
 @derive(Copy)
 priv struct WallClock {
-    interval:u64 = 33333334
+    interval:u64 = 41666667
     next:u64 = 0
-    hidden: u64 = 0
+    hidden: Option<u64> = .None
     sleeping: bool = false
+    active_until:u64 = 0
 }
 
-priv fn wall_interval(low:bool,battery:bool) -> u64 {
-    if low { 1000000000 } else if battery { 66666667 } else { 33333334 }
+// The menu and the scheduler use the same target. It is a ceiling,
+// independent of how quickly this graph actually finishes on the GPU.
+@derive(Copy,Eq)
+priv enum WallPace { Quiet, Live, Full, Eco, Battery, Low, Paused, Asleep, Hidden, Away }
+
+priv fn wall_pace(mode:DetailMode,low:bool,battery:bool,active:bool) -> WallPace {
+    if low { return .Low }
+    if battery { return .Battery }
+    if mode == .Eco { return .Eco }
+    if mode == .Full { return .Full }
+    if active { .Live } else { .Quiet }
 }
 
-priv fn open_wallpaper(mut host:Option<Viewer>,name:str,app:State) -> Option<Wallpaper> needs { WallHost,Gestures,Desktop,Metal,Documents,ui.WindowHost } {
+priv fn wall_target(pace:WallPace) -> u64 {
+    match pace {
+        .Low => 1, .Battery | .Eco => 15, .Full => 60, .Live => 30, .Quiet => 24,
+        .Paused | .Asleep | .Hidden | .Away => 0
+    }
+}
+
+priv fn wall_interval(mode:DetailMode,low:bool,battery:bool,active:bool) -> u64 {
+    let fps = wall_target(wall_pace(mode,low,battery,active))
+    (1000000000+fps-1)/fps
+}
+
+priv fn wall_status(pace:WallPace,paused:bool,awake:bool,shown:bool,visible:bool) -> WallPace {
+    if paused { return .Paused }
+    if !awake { return .Asleep }
+    if !shown { return .Hidden }
+    if !visible { return .Away }
+    pace
+}
+
+// Only a generated bundle's UUID can select a preferences directory.
+// Neither a board title nor a path from the graph participates.
+priv fn wall_preferences(home:str,bundle:str) -> str {
+    if !home.starts_with("/") || !bundle.starts_with(PLAYER_ID_PREFIX) { return "" }
+    let id = std.Uuid.parse(bundle[PLAYER_ID_PREFIX.len..bundle.len]) ?? return ""
+    std.path.join(home,"Library/Application Support/Vessel/Players/${id.text()}")
+}
+
+priv fn wall_root() -> str needs { Sound,Metal,DataHost,Files,std.sys.Env } {
+    let pool = Metal.push()
+    defer Metal.pop(pool)
+    let .Some(home) = std.sys.home_dir() else { return "" }
+    let .Some(bundle) = Sound.info(Sound.bundle(Sound.bundleClass()),wall_text("CFBundleIdentifier")) else { return "" }
+    let .Some(bytes) = DataHost.utf8(bundle,4) else { return "" }
+    wall_preferences(home,data_string(bytes,128) ?? "")
+}
+
+priv fn wall_mode(mut p:Playback,mode:DetailMode) {
+    // Changing the working resolution keeps the graph and its history.
+    if p.mode != mode { p = Playback { mode,low:p.low,width:p.width,save:true } }
+}
+
+// Only actual changes to an opted-in source count. A connected device,
+// MIDI scan, held controller or the board's own clock is never a wake-up.
+priv fn wall_input_active(s:State,midi_changed:bool,other_changed:bool,prior_data:f32) -> bool {
+    if other_changed || midi_changed || s.agent_demo || s.audio.source == .Test { return true }
+    if (s.audio.source != .Off && s.audio.phase == .Live) ||
+       (s.mic.source == .Microphone && s.mic.phase == .Live) { return true }
+    if s.mouse.enabled && s.live.mouse.ready && (s.live.mouse.speed>0.0 || s.live.mouse.acceleration>0.0) { return true }
+    if s.keys.enabled && s.live.typing_ready && s.live.key_age < 0.1 { return true }
+    (s.live.data_ready && std.f32.abs(prior_data-s.live.data)>0.0001) ||
+        (s.live.github_ready && s.live.github_age < 0.1)
+}
+
+priv fn wall_rate(mut w:WallClock,p:Playback,battery:bool,now:u64,active:bool) {
+    if active { w.active_until=now+2000000000 }
+    let period=wall_interval(p.mode,p.low,battery,now<w.active_until)
+    if period == w.interval { return }
+    if w.next!=0 { w.next=std.u64.saturating_sub(w.next,w.interval)+period }
+    w.interval=period
+}
+
+// One second is a normal frame in Low Power Mode. A late timer must
+// still advance animation, without integrating a long sleep or menu gap.
+priv fn wall_frame_start(w:WallClock,now:u64,last:u64) -> u64 {
+    if now-last>w.interval+250000000 { return now }
+    last
+}
+
+priv fn open_wallpaper(mut host:Option<Viewer>,name:str,app:State,follow:bool) -> Option<Wallpaper> needs { WallHost,Gestures,Desktop,Metal,Documents,ui.WindowHost } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let screens = Desktop.screens(Desktop.screenClass())
@@ -37,10 +158,10 @@ priv fn open_wallpaper(mut host:Option<Viewer>,name:str,app:State) -> Option<Wal
     if !window.is_open() { return .None }
     let .Some(panel) = output_window(title) else { window.close(); return .None }
     if !prepare_desktop(panel,screen) { window.close(); return .None }
-    let .Some(menu) = wallpaper_menu(name,app) else { window.close(); return .None }
+    let .Some(menu) = wallpaper_menu(name,app,follow) else { window.close(); return .None }
     let _ = window.set_dock_icon_visible(false)
     host = .Some(Viewer { window:move window,scene:ui.Scene.open<ViewerMsg>(8,w,h),state:ViewerState { backdrop:true } })
-    .Some(Wallpaper { panel,menu:move menu,screen })
+    .Some(Wallpaper { panel,menu:move menu,screen,pointer:WallPointer {enabled:follow} })
 }
 
 priv fn valid_screen(f:ScreenFrame) -> bool {
@@ -54,52 +175,80 @@ priv fn same_screen(a: ScreenFrame,b: ScreenFrame) -> bool {
 
 priv fn refresh_wallpaper(mut wall:Wallpaper,mut view:Viewer,now:u64,next:bool) needs { WallHost,Gestures,Desktop,Metal } {
     if !next && now < wall.check { return }
-    wall.check = now+1000000000
+    wall.check = now+500000000
     let screens = Desktop.screens(Desktop.screenClass())
     let count = Gestures.count(screens)
     WallHost.enable(wall.menu.display,count > 1)
-    wall.clock.interval = wall_interval(WallHost.low(WallHost.info(WallHost.infoClass())),battery_power())
+    wall.awake = false
     if count == 0 { return }
-    if next { wall.display = (wall.display+1)%count }
-    if wall.display >= count { wall.display = 0 }
-    let screen = Desktop.frame(Gestures.item(screens,wall.display))
+    // Screen order can change without the chosen monitor disconnecting.
+    // Keep the same physical target or fall back to the primary display.
+    let index:u64=0
+    if wall.display!=0 && count>1 {
+        for i in 0..count {
+            if wall_display_id(Gestures.item(screens,i))==wall.display { index=i; break }
+        }
+    }
+    if next { index=(index+1)%count }
+    let selected = Gestures.item(screens,index)
+    let screen = Desktop.frame(selected)
     if !valid_screen(screen) { return }
+    let id = wall_display_id(selected)
+    if id!=wall.display || !same_screen(wall.screen,screen) {
+        wall.pointer=WallPointer { enabled:wall.pointer.enabled }
+    }
+    wall.display=id
+    wall.multiple=count>1
+    wall.awake = id==0 || WallHost.active(id)!=0
     if !same_screen(wall.screen,screen) || !same_screen(Desktop.frame(wall.panel),screen) {
-        WallHost.cover(wall.panel,screen,true)
+        // Defer display until the visibility gate allows a presentation.
+        WallHost.cover(wall.panel,screen,false)
         wall.screen = screen
         view.refresh = 3
     }
 }
 
 @derive(Copy,Eq)
-priv enum WallStep { Wait, Frame, Sleep, Window, Quit }
+priv enum WallStep { Wait, Frame, Present, Sleep, Window, Quit }
+
+// The panel starts ordered out. Bootstrap exactly one texture on an awake
+// display. Thereafter even a pending refresh must respect occlusion.
+priv fn wall_visible(awake:bool,first:bool,ordered:bool,on_space:bool,occlusion:u64) -> bool {
+    awake && (first || (ordered && on_space && (occlusion & 2) != 0))
+}
 
 priv fn wall_step(mut w:WallClock,now:u64,paused:bool,visible:bool,redraw:bool) -> WallStep {
-    if !visible && w.hidden == 0 { w.hidden = now }
-    if visible { w.hidden = 0 }
-    // Let a passing full-screen window settle before disconnecting devices.
-    if !redraw && (paused || !visible) {
-        if paused || now >= w.hidden+1500000000 {
+    if paused || !visible {
+        if w.hidden.is_none() { w.hidden = .Some(now) }
+        w.next=0
+        w.active_until=0
+        // Stop drawing immediately. Let a passing full-screen window
+        // settle before disconnecting devices. A paused resize reuses
+        // the last texture and never re-enters the simulation.
+        if paused || w.sleeping || now-w.hidden.unwrap_or(now)>=1500000000 {
             w.sleeping = true
+            if visible && redraw { return .Present }
             return .Sleep
         }
         return .Wait
     }
+    w.hidden=.None
+    w.sleeping=false
     if !redraw && now < w.next { return .Wait }
     let due = w.next+w.interval
-    w.next = if due > now && !redraw { due } else { now+w.interval }
+    w.next = if w.next!=0 && due > now+w.interval/2 && !redraw { due } else { now+w.interval }
     .Frame
 }
 
 priv fn wall_delay(w:WallClock,now:u64) -> u64 {
     if w.sleeping { return 200 }
-    if w.hidden != 0 { return 80 }
+    if w.hidden.is_some() { return 80 }
     let delay = if w.next > now { (w.next-now+999999)/1000000 } else { 0u64 }
     if delay > 200 {200} else {delay}
 }
 
-priv fn wait_wallpaper(mut w:Wallpaper,mut v:Viewer,mut app:State,mut events:[ui.engine.HostEvent]) -> WallStep needs {
-    ui.WindowHost,WallHost,Metal,Desktop,Gestures,Documents,std.sys.Clock } {
+priv fn wait_wallpaper(mut w:Wallpaper,mut v:Viewer,mut app:State,mut events:[ui.engine.HostEvent],root:str) -> WallStep needs {
+    ui.WindowHost,WallHost,Metal,Desktop,Gestures,Documents,std.sys.Clock,std.sys.Fs } {
     let pool = Metal.push()
     defer Metal.pop(pool)
     let start = std.perf.now_ns()
@@ -110,15 +259,45 @@ priv fn wait_wallpaper(mut w:Wallpaper,mut v:Viewer,mut app:State,mut events:[ui
     if action == 3 { return .Window }
     if action == 1 { app.paused = !app.paused }
     if wall_input(action) is .Some(id) { player_switch(mut app,id) }
-    update_wall_inputs(mut w.menu,app,app.paused || w.clock.sleeping)
     if action == 1 || w.check == 0 { WallHost.title(w.menu.pause,wall_text(if app.paused {"Resume"} else {"Pause"})) }
     let now = std.perf.now_ns()
+    if wall_quality(action) is .Some(mode) { wall_mode(mut app.playback,mode) }
+    if action==14 {
+        w.pointer=WallPointer { enabled:!w.pointer.enabled }
+        let saved=save_wall_pointer(root,w.pointer.enabled)
+        mark_wall_pointer(w.menu.quality.pointer,w.pointer.enabled,saved)
+    }
     refresh_wallpaper(mut w,mut v,now,action == 2)
-    let visible = (WallHost.occlusion(w.panel) & 2) != 0
-    let redraw = v.image == 0 || v.refresh > 0 || app.dirty
-    let result = wall_step(mut w.clock,now,app.paused,visible,redraw)
-    // A display link or event can wake pkg/ui sooner than requested.
-    if (result == .Wait || result == .Sleep) && now-start < 1000000 { std.sys.Clock.sleep(std.time.millis(2)) }
+    let shown = wall_visible(w.awake,v.image==0,WallHost.visible(w.panel),WallHost.onSpace(w.panel),WallHost.occlusion(w.panel))
+    let visible = shown
+    if visible && !app.paused && v.image!=0 && w.pointer.enabled {
+        let inside:Option<bool>=.None
+        if w.multiple && now>=w.pointer.check {
+            inside=.Some(wall_on_screen(w.screen,Desktop.position(Desktop.eventClass())))
+        }
+        visible=wall_pointer_tick(mut w.pointer,now,w.multiple,inside)
+    }
+    let saving = app.playback.save
+    if saving || (visible && !app.paused && now>=app.playback.power_check) {
+        w.battery = battery_power()
+        let saved = playback_tick(mut app.playback,now,root)
+        if saving { mark_wall_quality(w.menu.quality,app.playback.mode,saved) }
+    }
+    wall_rate(mut w.clock,app.playback,w.battery,now,false)
+    let redraw = v.image == 0 || (if app.paused {v.refresh>0} else {app.dirty || saving})
+    // A missing or sleeping display can release devices immediately.
+    let result = wall_step(mut w.clock,now,app.paused || !w.awake,visible,redraw)
+    let pace=wall_pace(app.playback.mode,app.playback.low,w.battery,now<w.clock.active_until)
+    update_wall_pace(mut w.menu,wall_status(pace,app.paused,w.awake,shown,visible))
+    update_wall_inputs(mut w.menu,app,w.clock.sleeping)
+    // A display link can wake pkg/ui early. Avoid a busy loop while
+    // occluded, leaving the menu and display changes responsive.
+    if result == .Wait || result == .Sleep {
+        if w.clock.hidden.is_some() && now-start<50000000 {
+            std.sys.Clock.sleep(std.time.millis(if w.clock.sleeping {100} else {50}))
+        }
+        else if now-start<1000000 { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
     result
 }
 
@@ -140,14 +319,60 @@ priv fn present_wallpaper(mut v:Viewer,gpu:Renderer,ratio:f32) -> bool needs { u
     true
 }
 
-priv fn idle_wallpaper(mut s:State,mut tap:Tap,mut mic:Tap) needs { Sound } {
+priv fn idle_wallpaper(mut s:State,mut tap:Tap,mut mic:Tap,mut midi:MidiPort) needs { Sound,MidiHost } {
     if tap.cell != 0 {
         stop_audio(mut tap)
-        s.audio.phase = .Start
+        if s.audio.source == .System { s.audio.phase = .Start }
     }
-    if mic.cell != 0 {
+    if mic.device != 0 {
         stop_audio(mut mic)
         if s.audio.source == .Microphone { s.audio.phase = .Start }
         if s.mic.source == .Microphone { s.mic.phase = .Start }
+    }
+    if midi.port!=0 || midi.retiring {
+        midi_stop(mut midi)
+        s.midi.sources=0
+    }
+}
+
+// A brief cover leaves capture connected. Discard the peak held in each
+// atomic mailbox since the last visible frame before reading fresh input.
+priv fn reset_wall_meter(mut t:Tap,now:u64) needs { Sound } {
+    if t.cell==0 { return }
+    for i in 0..4 { let _=drain_level(t.cell+4*i) }
+    for i in 0..SPECTRUM_BINS { let _=drain_level(t.cell+BINS_AT+4*i) }
+    let _=drain_level(t.cell+HIT_AT)
+    let _=Sound.swap(0,1,t.cell+RESET_AT)
+    t.last=now
+    t.last_sound=0
+    t.target=0.0
+    t.bass=0.0
+    t.mid=0.0
+    t.treble=0.0
+    t.bands=[0.0;12]
+    t.displayed=[0.0;12]
+}
+
+priv fn resume_wall_inputs(mut s:State,mut tap:Tap,mut mic:Tap,mut midi:MidiPort,now:u64) needs { Sound } {
+    reset_wall_meter(mut tap,now)
+    reset_wall_meter(mut mic,now)
+    clear_audio(mut s.audio.levels)
+    clear_audio(mut s.mic.levels)
+    clear_audio(mut s.live)
+    if s.audio.phase==.Live { s.audio.phase=.Waiting }
+    if s.mic.phase==.Live { s.mic.phase=.Waiting }
+    if s.mouse.enabled {
+        s.mouse=CursorMeter { enabled:true }
+        s.live.mouse=CursorLevels {}
+    }
+    if s.keys.enabled {
+        s.keys=TypingMeter { enabled:true }
+        s.live.typing=0.0
+        s.live.key_age=100.0
+        s.live.typing_ready=false
+    }
+    if s.midi.enabled {
+        for _ in 0..MIDI_CAPACITY { if midi_take(mut midi)==0 { break } }
+        s.live.midi=MidiFrame { ready:s.midi.sources>0 }
     }
 }

@@ -121,6 +121,8 @@ To soften motion in your own board, put **Smooth Motion** on the last geometry c
 
 **Take a board with you.** Choose **Make a player…** in the project menu. Save a standalone Mac app or a live desktop wallpaper. Or let Codex or Claude design the icon and sign it locally. [Make a player](docs/players.md)
 
+In wallpapers exported from this source, open the picture frame in the menu bar and choose [**Quality**](docs/players.md#wallpaper-performance). Auto eases to 24 fps when inputs go quiet. All three modes pause a hidden scene. On a second display you can also pause when the pointer moves away.
+
 **[Illustrations](docs/illustrations.md)** · Open **Examples → After Hours**. Reshape the string lights, move the meters with bass and treble, or bring in your own SVG layers and pixel art.
 
 [![After Hours, a record player beside a rooftop window at sunset. Watch the 25-second film.](docs/after-hours.png)](https://github.com/mubarakmarafa/vessel/releases/download/v0.1.0-preview.9/After-Hours.mp4)

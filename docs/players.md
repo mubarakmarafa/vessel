@@ -43,7 +43,25 @@ Click the picture frame in the menu bar to pause, resume, move to the next displ
 2. Choose **Enable system audio** and allow the exported player to capture system audio if macOS asks. Play something in another app. Check the menu again. **Live** means the tap is receiving sound. **Silent** means it is receiving quiet buffers. **No samples** means no new buffers have arrived. Stop and re-enable audio to retry. For microphone-only graphs use **Enable microphone**.
 3. Each export is an independent app. Optional inputs start off on each launch. To use a player made before Preview 11, choose **Return to Window**, press **⌘I**, open **Inputs**, choose the source and press **⇧⌘D**. The same controls and input choices follow you between the window and desktop for this run.
 
-The desktop renderer targets 30 fps on power, 15 on battery and 1 in Low Power Mode. It stops drawing when paused or fully covered. When macOS reports sustained occlusion it releases active audio taps. Frame rate depends on the scene and hardware. This feature is experimental. The release was tested on a single display with a locked Mac. See the [test notes](preview-10.md#verification) for the limits of that check.
+### Wallpaper performance
+
+Click the **picture frame → Quality** in the menu bar. The first line shows the current target or why playback paused. Your choice stays with this player across launches. It leaves the board, editor and windowed player settings alone.
+
+| Mode | Plugged in | When to use it |
+| --- | --- | --- |
+| **Auto** (default) | 24 fps at rest, up to 30 fps with input | Everyday use. Picture detail adapts to GPU load. |
+| **Eco** | Up to 15 fps at a lower resolution | A quiet background while you work. |
+| **Full** | Up to 60 fps at 1728 × 1080 | A performance or a projector with GPU capacity to spare. |
+
+On battery, every mode tops out at 15 fps. Low Power Mode limits the wallpaper to 1 fps, even when plugged in. Actual performance depends on the graph and the Mac. These are rendering targets. The scene clock keeps moving in real time while visible.
+
+Auto responds to activity such as live audio, a MIDI change, typing, cursor motion, agent events or incoming data. It holds the faster rate for two seconds after the last activity. A running clock, a silent audio feed or a connected but idle MIDI controller can stay at 24 fps.
+
+**When the desktop disappears**, the simulation freezes. After the initial frame, the player skips rendering when macOS reports the window hidden, fully covered, off the active Space or on a sleeping display. It keeps checking for a return and servicing the menu. It releases audio, microphone and MIDI inputs after 1.5 seconds under cover, or immediately on manual pause or display sleep. It resumes from the held scene without replaying the hidden time. A visible strip of desktop can be enough for [macOS to count the window as visible](https://developer.apple.com/documentation/appkit/nswindow/occlusionstate-swift.property).
+
+**With multiple displays**, enable **Quality → Pause When Pointer Leaves Display** to pause after the pointer spends a second on another screen. Bring it back to resume. This option checks which display contains the pointer without sending positions to the graph. It starts off so a projector can keep running while you work on your laptop. **Move to Next Display** moves the wallpaper itself. If you disconnect that display the player falls back to the main one.
+
+**Already made a player?** Each export embeds its own runtime. Open the source board in a build with these controls and choose **Make a player… → Live wallpaper → Save Wallpaper App…**. Give it a new name. Quit the old player before opening the new one.
 
 ## Give the player its own icon
 

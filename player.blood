@@ -120,6 +120,9 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
     let wallpaper:Option<Wallpaper> = .None
     defer { if wallpaper is .Some(w) { end_wallpaper_menu(w.menu) } }
     let desktop = project_read("$path/Presentation",32) == .Some("wallpaper")
+    let root = wall_root()
+    let quality = playback_start(root)
+    let follow = wall_pointer_start(root)
     let metrics = sampler()
     let history = std.buf.filled<f32>(1024,0.0)
     let ram = std.buf.filled<f32>(1024,0.0)
@@ -142,32 +145,42 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
         defer Metal.pop(pool)
         if desktop && wallpaper.is_none() {
             close_viewer(mut viewer)
-            wallpaper = open_wallpaper(mut viewer,name,s)
+            s.playback = Playback { mode:quality }
+            wallpaper = open_wallpaper(mut viewer,name,s,follow)
             desktop = wallpaper.is_some()
+            if !desktop { s.playback = Playback {} }
             s.dirty = true
             last = std.perf.now_ns()
         }
         if wallpaper.take() is .Some(w) {
             let .Some(v) = viewer.take() else { end_wallpaper_menu(w.menu); return 3 }
             let events = std.buf.slice_mut<ui.engine.HostEvent>(mut ev,0,64)
-            let step = wait_wallpaper(mut w,mut v,mut s,mut events)
+            let held = w.clock.hidden.is_some()
+            let step = wait_wallpaper(mut w,mut v,mut s,mut events,root)
+            if held && (step == .Frame || step == .Window) {
+                last = std.perf.now_ns()
+                resume_wall_inputs(mut s,mut tap,mut mic,mut midi,last)
+            }
             if step == .Window || step == .Quit {
                 end_wallpaper_menu(w.menu)
                 if step == .Window { let _ = v.window.set_dock_icon_visible(true) }
                 release_viewer(move v)
                 if step == .Quit { return 0 }
                 desktop = false
+                quality = s.playback.mode
+                follow = w.pointer.enabled
+                s.playback = Playback {}
                 last = std.perf.now_ns()
                 s.dirty = true
                 continue
             }
-            if step == .Sleep {
-                idle_wallpaper(mut s,mut tap,mut mic)
-                last = std.perf.now_ns()
-            }
-            if step == .Frame && w.clock.sleeping {
-                last = std.perf.now_ns()
-                w.clock.sleeping = false
+            if step == .Sleep || step == .Present {
+                idle_wallpaper(mut s,mut tap,mut mic,mut midi)
+                if step == .Present && displayed_image(gpu).is_some() && !present_wallpaper(mut v,gpu,picture_ratio(s.patch)) {
+                    end_wallpaper_menu(w.menu)
+                    release_viewer(move v)
+                    return 3
+                }
             }
             wallpaper = .Some(move w)
             viewer = .Some(move v)
@@ -175,21 +188,28 @@ priv fn play_wrapped(binary: str) -> u8 needs { Metal,Files,Documents,WallHost,u
         }
         if s.io == 3 || s.io == 4 { feed_dialog(mut feeds,mut s); last = std.perf.now_ns() }
         let now = std.perf.now_ns()
-        if now-last > 1000000000 { last = now }
+        if wallpaper is .Some(w) { last = wall_frame_start(w.clock,now,last) }
+        else if now-last > 1000000000 { last = now }
         let dt = (now-last).to_f32()*0.000000001
+        let prior_midi = s.live.midi.serial
+        let prior_data = s.live.data
         let _=midi_tick(mut midi,mut s,now,dt)
-        if viewer is .Some(out) { let _ = socket_tick(mut socket,mut s,out.window,now) }
+        let socket_changed = if viewer is .Some(out) { socket_tick(mut socket,mut s,out.window,now) } else { false }
         feed_tick(mut feeds,mut s,now,dt)
         typing_tick(mut s,dt)
         cursor_tick(mut s,dt)
-        let _ = sample_agents(mut s,mut activity,now,dt)
+        let agents_changed = sample_agents(mut s,mut activity,now,dt)
         mic_tick(mut mic,mut s,now,dt)
         audio_tick(mut tap,mut s,now,dt)
         tick_scene(mut s,mut metrics,mut history,mut ram,now,last,dt)
         last = now
-        // A wrapped player has no access to the editor's choice. Use
-        // Auto in a window and respect the wallpaper's own power clock.
-        let _=playback_tick(mut s.playback,now,"")
+        // The window stays in Auto. A wallpaper has its own local
+        // preference and clock. No editor preference enters this player.
+        if wallpaper.take() is .Some(w) {
+            let active = wall_input_active(s,prior_midi!=s.live.midi.serial,socket_changed || agents_changed,prior_data)
+            wall_rate(mut w.clock,s.playback,w.battery,now,active)
+            wallpaper = .Some(move w)
+        } else { let _=playback_tick(mut s.playback,now,"") }
         let due=desktop || playback_due(mut s.playback,now,s.dirty)
         if (!s.paused && due) || s.dirty {
             advance_curves(mut s.curves,s.patch,s.elapsed,s.live,s.revision)

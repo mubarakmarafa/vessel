@@ -192,6 +192,8 @@ Keep the camera and each scene’s framing choice intact. Repeat the Output chec
 
 For an open board, **Make a player…** saves the visualization for this Mac. If the user supplied a player prompt, use its private snapshot and executable. This works with agent access off. Keep the original board untouched. Use the supplied icon or create a square 512–4096 px PNG under 16 MiB. Use `--icon frame` for an Output still. Run `wrap --identities` and sign locally with `--sign development` if there is one Apple Development certificate. Ask which fingerprint if ambiguous. Explain an ad hoc fallback. Use a new destination and verify `codesign --verify --strict`. Add `--wallpaper` only if requested. Never auto-start it, install a login item or publish the bundle without permission.
 
+For wallpapers, show the user the menu bar picture frame → **Quality**. Auto targets 24 fps at rest and 30 with activity on power. Eco uses a smaller picture at up to 15 fps. Full can reach 60 with enough headroom. Battery and Low Power Mode limit all three. **Pause When Pointer Leaves Display** is optional. Leave it off for a projector or a second screen the user watches while working. An older standalone player needs a fresh export to gain these controls.
+
 ## Make the board usable
 
 Read `vessel_get_guide` with `topic="layout"`. Make the board readable at fit before showing it. Use `arrange:true` for a new board. On an existing board set `arrange:false` so additions cannot reflow the user's work. On current builds you can omit both coordinates for a new card to find a free space near its connections. For older builds or precise placement, supply both `x` and `y`. Use `set_layout` to move a card. Output camera parameters move the picture.
