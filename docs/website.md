@@ -31,7 +31,26 @@ Copy the reusable production [Checkout Link](https://polar.sh/docs/features/chec
 
 ### When a new Mac build ships
 
-Keep the checkout link and the existing **Vessel for Mac installer** benefit. In **Catalog → Benefits**, add the new signed, notarized DMG to that benefit. Check that it is active, compare its SHA-256 checksum with the local release, and verify the download before disabling the older file. Leave the previous upload available for rollback. [Existing customers can access newly enabled files](https://polar.sh/docs/features/benefits/file-downloads) through their Customer Portal.
+Keep the checkout link and the existing **Vessel for Mac installer** benefit. [Existing customers get newly enabled files](https://polar.sh/docs/features/benefits/file-downloads) through their Customer Portal. In **Catalog → Benefits**, either add the signed and notarized installer to that benefit or use the release tool below. Compare the upload against the local release, then switch the active file. Disable the previous upload so it remains available for rollback.
+
+On the release Mac, use Node 22 or later. Keep a local JSON configuration outside the site and Git with two fields, `organization` and `benefit`, containing the corresponding IDs. Store the [organization token](https://polar.sh/docs/integrate/oat) as a generic password in your login Keychain under service `world.mobys.vessel.polar`, account `Vessel-releases`, with file and benefit write scopes. Never embed the token in the site, a board, command arguments or the JSON configuration.
+
+Set `config`, `old` and `new` to the local configuration and installer paths. Both DMGs need the corresponding `.dmg.sha256` file. Run each step separately.
+
+```sh
+node --test tools/store-release.test.mjs
+node tools/store-release.mjs status "$config" "$old"
+node tools/store-release.mjs upload "$config" "$old" "$new"
+```
+
+Upload verifies the Mac signatures, notarization and file checksums. It does not attach a new file to the benefit. Verify the Sparkle ZIP contains the same app as the mounted DMG before updating the store. When ready, activate the verified file and check the result.
+
+```sh
+node tools/store-release.mjs activate "$config" "$old" "$new"
+node tools/store-release.mjs status "$config" "$new"
+```
+
+Activation rechecks the benefit and changes the file toggles together. After an interrupted request, read the active status before trying again. To restore the previous download, reverse the two paths in the activation command. This does not downgrade any installed apps. The script never deletes files, creates products or changes prices.
 
 Update the version on the site to match the enabled installer. Publish the [Sparkle update](updates.md#publishing-a-release) from the same signed app. Updating the storefront alone does not update installed copies.
 
